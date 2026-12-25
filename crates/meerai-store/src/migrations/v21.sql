@@ -8,7 +8,11 @@ CREATE TABLE IF NOT EXISTS studio_projects (
     manifest_sha256 TEXT,
     last_indexed_at_ms INTEGER,
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    project_max_cost_usd REAL,
+    role_tier_models_json TEXT NOT NULL DEFAULT '{}',
+    constitution_version INTEGER NOT NULL DEFAULT 1,
+    network_policy_json TEXT
 );
 
 CREATE TABLE IF NOT EXISTS studio_project_links (
@@ -110,34 +114,10 @@ CREATE TABLE IF NOT EXISTS studio_snapshots (
     camera_json TEXT,
     anim_state_json TEXT,
     content_sha256 TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    checkpoint_id TEXT
 );
 CREATE INDEX IF NOT EXISTS studio_snapshots_by_asset ON studio_snapshots(project_id, asset_id, created_at_ms DESC);
-
-CREATE TABLE IF NOT EXISTS studio_reviews (
-    id TEXT PRIMARY KEY NOT NULL,
-    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
-    asset_id TEXT NOT NULL REFERENCES studio_assets(id) ON DELETE CASCADE,
-    snapshot_id TEXT REFERENCES studio_snapshots(id) ON DELETE SET NULL,
-    title TEXT NOT NULL,
-    status TEXT NOT NULL,
-    severity TEXT NOT NULL,
-    anchor_kind TEXT NOT NULL,
-    anchor_json TEXT NOT NULL,
-    session_id TEXT,
-    created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS studio_reviews_by_project_status ON studio_reviews(project_id, status);
-CREATE INDEX IF NOT EXISTS studio_reviews_by_asset ON studio_reviews(asset_id, status);
-
-CREATE TABLE IF NOT EXISTS studio_review_comments (
-    id TEXT PRIMARY KEY NOT NULL,
-    review_id TEXT NOT NULL REFERENCES studio_reviews(id) ON DELETE CASCADE,
-    author_kind TEXT NOT NULL,
-    body TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS studio_playtest_runs (
     id TEXT PRIMARY KEY NOT NULL,
@@ -149,3 +129,34 @@ CREATE TABLE IF NOT EXISTS studio_playtest_runs (
     ended_at_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS studio_playtest_runs_by_project ON studio_playtest_runs(project_id, started_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS studio_threads (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    role_id TEXT,
+    change_request_id TEXT,
+    session_id TEXT,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'idle',
+    worktree_path TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_threads_by_project ON studio_threads(project_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS studio_permission_requests (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL REFERENCES studio_projects(id) ON DELETE CASCADE,
+    thread_id TEXT REFERENCES studio_threads(id) ON DELETE SET NULL,
+    role_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    decision_note TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS studio_perm_reqs_by_project_status
+    ON studio_permission_requests(project_id, status, created_at_ms DESC);

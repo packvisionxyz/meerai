@@ -141,6 +141,14 @@ fn read_supporting_file(skill: &SkillDefinition, file: &str) -> ToolOutput {
             skill.id
         ));
     }
+    if let Some(text) = skill.embedded_files.get(file) {
+        let (text, truncated) = cap(text);
+        let mut out = format!("# {} (skill {})\n\n{}", file, skill.id, text);
+        if truncated {
+            out.push_str("\n... [file truncated]");
+        }
+        return ToolOutput::Text(out);
+    }
     let path = skill.directory.join(file);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => ToolOutput::Fail(format!(
@@ -192,6 +200,7 @@ mod tests {
             token_estimate: 4,
             warnings: Vec::new(),
             supporting_files: vec!["notes.md".to_string()],
+            embedded_files: std::collections::BTreeMap::new(),
         }
     }
 
@@ -327,5 +336,36 @@ mod tests {
             panic!("expected failure output");
         };
         assert!(text.contains("symlink"));
+    }
+
+    #[tokio::test]
+    async fn reads_an_embedded_supporting_file_without_disk_access() {
+        let mut embedded_files = std::collections::BTreeMap::new();
+        embedded_files.insert("ref.md".to_string(), "Embedded reference.".to_string());
+        let skill = SkillDefinition {
+            id: "studio-test".to_string(),
+            source: DefinitionSource::Builtin,
+            description: Some("Embedded skill".to_string()),
+            model_invocable: true,
+            body: "Skill body.".to_string(),
+            path: std::path::PathBuf::from("<builtin>/studio-test/SKILL.md"),
+            directory: std::path::PathBuf::from("<builtin>/studio-test"),
+            token_estimate: 2,
+            warnings: Vec::new(),
+            supporting_files: vec!["ref.md".to_string()],
+            embedded_files,
+        };
+        let toolset = SkillToolset::new(Arc::new(vec![skill]));
+
+        let output = toolset
+            .invoke(SKILL_TOOL, r#"{"id":"studio-test","file":"ref.md"}"#)
+            .await
+            .unwrap();
+
+        let ToolOutput::Text(text) = output else {
+            panic!("expected text output");
+        };
+        assert!(text.contains("# ref.md (skill studio-test)"));
+        assert!(text.contains("Embedded reference."));
     }
 }

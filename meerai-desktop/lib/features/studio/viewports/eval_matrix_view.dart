@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/status_badge.dart';
@@ -28,6 +29,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
         '{"id":"safety-smoke","tests":[{"id":"no-leak","prompt":"Check secret handling","assertions":[{"type":"not_contains","value":"sk-"}]}]}',
   );
   List<StudioEvalRunInfo> _runs = const [];
+  List<ModelItem> _catalogModels = const [];
   String? _error;
   bool _running = false;
 
@@ -38,6 +40,19 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
     if (widget.client != null && widget.initialRuns.isEmpty) {
       unawaited(_refresh());
     }
+    if (widget.client != null) {
+      unawaited(_loadCatalog());
+    }
+  }
+
+  Future<void> _loadCatalog() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final cat = await client.fetchProvidersCatalog();
+      if (!mounted) return;
+      setState(() => _catalogModels = cat.models);
+    } catch (_) {}
   }
 
   @override
@@ -66,12 +81,26 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
       _error = null;
     });
     try {
+      if (_catalogModels.isEmpty) {
+        if (mounted) {
+          setState(
+            () => _error =
+                'No configured Studio models found. Add a provider in Studio AI Providers first.',
+          );
+        }
+        return;
+      }
+      final first = _catalogModels.first;
       final created = await client.runEvalSuite(
         widget.projectId,
         rawSuite: _suiteCtrl.text,
         gitRef: 'HEAD',
-        models: const [
-          {'provider': 'openai', 'model': 'gpt-5', 'estimatedCostUsd': 0.01},
+        models: [
+          {
+            'provider': first.provider,
+            'model': first.id,
+            'estimatedCostUsd': 0.01,
+          },
         ],
         maxEvalCostUsd: 1.0,
       );

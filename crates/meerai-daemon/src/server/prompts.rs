@@ -57,7 +57,7 @@ fn hydrate_image_attachment(
     (item, None)
 }
 
-fn map_prompt_attachments(
+pub(super) fn map_prompt_attachments(
     items: Vec<PromptAttachmentDto>,
     workspace_root: Option<&std::path::Path>,
 ) -> (Vec<PromptAttachment>, Vec<String>) {

@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
 
 class PromptArenaView extends StatefulWidget {
@@ -36,11 +38,23 @@ class _PromptArenaViewState extends State<PromptArenaView> {
   bool _running = false;
   String _sdkTarget = 'typescript';
   String? _sdkCode;
+  List<ModelItem> _catalogModels = const [];
 
   @override
   void initState() {
     super.initState();
     _result = widget.initialResult;
+    unawaited(_loadCatalog());
+  }
+
+  Future<void> _loadCatalog() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final cat = await client.fetchProvidersCatalog();
+      if (!mounted) return;
+      setState(() => _catalogModels = cat.models);
+    } catch (_) {}
   }
 
   @override
@@ -59,28 +73,33 @@ class _PromptArenaViewState extends State<PromptArenaView> {
       _error = null;
     });
     try {
+      final targetModels = _catalogModels.isNotEmpty
+          ? _catalogModels
+                .take(3)
+                .map(
+                  (m) => {
+                    'provider': m.provider,
+                    'model': m.id,
+                    'estimatedCostUsd': 0.03,
+                  },
+                )
+                .toList(growable: false)
+          : const <Map<String, dynamic>>[];
+      if (targetModels.isEmpty) {
+        if (mounted) {
+          setState(
+            () => _error =
+                'No configured Studio models found. Add a provider in Studio AI Providers first.',
+          );
+        }
+        return;
+      }
       final res = await client.runPromptArena(
         widget.projectId,
         rawPromptYaml: _promptCtrl.text,
         variables: {'ticket': _varCtrl.text},
         maxEvalCostUsd: double.tryParse(_budgetCtrl.text),
-        models: const [
-          {
-            'provider': 'openai',
-            'model': 'gpt-5',
-            'estimatedCostUsd': 0.03,
-          },
-          {
-            'provider': 'anthropic',
-            'model': 'claude-sonnet',
-            'estimatedCostUsd': 0.03,
-          },
-          {
-            'provider': 'google',
-            'model': 'gemini-2.5-pro',
-            'estimatedCostUsd': 0.02,
-          },
-        ],
+        models: targetModels,
       );
       if (!mounted) return;
       setState(() => _result = res);
@@ -140,14 +159,20 @@ class _PromptArenaViewState extends State<PromptArenaView> {
               ),
             ),
             const SizedBox(width: 8),
-            DropdownButton<String>(
-              value: _sdkTarget,
-              items: const ['typescript', 'python', 'rust']
-                  .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _sdkTarget = v);
-              },
+            SizedBox(
+              width: 130,
+              child: Select<String>(
+                dense: true,
+                value: _sdkTarget,
+                options: const [
+                  SelectOption(value: 'typescript', label: 'TypeScript'),
+                  SelectOption(value: 'python', label: 'Python'),
+                  SelectOption(value: 'rust', label: 'Rust'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _sdkTarget = v);
+                },
+              ),
             ),
             const SizedBox(width: 6),
             OutlinedButton(

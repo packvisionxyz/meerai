@@ -1,5 +1,7 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::WalkBuilder;
@@ -52,6 +54,35 @@ pub struct SafeAssetFile {
     pub size_bytes: u64,
 }
 
+const MAX_TEXT_PREVIEW_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioFileEntry {
+    pub name: String,
+    pub rel_path: String,
+    pub is_dir: bool,
+    pub size_bytes: u64,
+    pub modified_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioDirListing {
+    pub project_id: String,
+    pub root_path: String,
+    pub rel_path: String,
+    pub parent_rel_path: Option<String>,
+    pub entries: Vec<StudioFileEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioTextFile {
+    pub project_id: String,
+    pub rel_path: String,
+    pub content: String,
+    pub truncated: bool,
+    pub size_bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioDocumentData {
     pub project_id: String,
@@ -65,10 +96,14 @@ impl StudioEngine {
     pub fn reindex_project(&self, project_id: &str) -> Result<StudioIndexSummary, StudioError> {
         let project = self.get_project(project_id)?;
         let root = fs::canonicalize(&project.root_path)?;
-        let ignore_globs = self
-            .read_manifest(project_id)
-            .ok()
-            .map(|doc| doc.manifest.ignore_globs)
+        let manifest = self.read_manifest(project_id).ok().map(|doc| doc.manifest);
+        let ignore_globs = manifest
+            .as_ref()
+            .map(|m| m.ignore_globs.clone())
+            .unwrap_or_default();
+        let budgets = manifest
+            .as_ref()
+            .map(|m| m.budgets.clone())
             .unwrap_or_default();
         let ignore_set = build_globset(&ignore_globs);
 
@@ -108,15 +143,61 @@ impl StudioEngine {
             let Ok(meta) = fs::symlink_metadata(path) else {
                 continue;
             };
-            if meta.len() > MAX_ASSET_BYTES {
-                continue;
-            }
-            let Ok(bytes) = fs::read(path) else {
-                continue;
+            let file_size = meta.len();
+            let (sha, metadata_json, mut diagnostics_json, mut parse_state, edges) = if file_size
+                > MAX_ASSET_BYTES
+            {
+                (
+                    sha256_hex(format!("{rel_str}:{file_size}").as_bytes()),
+                    serde_json::json!({ "oversized": true, "sizeBytes": file_size }).to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Warning,
+                    Vec::new(),
+                )
+            } else {
+                let Ok(bytes) = fs::read(path) else {
+                    continue;
+                };
+                let sha = sha256_hex(&bytes);
+                let (m, d, ps, e) = inspect_asset(kind, &rel_str, &bytes);
+                (sha, m, d, ps, e)
             };
-            let sha = sha256_hex(&bytes);
-            let (metadata_json, diagnostics_json, parse_state, edges) =
-                inspect_asset(kind, &rel_str, &bytes);
+            let mut diags: Vec<serde_json::Value> =
+                serde_json::from_str(&diagnostics_json).unwrap_or_default();
+            if file_size > budgets.max_asset_bytes {
+                diags.push(serde_json::json!({
+                    "level": "warning",
+                    "code": "budget_max_asset_bytes",
+                    "message": format!(
+                        "File size {} bytes exceeds manifest budget {} bytes",
+                        file_size, budgets.max_asset_bytes
+                    ),
+                }));
+                if parse_state == StudioParseState::Ok {
+                    parse_state = StudioParseState::Warning;
+                }
+            }
+            if let Ok(meta_val) = serde_json::from_str::<serde_json::Value>(&metadata_json) {
+                let width = meta_val.get("width").and_then(serde_json::Value::as_u64);
+                let height = meta_val.get("height").and_then(serde_json::Value::as_u64);
+                if let (Some(w), Some(h)) = (width, height)
+                    && (w > u64::from(budgets.max_texture_px)
+                        || h > u64::from(budgets.max_texture_px))
+                {
+                    diags.push(serde_json::json!({
+                        "level": "warning",
+                        "code": "budget_max_texture_px",
+                        "message": format!(
+                            "Texture {}x{} exceeds manifest budget {}px",
+                            w, h, budgets.max_texture_px
+                        ),
+                    }));
+                    if parse_state == StudioParseState::Ok {
+                        parse_state = StudioParseState::Warning;
+                    }
+                }
+            }
+            diagnostics_json = serde_json::Value::Array(diags).to_string();
             if parse_state == StudioParseState::Warning {
                 warning_count += 1;
             } else if parse_state == StudioParseState::Error {
@@ -135,7 +216,7 @@ impl StudioEngine {
                 rel_path: rel_str.clone(),
                 kind,
                 content_sha256: sha,
-                size_bytes: bytes.len() as i64,
+                size_bytes: file_size as i64,
                 metadata_json,
                 diagnostics_json,
                 thumbnail_rel_path: None,
@@ -327,6 +408,172 @@ impl StudioEngine {
             sheet_w, sheet_h, cell_w, cell_h, margin, spacing,
         )?)
     }
+
+    pub fn list_project_dir(
+        &self,
+        project_id: &str,
+        rel_dir: &str,
+        show_hidden: bool,
+    ) -> Result<StudioDirListing, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = fs::canonicalize(&project.root_path)?;
+        let normalized_rel = normalize_rel_subpath(rel_dir)?;
+        let target = if normalized_rel.is_empty() {
+            root.clone()
+        } else {
+            root.join(&normalized_rel)
+        };
+        let canonical_target = fs::canonicalize(&target)
+            .map_err(|_| StudioError::NotFound(format!("directory '{normalized_rel}'")))?;
+        if !canonical_target.starts_with(&root) {
+            return Err(StudioError::Forbidden(
+                "directory traversal outside project root is forbidden".to_string(),
+            ));
+        }
+        if !canonical_target.is_dir() {
+            return Err(StudioError::InvalidInput(format!(
+                "path '{normalized_rel}' is not a directory"
+            )));
+        }
+
+        let mut entries = Vec::new();
+        for item in fs::read_dir(&canonical_target)? {
+            let entry = match item {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let entry_path = entry.path();
+            let entry_rel = if normalized_rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{normalized_rel}/{name}")
+            };
+            let sym_meta = match fs::symlink_metadata(&entry_path) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let meta = if sym_meta.file_type().is_symlink() {
+                let Ok(resolved) = fs::canonicalize(&entry_path) else {
+                    continue;
+                };
+                if !resolved.starts_with(&root) {
+                    continue;
+                }
+                match fs::metadata(&resolved) {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                }
+            } else {
+                sym_meta
+            };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64);
+            entries.push(StudioFileEntry {
+                name,
+                rel_path: entry_rel,
+                is_dir: meta.is_dir(),
+                size_bytes: if meta.is_file() { meta.len() } else { 0 },
+                modified_ms,
+            });
+        }
+        entries.sort_by(|a, b| {
+            b.is_dir.cmp(&a.is_dir).then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+        });
+
+        let parent_rel_path = if normalized_rel.is_empty() {
+            None
+        } else {
+            match normalized_rel.rfind('/') {
+                Some(idx) => Some(normalized_rel[..idx].to_string()),
+                None => Some(String::new()),
+            }
+        };
+
+        Ok(StudioDirListing {
+            project_id: project.id,
+            root_path: root.to_string_lossy().to_string(),
+            rel_path: normalized_rel,
+            parent_rel_path,
+            entries,
+        })
+    }
+
+    pub fn read_project_text_file(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+    ) -> Result<StudioTextFile, StudioError> {
+        let project = self.get_project(project_id)?;
+        let normalized = normalize_rel_subpath(rel_path)?;
+        if normalized.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "path must not be empty".to_string(),
+            ));
+        }
+        let safe = resolve_safe_path(&project.root_path, &normalized)?;
+        let mut file = fs::File::open(&safe.path)?;
+        let mut buf =
+            Vec::with_capacity(safe.size_bytes.min(MAX_TEXT_PREVIEW_BYTES as u64) as usize + 1);
+        file.by_ref()
+            .take((MAX_TEXT_PREVIEW_BYTES + 1) as u64)
+            .read_to_end(&mut buf)?;
+        let truncated = buf.len() > MAX_TEXT_PREVIEW_BYTES;
+        if truncated {
+            buf.truncate(MAX_TEXT_PREVIEW_BYTES);
+        }
+        if buf.contains(&0) {
+            return Err(StudioError::InvalidInput(
+                "binary file cannot be previewed as text".to_string(),
+            ));
+        }
+        let content = String::from_utf8_lossy(&buf).to_string();
+        Ok(StudioTextFile {
+            project_id: project.id,
+            rel_path: normalized,
+            content,
+            truncated,
+            size_bytes: safe.size_bytes,
+        })
+    }
+}
+
+fn normalize_rel_subpath(raw: &str) -> Result<String, StudioError> {
+    if raw.contains('\0') {
+        return Err(StudioError::Forbidden("invalid path".to_string()));
+    }
+    let trimmed = raw.trim().replace('\\', "/");
+    let stripped = trimmed.trim_matches('/');
+    if stripped.is_empty() {
+        return Ok(String::new());
+    }
+    let path = Path::new(stripped);
+    if path.is_absolute()
+        || path.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(StudioError::Forbidden(
+            "path traversal is forbidden".to_string(),
+        ));
+    }
+    Ok(stripped.to_string())
 }
 
 pub fn resolve_safe_path(root_path: &str, rel_path: &str) -> Result<SafeAssetFile, StudioError> {
@@ -442,7 +689,7 @@ fn allowlisted_content_type(rel_path: &str) -> &'static str {
 
 fn classify_asset_kind(rel_path: &str) -> Option<StudioAssetKind> {
     let lower = rel_path.to_ascii_lowercase();
-    if lower.ends_with("constitution.md") {
+    if lower == "constitution.md" || lower == "studio.jsonc" {
         Some(StudioAssetKind::Constitution)
     } else if lower.ends_with(".timeline.json") || lower.ends_with(".otio") {
         Some(StudioAssetKind::Timeline)
@@ -540,6 +787,62 @@ fn inspect_asset(
 ) {
     let mut edges = Vec::new();
     match kind {
+        StudioAssetKind::Model3d if rel_path.ends_with(".glb") => {
+            match meerai_studio_render::inspect_glb(bytes) {
+                Ok(info) => (
+                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                ),
+                Err(err) => (
+                    "{}".to_string(),
+                    serde_json::json!([err.to_string()]).to_string(),
+                    StudioParseState::Error,
+                    edges,
+                ),
+            }
+        }
+        StudioAssetKind::Model3d if rel_path.ends_with(".obj") => {
+            match std::str::from_utf8(bytes)
+                .map_err(|_| "invalid UTF-8".to_string())
+                .and_then(|s| meerai_studio_render::inspect_obj(s).map_err(|e| e.to_string()))
+            {
+                Ok(info) => (
+                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                ),
+                Err(err) => (
+                    "{}".to_string(),
+                    serde_json::json!([err]).to_string(),
+                    StudioParseState::Error,
+                    edges,
+                ),
+            }
+        }
+        StudioAssetKind::GaussianSplat => {
+            let fmt = if rel_path.ends_with(".spz") {
+                "spz"
+            } else {
+                "ply"
+            };
+            match meerai_studio_render::inspect_gaussian_splat(fmt, bytes) {
+                Ok(info) => (
+                    serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
+                    "[]".to_string(),
+                    StudioParseState::Ok,
+                    edges,
+                ),
+                Err(err) => (
+                    "{}".to_string(),
+                    serde_json::json!([err.to_string()]).to_string(),
+                    StudioParseState::Error,
+                    edges,
+                ),
+            }
+        }
         StudioAssetKind::Texture | StudioAssetKind::Concept if rel_path.ends_with(".png") => {
             match inspect_png_header(bytes) {
                 Ok(info) => (
@@ -1044,6 +1347,88 @@ mod tests {
         #[cfg(unix)]
         assert!(matches!(
             resolve_safe_path(&project.root_path, "assets/concepts/escape.png"),
+            Err(StudioError::Forbidden(_))
+        ));
+    }
+
+    #[test]
+    fn lists_project_dir_and_reads_safe_text_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("browse-proj");
+        fs::create_dir_all(proj_dir.join("src")).unwrap();
+        fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
+        fs::write(proj_dir.join("README.md"), "# Hello Studio\n").unwrap();
+        fs::write(proj_dir.join("src/main.ts"), "console.log('ok');\n").unwrap();
+        fs::write(proj_dir.join(".env"), "SECRET=123\n").unwrap();
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, "nope").unwrap();
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(&outside, proj_dir.join("escape.txt"));
+        }
+
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Browse".to_string(),
+                root_path: proj_dir,
+                template_id: "dev".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let root_listing = engine.list_project_dir(&project.id, "", false).unwrap();
+        assert!(root_listing.parent_rel_path.is_none());
+        assert!(root_listing.entries[0].is_dir);
+        assert!(root_listing.entries.iter().any(|e| e.name == "src"));
+        assert!(root_listing.entries.iter().any(|e| e.name == "assets"));
+        assert!(root_listing.entries.iter().any(|e| e.name == "studio"));
+        assert!(
+            root_listing
+                .entries
+                .iter()
+                .any(|e| e.name == "studio.jsonc")
+        );
+        assert!(
+            root_listing
+                .entries
+                .iter()
+                .any(|e| e.name == "CONSTITUTION.md")
+        );
+        assert!(root_listing.entries.iter().any(|e| e.name == "README.md"));
+        assert!(!root_listing.entries.iter().any(|e| e.name == ".meerai"));
+        assert!(!root_listing.entries.iter().any(|e| e.name == "escape.txt"));
+
+        let hidden_listing = engine.list_project_dir(&project.id, "", true).unwrap();
+        assert!(hidden_listing.entries.iter().any(|e| e.name == ".meerai"));
+
+        let src_listing = engine.list_project_dir(&project.id, "src", false).unwrap();
+        assert_eq!(src_listing.parent_rel_path.as_deref(), Some(""));
+        assert_eq!(src_listing.entries[0].rel_path, "src/main.ts");
+
+        let readme = engine
+            .read_project_text_file(&project.id, "README.md")
+            .unwrap();
+        assert!(readme.content.contains("Hello Studio"));
+        assert!(!readme.truncated);
+
+        assert!(matches!(
+            engine.read_project_text_file(&project.id, ".env"),
+            Err(StudioError::Forbidden(_))
+        ));
+        assert!(matches!(
+            engine.read_project_text_file(&project.id, "../outside.txt"),
             Err(StudioError::Forbidden(_))
         ));
     }

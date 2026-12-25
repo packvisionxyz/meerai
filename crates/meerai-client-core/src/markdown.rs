@@ -139,6 +139,8 @@ pub enum MarkdownInline {
     },
     Link {
         url: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_path: Option<String>,
         inlines: Vec<MarkdownInline>,
     },
     Image {
@@ -355,6 +357,7 @@ fn collect_inline<'a>(node: &'a AstNode<'a>, out: &mut Vec<MarkdownInline>) {
         }),
         NodeValue::Link(link) => out.push(MarkdownInline::Link {
             url: safe_url(&link.url),
+            local_path: safe_local_link_path(&link.url),
             inlines: collect_inlines(node),
         }),
         NodeValue::Image(link) => out.push(MarkdownInline::Image {
@@ -391,6 +394,36 @@ fn safe_url(raw: &str) -> Option<String> {
     let lower = url.to_ascii_lowercase();
     (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:"))
         .then(|| url.to_owned())
+}
+
+fn safe_local_link_path(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.starts_with('#')
+        || url.contains('\0')
+        || url.chars().any(|c| c.is_ascii_whitespace())
+        || safe_url(url).is_some()
+    {
+        return None;
+    }
+    if url.to_ascii_lowercase().starts_with("file://") {
+        return Some(url.to_owned());
+    }
+    let head = url.split(['/', '#']).next().unwrap_or("");
+    if let Some((before, after)) = head.split_once(':') {
+        let is_line_spec = !after.is_empty()
+            && after.split_once('-').is_none_or(|(a, b)| {
+                !a.is_empty()
+                    && !b.is_empty()
+                    && a.bytes().all(|c| c.is_ascii_digit())
+                    && b.bytes().all(|c| c.is_ascii_digit())
+            })
+            && (after.contains('-') || after.bytes().all(|c| c.is_ascii_digit()));
+        if before.is_empty() || !is_line_spec {
+            return None;
+        }
+    }
+    Some(url.to_owned())
 }
 
 fn map_alignment(alignment: &TableAlignment) -> TableAlign {
@@ -470,14 +503,51 @@ mod tests {
             inline,
             MarkdownInline::Text { text } if text.contains("<b>") && text.contains("</b>")
         )));
-        assert!(
-            inlines
-                .iter()
-                .any(|inline| matches!(inline, MarkdownInline::Link { url: None, .. }))
-        );
+        assert!(inlines.iter().any(|inline| matches!(
+            inline,
+            MarkdownInline::Link {
+                url: None,
+                local_path: None,
+                ..
+            }
+        )));
         assert!(inlines.iter().any(|inline| matches!(
             inline,
             MarkdownInline::Link { url: Some(u), .. } if u == "https://example.com"
+        )));
+
+        let local_doc = render_markdown_tree(
+            "Open [notes](src/foo.rs#L12) or [abs](file:///tmp/a.rs#L4) or [line](foo.rs:42-50).",
+        );
+        let MarkdownBlock::Paragraph {
+            inlines: local_inlines,
+        } = &local_doc.blocks[0]
+        else {
+            panic!("expected paragraph");
+        };
+        assert!(local_inlines.iter().any(|inline| matches!(
+            inline,
+            MarkdownInline::Link {
+                url: None,
+                local_path: Some(p),
+                ..
+            } if p == "src/foo.rs#L12"
+        )));
+        assert!(local_inlines.iter().any(|inline| matches!(
+            inline,
+            MarkdownInline::Link {
+                url: None,
+                local_path: Some(p),
+                ..
+            } if p == "file:///tmp/a.rs#L4"
+        )));
+        assert!(local_inlines.iter().any(|inline| matches!(
+            inline,
+            MarkdownInline::Link {
+                url: None,
+                local_path: Some(p),
+                ..
+            } if p == "foo.rs:42-50"
         )));
         assert!(inlines.iter().any(|inline| matches!(
             inline,

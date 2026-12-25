@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 
 class AgentTraceView extends StatefulWidget {
   const AgentTraceView({
@@ -25,6 +26,7 @@ class AgentTraceView extends StatefulWidget {
 
 class _AgentTraceViewState extends State<AgentTraceView> {
   OtelTraceInfo? _trace;
+  String? _selectedTraceId;
   String? _error;
 
   @override
@@ -41,6 +43,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
       if (!mounted) return;
       setState(() {
         _trace = info;
+        _selectedTraceId = assetId;
         _error = null;
       });
     } catch (err) {
@@ -71,19 +74,24 @@ class _AgentTraceViewState extends State<AgentTraceView> {
               ),
             ),
             if (traceAssets.isNotEmpty)
-              DropdownButton<String>(
-                hint: const Text('Select trace'),
-                items: traceAssets
-                    .map(
-                      (a) => DropdownMenuItem(
-                        value: a.id,
-                        child: Text(a.fileName),
-                      ),
-                    )
-                    .toList(growable: false),
-                onChanged: (id) {
-                  if (id != null) unawaited(_loadTrace(id));
-                },
+              SizedBox(
+                width: 180,
+                child: Select<String>(
+                  dense: true,
+                  hint: 'Select trace',
+                  value: _selectedTraceId,
+                  options: traceAssets
+                      .map(
+                        (a) => SelectOption(
+                          value: a.id,
+                          label: a.fileName,
+                        ),
+                      )
+                      .toList(growable: false),
+                  onChanged: (id) {
+                    if (id != null) unawaited(_loadTrace(id));
+                  },
+                ),
               ),
           ],
         ),

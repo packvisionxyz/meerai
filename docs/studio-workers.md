@@ -1,0 +1,184 @@
+# Studio Workers, Models & Optional MCP Guide
+
+Reference guide for all 40 built-in Studio worker roles across every module. No external MCP service or media provider is required by default — workers can build Three.js, SVG, Canvas, WGSL/TSL shaders, audio DSP scripts, UI code, and tests directly with code and shell tools. Attach optional MCP services or generative models when you want AI-generated media or external DCC control.
+
+Related: [studio.md](studio.md) · [threat-model.md](threat-model.md)
+
+## 1. Model Tiers
+
+Assign default `provider/model` pairs per tier in **Project Settings → Models & Routing** (or override per worker in **Project Settings → Workers → Configure**).
+
+| Tier | Purpose | Recommended Cloud Models | Recommended Local Models (`llama.cpp`) |
+| --- | --- | --- | --- |
+| `director` | Planning, architecture, CR DAG decomposition, multimodal vision | Claude Opus / Sonnet, GPT-5, Gemini 2.5 Pro | Qwen 2.5 / 3 32B+, DeepSeek R1/V3 |
+| `builder` | Coding, Three.js/TypeScript, physics, shaders, DSP scripts | Claude Sonnet, GPT-5, Gemini 2.5 Pro | Qwen Coder 32B, DeepSeek Coder |
+| `critic` | Strict QA review, vision checks, WCAG, red-team security | Claude Opus / Sonnet, GPT-5, Gemini 2.5 Pro | Qwen 2.5 VL / 32B+ |
+| `fast` | Rapid drafting, scripts, storyboards, boilerplate iteration | Gemini 2.5 Flash, GPT-5 mini, Claude Haiku | Qwen 2.5 / 3 7B–14B |
+
+## 2. Per-Worker Recommendations
+
+All roles default to `approval_mode = "auto"` inside the project directory. `readonly` roles cannot mutate project files.
+
+### Shared
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `director` | `full` | `director` (planning, DAG, vision) | None required (`context7` optional) | Built-in `studio_*` planning, delegation, and `studio_migrate_project` tools (runs a read-only preliminary migration check once per session and auto-migrates pending upgrades) |
+| `product-manager` | `full` | `director` (planning, specs) | None required | Built-in Board tools (`studio_list_board`, `studio_create_milestone`, `studio_update_milestone`, `studio_plan_change_request`, `studio_update_change_request`) |
+| `critic-qa` | `readonly` | `critic` (multimodal vision, strict QA) | `playwright` (browser visual checks) | `studio_browser_probe` (native CDP), `studio_inspect_3d`, `studio_validate_shader`, `studio_list_snapshots`, `studio_create_review`, code/test inspection |
+
+### Game (`game`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `storyteller` | `creative` | `fast` or `director` (narrative arcs) | None required | Dialogue/quest JSON graphs in `assets/narrative/` |
+| `artist-2d` | `creative` | `builder` (vision + SVG/Canvas) | `image-gen` (GPT Image / Imagen / Flux), `comfyui` (open-weights SDXL/Flux), `pixellab` (pixel art), `aseprite` (editor) | SVG, Canvas/Node generators, `studio_pack_atlas` |
+| `artist-3d` | `creative` | `builder` (spatial math, Three.js) | `trellis` (TRELLIS.2), `hunyuan3d` (Hunyuan3D-2.1), `tripo3d`, `meshy`, `rodin`, `blender` (editor) | Three.js `BufferGeometry`, Node `GLTFExporter` `.glb`, `studio_capture_turntable` |
+| `tech-artist-3d` | `creative` | `builder` (geometry, UVs, LODs) | `blender` (editor, optional) | `studio_inspect_3d`, GLTF/Three.js optimization scripts |
+| `animator` | `creative` | `builder` (kinematics, state machines) | `blender` (editor, optional) | Procedural Three.js animation, Spine JSON, `.animsm.json` |
+| `gfx-vfx` | `creative` | `builder` (shader math) | `comfyui` (noise/LUT textures) | WGSL/GLSL shaders, Three.js TSL (`*.tsl.ts`), `.vfx.json`, `studio_validate_shader` |
+| `audio-designer` | `creative` | `builder` or `fast` | `kokoro` (Kokoro-82M TTS), `elevenlabs` (SFX/voice), `stable-audio` | Node/Python WAV synthesis, offline DSP |
+| `level-designer` | `creative` | `builder` (spatial layout, pacing) | None required | `.map2d.json`, `.tmj`, `.ldtk`, `.map3d.json` generators |
+| `ui-designer` | `creative` | `builder` (layout, MSDF Canvas UI) | `image-gen` (UI artwork/icons) | Zero-HTML Canvas UI `.screen.json`, SVG icons |
+| `physics-engineer` | `full` | `builder` (deterministic math) | None required | Rapier 2D/3D `.physics.json` & TypeScript rigs |
+| `gameplay-coder` | `full` | `builder` (TypeScript, Three.js) | `context7` (up-to-date Three.js/Rapier docs) | `src/`, `studio_apply_codegen`, automated tests |
+
+### Video & Motion (`video`, `motion`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `screenwriter` | `creative` | `fast` or `director` (scripts, beats) | None required | Markdown scripts, shot lists, narration sheets |
+| `storyboard-artist` | `creative` | `builder` (vision + framing) | `image-gen`, `comfyui` | SVG storyboard frames and beat layouts |
+| `video-director` | `creative` | `director` (shot continuity, vision) | `wan` (Wan 2.2/3.0), `ltx-video` (LTX-2.3/2.5), `veo` (Google Veo), `runway`, `kling`, `luma` | Motion Canvas / Remotion programmatic scenes |
+| `video-editor` | `creative` | `builder` (timeline cuts, captions) | `whisper` (Whisper STT) | `.otio` timelines, `.srt`/`.vtt` subtitles, FFmpeg CLI plan |
+| `motion-designer` | `creative` | `builder` (animation curves, code) | `image-gen` (graphic plates) | Motion Canvas (MIT), dotLottie v2 state machines |
+| `colorist` | `creative` | `critic` (vision, exposure/grading) | None required | `.cube` LUTs, GLSL/WGSL grading shaders |
+
+### Audio & Voice (`audio`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `composer` | `creative` | `builder` or `fast` | `ace-step` (ACE-Step 1.5), `stable-audio`, `suno` | MIDI/ABC notation, WebAudio/Python synth stems |
+| `foley-artist` | `creative` | `fast` or `builder` | `elevenlabs` (SFX), `stable-audio` | Procedural WAV noise/envelope synthesis |
+| `voice-director` | `creative` | `fast` or `director` | `kokoro` (Kokoro-82M), `chatterbox`, `elevenlabs`, `cartesia` | Timed script cues, optional `studio_generate_media(modality: "tts")` |
+| `mixing-engineer` | `creative` | `builder` (DSP, LUFS math) | None required | Offline WAV bounce, EQ/compressor DSP, LUFS analysis |
+| `podcast-editor` | `creative` | `fast` or `builder` | `whisper` (Whisper STT) | Non-destructive transcript ripple-cut JSON |
+
+### Design (`design`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `brand-strategist` | `creative` | `director` (brand positioning) | None required | W3C DTCG 2025.10 tokens, brand guidelines |
+| `ui-ux-designer` | `creative` | `builder` (vision, layout systems) | `penpot` (open-source read/sync), `figma` (read/sync) | Artboard JSON, responsive wireframes |
+| `illustrator` | `creative` | `builder` (vision, vector art) | `image-gen`, `comfyui` | Procedural SVG illustrations and style frames |
+| `icon-smith` | `creative` | `builder` (crisp vector paths) | `image-gen` | Hand-authored clean SVG icon families |
+| `accessibility-auditor` | `readonly` | `critic` (WCAG AA/AAA, vision) | `playwright` (live DOM/contrast checks) | `studio_browser_probe` (DOM/touch targets), static contrast, focus order, and touch-target audits |
+| `design-coder` | `full` | `builder` (Flutter, React, SwiftUI, Compose) | `playwright` (visual verification) | Multi-target token & component codegen |
+
+### Dev & AI (`dev`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `dev` | `full` | `builder` (fullstack coding, tests) | `context7`, `playwright` | Direct code, shell, and test runner |
+| `prompt-architect` | `creative` | `director` or `builder` | `context7` | Prompt templates, JSON schemas, Arena runs |
+| `eval-engineer` | `full` | `builder` (datasets, assertions) | `context7` | Golden eval suites, regression matrices |
+| `workflow-builder` | `full` | `builder` (graphs, A2A) | `context7` | Agent graph JSON and A2A agent cards |
+| `mcp-engineer` | `full` | `builder` (protocols, auth) | `context7` | `.meerai/mcp.json`, schema probes, docs |
+| `red-teamer` | `readonly` | `critic` (security reasoning) | None required | Prompt injection, leak, and boundary audits |
+
+### Extended (`spatial_3d`, `comic_story`, `course_docs`)
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `product-stager` | `creative` | `builder` (lighting, Three.js PBR) | `blender` (editor, optional), `trellis`, `meshy` | Three.js lighting rigs, colorways, turntables, `studio_capture_turntable` |
+| `comic-letterer` | `creative` | `builder` (vision, panel layout) | `image-gen`, `comfyui` | SVG panel layouts, gutters, speech balloons |
+| `curriculum-designer` | `creative` | `director` or `fast` | `kokoro`, `elevenlabs` | Markdown lessons, quizzes, interactive slide decks |
+
+## 3. Built-In MCP Catalog IDs
+
+The 29 preset IDs in Studio's MCP Vault (`crates/meerai-studio-core/src/kernel/mcp_catalog.rs`):
+
+- **2D & Design:** `comfyui`, `image-gen`, `pixellab`, `aseprite` (editor), `penpot`, `figma`
+- **3D & Spatial:** `trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender` (editor)
+- **Video & STT:** `wan`, `ltx-video`, `veo`, `runway`, `kling`, `luma`, `whisper`
+- **Audio & Voice:** `ace-step`, `kokoro`, `chatterbox`, `elevenlabs`, `stable-audio`, `suno`, `cartesia`
+- **Dev & Web:** `playwright` (editor), `context7`
+- **Other:** `custom` (any stdio or HTTP MCP server)
+
+All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, `aseprite`, `playwright`) require explicit approval when a worker uses `approval_mode = "ask"`.
+
+## 4. How to Modify Workers, Models & MCPs
+
+### A. Change Models & Role-Tier Defaults
+1. Open **Project Settings → Models & Routing** to set default `provider/model` pairs for `director`, `builder`, `critic`, and `fast`.
+2. Open **Project Settings → Workers → Configure** on any role to override its `provider`, `model`, `effort`, `tool_profile` (`full` / `creative` / `readonly`), `approval_mode` (`auto` / `ask` / `plan`), `mcp_servers`, and `max_cost_usd`.
+
+### B. Connect & Assign MCP Servers
+1. Open **Project Settings → MCPs & Tools → Open MCP Vault** (Global or Project scope), or edit `.meerai/mcp.json` in the project root.
+2. Enable and authenticate the desired preset (for example `image-gen`, `trellis`, `kokoro`, or `blender`).
+3. Open **Project Settings → Workers → Configure** and check the MCP server IDs to allow for that worker. Non-allowlisted MCPs remain denied.
+
+### C. Customize Role Instructions
+Create or edit `studio/prompts/<role_id>.md` (for example `studio/prompts/artist-3d.md`). Studio appends this file to the role prompt automatically.
+
+### D. Add or Override Custom Roles
+Create `studio/roles/<role_id>.yml`:
+
+```yaml
+role_id: shader-specialist
+label: Shader Specialist
+discipline_group: Game
+summary: Authors WGSL and Three.js TSL node shaders.
+tool_profile: creative
+approval_mode: auto
+mcp_servers: []
+max_cost_usd: 2.5
+instructions: |
+  Target WebGPU TSL first with clean GLSL fallback notes.
+  Store shaders under assets/shaders/ and verify with npm run build.
+```
+
+### E. Adjust Budgets & Approval Mode
+- Set per-worker caps in **Project Settings → Workers → Configure → Max Cost (USD)**.
+- Set project ceiling (`project_max_cost_usd`) in **Project Settings → Governance / Budgets**.
+- Change `approval_mode` from `auto` to `ask` or `plan` on any worker when stricter gating is needed.
+
+### F. Optional Media Provider Endpoints (`studio_generate_media`)
+Configure OpenAI-compatible or generic HTTP endpoints under **Studio Settings → Media Providers**. Once configured, workers can invoke `studio_generate_media` for `image`, `3d`, `audio`, `tts`, `video`, or `stt` and save outputs directly under `assets/generated/`.
+
+### G. Built-In Studio Craft Skills
+Studio embeds six module-filtered progressive-disclosure craft skills that workers load on demand via `skill-load` (including supporting reference files):
+
+| Skill ID | Modules | Supporting Files |
+| --- | --- | --- |
+| `studio-world-direction` | `game`, `spatial_3d` | `presets.md` |
+| `studio-shader-craft` | `game`, `spatial_3d`, `video`, `motion` | `terminology.md`, `vfx-budgets.md` |
+| `studio-cinematic-threejs` | `game`, `video`, `motion`, `spatial_3d` | `post-chain-and-shots.md` |
+| `studio-pixel-lighting` | `game`, `design` | `diagnostics.md` |
+| `studio-explainer-video` | `video`, `motion`, `course_docs` | `templates-and-qa.md` |
+| `studio-gameplay-systems` | `game` | `playtest-rubric.md` |
+
+To override any built-in skill for a project, add `.meerai/skills/<skill_id>/SKILL.md`. Studio always prefers the project skill with the same ID.
+
+### H. Per-Project Network Policy, Standalone Binaries & Permission Requests
+
+Studio projects run offline (`deny`) by default. Operator-owned outbound network grants live only in Studio SQLite (`studio_projects.network_policy_json`) and can never be widened by repo files.
+
+Studio prefers standalone binaries stored under `.meerai/bin/` (gitignored), with a shared Studio cache (`<studio_data_dir>/bin/`) and system `PATH` fallback:
+
+| Binary ID | Preferred Path | Replaces | Recommended Hosts |
+| --- | --- | --- | --- |
+| `bun` | `.meerai/bin/bun` | `npm`, `npx`, `node` | `registry.npmjs.org` |
+| `uv` | `.meerai/bin/uv` | `pip`, `python`, `venv` | `pypi.org`, `files.pythonhosted.org` |
+| `ffmpeg` | `.meerai/bin/ffmpeg` | system media converters | `github.com` |
+| `rg` | `.meerai/bin/rg` | slow recursive `grep` | `github.com` |
+| `just` | `.meerai/bin/just` | `make` | `github.com` |
+
+Workers use two built-in tools to inspect and request access without deadlocking:
+- `studio_list_binaries` — lists each curated binary's resolution source (`project`, `studio_cache`, `system`, or `none`) and preferred `.meerai/bin/` path.
+- `studio_request_permission` — submits a `network`, `binary`, or `mcp` request (blocked in `readonly` roles). Pending requests appear in **Needs Review** and **Project Settings → Network & Binaries**. Approving a request applies the network allowlist entry, installs the binary into `.meerai/bin/`, or enables and trusts the MCP server in `.meerai/mcp.json`.
+
+Studio injects a live **Project Runtime & Tools** block into every worker system prompt with:
+- Scratch and temporary script guidance: write temporary scripts under `.meerai/tmp/` (gitignored; never `/tmp`) so commands stay inside the OS sandbox. Studio sets `TMPDIR`, `TEMP`, and `TMP` to `<project_root>/.meerai/tmp` in worker shell sessions.
+- Current outbound network policy (`deny`, `allowlist`, or `allow_all`).
+- Live availability and resolved paths for `bun`, `uv`, `ffmpeg`, `rg`, and `just` (or the `studio_request_permission` call to install missing tools).

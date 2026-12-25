@@ -10,6 +10,7 @@ class MenuItem<T> {
     required this.value,
     required this.label,
     this.subtitle,
+    this.shortcut,
     this.icon,
     this.enabled = true,
     this.destructive = false,
@@ -21,12 +22,164 @@ class MenuItem<T> {
   final T value;
   final String label;
   final String? subtitle;
+  final String? shortcut;
   final IconData? icon;
   final bool enabled;
   final bool destructive;
   final bool selected;
   final Key? itemKey;
   final bool dividerBefore;
+}
+
+Future<T?> showPopupMenuAt<T>({
+  required BuildContext context,
+  required Rect anchorRect,
+  required List<MenuItem<T>> items,
+  Offset offset = const Offset(0, 6),
+  double? minWidth,
+  double? maxWidth,
+  double? fixedWidth,
+  double maxHeight = 480,
+}) async {
+  if (items.isEmpty) return null;
+  final result = await showFadeMenu<T>(
+    context: context,
+    anchorRect: anchorRect,
+    offset: offset,
+    minWidth: minWidth,
+    maxWidth: maxWidth,
+    fixedWidth: fixedWidth,
+    maxHeight: maxHeight,
+    builder: (menuContext) {
+      final colors = AppColors.of(menuContext);
+      final expandMainAxis = fixedWidth != null || minWidth != null;
+      final rows = <Widget>[];
+      for (final item in items) {
+        if (item.dividerBefore && rows.isNotEmpty) {
+          rows.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Divider(height: 1, thickness: 1, color: colors.hairline),
+            ),
+          );
+        }
+        final hasSubtitle = item.subtitle != null && item.subtitle!.isNotEmpty;
+        final hasShortcut = item.shortcut != null && item.shortcut!.isNotEmpty;
+        final fg = item.destructive
+            ? colors.destructive
+            : (item.enabled
+                  ? colors.foreground
+                  : colors.mutedForeground.withValues(alpha: 0.45));
+        final iconColor = item.destructive
+            ? colors.destructive
+            : (item.selected
+                  ? colors.foreground
+                  : colors.mutedForeground.withValues(
+                      alpha: item.enabled ? 1.0 : 0.45,
+                    ));
+        rows.add(
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: item.itemKey,
+              hoverColor: colors.hoverSurface,
+              onTap: item.enabled
+                  ? () => Navigator.of(
+                      menuContext,
+                    ).pop(MenuResult<T>(item.value))
+                  : null,
+              child: Container(
+                constraints: BoxConstraints(
+                  minHeight: hasSubtitle ? 52 : 34,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize:
+                      expandMainAxis ? MainAxisSize.max : MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (item.icon != null) ...[
+                      Icon(item.icon, size: 15, color: iconColor),
+                      const SizedBox(width: 9),
+                    ],
+                    if (hasSubtitle)
+                      Flexible(
+                        fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: fg,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              item.subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.caption(
+                                colors.mutedForeground,
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else
+                      Flexible(
+                        fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
+                        child: Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.controlLabel(
+                            fg,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                    if (hasShortcut) ...[
+                      const SizedBox(width: 16),
+                      Text(
+                        item.shortcut!,
+                        style: AppTypography.monoStyle(
+                          11,
+                          color: colors.mutedForeground.withValues(
+                            alpha: item.enabled ? 0.78 : 0.4,
+                          ),
+                          height: 1.0,
+                        ),
+                      ),
+                    ],
+                    if (item.selected) ...[
+                      const SizedBox(width: 8),
+                      Icon(Icons.check, size: 15, color: colors.foreground),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: rows,
+      );
+    },
+  );
+  return result?.value;
 }
 
 class PopupMenu<T> extends StatefulWidget {
@@ -73,128 +226,16 @@ class _PopupMenuState<T> extends State<PopupMenu<T>> {
     if (anchorRect == null) return;
     if (mounted) setState(() => _open = true);
     widget.onOpened?.call();
-    final result = await showFadeMenu<T>(
+    final value = await showPopupMenuAt<T>(
       context: context,
       anchorRect: anchorRect,
       offset: widget.offset,
       fixedWidth: widget.menuWidth,
-      builder: (menuContext) {
-        final colors = AppColors.of(menuContext);
-        final rows = <Widget>[];
-        for (final item in widget.items) {
-          if (item.dividerBefore && rows.isNotEmpty) {
-            rows.add(
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Divider(height: 1, thickness: 1, color: colors.hairline),
-              ),
-            );
-          }
-          final hasSubtitle =
-              item.subtitle != null && item.subtitle!.isNotEmpty;
-          final fg = item.destructive
-              ? colors.destructive
-              : (item.enabled
-                    ? colors.foreground
-                    : colors.mutedForeground.withValues(alpha: 0.45));
-          final iconColor = item.destructive
-              ? colors.destructive
-              : (item.selected
-                    ? colors.foreground
-                    : colors.mutedForeground.withValues(
-                        alpha: item.enabled ? 1.0 : 0.45,
-                      ));
-          rows.add(
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: item.itemKey,
-                hoverColor: colors.hoverSurface,
-                onTap: item.enabled
-                    ? () => Navigator.of(
-                        menuContext,
-                      ).pop(MenuResult<T>(item.value))
-                    : null,
-                child: Container(
-                  constraints: BoxConstraints(
-                    minHeight: hasSubtitle ? 52 : 34,
-                  ),
-                  padding: EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: hasSubtitle ? 6 : 6,
-                  ),
-                  alignment: Alignment.centerLeft,
-                  child: Row(
-                    mainAxisSize: widget.menuWidth != null
-                        ? MainAxisSize.max
-                        : MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (item.icon != null) ...[
-                        Icon(item.icon, size: 15, color: iconColor),
-                        const SizedBox(width: 9),
-                      ],
-                      if (hasSubtitle)
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                item.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: fg,
-                                ),
-                              ),
-                              const SizedBox(height: 1),
-                              Text(
-                                item.subtitle!,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTypography.caption(
-                                  colors.mutedForeground,
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
-                        Flexible(
-                          child: Text(
-                            item.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.controlLabel(
-                              fg,
-                              fontWeight: FontWeight.w400,
-                            ),
-                          ),
-                        ),
-                      if (item.selected) ...[
-                        const SizedBox(width: 8),
-                        Icon(Icons.check, size: 15, color: colors.foreground),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: rows,
-        );
-      },
+      items: widget.items,
     );
     if (mounted) setState(() => _open = false);
-    if (result != null) {
-      widget.onSelected(result.value);
+    if (value != null) {
+      widget.onSelected(value);
     } else {
       widget.onCanceled?.call();
     }

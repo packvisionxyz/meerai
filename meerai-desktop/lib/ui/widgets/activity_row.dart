@@ -5,7 +5,10 @@ import '../../theme/app_theme.dart';
 import 'copy_button.dart';
 import 'app_divider.dart';
 import 'app_icons.dart';
+import 'capped_mono_text.dart';
 import 'file_language_icon.dart';
+import 'horizontal_scroll_box.dart';
+import 'inline_diff_box.dart';
 import 'status_badge.dart';
 import 'tap_surface.dart';
 import 'timeline_grouper.dart';
@@ -14,69 +17,6 @@ import 'transcript.dart';
 typedef TimelineOpenFileCallback = void Function(String path, int? line);
 
 final RegExp _activityWhitespaceRegex = RegExp(r'\s+');
-
-class _CappedMonoText extends StatefulWidget {
-  const _CappedMonoText({
-    required this.text,
-    required this.cap,
-    required this.style,
-    this.linkColor,
-  });
-
-  final String text;
-  final int cap;
-  final TextStyle style;
-  final Color? linkColor;
-
-  @override
-  State<_CappedMonoText> createState() => _CappedMonoTextState();
-}
-
-class _CappedMonoTextState extends State<_CappedMonoText> {
-  bool _showAll = false;
-
-  @override
-  void didUpdateWidget(covariant _CappedMonoText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.text.length <= widget.cap && _showAll) {
-      _showAll = false;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final truncated = !_showAll && widget.text.length > widget.cap;
-    final shown = truncated
-        ? '${widget.text.substring(0, widget.cap)}\n…'
-        : widget.text;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(shown, style: widget.style),
-        if (widget.text.length > widget.cap)
-          SelectionContainer.disabled(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                style: AppButtonStyles.compactText(context).copyWith(
-                  foregroundColor: widget.linkColor == null
-                      ? null
-                      : WidgetStatePropertyAll<Color>(widget.linkColor!),
-                ),
-                onPressed: () => setState(() => _showAll = !_showAll),
-                child: Text(
-                  truncated
-                      ? 'Show all (${widget.text.length} chars)'
-                      : 'Show less',
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
 
 class PromptCard extends StatelessWidget {
   const PromptCard({
@@ -467,39 +407,48 @@ class _CommandRowState extends State<CommandRow> {
                           ),
                         ),
                       ),
-                      Padding(
+                      HorizontalScrollBox(
                         padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
+                        minWidthToParent: true,
                         child: Text(
                           '\$ ${item.command}',
+                          softWrap: false,
                           style: AppTypography.monoStyle(
                             13.0,
                             color: colors.codeStageMuted,
                           ),
                         ),
                       ),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 240),
-                        child: SingleChildScrollView(
+                      if (hasOutput)
+                        CappedMonoText(
+                          text: item.entry.output!,
+                          maxChars: 6000,
+                          linkColor: colors.codeStageLink,
+                          wrapHorizontally: true,
+                          maxHeight: 240,
+                          scrollViewKey: const Key('command-output-scroll'),
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            10,
+                            4,
+                            10,
+                            10,
+                          ),
+                          style: AppTypography.monoStyle(
+                            13.0,
+                            color: colors.codeStageForeground,
+                          ),
+                        )
+                      else
+                        Padding(
                           padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-                          child: hasOutput
-                              ? _CappedMonoText(
-                                  text: item.entry.output!,
-                                  cap: 6000,
-                                  linkColor: colors.codeStageLink,
-                                  style: AppTypography.monoStyle(
-                                    13.0,
-                                    color: colors.codeStageForeground,
-                                  ),
-                                )
-                              : Text(
-                                  'No output captured.',
-                                  style: AppTypography.monoStyle(
-                                    13.0,
-                                    color: colors.codeStageForeground,
-                                  ),
-                                ),
+                          child: Text(
+                            'No output captured.',
+                            style: AppTypography.monoStyle(
+                              13.0,
+                              color: colors.codeStageForeground,
+                            ),
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 );
@@ -528,7 +477,6 @@ class EditGroupRow extends StatefulWidget {
 class _EditGroupRowState extends State<EditGroupRow> {
   static const int _diffLineCap = 120;
   bool _expanded = false;
-  final Set<int> _expandedDiffs = <int>{};
 
   @override
   Widget build(BuildContext context) {
@@ -669,68 +617,16 @@ class _EditGroupRowState extends State<EditGroupRow> {
                       ),
                     ),
                     if (item.files[i].entry.editDiff.isNotEmpty)
-                      Builder(
-                        builder: (context) {
-                          final diff = item.files[i].entry.editDiff;
-                          final showAll = _expandedDiffs.contains(i);
-                          final truncated = !showAll && diff.length > _diffLineCap;
-                          final visibleCount = truncated ? _diffLineCap : diff.length;
-                          return Container(
-                            color: colors.background,
-                            constraints: const BoxConstraints(maxHeight: 220),
-                            child: SingleChildScrollView(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  for (var d = 0; d < visibleCount; d++)
-                                    Container(
-                                      color: switch (diff[d].kind) {
-                                        'added' => colors.tintFill(colors.success),
-                                        'removed' => colors.tintFill(
-                                          colors.destructive,
-                                        ),
-                                        _ => Colors.transparent,
-                                      },
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 1.5,
-                                      ),
-                                      child: Text(
-                                        diff[d].text,
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: switch (diff[d].kind) {
-                                            'added' => colors.successText,
-                                            'removed' => colors.destructiveText,
-                                            _ => colors.foreground,
-                                          },
-                                        ),
-                                      ),
-                                    ),
-                                  if (diff.length > _diffLineCap)
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: TextButton(
-                                        style: AppButtonStyles.compactText(context),
-                                        onPressed: () => setState(() {
-                                          if (showAll) {
-                                            _expandedDiffs.remove(i);
-                                          } else {
-                                            _expandedDiffs.add(i);
-                                          }
-                                        }),
-                                        child: Text(
-                                          truncated
-                                              ? 'Show all (${diff.length} lines)'
-                                              : 'Show less',
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
+                      InlineDiffBox.entries(
+                        entries: [
+                          for (final line in item.files[i].entry.editDiff)
+                            InlineDiffEntry(kind: line.kind, text: line.text),
+                        ],
+                        scrollKey: const Key('edit-diff-scroll'),
+                        maxLines: _diffLineCap,
+                        maxHeight: 220,
+                        fontSize: 13.0,
+                        backgroundColor: colors.background,
                       ),
                   ],
                 ],
@@ -879,9 +775,9 @@ class _OtherToolRowState extends State<OtherToolRow> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (hasRawArgs)
-                    _CappedMonoText(
+                    CappedMonoText(
                       text: entry.args,
-                      cap: 4000,
+                      maxChars: 4000,
                       style: AppTypography.monoStyle(
                         13.0,
                         color: colors.mutedForeground,
@@ -890,17 +786,14 @@ class _OtherToolRowState extends State<OtherToolRow> {
                   if (entry.output != null &&
                       entry.output!.trim().isNotEmpty) ...[
                     if (hasRawArgs) const SizedBox(height: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 200),
-                      child: SingleChildScrollView(
-                        child: _CappedMonoText(
-                          text: entry.output!,
-                          cap: 6000,
-                          style: AppTypography.monoStyle(
-                            13.0,
-                            color: colors.foreground,
-                          ),
-                        ),
+                    CappedMonoText(
+                      text: entry.output!,
+                      maxChars: 6000,
+                      wrapHorizontally: true,
+                      maxHeight: 200,
+                      style: AppTypography.monoStyle(
+                        13.0,
+                        color: colors.foreground,
                       ),
                     ),
                   ],
@@ -1594,37 +1487,42 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
         if (_expanded)
           Container(
             margin: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: colors.codeStage,
               borderRadius: AppRadii.radiusMd,
             ),
-            constraints: const BoxConstraints(maxHeight: 220),
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                HorizontalScrollBox(
+                  padding: hasOutput
+                      ? const EdgeInsets.fromLTRB(10, 10, 10, 4)
+                      : const EdgeInsets.all(10),
+                  minWidthToParent: true,
+                  child: Text(
                     '\$ ${item.command}',
+                    softWrap: false,
                     style: AppTypography.monoStyle(
                       12,
                       color: colors.codeStageMuted,
                     ),
                   ),
-                  if (hasOutput) ...[
-                    const SizedBox(height: 6),
-                    _CappedMonoText(
-                      text: item.entry.output!,
-                      cap: 6000,
-                      linkColor: colors.codeStageLink,
-                      style: AppTypography.monoStyle(
-                        12,
-                        color: colors.codeStageForeground,
-                      ),
+                ),
+                if (hasOutput)
+                  CappedMonoText(
+                    text: item.entry.output!,
+                    maxChars: 6000,
+                    linkColor: colors.codeStageLink,
+                    wrapHorizontally: true,
+                    maxHeight: 190,
+                    contentPadding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
+                    style: AppTypography.monoStyle(
+                      12,
+                      color: colors.codeStageForeground,
                     ),
-                  ],
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
       ],
@@ -1927,37 +1825,47 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                         color: colors.card,
                         borderRadius: AppRadii.radiusMd,
                       ),
+                      clipBehavior: Clip.antiAlias,
                       constraints: const BoxConstraints(maxHeight: 200),
-                      child: SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final line in f.entry.editDiff.take(120))
-                              Container(
-                                color: switch (line.kind) {
-                                  'added' => colors.tintFill(colors.success),
-                                  'removed' => colors.tintFill(
-                                    colors.destructive,
-                                  ),
-                                  _ => Colors.transparent,
-                                },
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 1.5,
-                                ),
-                                child: Text(
-                                  line.text,
-                                  style: AppTypography.monoStyle(
-                                    12,
+                      child: HorizontalScrollBox(
+                        minWidthToParent: true,
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: IntrinsicWidth(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final line in f.entry.editDiff.take(120))
+                                  Container(
                                     color: switch (line.kind) {
-                                      'added' => colors.successText,
-                                      'removed' => colors.destructiveText,
-                                      _ => colors.foreground,
+                                      'added' => colors.tintFill(
+                                        colors.success,
+                                      ),
+                                      'removed' => colors.tintFill(
+                                        colors.destructive,
+                                      ),
+                                      _ => Colors.transparent,
                                     },
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 1.5,
+                                    ),
+                                    child: Text(
+                                      line.text,
+                                      softWrap: false,
+                                      style: AppTypography.monoStyle(
+                                        12,
+                                        color: switch (line.kind) {
+                                          'added' => colors.successText,
+                                          'removed' => colors.destructiveText,
+                                          _ => colors.foreground,
+                                        },
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
-                          ],
+                              ],
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -2110,9 +2018,9 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
           if (_expanded && detail.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-              child: _CappedMonoText(
+              child: CappedMonoText(
                 text: detail,
-                cap: 4000,
+                maxChars: 4000,
                 style: AppTypography.monoStyle(
                   12,
                   color: colors.mutedForeground,
@@ -2183,21 +2091,21 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
         if (_expanded && hasOutput)
           Container(
             margin: const EdgeInsets.fromLTRB(0, 4, 0, 8),
-            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: colors.codeStage,
               borderRadius: AppRadii.radiusMd,
             ),
-            constraints: const BoxConstraints(maxHeight: 220),
-            child: SingleChildScrollView(
-              child: _CappedMonoText(
-                text: entry.output!,
-                cap: 6000,
-                linkColor: colors.codeStageLink,
-                style: AppTypography.monoStyle(
-                  12,
-                  color: colors.codeStageForeground,
-                ),
+            clipBehavior: Clip.antiAlias,
+            child: CappedMonoText(
+              text: entry.output!,
+              maxChars: 6000,
+              linkColor: colors.codeStageLink,
+              wrapHorizontally: true,
+              maxHeight: 220,
+              contentPadding: const EdgeInsets.all(10),
+              style: AppTypography.monoStyle(
+                12,
+                color: colors.codeStageForeground,
               ),
             ),
           ),
@@ -2220,30 +2128,33 @@ class _TimelineRailWrapper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SizedBox(
-            width: 18,
-            child: Stack(
-              alignment: Alignment.topCenter,
-              children: [
-                Positioned(
-                  top: 0,
-                  bottom: 0,
-                  child: Container(width: 1.5, color: colors.hairline),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 13),
-                  child: PulsingDot(color: dotColor, pulse: pulse),
-                ),
-              ],
-            ),
+    return Stack(
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 18),
+          child: child,
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 18,
+          child: Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              Positioned(
+                top: 0,
+                bottom: 0,
+                child: Container(width: 1.5, color: colors.hairline),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 13),
+                child: PulsingDot(color: dotColor, pulse: pulse),
+              ),
+            ],
           ),
-          Expanded(child: child),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }

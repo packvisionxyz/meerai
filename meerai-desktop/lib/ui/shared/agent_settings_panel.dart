@@ -268,7 +268,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
           child: _isLoading
               ? const Center(child: CircularProgressIndicator())
               : PageBody(
-                  maxWidth: 880,
+                  maxWidth: AppLayout.settingsContentMaxWidth,
                   children: [
                     SettingsPageHeader(
                       title: 'Agent Preferences',
@@ -281,15 +281,12 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                             )
                           : null,
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: AppSpacing.xl),
                     SettingsGroup(
                       title: 'Sandbox',
                       children: [
                         SwitchRow(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
+                          padding: AppInsets.settingsRow,
                           title: 'Require sandbox for shell calls',
                           subtitle:
                               'Run shell commands inside the OS sandbox policy.',
@@ -301,10 +298,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                           ),
                         ),
                         SwitchRow(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
+                          padding: AppInsets.settingsRow,
                           title: 'Require sandbox for skill scripts',
                           subtitle:
                               'Restrict workspace and skill scripts to the OS sandbox.',
@@ -317,15 +311,12 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 22),
+                    const SizedBox(height: AppSpacing.xl),
                     SettingsGroup(
                       title: 'Context & Runtime',
                       children: [
                         SwitchRow(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
+                          padding: AppInsets.settingsRow,
                           title: 'Prompt caching',
                           subtitle:
                               'Reuse provider prompt prefixes across turns to reduce latency and cost.',
@@ -335,10 +326,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                           ),
                         ),
                         SwitchRow(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
+                          padding: AppInsets.settingsRow,
                           title: 'Reasoning pruning outside verbatim window',
                           subtitle:
                               'Drop older chain-of-thought blocks outside the verbatim turn window.',
@@ -350,10 +338,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                           ),
                         ),
                         SwitchRow(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 13,
-                          ),
+                          padding: AppInsets.settingsRow,
                           title: 'Flex inference (OpenAI, Gemini, OpenRouter)',
                           subtitle:
                               'Use lower-cost flex service tier when supported by the provider.',
@@ -364,7 +349,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: AppSpacing.xl),
                     InkWell(
                       key: const Key('agent-prefs-advanced-toggle'),
                       borderRadius: AppRadii.radiusMd,
@@ -542,29 +527,27 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                   ],
                 ),
         ),
-        const AppDivider(),
-        Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 28),
-          color: colors.bandFooter,
-          child: Row(
+        SettingsFooterBar(
+          leading: Row(
             children: [
               OutlinedButton.icon(
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: (!widget.daemonRunning || _isBusy) ? null : _reloadHost,
+                onPressed: (!widget.daemonRunning || _isBusy)
+                    ? null
+                    : _reloadHost,
                 icon: const Icon(Icons.refresh, size: 14),
                 label: const Text('Reload host'),
               ),
-              const Spacer(),
-              FilledButton(
-                key: const Key('agent-settings-save-button'),
-                onPressed: (!widget.daemonRunning || _isBusy || !writable)
-                    ? null
-                    : () => _save(resetTheme: false),
-                child: const Text('Save settings'),
-              ),
             ],
           ),
+          actions: [
+            FilledButton(
+              key: const Key('agent-settings-save-button'),
+              onPressed: (!widget.daemonRunning || _isBusy || !writable)
+                  ? null
+                  : () => _save(resetTheme: false),
+              child: const Text('Save settings'),
+            ),
+          ],
         ),
       ],
     );

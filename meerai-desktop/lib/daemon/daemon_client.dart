@@ -2,16 +2,22 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../api/server_target.dart';
+import '../api/sse_client.dart';
+
 class OperatorCredentials {
   const OperatorCredentials({required this.username, required this.secret});
 
   final String username;
   final String secret;
 
-  String get basicAuthHeader {
-    final encoded = base64Encode(utf8.encode('$username:$secret'));
-    return 'Basic $encoded';
-  }
+  String get basicAuthHeader =>
+      ServerTarget(
+        baseUri: Uri.parse('http://127.0.0.1'),
+        authKind: ServerAuthKind.basic,
+        username: username,
+        secret: secret,
+      ).authorizationHeader!;
 }
 
 class HealthInfo {
@@ -414,71 +420,46 @@ class HttpDaemonApiClient implements DaemonApiClient {
     String? hostHeader,
     String? connectHost,
   }) {
-    late StreamController<String> controller;
-    HttpClientRequest? activeRequest;
-    StreamSubscription<String>? lineSub;
-    var cancelled = false;
-
-    Future<void> connect() async {
-      try {
-        final req = await _client
-            .getUrl(_buildUri(port, '/api/hub/events', connectHost: connectHost))
-            .timeout(const Duration(seconds: 5));
-        activeRequest = req;
-        req.headers.set(
-          HttpHeaders.hostHeader,
-          _effectiveHostHeader(port, hostHeader),
-        );
-        req.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-        if (credentials != null) {
-          req.headers.set(
-            HttpHeaders.authorizationHeader,
-            credentials.basicAuthHeader,
-          );
-        }
-        final resp = await req.close().timeout(const Duration(seconds: 5));
-        if (resp.statusCode != HttpStatus.ok || cancelled) {
-          await resp.drain<void>();
-          if (!controller.isClosed) {
-            await controller.close();
-          }
-          return;
-        }
-        lineSub = resp
-            .transform(utf8.decoder)
-            .transform(const LineSplitter())
-            .listen(
-              (line) {
-                if (line.startsWith('data:')) {
-                  final data = line.substring(5).trim();
-                  if (data.isNotEmpty && !controller.isClosed) {
-                    controller.add(data);
-                  }
-                }
-              },
-              onError: (_) {
-                if (!controller.isClosed) controller.close();
-              },
-              onDone: () {
-                if (!controller.isClosed) controller.close();
-              },
-              cancelOnError: true,
-            );
-      } catch (_) {
-        if (!controller.isClosed) {
-          await controller.close();
-        }
-      }
-    }
-
-    controller = StreamController<String>(
-      onListen: connect,
-      onCancel: () async {
-        cancelled = true;
-        activeRequest?.abort();
-        await lineSub?.cancel();
-      },
+    final host = _effectiveConnectHost(connectHost);
+    final urlHost = _formatUrlHost(host);
+    final baseUri = Uri.parse('http://$urlHost:$port');
+    final target = ServerTarget(
+      baseUri: baseUri,
+      authKind: credentials != null ? ServerAuthKind.basic : ServerAuthKind.none,
+      username: credentials?.username ?? 'meerai',
+      secret: credentials?.secret,
+      originHeader: hostHeader != null && hostHeader.trim().isNotEmpty
+          ? 'http://${hostHeader.trim()}'
+          : null,
     );
+    final sse = SseClient(
+      httpClient: _client,
+      initialBackoff: const Duration(milliseconds: 250),
+      maxBackoff: const Duration(seconds: 5),
+      livenessTimeout: Duration.zero,
+    );
+    final controller = StreamController<String>();
+    StreamSubscription<SseEvent>? sub;
+    controller.onListen = () {
+      sub = sse.connect(target, '/api/hub/events').listen(
+        (event) {
+          final data = event.data.trim();
+          if (data.isNotEmpty && !controller.isClosed) {
+            controller.add(data);
+          }
+        },
+        onError: (_) {
+          if (!controller.isClosed) unawaited(controller.close());
+        },
+        onDone: () {
+          if (!controller.isClosed) unawaited(controller.close());
+        },
+        cancelOnError: true,
+      );
+    };
+    controller.onCancel = () async {
+      await sub?.cancel();
+    };
     return controller.stream;
   }
 

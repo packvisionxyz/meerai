@@ -67,3 +67,60 @@ Future<bool> showConfirmDialog(
   );
   return confirmed == true;
 }
+
+enum DeleteSessionAction { cancel, delete, compactAndNew }
+
+Future<DeleteSessionAction> showDeleteSessionDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  String deleteLabel = 'Delete',
+  String compactLabel = 'Compact & New Session',
+  String cancelLabel = 'Cancel',
+  Key? deleteKey,
+  Key? compactKey,
+}) async {
+  final action = await showDialog<DeleteSessionAction>(
+    context: context,
+    builder: (dialogContext) {
+      final colors = AppColors.of(dialogContext);
+      return FormDialog(
+        title: title,
+        icon: Icons.warning_amber_rounded,
+        iconTone: AppTone.destructive,
+        maxWidth: 480,
+        body: Text(
+          message,
+          style: AppTypography.bodySecondary(
+            colors.foreground.withValues(alpha: 0.85),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(DeleteSessionAction.cancel),
+            child: Text(cancelLabel),
+          ),
+          OutlinedButton.icon(
+            key: compactKey,
+            onPressed: () => Navigator.of(dialogContext)
+                .pop(DeleteSessionAction.compactAndNew),
+            icon: const Icon(Icons.compress_outlined, size: 15),
+            label: Text(compactLabel),
+          ),
+          FilledButton(
+            key: deleteKey,
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.destructive,
+              foregroundColor: colors.destructiveForeground,
+            ),
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(DeleteSessionAction.delete),
+            child: Text(deleteLabel),
+          ),
+        ],
+      );
+    },
+  );
+  return action ?? DeleteSessionAction.cancel;
+}

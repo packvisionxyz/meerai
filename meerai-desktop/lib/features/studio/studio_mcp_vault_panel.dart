@@ -4,7 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/mcp_dialogs.dart';
+import '../../ui/widgets/app_banner.dart';
+import '../../ui/widgets/confirm_dialog.dart';
+import '../../ui/widgets/page_body.dart';
+import '../../ui/widgets/select.dart';
+import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/status_badge.dart';
+
+const String _globalScopeValue = '__global__';
 
 class StudioMcpVaultPanel extends StatefulWidget {
   const StudioMcpVaultPanel({
@@ -23,24 +31,51 @@ class StudioMcpVaultPanel extends StatefulWidget {
 }
 
 class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
+  List<StudioProjectInfo> _projects = const [];
   List<StudioMcpPresetInfo> _presets = const [];
+  String? _selectedProjectId;
   bool _loading = false;
   String? _error;
+  String? _notice;
 
   @override
   void initState() {
     super.initState();
+    _selectedProjectId = widget.projectId;
     if (widget.daemonRunning) {
-      unawaited(_reload());
+      unawaited(_loadInitial());
     }
   }
 
   @override
   void didUpdateWidget(covariant StudioMcpVaultPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.projectId != widget.projectId && widget.daemonRunning) {
-      unawaited(_reload());
+    if (oldWidget.projectId != widget.projectId) {
+      _selectedProjectId = widget.projectId;
+      if (widget.daemonRunning) {
+        unawaited(_reload());
+      }
     }
+  }
+
+  String? get _activeProjectId {
+    final pid = _selectedProjectId;
+    if (pid == null || pid.isEmpty || pid == _globalScopeValue) return null;
+    return pid;
+  }
+
+  Future<void> _loadInitial() async {
+    try {
+      final projects = await widget.client.listProjects();
+      if (!mounted) return;
+      setState(() {
+        _projects = projects;
+        if (_selectedProjectId == null && projects.isNotEmpty) {
+          _selectedProjectId = projects.first.id;
+        }
+      });
+    } catch (_) {}
+    await _reload();
   }
 
   Future<void> _reload() async {
@@ -49,8 +84,10 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
       _error = null;
     });
     try {
+      final pid = _activeProjectId;
       final list = await widget.client.fetchMcpCatalog(
-        projectId: widget.projectId,
+        projectId: pid,
+        scope: pid == null ? 'global' : 'project',
       );
       if (!mounted) return;
       setState(() => _presets = list);
@@ -62,135 +99,284 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
     }
   }
 
+  Future<void> _runAction(Future<void> Function() fn, String notice) async {
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await fn();
+      if (!mounted) return;
+      setState(() => _notice = notice);
+      await _reload();
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    }
+  }
+
   Future<void> _storeBearer(StudioMcpPresetInfo preset) async {
-    final projectId = widget.projectId;
-    if (projectId == null) return;
-    final ctrl = TextEditingController();
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('Store token for ${preset.name}'),
-        content: TextField(
-          controller: ctrl,
-          obscureText: true,
-          decoration: const InputDecoration(labelText: 'Bearer token'),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Save'),
-          ),
-        ],
+    final token = await showMcpBearerTokenDialog(
+      context,
+      serverId: preset.name,
+      title: 'Store token for ${preset.name}',
+      hintText: 'Paste bearer token',
+    );
+    if (token == null || token.trim().isEmpty || !mounted) return;
+    await _runAction(
+      () => widget.client.storeMcpCredentials(
+        preset.id,
+        projectId: _activeProjectId,
+        bearerToken: token.trim(),
       ),
+      'Saved credentials for ${preset.name}.',
     );
-    final token = ctrl.text.trim();
-    ctrl.dispose();
-    if (saved != true || token.isEmpty || !mounted) return;
-    await widget.client.storeMcpCredentials(
-      preset.id,
-      projectId: projectId,
-      bearerToken: token,
+  }
+
+  Future<void> _configureServer({StudioMcpPresetInfo? preset}) async {
+    final initialTransport = preset != null &&
+            preset.transports.contains('http') &&
+            !preset.transports.contains('stdio')
+        ? 'http'
+        : 'stdio';
+    final result = await showMcpServerFormDialog(
+      context,
+      title: preset == null
+          ? 'Add custom MCP server'
+          : 'Configure ${preset.name}',
+      confirmLabel: 'Save',
+      initialId: preset?.id ?? '',
+      initialTransport: initialTransport,
+      initialEnabled: preset?.enabled ?? true,
+      idReadOnly: preset != null,
+      idKey: const Key('studio-mcp-config-id'),
+      commandKey: const Key('studio-mcp-config-command'),
+      urlKey: const Key('studio-mcp-config-url'),
+      saveKey: const Key('studio-mcp-config-save'),
     );
-    await _reload();
+    if (result == null || !mounted) return;
+    await _runAction(
+      () => widget.client.updateMcpConfig(
+        result.serverId,
+        projectId: _activeProjectId,
+        enabled: result.enabled,
+        transport: result.transport,
+        command: result.transport == 'stdio' ? (result.command ?? '') : null,
+        args: result.transport == 'stdio' ? result.args : const [],
+        url: result.transport == 'http' ? (result.url ?? '') : null,
+      ),
+      'Saved MCP server ${result.serverId}.',
+    );
+  }
+
+  Future<void> _removeServer(StudioMcpPresetInfo preset) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Remove ${preset.name}?',
+      message: 'Remove ${preset.id} from the active MCP configuration file?',
+      confirmLabel: 'Remove',
+    );
+    if (!confirmed || !mounted) return;
+    await _runAction(
+      () => widget.client.deleteMcpConfig(
+        preset.id,
+        projectId: _activeProjectId,
+      ),
+      'Removed ${preset.id}.',
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final groups = <(String, String)>[
+      ('custom', 'Custom'),
       ('design_2d', '2D & Design'),
       ('spatial_3d', '3D & Spatial'),
       ('video_stt', 'Video & STT'),
       ('audio_voice', 'Audio & Voice'),
-      ('ai_dev_web', 'AI Dev & Web'),
-      ('custom', 'Custom'),
+      ('dev_web', 'Dev & Web'),
     ];
-    return Padding(
-      padding: const EdgeInsets.all(16),
+    String normalizeCat(String raw) => raw == 'ai_dev_web' ? 'dev_web' : raw;
+    final scopeValue = _activeProjectId ?? _globalScopeValue;
+    final scopeItems = <SelectOption<String>>[
+      const SelectOption<String>(
+        value: _globalScopeValue,
+        label: 'Global (Studio)',
+      ),
+      for (final p in _projects)
+        SelectOption<String>(
+          value: p.id,
+          label: p.name,
+        ),
+    ];
+
+    final header = SettingsPageHeader(
+      title: 'Studio MCP Vault',
+      subtitle:
+          "Presets start disabled. Credentials stay encrypted inside Studio's isolated vault.",
+      trailing: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.xs,
+        children: [
+          OutlinedButton.icon(
+            onPressed: _loading || !widget.daemonRunning
+                ? null
+                : () => unawaited(_reload()),
+            icon: const Icon(Icons.refresh, size: 14),
+            label: const Text('Refresh'),
+          ),
+          FilledButton.icon(
+            key: const Key('studio-mcp-add-btn'),
+            onPressed: widget.daemonRunning
+                ? () => unawaited(_configureServer())
+                : null,
+            icon: const Icon(Icons.add, size: 14),
+            label: const Text('Add Server'),
+          ),
+        ],
+      ),
+    );
+
+    if (!widget.daemonRunning) {
+      return PageFrame(
+        maxWidth: AppLayout.settingsContentMaxWidth,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            header,
+            const Expanded(
+              child: SettingsOfflineState(
+                message: 'Start the local daemon to manage Studio MCP servers.',
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final visibleGroups = [
+      for (final (catId, label) in groups)
+        (
+          label: label,
+          items: _presets
+              .where((p) => normalizeCat(p.category) == catId)
+              .toList(growable: false),
+        ),
+    ].where((g) => g.items.isNotEmpty).toList(growable: false);
+
+    return PageFrame(
+      maxWidth: AppLayout.settingsContentMaxWidth,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
+          header,
+          const SizedBox(height: AppSpacing.xl),
+          SettingsGroup(
+            title: 'Scope & Trust',
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Padding(
+                padding: AppInsets.settingsRow,
+                child: Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      'Studio MCP Vault',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: colors.foregroundStrong,
+                    SizedBox(
+                      width: 240,
+                      child: Select<String>(
+                        key: const Key('studio-mcp-scope-select'),
+                        value: scopeValue,
+                        options: scopeItems,
+                        onChanged: (next) {
+                          setState(() {
+                            _selectedProjectId = next == _globalScopeValue
+                                ? null
+                                : next;
+                            _notice = null;
+                          });
+                          if (widget.daemonRunning) unawaited(_reload());
+                        },
                       ),
                     ),
-                    Text(
-                      'Presets start disabled. Credentials stay encrypted inside Studio\'s isolated vault.',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: colors.mutedForeground,
+                    if (_activeProjectId != null) ...[
+                      OutlinedButton.icon(
+                        key: const Key('studio-mcp-trust-btn'),
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: () => unawaited(
+                          _runAction(
+                            () => widget.client.trustProjectMcp(
+                              _activeProjectId!,
+                            ),
+                            'Trusted project .meerai/mcp.json.',
+                          ),
+                        ),
+                        icon: const Icon(
+                          Icons.verified_user_outlined,
+                          size: 14,
+                        ),
+                        label: const Text('Trust Project MCP'),
                       ),
-                    ),
+                      OutlinedButton(
+                        key: const Key('studio-mcp-revoke-btn'),
+                        style: AppButtonStyles.fieldDestructive(context),
+                        onPressed: () => unawaited(
+                          _runAction(
+                            () => widget.client.revokeProjectMcp(
+                              _activeProjectId!,
+                            ),
+                            'Revoked project MCP trust.',
+                          ),
+                        ),
+                        child: const Text('Revoke Trust'),
+                      ),
+                    ],
                   ],
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: _loading ? null : () => unawaited(_reload()),
-                icon: const Icon(Icons.refresh, size: 14),
-                label: const Text('Refresh'),
-              ),
             ],
           ),
+          if (_notice != null) ...[
+            const SizedBox(height: AppSpacing.md),
+            AppBanner(tone: AppTone.success, message: _notice!),
+          ],
           if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _error!,
-              style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            const SizedBox(height: AppSpacing.md),
+            AppBanner(
+              tone: AppTone.destructive,
+              message: _error!,
+              selectable: true,
             ),
           ],
-          const SizedBox(height: 12),
+          const SizedBox(height: AppSpacing.xl),
           Expanded(
             child: _loading && _presets.isEmpty
                 ? const Center(child: CircularProgressIndicator())
+                : visibleGroups.isEmpty
+                ? Center(
+                    child: Text(
+                      'No MCP presets available for this scope.',
+                      style: AppTypography.bodySecondary(
+                        colors.mutedForeground,
+                      ),
+                    ),
+                  )
                 : ListView(
                     children: [
-                      for (final (catId, label) in groups) ...[
-                        if (_presets.any((p) => p.category == catId)) ...[
-                          Padding(
-                            padding: const EdgeInsets.only(top: 8, bottom: 6),
-                            child: Text(
-                              label.toUpperCase(),
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.7,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ),
-                          for (final preset in _presets.where(
-                            (p) => p.category == catId,
-                          ))
-                            Container(
-                              key: Key('studio-mcp-row-${preset.id}'),
-                              margin: const EdgeInsets.only(bottom: 6),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: colors.card,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: colors.hairline),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Wrap(
+                      for (var g = 0; g < visibleGroups.length; g++) ...[
+                        if (g > 0) const SizedBox(height: AppSpacing.xl),
+                        SettingsGroup(
+                          title: visibleGroups[g].label,
+                          children: [
+                            for (final preset in visibleGroups[g].items)
+                              Padding(
+                                key: Key('studio-mcp-row-${preset.id}'),
+                                padding: AppInsets.settingsRow,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Wrap(
                                       spacing: 6,
                                       runSpacing: 4,
                                       crossAxisAlignment:
@@ -198,10 +384,8 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
                                       children: [
                                         Text(
                                           preset.name,
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: colors.foregroundStrong,
+                                          style: AppTypography.rowTitle(
+                                            colors.foreground,
                                           ),
                                         ),
                                         if (preset.isOpenWeights)
@@ -212,39 +396,103 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
                                           const StatusBadge(
                                             label: 'Editor · Ask',
                                           ),
-                                        StatusBadge(label: preset.status),
+                                        StatusBadge(
+                                          label: preset.status,
+                                          tone: mcpStatusTone(preset.status),
+                                        ),
+                                        if (preset.configured &&
+                                            !preset.trusted)
+                                          const StatusBadge(
+                                            label: 'Needs Trust',
+                                            tone: AppTone.warning,
+                                          ),
                                       ],
                                     ),
-                                  ),
-                                  if (widget.projectId != null) ...[
-                                    OutlinedButton(
-                                      onPressed: () =>
-                                          unawaited(_storeBearer(preset)),
-                                      child: Text(
-                                        preset.hasCredentials
-                                            ? 'Update Key'
-                                            : 'Set Key',
-                                      ),
-                                    ),
-                                    if (preset.hasCredentials) ...[
-                                      const SizedBox(width: 6),
-                                      TextButton(
-                                        onPressed: () => unawaited(
-                                          widget.client
-                                              .clearMcpCredentials(
-                                                preset.id,
-                                                projectId: widget.projectId!,
-                                              )
-                                              .then((_) => _reload()),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        OutlinedButton(
+                                          style:
+                                              AppButtonStyles.compactOutlined(
+                                                context,
+                                              ),
+                                          onPressed: () => unawaited(
+                                            _configureServer(preset: preset),
+                                          ),
+                                          child: const Text('Configure'),
                                         ),
-                                        child: const Text('Clear'),
-                                      ),
-                                    ],
+                                        OutlinedButton(
+                                          style:
+                                              AppButtonStyles.compactOutlined(
+                                                context,
+                                              ),
+                                          onPressed: () =>
+                                              unawaited(_storeBearer(preset)),
+                                          child: Text(
+                                            preset.hasCredentials
+                                                ? 'Update Key'
+                                                : 'Set Key',
+                                          ),
+                                        ),
+                                        if (preset.configured)
+                                          OutlinedButton(
+                                            style:
+                                                AppButtonStyles.compactOutlined(
+                                                  context,
+                                                ),
+                                            onPressed: () => unawaited(
+                                              _runAction(
+                                                () => widget.client
+                                                    .reconnectMcpServer(
+                                                      preset.id,
+                                                      projectId:
+                                                          _activeProjectId,
+                                                    ),
+                                                'Tested ${preset.name}.',
+                                              ),
+                                            ),
+                                            child: const Text(
+                                              'Test / Reconnect',
+                                            ),
+                                          ),
+                                        if (preset.hasCredentials)
+                                          TextButton(
+                                            style: AppButtonStyles.compactText(
+                                              context,
+                                            ),
+                                            onPressed: () => unawaited(
+                                              _runAction(
+                                                () => widget.client
+                                                    .clearMcpCredentials(
+                                                      preset.id,
+                                                      projectId:
+                                                          _activeProjectId,
+                                                    ),
+                                                'Cleared credentials for ${preset.name}.',
+                                              ),
+                                            ),
+                                            child: const Text('Clear'),
+                                          ),
+                                        if (preset.configured)
+                                          OutlinedButton(
+                                            style:
+                                                AppButtonStyles.compactDestructive(
+                                                  context,
+                                                ),
+                                            onPressed: () => unawaited(
+                                              _removeServer(preset),
+                                            ),
+                                            child: const Text('Remove'),
+                                          ),
+                                      ],
+                                    ),
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
-                        ],
+                          ],
+                        ),
                       ],
                     ],
                   ),

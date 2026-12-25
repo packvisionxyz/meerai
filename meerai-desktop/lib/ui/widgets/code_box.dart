@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
+import 'app_selection_area.dart';
 import 'copy_button.dart';
 
 class LogBox extends StatefulWidget {
@@ -66,11 +67,11 @@ class _LogBoxState extends State<LogBox> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: SelectableRegion(
-                    selectionControls: materialTextSelectionControls,
+                  child: AppSelectionArea(
                     child: ListView.builder(
                       controller: widget.scrollController,
                       shrinkWrap: false,
+                      addAutomaticKeepAlives: false,
                       itemCount: visibleCount,
                       itemBuilder: (context, index) {
                         return Text(
@@ -186,8 +187,7 @@ class _SnippetCardState extends State<SnippetCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SelectableRegion(
-                  selectionControls: materialTextSelectionControls,
+                AppSelectionArea(
                   child: Text(
                     shownCode,
                     style: AppTypography.monoStyle(

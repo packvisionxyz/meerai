@@ -1,0 +1,1354 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use meerai_core::env::now_millis;
+use meerai_studio_core::kernel::{
+    STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_PLAN_REL_PATH, STUDIO_REVIEWS_REL_PATH,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::engine::StudioEngine;
+use crate::error::StudioError;
+use crate::scaffold::write_file_atomic;
+
+const PORTABLE_SCHEMA_VERSION: u32 = 1;
+
+fn default_schema_version() -> u32 {
+    PORTABLE_SCHEMA_VERSION
+}
+
+macro_rules! board_enum {
+    ($name:ident { $($variant:ident => $text:literal $(| $alias:literal)*),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text),+
+                }
+            }
+
+            pub fn parse(raw: &str) -> Result<Self, StudioError> {
+                match raw.trim().to_ascii_lowercase().as_str() {
+                    $($text $(| $alias)* => Ok(Self::$variant),)+
+                    other => Err(StudioError::InvalidInput(format!(
+                        "invalid {}: {other}",
+                        stringify!($name)
+                    ))),
+                }
+            }
+        }
+    };
+}
+
+board_enum!(StudioMilestoneStatus {
+    Planned => "planned",
+    Active => "active",
+    Completed => "completed",
+    Archived => "archived",
+});
+
+board_enum!(StudioChangeRequestStatus {
+    Draft => "draft",
+    Planned => "planned",
+    Queued => "queued",
+    Paused => "paused",
+    InProgress => "in_progress",
+    InReview => "in_review",
+    ChangesRequested => "changes_requested",
+    Applied => "applied",
+    Cancelled => "cancelled",
+});
+
+board_enum!(StudioExecutionMode {
+    CheckpointDirect => "checkpoint_direct",
+    GitWorktree => "git_worktree",
+});
+
+board_enum!(StudioSubtaskStatus {
+    Pending => "pending",
+    Running => "running",
+    WaitingApproval => "waiting_approval",
+    WaitingQuestion => "waiting_question",
+    Completed => "completed",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
+
+board_enum!(StudioReviewStatus {
+    Open => "open",
+    ChangesRequested => "changes_requested",
+    Approved => "approved",
+    Resolved => "resolved",
+});
+
+board_enum!(StudioReviewSeverity {
+    Note => "note",
+    Minor => "minor",
+    Major => "major",
+    Blocker => "blocker",
+});
+
+board_enum!(StudioAnchorKind {
+    Image2d => "image_2d",
+    SpriteFrame => "sprite_frame",
+    SpinePose => "spine_pose",
+    ScreenNode => "screen_node",
+    Camera3d => "camera_3d",
+    MapCoord => "map_coord",
+    PhysicsBody => "physics_body",
+    VideoFrame => "video_frame",
+    AudioRegion => "audio_region",
+    DesignNode => "design_node",
+    EvalCase => "eval_case",
+});
+
+board_enum!(StudioAuthorKind {
+    Operator => "operator",
+    Agent => "agent",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioMilestone {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub status: StudioMilestoneStatus,
+    pub sort_order: i64,
+    pub target_date: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioMilestone {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub status: StudioMilestoneStatus,
+    pub sort_order: i64,
+    pub target_date: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StudioMilestonePatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub status: Option<StudioMilestoneStatus>,
+    pub sort_order: Option<i64>,
+    pub target_date: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioChangeRequest {
+    pub id: String,
+    pub project_id: String,
+    pub milestone_id: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub acceptance_criteria: Vec<String>,
+    pub status: StudioChangeRequestStatus,
+    pub execution_mode: StudioExecutionMode,
+    pub worktree_path: Option<String>,
+    pub base_checkpoint_id: Option<String>,
+    pub head_checkpoint_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub sort_order: i64,
+    pub total_cost_usd: f64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioChangeRequest {
+    pub id: String,
+    pub project_id: String,
+    pub milestone_id: Option<String>,
+    pub title: String,
+    pub brief: String,
+    pub acceptance_criteria: Vec<String>,
+    pub status: StudioChangeRequestStatus,
+    pub execution_mode: StudioExecutionMode,
+    pub worktree_path: Option<String>,
+    pub base_checkpoint_id: Option<String>,
+    pub head_checkpoint_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub sort_order: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudioChangeRequestPatch {
+    pub milestone_id: Option<Option<String>>,
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub acceptance_criteria: Option<Vec<String>>,
+    pub status: Option<StudioChangeRequestStatus>,
+    pub execution_mode: Option<StudioExecutionMode>,
+    pub worktree_path: Option<Option<String>>,
+    pub base_checkpoint_id: Option<Option<String>>,
+    pub head_checkpoint_id: Option<Option<String>>,
+    pub thread_id: Option<Option<String>>,
+    pub sort_order: Option<i64>,
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioCrSubtask {
+    pub id: String,
+    pub change_request_id: String,
+    pub project_id: String,
+    pub role_id: String,
+    pub title: String,
+    pub prompt_text: String,
+    pub depends_on: Vec<String>,
+    pub status: StudioSubtaskStatus,
+    pub job_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub output_paths: Vec<String>,
+    pub handoff_note: Option<String>,
+    pub cost_usd: f64,
+    pub created_at_ms: i64,
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioCrSubtask {
+    pub id: String,
+    pub change_request_id: String,
+    pub project_id: String,
+    pub role_id: String,
+    pub title: String,
+    pub prompt_text: String,
+    pub depends_on: Vec<String>,
+    pub status: StudioSubtaskStatus,
+    pub job_id: Option<String>,
+    pub thread_id: Option<String>,
+    pub output_paths: Vec<String>,
+    pub handoff_note: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudioCrSubtaskPatch {
+    pub status: Option<StudioSubtaskStatus>,
+    pub job_id: Option<Option<String>>,
+    pub thread_id: Option<Option<String>>,
+    pub output_paths: Option<Vec<String>>,
+    pub handoff_note: Option<Option<String>>,
+    pub cost_usd: Option<f64>,
+    pub completed_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioReview {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: String,
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub status: StudioReviewStatus,
+    pub severity: StudioReviewSeverity,
+    pub anchor_kind: StudioAnchorKind,
+    pub anchor_json: String,
+    pub session_id: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioReview {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: String,
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub severity: StudioReviewSeverity,
+    pub anchor_kind: StudioAnchorKind,
+    pub anchor_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioReviewComment {
+    pub id: String,
+    pub review_id: String,
+    pub author_kind: StudioAuthorKind,
+    pub body: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioReviewComment {
+    pub id: String,
+    pub review_id: String,
+    pub author_kind: StudioAuthorKind,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanFile {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    milestones: Vec<StoredMilestone>,
+    #[serde(default)]
+    change_requests: Vec<StoredChangeRequest>,
+}
+
+impl Default for PlanFile {
+    fn default() -> Self {
+        Self {
+            schema_version: PORTABLE_SCHEMA_VERSION,
+            milestones: Vec::new(),
+            change_requests: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredMilestone {
+    id: String,
+    title: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_milestone_status")]
+    status: StudioMilestoneStatus,
+    #[serde(default)]
+    sort_order: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target_date: Option<String>,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default)]
+    updated_at_ms: i64,
+}
+
+fn default_milestone_status() -> StudioMilestoneStatus {
+    StudioMilestoneStatus::Planned
+}
+
+fn default_cr_status() -> StudioChangeRequestStatus {
+    StudioChangeRequestStatus::Planned
+}
+
+fn default_exec_mode() -> StudioExecutionMode {
+    StudioExecutionMode::CheckpointDirect
+}
+
+fn default_subtask_status() -> StudioSubtaskStatus {
+    StudioSubtaskStatus::Pending
+}
+
+fn default_review_status() -> StudioReviewStatus {
+    StudioReviewStatus::Open
+}
+
+fn default_review_severity() -> StudioReviewSeverity {
+    StudioReviewSeverity::Minor
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredChangeRequest {
+    id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    milestone_id: Option<String>,
+    title: String,
+    #[serde(default)]
+    brief: String,
+    #[serde(default)]
+    acceptance_criteria: Vec<String>,
+    #[serde(default = "default_cr_status")]
+    status: StudioChangeRequestStatus,
+    #[serde(default = "default_exec_mode")]
+    execution_mode: StudioExecutionMode,
+    #[serde(default)]
+    sort_order: i64,
+    #[serde(default)]
+    total_cost_usd: f64,
+    #[serde(default)]
+    subtasks: Vec<StoredSubtask>,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default)]
+    updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredSubtask {
+    id: String,
+    role_id: String,
+    title: String,
+    #[serde(default)]
+    prompt_text: String,
+    #[serde(default)]
+    depends_on: Vec<String>,
+    #[serde(default = "default_subtask_status")]
+    status: StudioSubtaskStatus,
+    #[serde(default)]
+    output_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff_note: Option<String>,
+    #[serde(default)]
+    cost_usd: f64,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardRuntimeFile {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    change_requests: BTreeMap<String, CrRuntimeEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    subtasks: BTreeMap<String, SubtaskRuntimeEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CrRuntimeEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head_checkpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+}
+
+impl CrRuntimeEntry {
+    fn is_empty(&self) -> bool {
+        self.worktree_path.is_none()
+            && self.base_checkpoint_id.is_none()
+            && self.head_checkpoint_id.is_none()
+            && self.thread_id.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtaskRuntimeEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+}
+
+impl SubtaskRuntimeEntry {
+    fn is_empty(&self) -> bool {
+        self.job_id.is_none() && self.thread_id.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewsFile {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    reviews: Vec<StoredReview>,
+}
+
+impl Default for ReviewsFile {
+    fn default() -> Self {
+        Self {
+            schema_version: PORTABLE_SCHEMA_VERSION,
+            reviews: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredReview {
+    id: String,
+    asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_id: Option<String>,
+    title: String,
+    #[serde(default = "default_review_status")]
+    status: StudioReviewStatus,
+    #[serde(default = "default_review_severity")]
+    severity: StudioReviewSeverity,
+    anchor_kind: StudioAnchorKind,
+    #[serde(default)]
+    anchor_json: String,
+    #[serde(default)]
+    comments: Vec<StoredReviewComment>,
+    #[serde(default)]
+    created_at_ms: i64,
+    #[serde(default)]
+    updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredReviewComment {
+    id: String,
+    author_kind: StudioAuthorKind,
+    body: String,
+    #[serde(default)]
+    created_at_ms: i64,
+}
+
+fn plan_path(root: &Path) -> PathBuf {
+    root.join(STUDIO_PLAN_REL_PATH)
+}
+
+fn runtime_path(root: &Path) -> PathBuf {
+    root.join(STUDIO_BOARD_RUNTIME_REL_PATH)
+}
+
+fn reviews_path(root: &Path) -> PathBuf {
+    root.join(STUDIO_REVIEWS_REL_PATH)
+}
+
+fn load_plan_file(root: &Path) -> Result<PlanFile, StudioError> {
+    let path = plan_path(root);
+    if !path.is_file() {
+        return Ok(PlanFile::default());
+    }
+    let raw = fs::read_to_string(&path)?;
+    if raw.trim().is_empty() {
+        return Ok(PlanFile::default());
+    }
+    serde_json::from_str(&raw).map_err(|err| {
+        StudioError::InvalidInput(format!("invalid {}: {err}", STUDIO_PLAN_REL_PATH))
+    })
+}
+
+fn save_plan_file(root: &Path, plan: &mut PlanFile) -> Result<(), StudioError> {
+    plan.schema_version = PORTABLE_SCHEMA_VERSION;
+    plan.milestones.sort_by(|a, b| {
+        (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+    });
+    plan.change_requests.sort_by(|a, b| {
+        (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+    });
+    for cr in &mut plan.change_requests {
+        cr.subtasks
+            .sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+    }
+    let mut json =
+        serde_json::to_string_pretty(plan).map_err(|err| StudioError::Internal(err.to_string()))?;
+    json.push('\n');
+    write_file_atomic(&plan_path(root), json.as_bytes())
+}
+
+fn load_runtime_file(root: &Path) -> BoardRuntimeFile {
+    let path = runtime_path(root);
+    if !path.is_file() {
+        return BoardRuntimeFile::default();
+    }
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_runtime_file(
+    root: &Path,
+    plan: &PlanFile,
+    runtime: &mut BoardRuntimeFile,
+) -> Result<(), StudioError> {
+    let valid_crs: HashSet<&str> = plan.change_requests.iter().map(|c| c.id.as_str()).collect();
+    let valid_sts: HashSet<&str> = plan
+        .change_requests
+        .iter()
+        .flat_map(|c| c.subtasks.iter().map(|s| s.id.as_str()))
+        .collect();
+    runtime
+        .change_requests
+        .retain(|id, entry| valid_crs.contains(id.as_str()) && !entry.is_empty());
+    runtime
+        .subtasks
+        .retain(|id, entry| valid_sts.contains(id.as_str()) && !entry.is_empty());
+    let path = runtime_path(root);
+    if runtime.change_requests.is_empty() && runtime.subtasks.is_empty() {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        return Ok(());
+    }
+    let mut json = serde_json::to_string_pretty(runtime)
+        .map_err(|err| StudioError::Internal(err.to_string()))?;
+    json.push('\n');
+    write_file_atomic(&path, json.as_bytes())
+}
+
+fn load_reviews_file(root: &Path) -> Result<ReviewsFile, StudioError> {
+    let path = reviews_path(root);
+    if !path.is_file() {
+        return Ok(ReviewsFile::default());
+    }
+    let raw = fs::read_to_string(&path)?;
+    if raw.trim().is_empty() {
+        return Ok(ReviewsFile::default());
+    }
+    serde_json::from_str(&raw).map_err(|err| {
+        StudioError::InvalidInput(format!("invalid {}: {err}", STUDIO_REVIEWS_REL_PATH))
+    })
+}
+
+fn save_reviews_file(root: &Path, reviews: &mut ReviewsFile) -> Result<(), StudioError> {
+    reviews.schema_version = PORTABLE_SCHEMA_VERSION;
+    reviews
+        .reviews
+        .sort_by(|a, b| (b.updated_at_ms, &a.id).cmp(&(a.updated_at_ms, &b.id)));
+    for rev in &mut reviews.reviews {
+        rev.comments
+            .sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+    }
+    let mut json = serde_json::to_string_pretty(reviews)
+        .map_err(|err| StudioError::Internal(err.to_string()))?;
+    json.push('\n');
+    write_file_atomic(&reviews_path(root), json.as_bytes())
+}
+
+fn hydrate_milestone(project_id: &str, m: StoredMilestone) -> StudioMilestone {
+    StudioMilestone {
+        id: m.id,
+        project_id: project_id.to_string(),
+        title: m.title,
+        description: m.description,
+        status: m.status,
+        sort_order: m.sort_order,
+        target_date: m.target_date,
+        created_at_ms: m.created_at_ms,
+        updated_at_ms: m.updated_at_ms,
+    }
+}
+
+fn hydrate_cr(
+    project_id: &str,
+    cr: StoredChangeRequest,
+    runtime: &BoardRuntimeFile,
+) -> StudioChangeRequest {
+    let rt = runtime.change_requests.get(&cr.id);
+    StudioChangeRequest {
+        id: cr.id,
+        project_id: project_id.to_string(),
+        milestone_id: cr.milestone_id,
+        title: cr.title,
+        brief: cr.brief,
+        acceptance_criteria: cr.acceptance_criteria,
+        status: cr.status,
+        execution_mode: cr.execution_mode,
+        worktree_path: rt.and_then(|r| r.worktree_path.clone()),
+        base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
+        head_checkpoint_id: rt.and_then(|r| r.head_checkpoint_id.clone()),
+        thread_id: rt.and_then(|r| r.thread_id.clone()),
+        sort_order: cr.sort_order,
+        total_cost_usd: cr.total_cost_usd,
+        created_at_ms: cr.created_at_ms,
+        updated_at_ms: cr.updated_at_ms,
+    }
+}
+
+fn hydrate_subtask(
+    project_id: &str,
+    cr_id: &str,
+    st: StoredSubtask,
+    runtime: &BoardRuntimeFile,
+) -> StudioCrSubtask {
+    let rt = runtime.subtasks.get(&st.id);
+    StudioCrSubtask {
+        id: st.id,
+        change_request_id: cr_id.to_string(),
+        project_id: project_id.to_string(),
+        role_id: st.role_id,
+        title: st.title,
+        prompt_text: st.prompt_text,
+        depends_on: st.depends_on,
+        status: st.status,
+        job_id: rt.and_then(|r| r.job_id.clone()),
+        thread_id: rt.and_then(|r| r.thread_id.clone()),
+        output_paths: st.output_paths,
+        handoff_note: st.handoff_note,
+        cost_usd: st.cost_usd,
+        created_at_ms: st.created_at_ms,
+        completed_at_ms: st.completed_at_ms,
+    }
+}
+
+fn hydrate_review(project_id: &str, r: StoredReview) -> StudioReview {
+    StudioReview {
+        id: r.id,
+        project_id: project_id.to_string(),
+        asset_id: r.asset_id,
+        snapshot_id: r.snapshot_id,
+        title: r.title,
+        status: r.status,
+        severity: r.severity,
+        anchor_kind: r.anchor_kind,
+        anchor_json: r.anchor_json,
+        session_id: None,
+        created_at_ms: r.created_at_ms,
+        updated_at_ms: r.updated_at_ms,
+    }
+}
+
+fn hydrate_comment(review_id: &str, c: StoredReviewComment) -> StudioReviewComment {
+    StudioReviewComment {
+        id: c.id,
+        review_id: review_id.to_string(),
+        author_kind: c.author_kind,
+        body: c.body,
+        created_at_ms: c.created_at_ms,
+    }
+}
+
+impl StudioEngine {
+    fn project_root_for_board(&self, project_id: &str) -> Result<PathBuf, StudioError> {
+        let project = self.get_project(project_id)?;
+        Ok(PathBuf::from(project.root_path))
+    }
+
+    pub(crate) fn store_list_milestones(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StudioMilestone>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            plan.milestones.sort_by(|a, b| {
+                (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+            });
+            Ok(plan
+                .milestones
+                .into_iter()
+                .map(|m| hydrate_milestone(project_id, m))
+                .collect())
+        })
+    }
+
+    pub(crate) fn store_create_milestone(
+        &self,
+        input: NewStudioMilestone,
+    ) -> Result<StudioMilestone, StudioError> {
+        let root = self.project_root_for_board(&input.project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let stored = StoredMilestone {
+                id: input.id,
+                title: input.title,
+                description: input.description,
+                status: input.status,
+                sort_order: input.sort_order,
+                target_date: input.target_date,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            let out = hydrate_milestone(&input.project_id, stored.clone());
+            plan.milestones.push(stored);
+            save_plan_file(&root, &mut plan)?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn store_get_milestone(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Option<StudioMilestone>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            Ok(plan
+                .milestones
+                .into_iter()
+                .find(|m| m.id == id)
+                .map(|m| hydrate_milestone(project_id, m)))
+        })
+    }
+
+    pub(crate) fn store_update_milestone(
+        &self,
+        project_id: &str,
+        id: &str,
+        patch: StudioMilestonePatch,
+    ) -> Result<Option<StudioMilestone>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let Some(m) = plan.milestones.iter_mut().find(|m| m.id == id) else {
+                return Ok(None);
+            };
+            if let Some(title) = patch.title {
+                m.title = title;
+            }
+            if let Some(description) = patch.description {
+                m.description = description;
+            }
+            if let Some(status) = patch.status {
+                m.status = status;
+            }
+            if let Some(sort_order) = patch.sort_order {
+                m.sort_order = sort_order;
+            }
+            if let Some(target_date) = patch.target_date {
+                m.target_date = target_date;
+            }
+            m.updated_at_ms = now;
+            let out = hydrate_milestone(project_id, m.clone());
+            save_plan_file(&root, &mut plan)?;
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_delete_milestone(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<bool, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let before = plan.milestones.len();
+            plan.milestones.retain(|m| m.id != id);
+            if plan.milestones.len() == before {
+                return Ok(false);
+            }
+            for cr in &mut plan.change_requests {
+                if cr.milestone_id.as_deref() == Some(id) {
+                    cr.milestone_id = None;
+                }
+            }
+            save_plan_file(&root, &mut plan)?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn store_list_change_requests(
+        &self,
+        project_id: &str,
+        status_filter: Option<StudioChangeRequestStatus>,
+    ) -> Result<Vec<StudioChangeRequest>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let runtime = load_runtime_file(&root);
+            plan.change_requests.sort_by(|a, b| {
+                (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+            });
+            Ok(plan
+                .change_requests
+                .into_iter()
+                .filter(|cr| status_filter.is_none_or(|st| cr.status == st))
+                .map(|cr| hydrate_cr(project_id, cr, &runtime))
+                .collect())
+        })
+    }
+
+    pub(crate) fn store_create_change_request(
+        &self,
+        input: NewStudioChangeRequest,
+    ) -> Result<StudioChangeRequest, StudioError> {
+        let root = self.project_root_for_board(&input.project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let sort_order = input.sort_order.unwrap_or_else(|| {
+                plan.change_requests
+                    .iter()
+                    .map(|c| c.sort_order)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1
+            });
+            let stored = StoredChangeRequest {
+                id: input.id.clone(),
+                milestone_id: input.milestone_id,
+                title: input.title,
+                brief: input.brief,
+                acceptance_criteria: input.acceptance_criteria,
+                status: input.status,
+                execution_mode: input.execution_mode,
+                sort_order,
+                total_cost_usd: 0.0,
+                subtasks: Vec::new(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            let rt_entry = CrRuntimeEntry {
+                worktree_path: input.worktree_path,
+                base_checkpoint_id: input.base_checkpoint_id,
+                head_checkpoint_id: input.head_checkpoint_id,
+                thread_id: input.thread_id,
+            };
+            if !rt_entry.is_empty() {
+                runtime.change_requests.insert(input.id.clone(), rt_entry);
+            }
+            let out = hydrate_cr(&input.project_id, stored.clone(), &runtime);
+            plan.change_requests.push(stored);
+            save_plan_file(&root, &mut plan)?;
+            save_runtime_file(&root, &plan, &mut runtime)?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn store_get_change_request(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Option<StudioChangeRequest>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            let runtime = load_runtime_file(&root);
+            Ok(plan
+                .change_requests
+                .into_iter()
+                .find(|c| c.id == id)
+                .map(|c| hydrate_cr(project_id, c, &runtime)))
+        })
+    }
+
+    pub(crate) fn store_reorder_change_requests(
+        &self,
+        project_id: &str,
+        ordered_ids: &[String],
+    ) -> Result<(), StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            for (idx, cr_id) in ordered_ids.iter().enumerate() {
+                if let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == *cr_id) {
+                    cr.sort_order = idx as i64;
+                    cr.updated_at_ms = now;
+                }
+            }
+            save_plan_file(&root, &mut plan)
+        })
+    }
+
+    pub(crate) fn store_update_change_request(
+        &self,
+        project_id: &str,
+        id: &str,
+        patch: StudioChangeRequestPatch,
+    ) -> Result<Option<StudioChangeRequest>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == id) else {
+                return Ok(None);
+            };
+            let mut portable_changed = false;
+            let mut runtime_changed = false;
+            if let Some(milestone_id) = patch.milestone_id {
+                cr.milestone_id = milestone_id;
+                portable_changed = true;
+            }
+            if let Some(title) = patch.title {
+                cr.title = title;
+                portable_changed = true;
+            }
+            if let Some(brief) = patch.brief {
+                cr.brief = brief;
+                portable_changed = true;
+            }
+            if let Some(ac) = patch.acceptance_criteria {
+                cr.acceptance_criteria = ac;
+                portable_changed = true;
+            }
+            if let Some(status) = patch.status {
+                cr.status = status;
+                portable_changed = true;
+            }
+            if let Some(execution_mode) = patch.execution_mode {
+                cr.execution_mode = execution_mode;
+                portable_changed = true;
+            }
+            if let Some(sort_order) = patch.sort_order {
+                cr.sort_order = sort_order;
+                portable_changed = true;
+            }
+            if let Some(total_cost_usd) = patch.total_cost_usd {
+                cr.total_cost_usd = total_cost_usd;
+                portable_changed = true;
+            }
+            let rt = runtime.change_requests.entry(id.to_string()).or_default();
+            if let Some(worktree_path) = patch.worktree_path {
+                rt.worktree_path = worktree_path;
+                runtime_changed = true;
+            }
+            if let Some(base_cp) = patch.base_checkpoint_id {
+                rt.base_checkpoint_id = base_cp;
+                runtime_changed = true;
+            }
+            if let Some(head_cp) = patch.head_checkpoint_id {
+                rt.head_checkpoint_id = head_cp;
+                runtime_changed = true;
+            }
+            if let Some(thread_id) = patch.thread_id {
+                rt.thread_id = thread_id;
+                runtime_changed = true;
+            }
+            if portable_changed {
+                cr.updated_at_ms = now;
+            }
+            let out = hydrate_cr(project_id, cr.clone(), &runtime);
+            if portable_changed {
+                save_plan_file(&root, &mut plan)?;
+            }
+            if runtime_changed {
+                save_runtime_file(&root, &plan, &mut runtime)?;
+            }
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_delete_change_request(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<bool, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let before = plan.change_requests.len();
+            plan.change_requests.retain(|c| c.id != id);
+            if plan.change_requests.len() == before {
+                return Ok(false);
+            }
+            save_plan_file(&root, &mut plan)?;
+            save_runtime_file(&root, &plan, &mut runtime)?;
+            Ok(true)
+        })
+    }
+
+    pub fn list_cr_subtasks(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+    ) -> Result<Vec<StudioCrSubtask>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            let runtime = load_runtime_file(&root);
+            let Some(cr) = plan.change_requests.into_iter().find(|c| c.id == cr_id) else {
+                return Ok(Vec::new());
+            };
+            let mut subtasks = cr.subtasks;
+            subtasks.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+            Ok(subtasks
+                .into_iter()
+                .map(|st| hydrate_subtask(project_id, cr_id, st, &runtime))
+                .collect())
+        })
+    }
+
+    pub fn get_cr_subtask(
+        &self,
+        project_id: &str,
+        subtask_id: &str,
+    ) -> Result<Option<StudioCrSubtask>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            let runtime = load_runtime_file(&root);
+            for cr in plan.change_requests {
+                if let Some(st) = cr.subtasks.into_iter().find(|s| s.id == subtask_id) {
+                    return Ok(Some(hydrate_subtask(project_id, &cr.id, st, &runtime)));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    pub fn create_cr_subtask(
+        &self,
+        project_id: &str,
+        input: NewStudioCrSubtask,
+    ) -> Result<StudioCrSubtask, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let Some(cr) = plan
+                .change_requests
+                .iter_mut()
+                .find(|c| c.id == input.change_request_id)
+            else {
+                return Err(StudioError::NotFound(format!(
+                    "change request '{}'",
+                    input.change_request_id
+                )));
+            };
+            let stored = StoredSubtask {
+                id: input.id.clone(),
+                role_id: input.role_id,
+                title: input.title,
+                prompt_text: input.prompt_text,
+                depends_on: input.depends_on,
+                status: input.status,
+                output_paths: input.output_paths,
+                handoff_note: input.handoff_note,
+                cost_usd: 0.0,
+                created_at_ms: now,
+                completed_at_ms: None,
+            };
+            let rt_entry = SubtaskRuntimeEntry {
+                job_id: input.job_id,
+                thread_id: input.thread_id,
+            };
+            if !rt_entry.is_empty() {
+                runtime.subtasks.insert(input.id.clone(), rt_entry);
+            }
+            let out = hydrate_subtask(project_id, &cr.id, stored.clone(), &runtime);
+            cr.subtasks.push(stored);
+            cr.updated_at_ms = now;
+            save_plan_file(&root, &mut plan)?;
+            save_runtime_file(&root, &plan, &mut runtime)?;
+            Ok(out)
+        })
+    }
+
+    pub fn update_cr_subtask(
+        &self,
+        project_id: &str,
+        subtask_id: &str,
+        patch: StudioCrSubtaskPatch,
+    ) -> Result<Option<StudioCrSubtask>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let mut found: Option<(String, StoredSubtask)> = None;
+            let mut portable_changed = false;
+            let mut runtime_changed = false;
+            for cr in &mut plan.change_requests {
+                if let Some(st) = cr.subtasks.iter_mut().find(|s| s.id == subtask_id) {
+                    if let Some(status) = patch.status {
+                        st.status = status;
+                        portable_changed = true;
+                    }
+                    if let Some(output_paths) = patch.output_paths {
+                        st.output_paths = output_paths;
+                        portable_changed = true;
+                    }
+                    if let Some(handoff_note) = patch.handoff_note {
+                        st.handoff_note = handoff_note;
+                        portable_changed = true;
+                    }
+                    if let Some(cost_usd) = patch.cost_usd {
+                        st.cost_usd = cost_usd;
+                        portable_changed = true;
+                    }
+                    if let Some(completed_at_ms) = patch.completed_at_ms {
+                        st.completed_at_ms = completed_at_ms;
+                        portable_changed = true;
+                    }
+                    let rt = runtime.subtasks.entry(subtask_id.to_string()).or_default();
+                    if let Some(job_id) = patch.job_id {
+                        rt.job_id = job_id;
+                        runtime_changed = true;
+                    }
+                    if let Some(thread_id) = patch.thread_id {
+                        rt.thread_id = thread_id;
+                        runtime_changed = true;
+                    }
+                    if portable_changed {
+                        cr.updated_at_ms = now;
+                    }
+                    found = Some((cr.id.clone(), st.clone()));
+                    break;
+                }
+            }
+            let Some((cr_id, stored)) = found else {
+                return Ok(None);
+            };
+            let out = hydrate_subtask(project_id, &cr_id, stored, &runtime);
+            if portable_changed {
+                save_plan_file(&root, &mut plan)?;
+            }
+            if runtime_changed {
+                save_runtime_file(&root, &plan, &mut runtime)?;
+            }
+            Ok(Some(out))
+        })
+    }
+
+    pub fn delete_cr_subtask(
+        &self,
+        project_id: &str,
+        subtask_id: &str,
+    ) -> Result<bool, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let mut runtime = load_runtime_file(&root);
+            let mut removed = false;
+            for cr in &mut plan.change_requests {
+                let before = cr.subtasks.len();
+                cr.subtasks.retain(|s| s.id != subtask_id);
+                if cr.subtasks.len() < before {
+                    cr.updated_at_ms = now;
+                    removed = true;
+                    break;
+                }
+            }
+            if !removed {
+                return Ok(false);
+            }
+            save_plan_file(&root, &mut plan)?;
+            save_runtime_file(&root, &plan, &mut runtime)?;
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn store_create_review(
+        &self,
+        input: NewStudioReview,
+    ) -> Result<StudioReview, StudioError> {
+        let root = self.project_root_for_board(&input.project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut reviews = load_reviews_file(&root)?;
+            let stored = StoredReview {
+                id: input.id,
+                asset_id: input.asset_id,
+                snapshot_id: input.snapshot_id,
+                title: input.title,
+                status: StudioReviewStatus::Open,
+                severity: input.severity,
+                anchor_kind: input.anchor_kind,
+                anchor_json: input.anchor_json,
+                comments: Vec::new(),
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            let out = hydrate_review(&input.project_id, stored.clone());
+            reviews.reviews.push(stored);
+            save_reviews_file(&root, &mut reviews)?;
+            Ok(out)
+        })
+    }
+
+    pub(crate) fn store_get_review(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<Option<StudioReview>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let reviews = load_reviews_file(&root)?;
+            Ok(reviews
+                .reviews
+                .into_iter()
+                .find(|r| r.id == id)
+                .map(|r| hydrate_review(project_id, r)))
+        })
+    }
+
+    pub(crate) fn store_list_reviews(
+        &self,
+        project_id: &str,
+        status: Option<StudioReviewStatus>,
+    ) -> Result<Vec<StudioReview>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut reviews = load_reviews_file(&root)?;
+            reviews
+                .reviews
+                .sort_by(|a, b| (b.updated_at_ms, &a.id).cmp(&(a.updated_at_ms, &b.id)));
+            Ok(reviews
+                .reviews
+                .into_iter()
+                .filter(|r| status.is_none_or(|st| r.status == st))
+                .map(|r| hydrate_review(project_id, r))
+                .collect())
+        })
+    }
+
+    pub(crate) fn store_update_review_status(
+        &self,
+        project_id: &str,
+        id: &str,
+        status: StudioReviewStatus,
+    ) -> Result<Option<StudioReview>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut reviews = load_reviews_file(&root)?;
+            let Some(rev) = reviews.reviews.iter_mut().find(|r| r.id == id) else {
+                return Ok(None);
+            };
+            rev.status = status;
+            rev.updated_at_ms = now;
+            let out = hydrate_review(project_id, rev.clone());
+            save_reviews_file(&root, &mut reviews)?;
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_add_review_comment(
+        &self,
+        project_id: &str,
+        input: NewStudioReviewComment,
+    ) -> Result<Option<StudioReviewComment>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut reviews = load_reviews_file(&root)?;
+            let Some(rev) = reviews.reviews.iter_mut().find(|r| r.id == input.review_id) else {
+                return Ok(None);
+            };
+            let stored = StoredReviewComment {
+                id: input.id,
+                author_kind: input.author_kind,
+                body: input.body,
+                created_at_ms: now,
+            };
+            let out = hydrate_comment(&rev.id, stored.clone());
+            rev.comments.push(stored);
+            rev.updated_at_ms = now;
+            save_reviews_file(&root, &mut reviews)?;
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_list_review_comments(
+        &self,
+        project_id: &str,
+        review_id: &str,
+    ) -> Result<Vec<StudioReviewComment>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let reviews = load_reviews_file(&root)?;
+            let Some(rev) = reviews.reviews.into_iter().find(|r| r.id == review_id) else {
+                return Ok(Vec::new());
+            };
+            let mut comments = rev.comments;
+            comments.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+            Ok(comments
+                .into_iter()
+                .map(|c| hydrate_comment(review_id, c))
+                .collect())
+        })
+    }
+}

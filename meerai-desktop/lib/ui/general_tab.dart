@@ -104,25 +104,19 @@ class _GeneralTabState extends State<GeneralTab> {
     final colors = AppColors.of(context);
 
     return PageBody(
-      maxWidth: 880,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'General',
           subtitle:
               'Configure appearance, desktop behavior, and local server defaults.',
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.xl),
         Text(
           'Appearance',
-          style: TextStyle(
-            fontFamilyFallback: AppTypography.sansFallback,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.1,
-            color: colors.foreground,
-          ),
+          style: AppTypography.settingsHeadingStyle(colors.foreground),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         LayoutBuilder(
           builder: (context, constraints) {
             final cards = [
@@ -191,12 +185,12 @@ class _GeneralTabState extends State<GeneralTab> {
             );
           },
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Desktop',
           children: [
             SwitchRow(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: AppInsets.settingsRow,
               title: 'Auto-start server on launch',
               subtitle:
                   'Local mode always starts and connects automatically on desktop launch.',
@@ -206,7 +200,7 @@ class _GeneralTabState extends State<GeneralTab> {
               },
             ),
             SwitchRow(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: AppInsets.settingsRow,
               title: 'Launch Meerai at OS login',
               subtitle: 'Open Meerai automatically when you sign in.',
               value: widget.config.launchAtLogin,
@@ -215,7 +209,7 @@ class _GeneralTabState extends State<GeneralTab> {
               },
             ),
             SettingsRow(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: AppInsets.settingsRow,
               title: 'Quit behavior',
               subtitle: 'Choose what happens to the local server on exit.',
               trailing: SegmentedControl<QuitBehavior>(
@@ -237,12 +231,12 @@ class _GeneralTabState extends State<GeneralTab> {
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Server',
           children: [
             SettingsRow(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: AppInsets.settingsRow,
               title: 'Listen port',
               subtitle: 'Default 28860. Restart required to apply.',
               trailing: SizedBox(
@@ -267,7 +261,7 @@ class _GeneralTabState extends State<GeneralTab> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: AppInsets.settingsRow,
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final stacked = constraints.maxWidth < 500;
@@ -277,20 +271,12 @@ class _GeneralTabState extends State<GeneralTab> {
                     children: [
                       Text(
                         'Default Agent workspace',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.foreground,
-                        ),
+                        style: AppTypography.rowTitle(colors.foreground),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'Folder opened automatically for new Agent sessions.',
-                        style: TextStyle(
-                          fontSize: 12.0,
-                          height: 1.38,
-                          color: colors.mutedForeground,
-                        ),
+                        style: AppTypography.caption(colors.mutedForeground),
                       ),
                     ],
                   );

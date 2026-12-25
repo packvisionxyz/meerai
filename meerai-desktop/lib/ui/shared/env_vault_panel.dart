@@ -17,6 +17,8 @@ class EnvVaultPanel extends StatefulWidget {
     this.title = 'Environment & secrets',
     this.description =
         'Encrypted secrets and plain variables injected into worker runs. Provider credentials live in Providers, not here.',
+    this.secretDescription =
+        'Stored encrypted in the Hub vault when marked secret.',
     this.showHeader = true,
   });
 
@@ -31,6 +33,7 @@ class EnvVaultPanel extends StatefulWidget {
   final Future<void> Function(String key) onDelete;
   final String title;
   final String description;
+  final String secretDescription;
   final bool showHeader;
 
   @override
@@ -245,7 +248,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
         ],
         const SizedBox(height: 6),
         Text(
-          'Stored encrypted in the Hub vault when marked secret.',
+          widget.secretDescription,
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 16),

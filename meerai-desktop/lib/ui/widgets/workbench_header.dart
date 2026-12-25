@@ -8,21 +8,32 @@ class WorkbenchHeader extends StatelessWidget {
     required this.leading,
     required this.center,
     this.trailing = const [],
-    this.height = 44,
+    this.height = 40,
+    this.showBottomBorder = false,
+    this.backgroundColor,
+    this.padding = const EdgeInsets.symmetric(horizontal: AppSpacing.md),
   });
 
   final Widget leading;
   final Widget center;
   final List<Widget> trailing;
   final double height;
+  final bool showBottomBorder;
+  final Color? backgroundColor;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     return Container(
       height: height,
-      padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-      color: colors.background,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: backgroundColor ?? colors.chatSurface,
+        border: showBottomBorder
+            ? Border(bottom: BorderSide(color: colors.hairline))
+            : null,
+      ),
       child: Row(
         children: [
           Flexible(flex: 0, child: leading),
@@ -68,18 +79,24 @@ class NoticeBanner extends StatelessWidget {
     super.key,
     required this.message,
     required this.tone,
-    required this.onDismiss,
+    this.onDismiss,
+    this.actions = const [],
     this.scrollable = false,
     this.maxHeight = 160,
+    this.icon,
+    this.margin = const EdgeInsets.fromLTRB(12, 8, 12, 0),
   });
 
   final String message;
   final AppTone tone;
-  final VoidCallback onDismiss;
+  final VoidCallback? onDismiss;
+  final List<Widget> actions;
   final bool scrollable;
   final double maxHeight;
+  final IconData? icon;
+  final EdgeInsetsGeometry margin;
 
-  IconData _icon() {
+  IconData _defaultIcon() {
     return switch (tone) {
       AppTone.destructive => Icons.error_outline,
       AppTone.warning => Icons.warning_amber_rounded,
@@ -95,7 +112,7 @@ class NoticeBanner extends StatelessWidget {
     final fg = colors.toneTextColor(tone);
     return Container(
       width: double.infinity,
-      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      margin: margin,
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
         vertical: 8,
@@ -111,7 +128,7 @@ class NoticeBanner extends StatelessWidget {
         children: [
           Padding(
             padding: EdgeInsets.only(top: scrollable ? 2 : 0),
-            child: Icon(_icon(), size: 14, color: fg),
+            child: Icon(icon ?? _defaultIcon(), size: 14, color: fg),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -130,13 +147,18 @@ class NoticeBanner extends StatelessWidget {
                     style: TextStyle(fontSize: 13.0, color: fg),
                   ),
           ),
-          IconButton(
-            tooltip: 'Dismiss',
-            onPressed: onDismiss,
-            icon: Icon(Icons.close, size: 14, color: fg),
-            constraints: const BoxConstraints.tightFor(width: 22, height: 22),
-            padding: EdgeInsets.zero,
-          ),
+          for (final action in actions) ...[
+            const SizedBox(width: 8),
+            action,
+          ],
+          if (onDismiss != null)
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: onDismiss,
+              icon: Icon(Icons.close, size: 14, color: fg),
+              constraints: const BoxConstraints.tightFor(width: 22, height: 22),
+              padding: EdgeInsets.zero,
+            ),
         ],
       ),
     );

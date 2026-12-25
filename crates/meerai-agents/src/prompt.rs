@@ -403,6 +403,7 @@ mod tests {
             token_estimate: 1,
             warnings: Vec::new(),
             supporting_files: Vec::new(),
+            embedded_files: std::collections::BTreeMap::new(),
         }
     }
 

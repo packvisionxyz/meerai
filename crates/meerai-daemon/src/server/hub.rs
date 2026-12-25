@@ -190,8 +190,26 @@ pub(super) async fn dispatch_hub_api(
     match *method {
         Method::GET => dispatch_hub_get(state, mount, runner, &req, path).await,
         Method::POST => dispatch_hub_post(state, mount, runner, req, path).await,
+        Method::PUT => dispatch_hub_put(mount, req, path).await,
         Method::DELETE => dispatch_hub_delete(mount, &req, path).await,
         _ => method_not_allowed(),
+    }
+}
+
+async fn dispatch_hub_put(
+    mount: &Arc<HubMount>,
+    req: Request<Incoming>,
+    path: &str,
+) -> Response<RespBody> {
+    match path {
+        "/api/hub/defaults/model" => {
+            providers::handle_set_default_model_with(&mount.opener, &mount.registry, req).await
+        }
+        _ => json_error(
+            StatusCode::NOT_FOUND,
+            ApiErrorCode::NotFound,
+            "unknown hub endpoint",
+        ),
     }
 }
 
@@ -208,10 +226,206 @@ async fn dispatch_hub_get(
         "/api/hub/health" => return hub_health_response(runner, &mount.registry),
         "/api/hub/status" => return hub_status_response(runner, &mount.registry),
         "/api/hub/events" => return handle_hub_events(state, mount),
+        "/api/hub/git/defaults" => {
+            let defaults = meerai_host::detect_default_git_author();
+            return json_response(
+                StatusCode::OK,
+                &proto::HubGitDefaultsResponse {
+                    user_name: defaults.name,
+                    user_email: defaults.email,
+                },
+            );
+        }
         "/api/hub/workspaces" => {
             return match runner.list_workspaces() {
                 Ok(list) => json_response(StatusCode::OK, &list),
                 Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/checkpoints" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(50);
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.list_workspace_checkpoints(&ws_owned, limit)
+            })
+            .await
+            {
+                Ok(Ok(list)) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::WorkspaceCheckpointsResponse {
+                        checkpoints: list
+                            .into_iter()
+                            .map(checkpoints::map_checkpoint_summary)
+                            .collect(),
+                    },
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/checkpoints/diff" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let Some(from_ref) = params
+                .get("from")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'from'".to_string(),
+                ));
+            };
+            let to_ref = params
+                .get("to")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let include_patch =
+                matches!(params.get("patch").map(String::as_str), Some("true" | "1"));
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            let from_owned = from_ref.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.diff_workspace_checkpoint(
+                    &ws_owned,
+                    &from_owned,
+                    to_ref.as_deref(),
+                    include_patch,
+                )
+            })
+            .await
+            {
+                Ok(Ok(diff)) => {
+                    json_response(StatusCode::OK, &checkpoints::map_checkpoint_diff(diff))
+                }
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/worktrees" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.list_workspace_worktrees(&ws_owned)
+            })
+            .await
+            {
+                Ok(Ok(items)) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::WorkspaceWorktreesResponse {
+                        worktrees: items
+                            .into_iter()
+                            .map(
+                                |(agent, status)| meerai_protocol::WorkspaceWorktreeItemDto {
+                                    id: agent.id,
+                                    label: agent.name,
+                                    role: agent
+                                        .worker_type
+                                        .unwrap_or_else(|| agent.role.as_str().to_string()),
+                                    path: status.path,
+                                    exists: status.exists,
+                                    dirty: status.dirty,
+                                    changed_files: status.changed_files,
+                                },
+                            )
+                            .collect(),
+                    },
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/changes" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.list_workspace_git_changes(&ws_owned)
+            })
+            .await
+            {
+                Ok(Ok(report)) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::WorkspaceGitChangesResponse {
+                        workspace: report.workspace_root,
+                        is_git_repo: report.is_git_repo,
+                        entries: report
+                            .entries
+                            .into_iter()
+                            .map(checkpoints::map_git_change_entry)
+                            .collect(),
+                    },
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/changes/diff" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            let rel_path = params.get("path").map(String::as_str).unwrap_or("");
+            let status = params.get("status").map(String::as_str);
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            let path_owned = rel_path.to_string();
+            let status_owned = status.map(str::to_string);
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.diff_workspace_git_file(
+                    &ws_owned,
+                    &path_owned,
+                    status_owned.as_deref(),
+                )
+            })
+            .await
+            {
+                Ok(Ok(view)) => {
+                    json_response(StatusCode::OK, &checkpoints::map_git_file_diff(view))
+                }
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
             };
         }
         "/api/hub/workspaces/catalog" => {
@@ -240,6 +454,24 @@ async fn dispatch_hub_get(
                 ));
             };
             return handle_hub_workspace_files(runner, ws).await;
+        }
+        "/api/hub/workspaces/skills" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.list_workspace_skills(ws) {
+                Ok(skills) => json_response(
+                    StatusCode::OK,
+                    &meerai_hub::HubWorkspaceSkillsResponse { skills },
+                ),
+                Err(err) => hub_err_response(err),
+            };
         }
         "/api/hub/workspaces/env" => {
             let Some(ws) = params
@@ -462,6 +694,21 @@ async fn dispatch_hub_get(
         _ => {}
     }
 
+    if let Some(agent_id) = extract_hub_segment(path, "/api/hub/agents/", "/worktree/diff") {
+        let include_patch = matches!(params.get("patch").map(String::as_str), Some("true" | "1"));
+        let runner_clone = Arc::clone(runner);
+        let aid = agent_id.to_string();
+        return match tokio::task::spawn_blocking(move || {
+            runner_clone.diff_agent_worktree(&aid, include_patch)
+        })
+        .await
+        {
+            Ok(Ok(diff)) => json_response(StatusCode::OK, &checkpoints::map_worktree_diff(diff)),
+            Ok(Err(err)) => hub_err_response(err),
+            Err(err) => hub_err_response(HubError::Internal(err.into())),
+        };
+    }
+
     if let Some(agent_id) = extract_hub_segment(path, "/api/hub/agents/", "/threads") {
         return match runner.store().hub().list_agent_threads(agent_id) {
             Ok(threads) => json_response(
@@ -566,6 +813,8 @@ async fn dispatch_hub_post(
                     })
                     .collect(),
                 orchestrator_instructions: body.orchestrator_instructions,
+                git_user_name: body.git_user_name,
+                git_user_email: body.git_user_email,
             };
             return match runner.create_workspace(mapped) {
                 Ok(created) => json_response(StatusCode::CREATED, &created),
@@ -726,6 +975,92 @@ async fn dispatch_hub_post(
                     }),
                 ),
                 Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/changes/stage" => {
+            let body: meerai_protocol::WorkspaceGitStageRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let Some(ws) = body.workspace.as_deref().filter(|s| !s.trim().is_empty()) else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.stage_workspace_git_file(&ws_owned, &body.path, body.staged)
+            })
+            .await
+            {
+                Ok(Ok(())) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/instructions/propose" => {
+            let body: meerai_protocol::WorkspaceDocProposalRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let Some(ws) = body.workspace.as_deref().filter(|s| !s.trim().is_empty()) else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            let agent_owned = body.agent_id.clone();
+            let prompt_owned = body.prompt.clone();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.propose_workspace_instructions_update(
+                    &ws_owned,
+                    agent_owned.as_deref(),
+                    &prompt_owned,
+                    None,
+                )
+            })
+            .await
+            {
+                Ok(Ok(prop)) => json_response(StatusCode::OK, &checkpoints::map_doc_proposal(prop)),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/instructions/apply" => {
+            let body: meerai_protocol::ApplyWorkspaceDocRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let Some(ws) = body.workspace.as_deref().filter(|s| !s.trim().is_empty()) else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.apply_workspace_instructions_update(
+                    &ws_owned,
+                    body.agent_id.as_deref(),
+                    &body.content,
+                    body.base_sha256.as_deref(),
+                )
+            })
+            .await
+            {
+                Ok(Ok(report)) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::ApplyWorkspaceDocResponse {
+                        rel_path: report.rel_path,
+                        content: report.content,
+                        sha256: report.sha256,
+                        checkpoint_id: report.checkpoint.map(|cp| cp.id),
+                    },
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
             };
         }
         "/api/hub/workspaces/mcp/upsert" => {
@@ -1036,6 +1371,79 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/checkpoints" => {
+            let body: meerai_protocol::CreateWorkspaceCheckpointRequest =
+                match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+            let Some(ws) = body
+                .workspace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.create_workspace_checkpoint(
+                    &ws_owned,
+                    body.label,
+                    body.reason,
+                    body.snapshot_id,
+                    body.tags,
+                )
+            })
+            .await
+            {
+                Ok(Ok(cp)) => json_response(
+                    StatusCode::CREATED,
+                    &checkpoints::map_checkpoint_summary(cp),
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
+        "/api/hub/workspaces/checkpoints/restore" => {
+            let body: meerai_protocol::RestoreWorkspaceCheckpointRequest =
+                match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+            let Some(ws) = body
+                .workspace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.restore_workspace_checkpoint(
+                    &ws_owned,
+                    &body.checkpoint_id,
+                    body.paths,
+                    body.reason,
+                    body.force,
+                )
+            })
+            .await
+            {
+                Ok(Ok(report)) => {
+                    json_response(StatusCode::OK, &checkpoints::map_checkpoint_restore(report))
+                }
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
         "/api/hub/workspace-links" => {
             let body: WorkspaceLinkRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -1191,6 +1599,39 @@ async fn dispatch_hub_post(
             return providers::handle_reset_vault_with(&mount.opener, &mount.registry).await;
         }
         _ => {}
+    }
+
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/worktree/apply") {
+        let body: meerai_protocol::ApplyWorktreeRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let runner_clone = Arc::clone(runner);
+        let aid = id.to_string();
+        return match tokio::task::spawn_blocking(move || {
+            runner_clone.apply_agent_worktree(&aid, body.remove_after)
+        })
+        .await
+        {
+            Ok(Ok(report)) => {
+                json_response(StatusCode::OK, &checkpoints::map_worktree_apply(report))
+            }
+            Ok(Err(err)) => hub_err_response(err),
+            Err(err) => hub_err_response(HubError::Internal(err.into())),
+        };
+    }
+
+    if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/worktree/discard") {
+        super::drain_body(req.into_body()).await;
+        let runner_clone = Arc::clone(runner);
+        let aid = id.to_string();
+        return match tokio::task::spawn_blocking(move || runner_clone.discard_agent_worktree(&aid))
+            .await
+        {
+            Ok(Ok(())) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+            Ok(Err(err)) => hub_err_response(err),
+            Err(err) => hub_err_response(HubError::Internal(err.into())),
+        };
     }
 
     if let Some(id) = extract_hub_segment(path, "/api/hub/agents/", "/threads") {
@@ -1350,6 +1791,22 @@ async fn dispatch_hub_post(
                     },
                 )
             }
+            Err(err) => hub_err_response(err),
+        };
+    }
+    if let Some(session_id) = extract_hub_segment(path, "/api/hub/sessions/", "/apply-skill") {
+        let body: ApplyDefinitionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match runner
+            .apply_session_skill(session_id, body.name.trim())
+            .await
+        {
+            Ok(skill) => json_response(
+                StatusCode::OK,
+                &serde_json::json!({ "ok": true, "skill": skill }),
+            ),
             Err(err) => hub_err_response(err),
         };
     }
@@ -2401,5 +2858,538 @@ async fn compact_hub_workspace_memories(
             },
         ),
         Err(err) => hub_err_response(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use anyhow::Result;
+    use async_trait::async_trait;
+    use meerai_common::secrets::MemorySecretStore;
+    use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
+    use meerai_hub::{HubEngine, HubEngineConfig, RegisterWorkspaceRequest};
+    use meerai_session::{SessionId, SessionSummary, TurnId};
+    use meerai_store::Store;
+
+    use crate::server::hub_instructions::StaticInstructionWriter;
+    use crate::{HubMountConfig, ServeAuth, ServeConfig, start_server};
+
+    struct DummyOpener;
+
+    #[async_trait]
+    impl SessionOpener for DummyOpener {
+        async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+        async fn open_session(&self, _id: &SessionId) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn create_session(&self) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn delete_session(&self, _id: &SessionId) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    #[tokio::test]
+    async fn hub_checkpoints_and_worktrees_http_round_trip() {
+        let ws = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        std::fs::write(ws.path().join("notes.txt"), "v1\n").unwrap();
+
+        let store = Store::open(":memory:").unwrap();
+        let hub_registry = SessionRegistry::new();
+        let hub_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let hub_engine = HubEngine::new(
+            HubEngineConfig {
+                data_dir: Some(data_dir.path().to_path_buf()),
+                ..HubEngineConfig::default()
+            },
+            store,
+            Arc::clone(&hub_opener),
+            Arc::clone(&hub_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        hub_engine
+            .runner()
+            .register_workspace(RegisterWorkspaceRequest {
+                path: ws.path().to_string_lossy().to_string(),
+                create_orchestrator: false,
+                orchestrator_name: None,
+                provider: None,
+                model: None,
+            })
+            .unwrap();
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.hub = Some(HubMountConfig {
+            engine: hub_engine,
+            opener: hub_opener,
+            registry: hub_registry,
+            instructions: Arc::new(StaticInstructionWriter),
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+        let ws_str = std::fs::canonicalize(ws.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+
+        let cp: meerai_protocol::WorkspaceCheckpointSummaryDto = client
+            .post(format!("{base}/api/hub/workspaces/checkpoints"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::CreateWorkspaceCheckpointRequest {
+                workspace: Some(ws_str.clone()),
+                label: "hub-base".to_string(),
+                reason: Some("test".to_string()),
+                snapshot_id: None,
+                tags: vec!["hub".to_string()],
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cp.label, "hub-base");
+
+        std::fs::write(ws.path().join("notes.txt"), "v2\n").unwrap();
+        let ws_enc = url::form_urlencoded::byte_serialize(ws_str.as_bytes()).collect::<String>();
+        let cp_enc = url::form_urlencoded::byte_serialize(cp.id.as_bytes()).collect::<String>();
+        let diff: meerai_protocol::WorkspaceCheckpointDiffDto = client
+            .get(format!(
+                "{base}/api/hub/workspaces/checkpoints/diff?workspace={ws_enc}&from={cp_enc}&patch=true"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(diff.files_changed, 1);
+        assert!(diff.patch.unwrap_or_default().contains("+v2"));
+
+        let restore: meerai_protocol::WorkspaceCheckpointRestoreReportDto = client
+            .post(format!("{base}/api/hub/workspaces/checkpoints/restore"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::RestoreWorkspaceCheckpointRequest {
+                workspace: Some(ws_str.clone()),
+                checkpoint_id: cp.id.clone(),
+                paths: None,
+                reason: Some("revert".to_string()),
+                force: false,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restore.restored_to.id, cp.id);
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("notes.txt")).unwrap(),
+            "v1\n"
+        );
+
+        let wts: meerai_protocol::WorkspaceWorktreesResponse = client
+            .get(format!(
+                "{base}/api/hub/workspaces/worktrees?workspace={ws_enc}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(wts.worktrees.is_empty());
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hub_git_changes_and_instruction_proposals_round_trip() {
+        let ws = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(ws.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@meerai.dev"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(ws.path().join("README.md"), "# hub\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let hub_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let hub_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let ws_str = std::fs::canonicalize(ws.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let engine = HubEngine::new(
+            HubEngineConfig {
+                data_dir: Some(data_dir.path().to_path_buf()),
+                ..HubEngineConfig::default()
+            },
+            store,
+            Arc::clone(&hub_opener),
+            Arc::clone(&hub_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        engine
+            .runner()
+            .register_workspace(RegisterWorkspaceRequest {
+                path: ws_str.clone(),
+                create_orchestrator: false,
+                orchestrator_name: None,
+                provider: None,
+                model: None,
+            })
+            .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.hub = Some(HubMountConfig {
+            engine,
+            opener: hub_opener,
+            registry: hub_registry,
+            instructions: Arc::new(StaticInstructionWriter),
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+        let ws_enc = url::form_urlencoded::byte_serialize(ws_str.as_bytes()).collect::<String>();
+
+        std::fs::write(ws.path().join("README.md"), "# hub updated\n").unwrap();
+        let changes: meerai_protocol::WorkspaceGitChangesResponse = client
+            .get(format!(
+                "{base}/api/hub/workspaces/changes?workspace={ws_enc}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(changes.is_git_repo);
+        assert!(changes.entries.iter().any(|e| e.path == "README.md"));
+
+        let diff: meerai_protocol::WorkspaceGitFileDiffResponse = client
+            .get(format!(
+                "{base}/api/hub/workspaces/changes/diff?workspace={ws_enc}&path=README.md&status=M"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(diff.additions, 1);
+
+        let stage_res = client
+            .post(format!("{base}/api/hub/workspaces/changes/stage"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::WorkspaceGitStageRequest {
+                workspace: Some(ws_str.clone()),
+                path: "README.md".to_string(),
+                staged: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stage_res.status(), reqwest::StatusCode::OK);
+
+        let prop: meerai_protocol::WorkspaceDocProposalResponse = client
+            .post(format!("{base}/api/hub/workspaces/instructions/propose"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::WorkspaceDocProposalRequest {
+                workspace: Some(ws_str.clone()),
+                agent_id: None,
+                prompt: "Always summarize before acting".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            prop.proposed_content
+                .contains("Always summarize before acting")
+        );
+        assert!(!prop.diff_lines.is_empty());
+
+        let applied: meerai_protocol::ApplyWorkspaceDocResponse = client
+            .post(format!("{base}/api/hub/workspaces/instructions/apply"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::ApplyWorkspaceDocRequest {
+                workspace: Some(ws_str.clone()),
+                agent_id: None,
+                content: prop.proposed_content.clone(),
+                base_sha256: Some(prop.base_sha256.clone()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(applied.checkpoint_id.is_some());
+
+        let stale = client
+            .post(format!("{base}/api/hub/workspaces/instructions/apply"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::ApplyWorkspaceDocRequest {
+                workspace: Some(ws_str.clone()),
+                agent_id: None,
+                content: "# stale\n".to_string(),
+                base_sha256: Some(prop.base_sha256),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hub_workspace_skills_and_apply_skill_http_round_trip() {
+        let ws = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(ws.path().join(".meerai/skills/review")).unwrap();
+        std::fs::create_dir_all(ws.path().join(".agents/skills/review")).unwrap();
+        std::fs::create_dir_all(ws.path().join(".agents/skills/notes")).unwrap();
+        std::fs::create_dir_all(ws.path().join(".claude/skills/plan")).unwrap();
+        std::fs::write(
+            ws.path().join(".meerai/skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Review changes\n---\nCheck bugs.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.path().join(".agents/skills/review/SKILL.md"),
+            "---\nname: review\ndescription: Shadowed\n---\nShadow.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.path().join(".agents/skills/notes/SKILL.md"),
+            "---\nname: notes\ndescription: Write notes\ndisable-model-invocation: true\n---\nNotes.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            ws.path().join(".claude/skills/plan/SKILL.md"),
+            "---\nname: plan\ndescription: Plan work\n---\nPlan.\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(
+                outside.path().join("SKILL.md"),
+                "---\nname: escape\ndescription: Escape\n---\nBad.\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(outside.path(), ws.path().join(".meerai/skills/escape"))
+                .unwrap();
+        }
+
+        let store = Store::open(":memory:").unwrap();
+        let hub_registry = SessionRegistry::new();
+        let hub_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let hub_engine = HubEngine::new(
+            HubEngineConfig {
+                data_dir: Some(data_dir.path().to_path_buf()),
+                ..HubEngineConfig::default()
+            },
+            store,
+            Arc::clone(&hub_opener),
+            Arc::clone(&hub_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let ws_str = std::fs::canonicalize(ws.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        hub_engine
+            .runner()
+            .register_workspace(RegisterWorkspaceRequest {
+                path: ws_str.clone(),
+                create_orchestrator: false,
+                orchestrator_name: None,
+                provider: None,
+                model: None,
+            })
+            .unwrap();
+        let worker = hub_engine
+            .runner()
+            .create_agent(meerai_hub::CreateAgentRequest {
+                name: "helper".to_string(),
+                workspace: ws_str.clone(),
+                role: meerai_store::HubAgentRole::Worker,
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "ask".to_string(),
+                tool_profile: meerai_store::HubToolProfile::Readonly,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                notify_manager: meerai_store::HubNotifyMode::Always,
+                run_deadline_secs: 300,
+                max_cost_usd: None,
+                cost_window: None,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+        let worker_sid = "s-worker-skills-test".to_string();
+        let insert_sql = format!(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms) VALUES ('{worker_sid}', '{ws_esc}', '{ws_esc}', 0, 0)",
+            ws_esc = ws_str.replace('\'', "''"),
+        );
+        hub_engine
+            .runner()
+            .store()
+            .immediate(move |tx| {
+                tx.execute(&insert_sql, [])?;
+                Ok(())
+            })
+            .unwrap();
+        hub_engine
+            .runner()
+            .store()
+            .hub()
+            .attach_session_to_agent(&worker_sid, &worker.id, None)
+            .unwrap();
+
+        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker_session_id = SessionId::from(worker_sid.as_str());
+        hub_registry.register_opened(OpenedSession {
+            session_id: worker_session_id.clone(),
+            title: None,
+            backend: meerai_host::Backend::Native,
+            provider: "openai".to_string(),
+            model: "gpt-4o".to_string(),
+            approval_mode: meerai_policy::ApprovalMode::Ask,
+            transient: false,
+            effort: None,
+            temperature: None,
+            cwd: std::path::PathBuf::from(&ws_str),
+            events: Vec::new(),
+            cmd_tx,
+            event_rx,
+        });
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.hub = Some(HubMountConfig {
+            engine: hub_engine,
+            opener: hub_opener,
+            registry: hub_registry.clone(),
+            instructions: Arc::new(StaticInstructionWriter),
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let ws_enc = url::form_urlencoded::byte_serialize(ws_str.as_bytes()).collect::<String>();
+        let resp: meerai_protocol::hub::HubWorkspaceSkillsResponse = client
+            .get(format!(
+                "{base}/api/hub/workspaces/skills?workspace={ws_enc}"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<&str> = resp.skills.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["notes", "plan", "review"]);
+        assert_eq!(resp.skills[0].source, ".agents");
+        assert!(!resp.skills[0].model_invocable);
+        assert_eq!(resp.skills[1].source, ".claude");
+        assert_eq!(resp.skills[2].source, ".meerai");
+        assert_eq!(resp.skills[2].description, "Review changes");
+
+        let forbidden = client
+            .post(format!("{base}/api/hub/sessions/{worker_sid}/apply-skill"))
+            .header("Origin", &origin)
+            .header(super::HUB_SESSION_HEADER, &worker_sid)
+            .json(&serde_json::json!({ "name": "review" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let missing = client
+            .post(format!("{base}/api/hub/sessions/{worker_sid}/apply-skill"))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({ "name": "does-not-exist" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let applied = client
+            .post(format!("{base}/api/hub/sessions/{worker_sid}/apply-skill"))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({ "name": "review" }))
+            .send()
+            .await
+            .unwrap();
+        let applied_status = applied.status();
+        let applied_body = applied.text().await.unwrap();
+        assert_eq!(
+            applied_status,
+            reqwest::StatusCode::OK,
+            "body={applied_body}"
+        );
+        let mut saw_apply = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(
+                cmd,
+                meerai_agents::AgentCommand::ApplySkill { name, .. } if name == "review"
+            ) {
+                saw_apply = true;
+            }
+        }
+        assert!(saw_apply, "expected ApplySkill command for 'review'");
+        let detail = hub_registry.session_detail(&worker_session_id).unwrap();
+        assert!(detail.entries.iter().any(|e| matches!(
+            e,
+            meerai_host::LiveEntry::System { text, .. } if text == "Loaded skill @review"
+        )));
+
+        server.shutdown().await.unwrap();
     }
 }

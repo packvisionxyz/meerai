@@ -1,18 +1,31 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:meerai_desktop/api/protocol_models.dart';
 import 'package:meerai_desktop/api/server_target.dart';
+import 'package:meerai_desktop/api/sse_client.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/config/meerai_paths.dart';
 import 'package:meerai_desktop/daemon/daemon_client.dart';
 import 'package:meerai_desktop/daemon/daemon_controller.dart';
 import 'package:meerai_desktop/daemon/daemon_lock.dart';
+import 'package:meerai_desktop/features/studio/drawer/studio_review_tab.dart';
+import 'package:meerai_desktop/features/studio/idea_onboarding_view.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
+import 'package:meerai_desktop/features/studio/studio_drawer_panel.dart';
+import 'package:meerai_desktop/features/studio/studio_left_rail.dart';
 import 'package:meerai_desktop/features/studio/studio_mcp_vault_panel.dart';
 import 'package:meerai_desktop/features/studio/studio_mode_view.dart';
+import 'package:meerai_desktop/features/studio/studio_project_settings_modal.dart';
+import 'package:meerai_desktop/features/studio/studio_thread_scope.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
 import 'package:meerai_desktop/shell/shell_chrome_state.dart';
+import 'package:meerai_desktop/ui/widgets/chat_scroll.dart';
+import 'package:meerai_desktop/ui/widgets/list_row.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_trace_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
@@ -31,9 +44,21 @@ import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart'
 import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/spine_editor_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/constitution_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/studio_board_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/studio_changes_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/studio_chat_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/video_nle_view.dart';
+import 'package:meerai_desktop/ui/shared/model_picker_dialog.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
+import 'package:meerai_desktop/ui/shared/profile_default_model_panel.dart';
+import 'package:meerai_desktop/ui/widgets/activity_row.dart';
+import 'package:meerai_desktop/ui/widgets/composer.dart';
+import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
+import 'package:meerai_desktop/ui/widgets/form_dialog.dart';
+import 'package:meerai_desktop/ui/widgets/settings_group.dart';
+import 'package:meerai_desktop/ui/widgets/transcript.dart';
 
 import 'daemon_controller_test.dart';
 
@@ -42,6 +67,12 @@ class _CountingStudioApiClient extends StudioApiClient {
 
   int templateFetches = 0;
   int projectLists = 0;
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
 
   @override
   Future<List<StudioTemplateInfo>> fetchTemplates() async {
@@ -64,11 +95,18 @@ void main() {
     expect(gameCats, containsAll(['overview', 'constitution', 'game_3d', 'game_spine', 'game_physics']));
     expect(gameCats, isNot(contains('ai_prompt_arena')));
 
-    final aiCats = studioCategoriesForModules(const ['ai_dev'])
+    final devCats = studioCategoriesForModules(const ['dev'])
         .map((c) => c.id)
         .toSet();
-    expect(aiCats, containsAll(['overview', 'ai_prompt_arena', 'ai_eval_matrix', 'ai_agent_flows', 'ai_mcp_lab']));
-    expect(aiCats, isNot(contains('game_3d')));
+    expect(devCats, containsAll(['overview', 'ai_prompt_arena', 'ai_eval_matrix', 'ai_agent_flows', 'ai_mcp_lab']));
+    expect(devCats, isNot(contains('game_3d')));
+
+    final legacyAiCats = studioCategoriesForModules(const ['ai_dev'])
+        .map((c) => c.id)
+        .toSet();
+    expect(legacyAiCats, equals(devCats));
+    expect(studioModuleLabel('dev'), 'Dev');
+    expect(studioModuleLabel('ai_dev'), 'Dev');
 
     final hybridCats = studioCategoriesForModules(const ['game', 'video', 'audio'])
         .map((c) => c.id)
@@ -84,21 +122,21 @@ void main() {
       StudioTemplateInfo(
         id: 'game',
         name: 'Game Studio',
-        tagline: 'Three.js WebGPU & Rapier',
+        tagline: '2D/3D gameplay, code, audio, HUD & trailers',
         description: 'Game template',
         studioKind: 'game',
-        modules: ['game'],
+        modules: ['game', 'dev', 'audio', 'design', 'video'],
         targetRuntime: 'threejs_webgpu',
         category: 'flagship',
         assetRoots: ['assets/models'],
       ),
       StudioTemplateInfo(
-        id: 'ai_dev',
-        name: 'AI Developer Studio',
-        tagline: 'Prompt Arena & Evals',
-        description: 'AI template',
-        studioKind: 'ai_dev',
-        modules: ['ai_dev'],
+        id: 'dev',
+        name: 'Dev Studio',
+        tagline: 'Fullstack dev, UI tokens, Prompt Arena & Evals',
+        description: 'Dev template',
+        studioKind: 'dev',
+        modules: ['dev', 'design'],
         targetRuntime: 'ai_ts_sdk',
         category: 'flagship',
         assetRoots: ['assets/ai'],
@@ -114,8 +152,11 @@ void main() {
               onPressed: () async {
                 result = await showDialog<TemplateGalleryResult>(
                   context: context,
-                  builder: (_) =>
-                      const TemplateGalleryDialog(templates: templates),
+                  builder: (_) => const TemplateGalleryDialog(
+                    templates: templates,
+                    initialGitUserName: 'Default Author',
+                    initialGitUserEmail: 'default@example.com',
+                  ),
                 );
               },
               child: const Text('Open'),
@@ -128,7 +169,30 @@ void main() {
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('studio-template-card-ai_dev')));
+    final gameBadges = find.byKey(const Key('studio-template-card-modules-game'));
+    expect(gameBadges, findsOneWidget);
+    expect(
+      find.descendant(of: gameBadges, matching: find.text('Game')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gameBadges, matching: find.text('Dev')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gameBadges, matching: find.text('Audio')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gameBadges, matching: find.text('Design')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gameBadges, matching: find.text('Video')),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('studio-template-card-dev')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('studio-template-module-audio')));
     await tester.pumpAndSettle();
@@ -141,14 +205,38 @@ void main() {
       find.byKey(const Key('studio-template-path')),
       '/tmp/voice-eval-lab',
     );
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('studio-template-git-name')))
+          .controller
+          ?.text,
+      'Default Author',
+    );
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('studio-template-git-email')))
+          .controller
+          ?.text,
+      'default@example.com',
+    );
+    await tester.enterText(
+      find.byKey(const Key('studio-template-git-name')),
+      'Alice Dev',
+    );
+    await tester.enterText(
+      find.byKey(const Key('studio-template-git-email')),
+      'alice@example.com',
+    );
     await tester.tap(find.byKey(const Key('studio-template-create')));
     await tester.pumpAndSettle();
 
     expect(result, isNotNull);
-    expect(result!.templateId, 'ai_dev');
+    expect(result!.templateId, 'dev');
     expect(result!.name, 'Voice Eval Lab');
     expect(result!.rootPath, '/tmp/voice-eval-lab');
-    expect(result!.modules, containsAll(['ai_dev', 'audio']));
+    expect(result!.gitUserName, 'Alice Dev');
+    expect(result!.gitUserEmail, 'alice@example.com');
+    expect(result!.modules, containsAll(['dev', 'design', 'audio']));
   });
 
   testWidgets('WorkerJobsView displays worker spend caps and jobs', (
@@ -164,6 +252,17 @@ void main() {
       updatedAtMs: 1,
     );
     const workers = [
+      StudioWorkerInfo(
+        projectId: 'stu_1',
+        roleId: 'dev',
+        label: 'Dev',
+        disciplineGroup: 'dev',
+        mcpServers: ['context7', 'playwright'],
+        toolProfile: 'full',
+        approvalMode: 'ask',
+        maxCostUsd: 4.0,
+        spentUsd: 0.0,
+      ),
       StudioWorkerInfo(
         projectId: 'stu_1',
         roleId: 'artist-2d',
@@ -206,10 +305,83 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(find.text('Specialist Workers'), findsOneWidget);
+    expect(find.text('Dev'), findsWidgets);
+    expect(find.text('Game'), findsOneWidget);
+    expect(find.byKey(const Key('studio-worker-dev')), findsOneWidget);
     expect(find.byKey(const Key('studio-worker-artist-2d')), findsOneWidget);
     expect(find.text('Spend: \$0.45 / \$3.00'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('studio-job-sjob_1')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Generation & Render Jobs'), findsOneWidget);
     expect(find.byKey(const Key('studio-job-sjob_1')), findsOneWidget);
     expect(find.text('hero turnaround'), findsOneWidget);
+  });
+
+  testWidgets('WorkerJobsView rows fill narrow and wide widths without overflow', (
+    tester,
+  ) async {
+    const project = StudioProjectInfo(
+      id: 'stu_1',
+      rootPath: '/tmp/nebula',
+      name: 'Nebula',
+      studioKind: 'game',
+      modules: ['game'],
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    const workers = [
+      StudioWorkerInfo(
+        projectId: 'stu_1',
+        roleId: 'director',
+        label: 'Director',
+        disciplineGroup: 'shared',
+        summary: 'Plans work, updates Constitution, and coordinates workers.',
+        mcpServers: ['context7'],
+        toolProfile: 'full',
+        approvalMode: 'ask',
+        maxCostUsd: 2.0,
+        spentUsd: 0.0,
+      ),
+    ];
+
+    for (final width in [320.0, 620.0]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: width,
+                height: 700,
+                child: const WorkerJobsView(
+                  client: null,
+                  project: project,
+                  initialWorkers: workers,
+                  initialJobs: [],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('studio-worker-director')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final rowBox = tester.renderObject<RenderBox>(
+        find.byKey(const Key('studio-worker-director')),
+      );
+      expect(rowBox.size.width, closeTo(width - 2, 1.0));
+    }
   });
 
   testWidgets('StudioMcpVaultPanel renders header and refresh when offline', (
@@ -356,7 +528,7 @@ void main() {
     expect(find.byKey(const Key('sprite-pack-btn')), findsOneWidget);
   });
 
-  testWidgets('AI Dev viewports render arena, eval matrix, a2a, trace flamegraph, and mcp lab', (
+  testWidgets('Dev viewports render arena, eval matrix, a2a, trace flamegraph, and mcp lab', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -865,4 +1037,5069 @@ void main() {
       chrome.dispose();
     },
   );
+
+  testWidgets(
+    'TemplateGalleryDialog always shows browse button, auto-fills name, and supports setup mode',
+    (tester) async {
+      const templates = [
+        StudioTemplateInfo(
+          id: 'dev',
+          name: 'Dev Studio',
+          tagline: 'Fullstack dev & evals',
+          description: 'Fullstack dev workspace.',
+          studioKind: 'dev',
+          modules: ['dev'],
+          targetRuntime: 'ai_ts_sdk',
+          category: 'flagship',
+          assetRoots: ['assets/ai'],
+        ),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: TemplateGalleryDialog(
+              templates: templates,
+              bannerMessage: 'No studio.jsonc found.',
+              pickDirectory: ({initialDirectory}) async => '/tmp/my-app',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Setup Studio Project'), findsOneWidget);
+      expect(find.byKey(const Key('studio-template-banner')), findsOneWidget);
+      expect(find.byKey(const Key('studio-template-browse')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-template-browse')));
+      await tester.pumpAndSettle();
+
+      final nameField = tester.widget<TextField>(
+        find.byKey(const Key('studio-template-name')),
+      );
+      final pathField = tester.widget<TextField>(
+        find.byKey(const Key('studio-template-path')),
+      );
+      expect(pathField.controller?.text, '/tmp/my-app');
+      expect(nameField.controller?.text, 'my-app');
+    },
+  );
+
+  testWidgets(
+    'StudioModeView opens existing project, triggers setup on plain folder, and navigates files',
+    (tester) async {
+      final tmp = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('meerai-studio-open-test-'),
+      );
+      addTearDown(() async {
+        await tester.runAsync(() => tmp!.delete(recursive: true));
+      });
+      final paths = MeeraiPaths(
+        configDir: '${tmp!.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28860,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4242,
+            port: 28860,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28860',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4242,
+          port: 28860,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      final chrome = ShellChromeState();
+      var nextPick = '/tmp/plain-folder';
+      final fakeClient = _OpenAndFilesStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              pickDirectory: ({initialDirectory}) async => nextPick,
+              clientFactory: (_) => fakeClient,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('studio-onboarding-open-folder-btn')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-onboarding-open-folder-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Setup Studio Project'), findsOneWidget);
+      expect(find.byKey(const Key('studio-template-banner')), findsOneWidget);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      nextPick = '/tmp/saved-proj';
+      await tester.tap(
+        find.byKey(const Key('studio-onboarding-open-folder-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Saved Proj'), findsWidgets);
+      expect(find.byKey(const Key('studio-open-folder-btn')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-explorer-tab-files')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-file-entry-src')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-file-entry-src/app.ts')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-file-entry-src/app.ts')));
+      await tester.pumpAndSettle();
+      expect(find.text('export const ok = true;'), findsOneWidget);
+
+      daemon.dispose();
+      chrome.dispose();
+    },
+  );
+
+  registerStudioUpgradeTests();
+}
+
+class _OpenAndFilesStudioApiClient extends StudioApiClient {
+  _OpenAndFilesStudioApiClient({required super.target});
+
+  final List<StudioProjectInfo> _projects = [];
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [
+    StudioTemplateInfo(
+      id: 'dev',
+      name: 'Dev Studio',
+      tagline: 'Fullstack dev & evals',
+      description: 'Dev workspace.',
+      studioKind: 'dev',
+      modules: ['dev'],
+      targetRuntime: 'ai_ts_sdk',
+      category: 'flagship',
+      assetRoots: ['assets/ai'],
+    ),
+  ];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async =>
+      List.unmodifiable(_projects);
+
+  @override
+  Future<StudioOpenProjectResult> openProject(String rootPath) async {
+    if (rootPath == '/tmp/plain-folder') {
+      return const StudioOpenProjectResult(
+        status: 'needs_setup',
+        rootPath: '/tmp/plain-folder',
+        suggestedName: 'plain-folder',
+        hasManifest: false,
+      );
+    }
+    const proj = StudioProjectInfo(
+      id: 'stu_saved',
+      rootPath: '/tmp/saved-proj',
+      name: 'Saved Proj',
+      studioKind: 'dev',
+      modules: ['dev'],
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    if (!_projects.any((p) => p.id == proj.id)) {
+      _projects.add(proj);
+    }
+    return const StudioOpenProjectResult(
+      status: 'opened',
+      rootPath: '/tmp/saved-proj',
+      suggestedName: 'Saved Proj',
+      hasManifest: true,
+      project: proj,
+    );
+  }
+
+  @override
+  Future<StudioManifestDoc> getManifest(String id) async =>
+      const StudioManifestDoc(
+        projectId: 'stu_saved',
+        relPath: 'studio.jsonc',
+        content: '{}',
+        sha256: 'abc123def456',
+        studioKind: 'dev',
+        modules: ['dev'],
+      );
+
+  @override
+  Future<List<StudioAssetInfo>> listAssets(String id, {String? kind}) async =>
+      const [];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String id) async => const [];
+
+  @override
+  Future<List<StudioJobInfo>> listJobs(String id, {int limit = 50}) async =>
+      const [];
+
+  @override
+  Future<StudioDirListing> listProjectFiles(
+    String projectId, {
+    String path = '',
+    bool showHidden = false,
+  }) async {
+    if (path == 'src') {
+      return const StudioDirListing(
+        projectId: 'stu_saved',
+        rootPath: '/tmp/saved-proj',
+        relPath: 'src',
+        parentRelPath: '',
+        entries: [
+          StudioFileEntry(
+            name: 'app.ts',
+            relPath: 'src/app.ts',
+            isDir: false,
+            sizeBytes: 24,
+          ),
+        ],
+      );
+    }
+    return const StudioDirListing(
+      projectId: 'stu_saved',
+      rootPath: '/tmp/saved-proj',
+      relPath: '',
+      entries: [
+        StudioFileEntry(
+          name: 'src',
+          relPath: 'src',
+          isDir: true,
+          sizeBytes: 0,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<StudioTextFile> readProjectFile(String projectId, String path) async =>
+      StudioTextFile(
+        projectId: projectId,
+        relPath: path,
+        content: 'export const ok = true;',
+        truncated: false,
+        sizeBytes: 24,
+      );
+}
+
+class _RoleGuideMockStudioApiClient extends _ChatMockStudioApiClient {
+  _RoleGuideMockStudioApiClient({required super.target});
+
+  static const roleWorkers = [
+    StudioWorkerInfo(
+      projectId: 'stu_game',
+      roleId: 'director',
+      label: 'Director',
+      disciplineGroup: 'shared',
+      summary:
+          'Executes builds, updates Constitution, delegates to specialists, and verifies QA.',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_game',
+      roleId: 'product-manager',
+      label: 'Product Manager',
+      disciplineGroup: 'shared',
+      summary:
+          'Scopes MVPs, milestones, Change Requests, and acceptance criteria on the Board.',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_game',
+      roleId: 'critic-qa',
+      label: 'Critic QA',
+      disciplineGroup: 'shared',
+      summary:
+          'Read-only QA gate: inspects renders, shaders, and playtests with review pins.',
+      mcpServers: [],
+      toolProfile: 'readonly',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+  ];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async =>
+      roleWorkers;
+}
+
+class _ChatMockStudioApiClient extends StudioApiClient {
+  _ChatMockStudioApiClient({required super.target});
+
+  String? lastPrompt;
+  String? lastRole;
+  List<Map<String, dynamic>> lastAttachments = const [];
+  String? lastResetRole;
+  String? lastUpdatedThreadRole;
+  String? lastUpdatedWorkerApprovalMode;
+  String? lastApprovalDecision;
+  String? lastApprovalScope;
+  String? lastApprovalReason;
+  String? lastSelectedModelProvider;
+  String? lastSelectedModel;
+  String? lastSamplingEffort;
+  double? lastSamplingTemperature;
+  bool? lastClearTemperature;
+  bool cancelCalled = false;
+  final List<StudioThreadInfo> _threads = [];
+  StudioChatStateInfo _state = const StudioChatStateInfo(
+    projectId: 'stu_game',
+    roleId: 'director',
+    roleLabel: 'Director',
+    provider: 'openai',
+    model: 'gpt-5',
+    approvalMode: 'auto',
+    status: 'idle',
+  );
+
+  @override
+  Future<ProvidersCatalog> fetchProvidersCatalog() async =>
+      const ProvidersCatalog(
+        providers: [
+          ProviderSummary(
+            id: 'openai',
+            displayName: 'OpenAI',
+            configured: true,
+          ),
+          ProviderSummary(
+            id: 'anthropic',
+            displayName: 'Anthropic',
+            configured: true,
+          ),
+        ],
+        models: [
+          ModelItem(
+            id: 'gpt-5',
+            provider: 'openai',
+            displayName: 'GPT-5',
+          ),
+          ModelItem(
+            id: 'claude-sonnet-4',
+            provider: 'anthropic',
+            displayName: 'Claude Sonnet 4',
+          ),
+        ],
+      );
+
+  @override
+  Future<ProvidersCatalog> setModelContextWindow(
+    String providerId,
+    String model,
+    int? contextWindowTokens,
+  ) => fetchProvidersCatalog();
+
+  @override
+  Future<ProviderProbeResult> probeProviderModels(String providerId) async =>
+      ProviderProbeResult(providerId: providerId, reachable: true);
+
+  @override
+  Future<LlamaServerStatus> fetchLlamaServerStatus() async =>
+      const LlamaServerStatus();
+
+  @override
+  Future<HfLibrarySnapshot> fetchHfModels() async => const HfLibrarySnapshot();
+
+  @override
+  Future<StudioChatStateInfo> setChatModel(
+    String projectId, {
+    String? roleId,
+    required String provider,
+    required String model,
+  }) async {
+    lastSelectedModelProvider = provider;
+    lastSelectedModel = model;
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      threadId: _state.threadId,
+      sessionId: _state.sessionId ?? 'ses_1',
+      roleId: roleId ?? _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: provider,
+      model: model,
+      effort: _state.effort,
+      temperature: _state.temperature,
+      approvalMode: _state.approvalMode,
+      status: _state.status,
+    );
+    return _state;
+  }
+
+  @override
+  Future<StudioChatStateInfo> setThreadModel(
+    String projectId,
+    String threadId, {
+    required String provider,
+    required String model,
+  }) async {
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      threadId: threadId,
+      sessionId: _state.sessionId ?? 'ses_1',
+      roleId: _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: _state.provider,
+      model: _state.model,
+      effort: _state.effort,
+      temperature: _state.temperature,
+      approvalMode: _state.approvalMode,
+      status: _state.status,
+    );
+    return setChatModel(projectId, provider: provider, model: model);
+  }
+
+  @override
+  Future<StudioChatStateInfo> setChatSampling(
+    String projectId, {
+    String? roleId,
+    String? effort,
+    double? temperature,
+    bool clearTemperature = false,
+  }) async {
+    lastSamplingEffort = effort;
+    lastSamplingTemperature = temperature;
+    lastClearTemperature = clearTemperature;
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      threadId: _state.threadId,
+      sessionId: _state.sessionId ?? 'ses_1',
+      roleId: roleId ?? _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: _state.provider,
+      model: _state.model,
+      effort: effort ?? _state.effort,
+      temperature: clearTemperature
+          ? null
+          : (temperature ?? _state.temperature),
+      approvalMode: _state.approvalMode,
+      status: _state.status,
+    );
+    return _state;
+  }
+
+  @override
+  Future<StudioChatStateInfo> setThreadSampling(
+    String projectId,
+    String threadId, {
+    String? effort,
+    double? temperature,
+    bool clearTemperature = false,
+  }) async {
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      threadId: threadId,
+      sessionId: _state.sessionId ?? 'ses_1',
+      roleId: _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: _state.provider,
+      model: _state.model,
+      effort: _state.effort,
+      temperature: _state.temperature,
+      approvalMode: _state.approvalMode,
+      status: _state.status,
+    );
+    return setChatSampling(
+      projectId,
+      effort: effort,
+      temperature: temperature,
+      clearTemperature: clearTemperature,
+    );
+  }
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async => const [
+    StudioWorkerInfo(
+      projectId: 'stu_game',
+      roleId: 'director',
+      label: 'Director',
+      disciplineGroup: 'shared',
+      summary: 'Plans work and coordinates specialists.',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'ask',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_game',
+      roleId: 'dev',
+      label: 'Dev',
+      disciplineGroup: 'dev',
+      summary: 'Implements gameplay and tools.',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'ask',
+      spentUsd: 0.0,
+    ),
+  ];
+
+  @override
+  Future<StudioChatStateInfo> getChatState(String projectId) async => _state;
+
+  @override
+  Future<List<StudioThreadInfo>> listThreads(String projectId) async =>
+      List.unmodifiable(_threads);
+
+  @override
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async => _state;
+
+  @override
+  Future<StudioThreadInfo> updateThreadRole(
+    String projectId,
+    String threadId, {
+    required String roleId,
+  }) async {
+    lastUpdatedThreadRole = roleId;
+    final updated = StudioThreadInfo(
+      id: threadId,
+      projectId: projectId,
+      kind: roleId == 'director' ? 'director' : 'direct_worker',
+      roleId: roleId,
+      title: 'New session',
+      status: 'idle',
+      createdAtMs: 1,
+      updatedAtMs: 2,
+    );
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      threadId: threadId,
+      roleId: roleId,
+      roleLabel: roleId == 'dev' ? 'Dev' : 'Director',
+      provider: 'openai',
+      model: 'gpt-5',
+      approvalMode: _state.approvalMode,
+      status: 'idle',
+    );
+    return updated;
+  }
+
+  @override
+  Future<StudioWorkerInfo> updateWorker(
+    String projectId,
+    String roleId, {
+    String? provider,
+    String? model,
+    String? effort,
+    required List<String> mcpServers,
+    required String toolProfile,
+    required String approvalMode,
+    double? maxCostUsd,
+  }) async {
+    lastUpdatedWorkerApprovalMode = approvalMode;
+    return StudioWorkerInfo(
+      projectId: projectId,
+      roleId: roleId,
+      label: roleId == 'dev' ? 'Dev' : 'Director',
+      disciplineGroup: 'shared',
+      summary: 'Updated worker',
+      provider: provider,
+      model: model,
+      effort: effort,
+      mcpServers: mcpServers,
+      toolProfile: toolProfile,
+      approvalMode: approvalMode,
+      maxCostUsd: maxCostUsd,
+      spentUsd: 0.0,
+    );
+  }
+
+  @override
+  Future<StudioChatStateInfo> sendChatPrompt(
+    String projectId, {
+    required String prompt,
+    String? display,
+    String? roleId,
+    String? provider,
+    String? model,
+    String? effort,
+    List<Map<String, dynamic>> attachments = const [],
+  }) async {
+    lastPrompt = prompt;
+    lastRole = roleId;
+    lastAttachments = attachments;
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      sessionId: 'ses_1',
+      roleId: roleId ?? 'director',
+      roleLabel: roleId == 'dev' ? 'Dev' : 'Director',
+      provider: 'openai',
+      model: 'gpt-5',
+      status: 'idle',
+      entries: [
+        StudioChatEntryInfo(
+          id: 'e1',
+          kind: 'user',
+          role: 'operator',
+          text: prompt,
+          atMs: 1,
+        ),
+        const StudioChatEntryInfo(
+          id: 'e2',
+          kind: 'assistant',
+          role: 'director',
+          text: 'Combat loop plan ready.',
+          atMs: 2,
+        ),
+      ],
+    );
+    return _state;
+  }
+
+  @override
+  Future<void> cancelChat(String projectId) async {
+    cancelCalled = true;
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      sessionId: _state.sessionId,
+      roleId: _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: _state.provider,
+      model: _state.model,
+      effort: _state.effort,
+      status: 'idle',
+      entries: _state.entries,
+    );
+  }
+
+  @override
+  Future<void> approveChat(
+    String projectId, {
+    required String requestId,
+    required String decision,
+    String? scope,
+    String? reason,
+  }) async {
+    lastApprovalDecision = decision;
+    lastApprovalScope = scope;
+    lastApprovalReason = reason;
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      sessionId: _state.sessionId,
+      roleId: _state.roleId,
+      roleLabel: _state.roleLabel,
+      provider: _state.provider,
+      model: _state.model,
+      effort: _state.effort,
+      status: 'running',
+      entries: _state.entries,
+    );
+  }
+
+  @override
+  Future<StudioChatStateInfo> resetChat(
+    String projectId, {
+    String? roleId,
+  }) async {
+    lastResetRole = roleId;
+    final nextRole = roleId ?? 'director';
+    _state = StudioChatStateInfo(
+      projectId: projectId,
+      roleId: nextRole,
+      roleLabel: nextRole == 'dev' ? 'Dev' : 'Director',
+      provider: 'openai',
+      model: 'gpt-5',
+      status: 'idle',
+    );
+    return _state;
+  }
+}
+
+class _WorkerConfigStudioApiClient extends StudioApiClient {
+  _WorkerConfigStudioApiClient({required super.target});
+
+  StudioWorkerInfo worker = const StudioWorkerInfo(
+    projectId: 'stu_game',
+    roleId: 'dev',
+    label: 'Dev',
+    disciplineGroup: 'dev',
+    mcpServers: ['context7'],
+    toolProfile: 'full',
+    approvalMode: 'ask',
+    maxCostUsd: 4.0,
+    spentUsd: 0.0,
+  );
+  String? lastProvider;
+  String? lastModel;
+  String? lastEffort;
+  double? lastMaxCost;
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async => [
+    worker,
+  ];
+
+  @override
+  Future<List<StudioJobInfo>> listJobs(
+    String projectId, {
+    int limit = 50,
+  }) async => const [];
+
+  @override
+  Future<ProvidersCatalog> fetchProvidersCatalog() async =>
+      const ProvidersCatalog(
+        providers: [
+          ProviderSummary(
+            id: 'openai',
+            displayName: 'OpenAI',
+            configured: true,
+          ),
+        ],
+        models: [
+          ModelItem(
+            id: 'gpt-5.4',
+            provider: 'openai',
+            displayName: 'GPT-5.4',
+          ),
+        ],
+      );
+
+  @override
+  Future<StudioWorkerInfo> updateWorker(
+    String projectId,
+    String roleId, {
+    String? provider,
+    String? model,
+    String? effort,
+    required List<String> mcpServers,
+    required String toolProfile,
+    required String approvalMode,
+    double? maxCostUsd,
+  }) async {
+    lastProvider = provider;
+    lastModel = model;
+    lastEffort = effort;
+    lastMaxCost = maxCostUsd;
+    worker = StudioWorkerInfo(
+      projectId: projectId,
+      roleId: roleId,
+      label: worker.label,
+      disciplineGroup: worker.disciplineGroup,
+      provider: provider,
+      model: model,
+      effort: effort,
+      mcpServers: mcpServers,
+      toolProfile: toolProfile,
+      approvalMode: approvalMode,
+      maxCostUsd: maxCostUsd,
+      spentUsd: worker.spentUsd,
+    );
+    return worker;
+  }
+}
+
+void registerStudioUpgradeTests() {
+  testWidgets(
+    'WorkerJobsView renders Game Studio Launchpad and configures worker provider/model',
+    (tester) async {
+      final client = _WorkerConfigStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: WorkerJobsView(
+              client: client,
+              project: project,
+              onNavigateTab: (_) {},
+              onOpenProviders: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Game Studio Launchpad'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-launchpad-codegen-btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-launchpad-playtest-btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-worker-dev')),
+          matching: find.text('Model: Studio default'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-worker-config-dev')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-worker-config-dev')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-worker-config-provider')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenAI').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-worker-config-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GPT-5.4').last);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-worker-config-effort')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High').last);
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('studio-worker-config-max-cost')),
+        '7.50',
+      );
+      await tester.tap(find.byKey(const Key('studio-worker-config-save')));
+      await tester.pumpAndSettle();
+
+      expect(client.lastProvider, 'openai');
+      expect(client.lastModel, 'gpt-5.4');
+      expect(client.lastEffort, 'high');
+      expect(client.lastMaxCost, 7.5);
+      expect(find.text('openai / gpt-5.4 · high'), findsOneWidget);
+      expect(find.text('full'), findsOneWidget);
+      expect(find.text('ask'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ProfileDefaultModelPanel saves provider and model outside Provider Vault',
+    (tester) async {
+      String? savedProvider;
+      String? savedModel;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ProfileDefaultModelPanel(
+              title: 'Studio Default Model',
+              description: 'Global default model for Studio.',
+              daemonRunning: true,
+              fetchCatalog: () async => const ProvidersCatalog(
+                defaultProvider: 'openai',
+                defaultModel: 'gpt-5',
+                providers: [
+                  ProviderSummary(
+                    id: 'openai',
+                    displayName: 'OpenAI',
+                    configured: true,
+                  ),
+                ],
+                models: [
+                  ModelItem(
+                    id: 'gpt-5',
+                    provider: 'openai',
+                    displayName: 'GPT-5',
+                  ),
+                  ModelItem(
+                    id: 'gpt-5.4',
+                    provider: 'openai',
+                    displayName: 'GPT-5.4',
+                  ),
+                ],
+              ),
+              saveDefaultModel: ({required provider, required model}) async {
+                savedProvider = provider;
+                savedModel = model;
+                return ProvidersCatalog(
+                  defaultProvider: provider,
+                  defaultModel: model,
+                  providers: const [
+                    ProviderSummary(
+                      id: 'openai',
+                      displayName: 'OpenAI',
+                      configured: true,
+                    ),
+                  ],
+                  models: const [
+                    ModelItem(
+                      id: 'gpt-5.4',
+                      provider: 'openai',
+                      displayName: 'GPT-5.4',
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('openai / gpt-5'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('profile-default-model')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('GPT-5.4').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('profile-default-save')));
+      await tester.pumpAndSettle();
+
+      expect(savedProvider, 'openai');
+      expect(savedModel, 'gpt-5.4');
+      expect(find.text('Saved default model: openai / gpt-5.4'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView shows game starters and sends prompt to selected worker',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              onOpenWorkers: () {},
+              onOpenStudioDefaults: () {},
+              onOpenProviders: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(Composer), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-composer-model-button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('studio-chat-empty')), findsOneWidget);
+      expect(find.text('Start with Director'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        'Design the combat loop',
+      );
+      await tester.tap(find.byKey(const Key('studio-chat-send-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.lastPrompt, 'Design the combat loop');
+      expect(client.lastRole, 'director');
+      expect(find.text('Design the combat loop'), findsOneWidget);
+      expect(find.text('Combat loop plan ready.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView shows role guide cards and switches empty thread to Product Manager',
+    (tester) async {
+      final client = _RoleGuideMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              initialWorkers: _RoleGuideMockStudioApiClient.roleWorkers,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-chat-role-guide')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-role-guide-product-manager')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('studio-role-guide-director')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-role-guide-critic-qa')),
+        findsOneWidget,
+      );
+      expect(find.text('Start with Director'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-role-guide-product-manager')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Start with Product Manager'), findsOneWidget);
+      expect(find.text('Scope MVP milestone'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView shared Composer opens ModelPickerDialog for model, effort, and temperature',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      var openedDefaults = false;
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              onOpenWorkers: () {},
+              onOpenStudioDefaults: () => openedDefaults = true,
+              onOpenProviders: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-composer-model-button')));
+      await tester.pumpAndSettle();
+      expect(openedDefaults, isFalse);
+      expect(find.byType(ModelPickerDialog), findsOneWidget);
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ModelPickerDialog),
+          matching: find.text('high'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastSamplingEffort, 'high');
+
+      final tempField = find.descendant(
+        of: find.byType(ModelPickerDialog),
+        matching: find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == 'auto',
+        ),
+      );
+      await tester.enterText(tempField, '0.3');
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(ModelPickerDialog),
+              matching: find.widgetWithText(OutlinedButton, 'Apply'),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastSamplingTemperature, 0.3);
+      expect(client.lastClearTemperature, isFalse);
+
+      await tester.tap(
+        find.byKey(const Key('model-row-anthropic/claude-sonnet-4')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastSelectedModelProvider, 'anthropic');
+      expect(client.lastSelectedModel, 'claude-sonnet-4');
+      expect(find.text('claude-sonnet-4 · high · T0.3'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-chat-role-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dev').last);
+      await tester.pumpAndSettle();
+      expect(client.lastResetRole, 'dev');
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        'Build movement controller',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+
+      expect(client.lastPrompt, 'Build movement controller');
+      expect(client.lastRole, 'dev');
+
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_2',
+        roleId: 'dev',
+        roleLabel: 'Dev',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'running',
+        streamingText: 'Working on controller…',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              key: const ValueKey('running-chat'),
+              client: client,
+              project: project,
+              initialState: client._state,
+              initialWorkers: await client.listWorkers(project.id),
+              onOpenWorkers: () {},
+              onOpenStudioDefaults: () => openedDefaults = true,
+              onOpenProviders: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byKey(const Key('studio-chat-stop-btn')), findsOneWidget);
+      expect(find.byKey(const Key('studio-chat-send-btn')), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        'Queue me',
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('studio-chat-send-btn')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-chat-stop-btn')));
+      await tester.pumpAndSettle();
+      expect(client.cancelCalled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView handles /model, /effort, and clearing temperature via ModelPickerDialog',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        threadId: 'thr_1',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        effort: 'medium',
+        temperature: 0.5,
+        approvalMode: 'auto',
+        status: 'idle',
+      );
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              initialState: client._state,
+              initialWorkers: await client.listWorkers(project.id),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-5 · medium · T0.5'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        '/effort max',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(client.lastSamplingEffort, 'max');
+      expect(find.text('gpt-5 · max · T0.5'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        '/model',
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byType(ModelPickerDialog), findsOneWidget);
+
+      final tempField = find.descendant(
+        of: find.byType(ModelPickerDialog),
+        matching: find.byWidgetPredicate(
+          (w) => w is TextField && w.decoration?.hintText == 'auto',
+        ),
+      );
+      await tester.enterText(tempField, '');
+      await tester.tap(
+        find
+            .descendant(
+              of: find.byType(ModelPickerDialog),
+              matching: find.widgetWithText(OutlinedButton, 'Apply'),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastClearTemperature, isTrue);
+      expect(find.text('gpt-5 · max'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ReviewDiffView uses shared Select widgets with human labels',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: const Scaffold(
+            body: ReviewDiffView(client: null, projectId: 'p1'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(DropdownButton<String>), findsNothing);
+      expect(find.text('2D Image'), findsOneWidget);
+      expect(find.text('Minor'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView folds tool calls into ActivityDigestRow and hides raw JSON by default',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'idle',
+        entries: [
+          StudioChatEntryInfo(
+            id: 'u1',
+            kind: 'user',
+            role: 'operator',
+            text: 'Plan the tower defense map',
+            atMs: 1,
+          ),
+          StudioChatEntryInfo(
+            id: 'a_think',
+            kind: 'assistant',
+            role: 'director',
+            text: '',
+            reasoning: 'Checking repository files first.',
+            atMs: 2,
+          ),
+          StudioChatEntryInfo(
+            id: 't1',
+            kind: 'tool',
+            role: 'director',
+            toolName: 'code-list_dir',
+            args: '{"path":"."}',
+            output: 'src/\nREADME.md',
+            text: 'src/\nREADME.md',
+            status: 'completed',
+            atMs: 3,
+          ),
+          StudioChatEntryInfo(
+            id: 't2',
+            kind: 'tool',
+            role: 'director',
+            toolName: 'code-shell',
+            args: '{"command":"find . -maxdepth 2"}',
+            output: './src',
+            text: './src',
+            status: 'completed',
+            atMs: 4,
+          ),
+          StudioChatEntryInfo(
+            id: 'a_final',
+            kind: 'assistant',
+            role: 'director',
+            text: 'Here is the initial map architecture.',
+            atMs: 5,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              initialState: client._state,
+              initialWorkers: await client.listWorkers(project.id),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(UserMessageBubble), findsOneWidget);
+      expect(find.byType(ActivityDigestRow), findsOneWidget);
+      expect(find.byType(AssistantMessage), findsOneWidget);
+      expect(find.text('Here is the initial map architecture.'), findsOneWidget);
+      expect(find.text('{"path":"."}'), findsNothing);
+      expect(find.text('{"command":"find . -maxdepth 2"}'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView approval card renders details and sends structured decisions',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'waiting_approval',
+        entries: [
+          StudioChatEntryInfo(
+            id: 'u1',
+            kind: 'user',
+            role: 'operator',
+            text: 'Inspect repo history',
+            atMs: 1,
+          ),
+        ],
+        pendingApprovals: [
+          StudioChatApprovalInfo(
+            requestId: 'req_1',
+            toolName: 'Shell command',
+            summary: 'git log --oneline -10',
+            effect: 'execute',
+          ),
+        ],
+      );
+
+      Future<void> pumpApproval() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.dark),
+            home: Scaffold(
+              body: StudioChatView(
+                key: UniqueKey(),
+                client: client,
+                project: project,
+                initialState: client._state,
+                initialWorkers: await client.listWorkers(project.id),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await pumpApproval();
+      expect(find.byKey(const Key('studio-approval-card-req_1')), findsOneWidget);
+      expect(find.text('git log --oneline -10'), findsOneWidget);
+      expect(find.text('execute'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-approve-once-req_1')));
+      await tester.pump();
+      await tester.pump();
+      expect(client.lastApprovalDecision, 'accept');
+      expect(client.lastApprovalScope, isNull);
+
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'waiting_approval',
+        entries: [
+          StudioChatEntryInfo(
+            id: 'u1',
+            kind: 'user',
+            role: 'operator',
+            text: 'Inspect repo history',
+            atMs: 1,
+          ),
+        ],
+        pendingApprovals: [
+          StudioChatApprovalInfo(
+            requestId: 'req_1',
+            toolName: 'Shell command',
+            summary: 'git log --oneline -10',
+            effect: 'execute',
+          ),
+        ],
+      );
+      await pumpApproval();
+      await tester.tap(find.byKey(const Key('studio-approve-session-req_1')));
+      await tester.pump();
+      await tester.pump();
+      expect(client.lastApprovalDecision, 'accept_for_session');
+      expect(client.lastApprovalScope, 'session');
+
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'waiting_approval',
+        entries: [
+          StudioChatEntryInfo(
+            id: 'u1',
+            kind: 'user',
+            role: 'operator',
+            text: 'Inspect repo history',
+            atMs: 1,
+          ),
+        ],
+        pendingApprovals: [
+          StudioChatApprovalInfo(
+            requestId: 'req_1',
+            toolName: 'Shell command',
+            summary: 'git log --oneline -10',
+            effect: 'execute',
+          ),
+        ],
+      );
+      await pumpApproval();
+      await tester.tap(find.byKey(const Key('studio-approve-reason-req_1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-deny-reason-input')),
+        'Avoid running shell commands here',
+      );
+      await tester.tap(find.byKey(const Key('studio-deny-reason-submit')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(client.lastApprovalDecision, 'decline_with_reason');
+      expect(client.lastApprovalReason, 'Avoid running shell commands here');
+    },
+  );
+
+  testWidgets(
+    'StudioChatView confirms before switching worker role when chat has history',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      client._state = const StudioChatStateInfo(
+        projectId: 'stu_game',
+        sessionId: 'ses_1',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'idle',
+        entries: [
+          StudioChatEntryInfo(
+            id: 'u1',
+            kind: 'user',
+            role: 'operator',
+            text: 'Existing conversation',
+            atMs: 1,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              initialState: client._state,
+              initialWorkers: await client.listWorkers(project.id),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-chat-role-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dev').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Switch to Dev?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(client.lastResetRole, isNull);
+
+      await tester.tap(find.byKey(const Key('studio-chat-role-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dev').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-chat-role-switch-confirm')));
+      await tester.pumpAndSettle();
+      expect(client.lastResetRole, 'dev');
+    },
+  );
+
+  testWidgets(
+    'StudioChatView updates active thread role, hides chevron when disabled, and toggles approval mode',
+    (tester) async {
+      const project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: '/tmp/starlight',
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: null,
+              project: project,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final offlineRoleChip = tester.widget<ComposerChip>(
+        find.descendant(
+          of: find.byKey(const Key('studio-chat-role-select')),
+          matching: find.byType(ComposerChip),
+        ),
+      );
+      expect(offlineRoleChip.showChevron, isFalse);
+
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28862),
+      );
+      addTearDown(client.dispose);
+      client._threads.add(
+        const StudioThreadInfo(
+          id: 'thr_empty',
+          projectId: 'stu_game',
+          kind: 'director',
+          roleId: 'director',
+          title: 'New session',
+          status: 'idle',
+          createdAtMs: 1,
+          updatedAtMs: 1,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              key: const ValueKey('online-chat'),
+              client: client,
+              project: project,
+              activeThreadId: 'thr_empty',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final onlineRoleChip = tester.widget<ComposerChip>(
+        find.descendant(
+          of: find.byKey(const Key('studio-chat-role-select')),
+          matching: find.byType(ComposerChip),
+        ),
+      );
+      expect(onlineRoleChip.showChevron, isTrue);
+
+      await tester.tap(find.byKey(const Key('studio-chat-role-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dev').last);
+      await tester.pumpAndSettle();
+      expect(client.lastUpdatedThreadRole, 'dev');
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-chat-approval-select')),
+          matching: find.text('Auto'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('studio-chat-approval-select')));
+      await tester.pumpAndSettle();
+      expect(client.lastUpdatedWorkerApprovalMode, 'plan');
+    },
+  );
+
+  testWidgets(
+    'StudioChatView attaches files and folders, hides model chevron, and sends attachments',
+    (tester) async {
+      final client = _ChatMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      addTearDown(client.dispose);
+      final tempDir = Directory.systemTemp.createTempSync('studio_attach_');
+      addTearDown(() => tempDir.deleteSync(recursive: true));
+      final sampleFile = File('${tempDir.path}/notes.txt')
+        ..writeAsStringSync('hello');
+      final subDir = Directory('${tempDir.path}/assets')..createSync();
+      final project = StudioProjectInfo(
+        id: 'stu_game',
+        rootPath: tempDir.path,
+        name: 'Starlight',
+        studioKind: 'game',
+        modules: const ['game'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              pickFile: () async => sampleFile.path,
+              pickDirectory: ({initialDirectory}) async => subDir.path,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final modelChip = tester.widget<ComposerChip>(
+        find.descendant(
+          of: find.byKey(const Key('studio-composer-model-button')),
+          matching: find.byType(ComposerChip),
+        ),
+      );
+      expect(modelChip.showChevron, isFalse);
+
+      await tester.tap(find.byKey(const Key('composer-attach-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('composer-attach-file')));
+      await tester.pumpAndSettle();
+      expect(find.text('notes.txt'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('composer-attach-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('composer-attach-folder')));
+      await tester.pumpAndSettle();
+      expect(find.text('assets'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-chat-send-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.lastPrompt, '');
+      expect(client.lastAttachments, [
+        {'path': sampleFile.path, 'kind': 'file'},
+        {'path': subDir.path, 'kind': 'dir'},
+      ]);
+      expect(find.text('notes.txt'), findsNothing);
+      expect(find.text('assets'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView forwards quoted file taps and StudioDrawerPanel hosts Files tab',
+    (tester) async {
+      final projDir = Directory.systemTemp.createTempSync('meerai_studio_files_');
+      addTearDown(() => projDir.deleteSync(recursive: true));
+      File('${projDir.path}/README.md').writeAsStringSync('# Studio\n');
+
+      final project = StudioProjectInfo(
+        id: 'stu_files',
+        rootPath: projDir.path,
+        name: 'Files Demo',
+        studioKind: 'dev',
+        modules: const ['dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      (String, int?)? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: null,
+              project: project,
+              onOpenFile: (path, line) => tapped = (path, line),
+              initialState: const StudioChatStateInfo(
+                projectId: 'stu_files',
+                roleId: 'director',
+                roleLabel: 'Director',
+                provider: 'openai',
+                model: 'gpt-5',
+                status: 'idle',
+                entries: [
+                  StudioChatEntryInfo(
+                    id: 'u1',
+                    kind: 'user',
+                    role: 'operator',
+                    text: 'Open `README.md` please',
+                    atMs: 1,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('README.md'));
+      await tester.pump();
+      expect(tapped, ('README.md', null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioDrawerPanel(
+              client: null,
+              project: project,
+              manifest: null,
+              tabs: const [
+                StudioRightTabInstance(
+                  id: 't1',
+                  kind: StudioDrawerTab.files,
+                  title: 'Files',
+                ),
+              ],
+              activeTabId: 't1',
+              onSelectTab: (_) {},
+              onCloseTab: (_) {},
+              onNewLauncherTab: () {},
+              onOpenKind: (_) {},
+              onToggleModule: (_) {},
+              onSaveDefaults: ({provider, model, effort}) async {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('workspace-files-panel')), findsOneWidget);
+      expect(find.byKey(const Key('studio-drawer-tab-files')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioMcpVaultPanel renders scope selector, custom servers, and actions',
+    (tester) async {
+      final client = _McpVaultMockStudioApiClient(
+        target: ServerTarget.local(port: 28861),
+      );
+      addTearDown(client.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioMcpVaultPanel(
+              client: client,
+              daemonRunning: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-mcp-scope-select')), findsOneWidget);
+      expect(find.byKey(const Key('studio-mcp-add-btn')), findsOneWidget);
+      expect(find.byKey(const Key('studio-mcp-trust-btn')), findsOneWidget);
+      expect(find.byKey(const Key('studio-mcp-row-my-tools')), findsOneWidget);
+      expect(find.text('Test / Reconnect'), findsOneWidget);
+      expect(find.text('Set Key'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AssetPreviewTabs loads initial text document in initState',
+    (tester) async {
+      final loaded = <String>[];
+      const asset = StudioAssetInfo(
+        id: 'ast_doc',
+        projectId: 'p1',
+        relPath: 'docs/plan.md',
+        kind: 'story',
+        contentSha256: 'abc',
+        sizeBytes: 12,
+        metadataJson: '{}',
+        diagnosticsJson: '[]',
+        parseState: 'ok',
+        updatedAtMs: 1,
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: AssetPreviewTabs(
+              client: null,
+              projectId: 'p1',
+              tabs: [StudioAssetTab(asset: asset)],
+              activeAssetId: asset.id,
+              onSelect: (_) {},
+              onPin: (_) {},
+              onClose: (_) {},
+              documentLoader: (id) async {
+                loaded.add(id);
+                return const StudioDocumentData(
+                  projectId: 'p1',
+                  assetId: 'ast_doc',
+                  relPath: 'docs/plan.md',
+                  content: '# Initial Plan',
+                  sha256: 'sha1',
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(loaded, ['ast_doc']);
+      expect(find.text('# Initial Plan'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioModeView onStudioOpenSearch opens search dialog and selects asset',
+    (tester) async {
+      Directory? tmp;
+      await tester.runAsync(() async {
+        tmp = await Directory.systemTemp.createTemp('meerai-studio-s-');
+      });
+      addTearDown(() async {
+        await tester.runAsync(() => tmp!.delete(recursive: true));
+      });
+      final paths = MeeraiPaths(
+        configDir: '${tmp!.path}/config/meerai',
+        dataDir: '${tmp!.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28862,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4242,
+            port: 28862,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28862',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4242,
+          port: 28862,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      final chrome = ShellChromeState();
+      final fakeClient = _SearchMockStudioApiClient(
+        target: ServerTarget.local(port: 28862),
+      );
+      addTearDown(() {
+        fakeClient.dispose();
+        daemon.dispose();
+        chrome.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (_) => fakeClient,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      chrome.onStudioOpenSearch?.call();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-search-dialog')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('studio-search-input')),
+        'hero',
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-search-result-a_hero')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('studio-search-result-a_hero')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-search-dialog')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'AC-9: inline question card submits selected option via thread endpoint',
+    (tester) async {
+      final client = _Phase2MockStudioApiClient(
+        target: ServerTarget.local(port: 28863),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: _Phase2MockStudioApiClient._project,
+              initialThreads: const [
+                StudioThreadInfo(
+                  id: 'sthr_1',
+                  projectId: 'stu_p2',
+                  kind: 'director',
+                  roleId: 'director',
+                  title: 'Director',
+                  status: 'waiting_question',
+                ),
+              ],
+              initialState: const StudioChatStateInfo(
+                projectId: 'stu_p2',
+                sessionId: 'sess_1',
+                roleId: 'director',
+                roleLabel: 'Director',
+                provider: 'openai',
+                model: 'gpt-4o',
+                status: 'waiting_question',
+                pendingQuestions: [
+                  StudioChatQuestionInfo(
+                    requestId: 'q_1',
+                    questions: [
+                      StudioChatQuestionPromptInfo(
+                        header: 'Style',
+                        question: 'Which art direction?',
+                        options: [
+                          StudioChatQuestionOptionInfo(label: 'Low-poly 3D'),
+                          StudioChatQuestionOptionInfo(label: 'Pixel 2D'),
+                        ],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('studio-chat-thread-bar')), findsOneWidget);
+      expect(find.byKey(const Key('studio-question-card-q_1')), findsOneWidget);
+
+      await tester.tap(find.text('Low-poly 3D'));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('studio-question-submit-q_1')));
+      await tester.pump();
+
+      expect(client.lastAnsweredRequestId, 'q_1');
+      expect(client.lastAnsweredValues, ['Low-poly 3D']);
+    },
+  );
+
+  testWidgets(
+    'AC-11: ConstitutionView Update with Prompt previews diff and applies with baseSha256',
+    (tester) async {
+      final client = _Phase2MockStudioApiClient(
+        target: ServerTarget.local(port: 28863),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ConstitutionView(
+              client: client,
+              projectId: 'stu_p2',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.byKey(const Key('studio-constitution-propose-btn')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('studio-constitution-prompt-input')),
+        'Target 60 FPS on M1',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-constitution-preview-btn')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Target 60 FPS on M1'), findsWidgets);
+      await tester.tap(find.byKey(const Key('studio-constitution-apply-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.lastUpdatedBaseSha, 'sha_v1');
+      expect(client.lastUpdatedContent, contains('Target 60 FPS on M1'));
+    },
+  );
+
+  testWidgets(
+    'Phase 3: StudioBoardView lists milestones & CRs, creates CR, and executes/applies',
+    (tester) async {
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28865),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Vertical Slice'), findsOneWidget);
+      expect(find.text('Add hero rig'), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-execute-scr_1')), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsNothing);
+      expect(find.byKey(const Key('studio-cr-diff-scr_1')), findsNothing);
+      expect(find.byKey(const Key('studio-cr-changes-scr_1')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-cr-execute-scr_1')));
+      await tester.pumpAndSettle();
+      expect(client.executedCrId, 'scr_1');
+      expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-diff-scr_1')), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-changes-scr_1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-cr-apply-scr_1')));
+      await tester.pumpAndSettle();
+      expect(client.appliedCrId, 'scr_1');
+      expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-new-cr-btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-title-input')),
+        'Add boss AI',
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-submit-btn')));
+      await tester.pumpAndSettle();
+      expect(client.createdCrTitle, 'Add boss AI');
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView supports Kanban drag and drop from Backlog to To Do, In Review, and Done',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28881),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final col in ['backlog', 'todo', 'in_progress', 'in_review', 'done']) {
+        expect(find.byKey(Key('studio-board-col-$col')), findsOneWidget);
+      }
+
+      Finder cardInCol(String col) => find.descendant(
+        of: find.byKey(Key('studio-board-col-$col')),
+        matching: find.byKey(const Key('studio-cr-card-scr_1')),
+      );
+
+      expect(cardInCol('backlog'), findsOneWidget);
+
+      await tester.timedDragFrom(
+        tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        tester.getCenter(find.byKey(const Key('studio-board-col-todo'))) -
+            tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+      expect(client.executedCrId, 'scr_1');
+      expect(client.lastExecuteSchedule, 'auto');
+      expect(cardInCol('in_progress'), findsOneWidget);
+
+      await tester.timedDragFrom(
+        tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        tester.getCenter(find.byKey(const Key('studio-board-col-in_review'))) -
+            tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+      expect(client.updatedStatuses, contains('in_review'));
+      expect(cardInCol('in_review'), findsOneWidget);
+
+      await tester.timedDragFrom(
+        tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        tester.getCenter(find.byKey(const Key('studio-board-col-done'))) -
+            tester.getCenter(find.byKey(const Key('studio-cr-card-scr_1'))),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+      expect(client.appliedCrId, 'scr_1');
+      expect(cardInCol('done'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView shows queued ticket in To Do and opens ticket status & logs dialog',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28882),
+      )..initialStatus = 'queued';
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-col-todo')),
+          matching: find.byKey(const Key('studio-cr-card-scr_1')),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Queued'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-cr-detail-logs')), findsOneWidget);
+      expect(find.text('Subtasks (1)'), findsOneWidget);
+      expect(find.textContaining('Queued in To Do'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView supports drag-and-drop reordering and Stop/Steer/Continue/Revert',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28883),
+      )..includeSecondCr = true;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.timedDragFrom(
+        tester.getCenter(find.byKey(const Key('studio-cr-card-scr_2'))),
+        tester.getCenter(find.byKey(const Key('studio-board-slot-backlog-0'))) -
+            tester.getCenter(find.byKey(const Key('studio-cr-card-scr_2'))),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastReorderedIds, ['scr_2', 'scr_1']);
+
+      await tester.tap(find.byKey(const Key('studio-cr-execute-scr_1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-stop-scr_1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-steer-input')),
+        'Keep the existing API shape',
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-steer-btn')));
+      await tester.pumpAndSettle();
+      expect(client.lastSteerPrompt, 'Keep the existing API shape');
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-cr-stop-scr_1')));
+      await tester.pumpAndSettle();
+      expect(client.stoppedCrId, 'scr_1');
+      expect(find.byKey(const Key('studio-cr-continue-scr_1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-cr-revert-scr_1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-cr-revert-confirm-btn')));
+      await tester.pumpAndSettle();
+      expect(client.revertedCrId, 'scr_1');
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView auto-refreshes when milestone_updated and change_request_updated SSE events arrive',
+    (tester) async {
+      final client = _LiveBoardSseMockClient(
+        target: ServerTarget.local(port: 28879),
+      );
+      final ctrl = StudioController(client: client);
+      ctrl.activeProjectId = 'stu_live';
+      addTearDown(() {
+        ctrl.dispose();
+        client.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: ctrl,
+              builder: (_, __) => StudioBoardView(
+                client: client,
+                projectId: 'stu_live',
+                refreshRevision: ctrl.boardRevision,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('MVP Launch'), findsNothing);
+      expect(find.text('Add title screen'), findsNothing);
+
+      client.milestones = const [
+        StudioMilestoneInfo(
+          id: 'sms_pm_1',
+          projectId: 'stu_live',
+          title: 'MVP Launch',
+          status: 'planned',
+        ),
+      ];
+      client.changeRequests = const [
+        StudioChangeRequestInfo(
+          id: 'scr_pm_1',
+          projectId: 'stu_live',
+          milestoneId: 'sms_pm_1',
+          title: 'Add title screen',
+          brief: 'Create start screen',
+          status: 'planned',
+          executionMode: 'checkpoint_direct',
+        ),
+      ];
+      client.emitEvent(
+        '{"type":"milestone_updated","data":{"project_id":"stu_live","milestone_id":"sms_pm_1","status":"planned"}}',
+      );
+      client.emitEvent(
+        '{"type":"change_request_updated","data":{"project_id":"stu_live","change_request_id":"scr_pm_1","status":"planned"}}',
+      );
+      await tester.pumpAndSettle();
+
+      expect(ctrl.boardRevision, 2);
+      expect(ctrl.needsReviewRevision, 1);
+      expect(find.text('MVP Launch'), findsOneWidget);
+      expect(find.text('Add title screen'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC-16: ReviewDiffView Create CR button calls createChangeRequestFromReview',
+    (tester) async {
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28866),
+      );
+      String? createdCallbackHit;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: ReviewDiffView(
+                client: client,
+                projectId: 'stu_p3',
+                onChangeRequestCreated: () => createdCallbackHit = 'yes',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-review-pin-to-cr-rev_1')));
+      await tester.pumpAndSettle();
+      expect(client.pinToCrReviewId, 'rev_1');
+      expect(createdCallbackHit, 'yes');
+      expect(find.textContaining('Created change request'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Phase 3: StudioChangesView displays Git changes, stages file, and shows diff rows',
+    (tester) async {
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28867),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChangesView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('assets/hero.md'), findsOneWidget);
+      await tester.tap(find.text('assets/hero.md'));
+      await tester.pumpAndSettle();
+      expect(find.text('# Hero updated'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-git-stage-assets/hero.md')));
+      await tester.pumpAndSettle();
+      expect(client.stagedPath, 'assets/hero.md');
+      expect(client.stagedValue, true);
+    },
+  );
+
+  testWidgets(
+    'AC-17: StudioModeView renders Split Desk >= 900px and single pane < 900px',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('meerai_ac17_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final paths = MeeraiPaths(
+        configDir: '${tmp.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28868,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4243,
+            port: 28868,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28868',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4243,
+          port: 28868,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      final chrome = ShellChromeState();
+      final client = _SearchMockStudioApiClient(
+        target: ServerTarget.local(port: 28868),
+      );
+      addTearDown(() {
+        client.dispose();
+        daemon.dispose();
+        chrome.dispose();
+      });
+
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (_) => client,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-nav-board')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-split-desk')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-split-desk-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-split-desk')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-split-chat-resizable')),
+        findsOneWidget,
+      );
+      final boardDxDefault = tester
+          .getTopLeft(find.byType(StudioBoardView))
+          .dx;
+      final chatDxDefault = tester
+          .getTopLeft(find.byType(StudioChatView))
+          .dx;
+      expect(boardDxDefault, lessThan(chatDxDefault));
+
+      await tester.tap(find.byKey(const Key('studio-chat-side-toggle')));
+      await tester.pumpAndSettle();
+      final boardDxSwapped = tester
+          .getTopLeft(find.byType(StudioBoardView))
+          .dx;
+      final chatDxSwapped = tester
+          .getTopLeft(find.byType(StudioChatView))
+          .dx;
+      expect(chatDxSwapped, lessThan(boardDxSwapped));
+
+      tester.view.physicalSize = const Size(760, 900);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-single-pane-stage')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AC-18: IdeaOnboardingView creates project, drafts constitution, and creates starter milestones',
+    (tester) async {
+      final client = _Phase4OnboardingMockClient(
+        target: ServerTarget.local(port: 28869),
+      );
+      StudioProjectInfo? createdProject;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: IdeaOnboardingView(
+              client: client,
+              onProjectCreated: (p) async => createdProject = p,
+              onOpenExistingFolder: () {},
+              onBrowseTemplates: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const Key('studio-idea-pitch-input')),
+        'A cozy 3D tower defense builder',
+      );
+      await tester.tap(find.byKey(const Key('studio-idea-create-btn')));
+      await tester.pumpAndSettle();
+
+      expect(createdProject, isNotNull);
+      expect(client.constitutionDrafted, isTrue);
+      expect(client.milestonesCreated, 2);
+    },
+  );
+
+  testWidgets(
+    'AC-20: StudioProjectSettingsModal renders all 8 sections cleanly',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _Phase4OnboardingMockClient(
+        target: ServerTarget.local(port: 28870),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioProjectSettingsModal(
+              client: client,
+              project: _Phase4OnboardingMockClient._project,
+              onRenameProject: (_) async => null,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-settings-search')), findsOneWidget);
+      expect(find.text('PROJECT'), findsOneWidget);
+      expect(find.text('CAPABILITIES'), findsOneWidget);
+      expect(find.text('GOVERNANCE'), findsOneWidget);
+      expect(find.text('Constitution & Manifest'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-settings-project-name-input')),
+        findsOneWidget,
+      );
+      for (final section in StudioSettingsSection.values) {
+        final tab = find.byKey(Key('studio-settings-tab-${section.name}'));
+        expect(tab, findsOneWidget);
+        await tester.tap(tab);
+        await tester.pumpAndSettle();
+        if (section == StudioSettingsSection.models) {
+          expect(
+            find.byKey(const Key('studio-settings-save-routing-btn')),
+            findsOneWidget,
+          );
+          expect(find.byType(SettingsFooterBar), findsOneWidget);
+        }
+        if (section == StudioSettingsSection.instructions) {
+          expect(
+            find.byKey(const Key('studio-settings-save-instructions-btn')),
+            findsOneWidget,
+          );
+        }
+        if (section == StudioSettingsSection.environment) {
+          expect(
+            find.byKey(const Key('studio-network-save-btn')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const Key('studio-binary-install-bun')),
+            findsOneWidget,
+          );
+        }
+        if (section == StudioSettingsSection.governance) {
+          expect(
+            find.byKey(const Key('studio-settings-save-budget-btn')),
+            findsOneWidget,
+          );
+        }
+      }
+      await tester.tap(find.byKey(const Key('studio-settings-tab-team')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-settings-project-name-input')),
+        findsNothing,
+      );
+      await tester.tap(find.byKey(const Key('studio-settings-add-role-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(FormDialog), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-settings-tab-mcpTools')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-settings-add-tool-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byType(FormDialog), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'StudioProjectSettingsModal saves network allowlist and installs binary',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final client = _Phase4OnboardingMockClient(
+        target: ServerTarget.local(port: 28872),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioProjectSettingsModal(
+              client: client,
+              project: _Phase4OnboardingMockClient._project,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-settings-tab-environment')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('+ npm'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-network-save-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.networkPolicy.mode, 'allowlist');
+      expect(client.networkPolicy.allowlist, [r'^registry\.npmjs\.org$']);
+
+      final installBtn = find.byKey(const Key('studio-binary-install-bun'));
+      await tester.ensureVisible(installBtn);
+      await tester.tap(installBtn);
+      await tester.pumpAndSettle();
+
+      expect(client.installedBinaryIds, contains('bun'));
+      expect(
+        find.byKey(const Key('studio-binary-remove-bun')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'StudioReviewDrawerTab displays and approves pending permission requests',
+    (tester) async {
+      final client = _Phase4OnboardingMockClient(
+        target: ServerTarget.local(port: 28873),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioReviewDrawerTab(
+              client: client,
+              projectId: _Phase4OnboardingMockClient._project.id,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('studio-needs-review-perm-sperm_1')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-perm-approve-sperm_1')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(client.decidedPermissionIds, contains('sperm_1:true'));
+      expect(
+        find.byKey(const Key('studio-needs-review-perm-sperm_1')),
+        findsNothing,
+      );
+      expect(find.text('All caught up'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView uses per-thread restoreKey and scrolls unopened thread to bottom',
+    (tester) async {
+      final client = _MultiThreadScrollMockClient(
+        target: ServerTarget.local(port: 28871),
+      );
+      addTearDown(client.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 720,
+              height: 520,
+              child: StudioChatView(
+                client: client,
+                project: _MultiThreadScrollMockClient._project,
+                initialThreads: const [
+                  StudioThreadInfo(
+                    id: 'thr_a',
+                    projectId: 'stu_scroll',
+                    kind: 'director',
+                    roleId: 'director',
+                    title: 'Thread A',
+                    sessionId: 'sess_a',
+                    status: 'idle',
+                    createdAtMs: 1,
+                    updatedAtMs: 1,
+                  ),
+                  StudioThreadInfo(
+                    id: 'thr_b',
+                    projectId: 'stu_scroll',
+                    kind: 'director',
+                    roleId: 'director',
+                    title: 'Thread B',
+                    sessionId: 'sess_b',
+                    status: 'idle',
+                    createdAtMs: 2,
+                    updatedAtMs: 2,
+                  ),
+                ],
+                initialState: _MultiThreadScrollMockClient._stateFor(
+                  'sess_a',
+                  'A',
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final initialView = tester.widget<ChatScrollView>(
+        find.byType(ChatScrollView),
+      );
+      expect(initialView.restoreKey, 'studio-chat:stu_scroll:thr_a');
+      expect(
+        initialView.scrollController.offset,
+        closeTo(initialView.scrollController.position.maxScrollExtent, 1.0),
+      );
+
+      initialView.scrollController.jumpTo(100);
+      await tester.pumpAndSettle();
+      expect(initialView.scrollController.offset, closeTo(100, 1.0));
+
+      await tester.tap(find.byKey(const Key('studio-thread-chip-thr_b')));
+      await tester.pumpAndSettle();
+
+      final nextView = tester.widget<ChatScrollView>(
+        find.byType(ChatScrollView),
+      );
+      expect(nextView.restoreKey, 'studio-chat:stu_scroll:thr_b');
+      expect(
+        nextView.scrollController.offset,
+        closeTo(nextView.scrollController.position.maxScrollExtent, 1.0),
+      );
+
+      await tester.tap(find.byKey(const Key('studio-thread-chip-thr_a')));
+      await tester.pumpAndSettle();
+
+      final backView = tester.widget<ChatScrollView>(
+        find.byType(ChatScrollView),
+      );
+      expect(backView.restoreKey, 'studio-chat:stu_scroll:thr_a');
+      expect(backView.scrollController.offset, closeTo(100, 1.0));
+    },
+  );
+
+  testWidgets(
+    'Studio sidebars match Hub conventions without duplicated CTAs or Studio Lab wrapper',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('meerai_sidebar_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final paths = MeeraiPaths(
+        configDir: '${tmp.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28872,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4244,
+            port: 28872,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28872',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4244,
+          port: 28872,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      final chrome = ShellChromeState();
+      chrome.toggleStudioRightRail(open: true);
+      final client = _SidebarTestStudioApiClient(
+        target: ServerTarget.local(port: 28872),
+      );
+      addTearDown(() {
+        client.dispose();
+        daemon.dispose();
+        chrome.dispose();
+      });
+
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (_) => client,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-nav-threads')), findsOneWidget);
+      expect(find.byKey(const Key('studio-nav-board')), findsOneWidget);
+      expect(find.byKey(const Key('studio-nav-changes')), findsOneWidget);
+      expect(find.text('Git Changes'), findsOneWidget);
+      expect(find.byKey(const Key('studio-chat-thread-bar')), findsNothing);
+      expect(find.byKey(const Key('studio-chat-reset-btn')), findsNothing);
+      expect(find.byKey(const Key('studio-new-session-chat')), findsOneWidget);
+      expect(find.byKey(const Key('studio-new-session-board')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-new-session-changes')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-project-settings-btn')),
+        findsOneWidget,
+      );
+      final projectsHeaderDy = tester.getTopLeft(find.text('Projects')).dy;
+      expect(
+        tester.getTopLeft(find.byKey(const Key('studio-nav-threads'))).dy,
+        greaterThan(projectsHeaderDy),
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const Key('studio-nav-board'))).dy,
+        greaterThan(projectsHeaderDy),
+      );
+      expect(find.byKey(const Key('studio-nav-library')), findsNothing);
+      expect(find.byKey(const Key('studio-lab-toggle')), findsNothing);
+      expect(find.text('STUDIO LAB'), findsNothing);
+      expect(find.text('WORKSPACE'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-explorer-tab-tools')));
+      await tester.pumpAndSettle();
+      expect(find.text('Game'), findsWidgets);
+      expect(find.text('Dev'), findsWidgets);
+      expect(find.byKey(const Key('studio-rail-chat')), findsNothing);
+      expect(find.byKey(const Key('studio-rail-board')), findsNothing);
+      expect(find.byKey(const Key('studio-rail-files')), findsNothing);
+
+      expect(find.byKey(const Key('studio-right-drawer')), findsOneWidget);
+      expect(find.byKey(const Key('studio-drawer-tab-bar')), findsOneWidget);
+      expect(find.byKey(const Key('studio-drawer-tab-review')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-drawer-tab-workers')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-drawer-tab-project')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-drawer-tab-terminal')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-drawer-launcher-search')),
+        findsOneWidget,
+      );
+      expect(find.text('All caught up'), findsNothing);
+
+      expect(find.byKey(const Key('studio-open-folder-btn')), findsOneWidget);
+      expect(find.byKey(const Key('studio-copy-path-btn')), findsOneWidget);
+      expect(find.byKey(const Key('studio-reindex-btn')), findsOneWidget);
+      final leftRailFinder = find.byKey(const Key('studio-left-rail'));
+      if (leftRailFinder.evaluate().isNotEmpty) {
+        expect(
+          find.descendant(
+            of: leftRailFinder,
+            matching: find.byKey(const Key('studio-open-folder-btn')),
+          ),
+          findsOneWidget,
+        );
+      }
+
+      await tester.tap(find.byKey(const Key('studio-drawer-tab-review')));
+      await tester.pumpAndSettle();
+      expect(find.text('All caught up'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-drawer-new-tab')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-drawer-launcher-search')), findsOneWidget);
+      expect(find.text('New Tab'), findsNothing);
+      expect(find.textContaining('ACTIVE MODULES'), findsNothing);
+      expect(
+        find.text('Project summary, default model, and module toggles.'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-launcher-open-settings')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('studio-drawer-launcher-search')),
+        'workers',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-launcher-open-workers')), findsOneWidget);
+      expect(find.byKey(const Key('studio-launcher-open-project')), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('studio-drawer-launcher-search')),
+        '',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-drawer-tab-project')));
+      await tester.pumpAndSettle();
+      expect(find.text('Details'), findsOneWidget);
+      expect(find.text('Default model'), findsOneWidget);
+      expect(find.textContaining('Modules ('), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-project-tab-open-settings')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('studio-right-drawer-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-right-drawer')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-chat-workers-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-right-drawer')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-chat-workers-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-right-drawer')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'StudioChatView scopes multiple sessions separately across Chat, Board, and Changes',
+    (tester) async {
+      final client = _ScopedThreadsMockStudioApiClient(
+        target: ServerTarget.local(port: 28873),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_scoped',
+        rootPath: '/tmp/scoped',
+        name: 'Scoped Proj',
+        studioKind: 'game',
+        modules: ['game'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              surfaceScope: 'board',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-thread-chip-t_board')), findsOneWidget);
+      expect(find.byKey(const Key('studio-thread-chip-t_chat')), findsNothing);
+      expect(find.byKey(const Key('studio-thread-chip-t_changes')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-thread-new-btn')));
+      await tester.pumpAndSettle();
+      expect(client.lastCreatedTitle, 'Board · New session');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              surfaceScope: 'changes',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-thread-chip-t_changes')), findsOneWidget);
+      expect(find.byKey(const Key('studio-thread-chip-t_board')), findsNothing);
+      expect(find.byKey(const Key('studio-thread-chip-t_chat')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Studio sidebar aligns + and x icons, defaults to New session, and compacts on delete',
+    (tester) async {
+      final tmp = Directory.systemTemp.createTempSync('meerai_sb_align_');
+      addTearDown(() => tmp.deleteSync(recursive: true));
+      final paths = MeeraiPaths(
+        configDir: '${tmp.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28879,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4255,
+            port: 28879,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28879',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4255,
+          port: 28879,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      final chrome = ShellChromeState();
+      final client = _SidebarCompactMockClient(
+        target: ServerTarget.local(port: 28879),
+      );
+      addTearDown(() {
+        client.dispose();
+        daemon.dispose();
+        chrome.dispose();
+      });
+
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (_) => client,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-new-session-board')));
+      await tester.pumpAndSettle();
+      expect(client.lastCreatedTitle, 'Board · New session');
+
+      final boardPlusCenter = tester.getCenter(
+        find.byKey(const Key('studio-new-session-board')),
+      );
+      final projectsPlusCenter = tester.getCenter(
+        find.byKey(const Key('studio-add-project-menu')),
+      );
+      final createdThreadId = client.lastCreatedId!;
+      final threadDeleteCenter = tester.getCenter(
+        find.byKey(Key('studio-sidebar-thread-delete-$createdThreadId')),
+      );
+      expect((boardPlusCenter.dx - projectsPlusCenter.dx).abs(), lessThanOrEqualTo(1.0));
+      expect((boardPlusCenter.dx - threadDeleteCenter.dx).abs(), lessThanOrEqualTo(1.0));
+
+      final boardTitleRect = tester.getRect(find.descendant(
+        of: find.byKey(const Key('studio-nav-board')),
+        matching: find.text('Board'),
+      ));
+      final threadTitleRect = tester.getRect(find.descendant(
+        of: find.byKey(Key('studio-sidebar-thread-$createdThreadId')),
+        matching: find.text('New session'),
+      ));
+      expect((boardTitleRect.left - threadTitleRect.left).abs(), lessThanOrEqualTo(1.0));
+
+      await tester.tap(
+        find.byKey(Key('studio-sidebar-thread-delete-$createdThreadId')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-confirm-compact-replace-session-btn')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-confirm-delete-session-btn')),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const Key('studio-confirm-compact-replace-session-btn')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(client.lastCompactReplacedThreadId, createdThreadId);
+      expect(
+        find.byKey(Key('studio-sidebar-thread-$createdThreadId')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('studio-sidebar-thread-t_compacted')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'StudioProjectSettingsModal Constitution editor fills modal height',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const project = StudioProjectInfo(
+        id: 'stu_modal',
+        rootPath: '/tmp/modal-proj',
+        name: 'Modal Proj',
+        studioKind: 'game',
+        modules: ['game'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: const Scaffold(
+            body: StudioProjectSettingsModal(
+              client: null,
+              project: project,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final editorBox = tester.renderObject<RenderBox>(
+        find.byType(ConstitutionView),
+      );
+      expect(editorBox.size.height, greaterThan(540));
+    },
+  );
+
+  testWidgets(
+    'StudioChatView queues prompt on Enter while running and preserves drafts across scopes',
+    (tester) async {
+      final store = ComposerDraftStore();
+      const project = StudioProjectInfo(
+        id: 'stu_q',
+        name: 'Queue Proj',
+        studioKind: 'game',
+        modules: ['game'],
+        rootPath: '/tmp/stu_q',
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      const runningState = StudioChatStateInfo(
+        projectId: 'stu_q',
+        roleId: 'director',
+        roleLabel: 'Director',
+        provider: 'openai',
+        model: 'gpt-5',
+        status: 'running',
+        entries: [],
+        pendingApprovals: [],
+        pendingQuestions: [],
+      );
+      final client = _SearchMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              surfaceScope: 'chat',
+              initialState: runningState,
+              draftStore: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        'queued follow up',
+      );
+      await tester.pump();
+      expect(store.valueFor('studio:stu_q:chat:new').text, 'queued follow up');
+
+      await tester.tap(find.byKey(const Key('studio-chat-send-btn')));
+      await tester.pump();
+      expect(find.byKey(const Key('composer-queued-panel')), findsOneWidget);
+      expect(find.text('queued follow up'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-chat-input')),
+        'unsent chat draft',
+      );
+      await tester.pump();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              surfaceScope: 'board',
+              initialState: runningState,
+              draftStore: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('studio-chat-input')))
+            .controller
+            ?.text,
+        '',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioChatView(
+              client: client,
+              project: project,
+              surfaceScope: 'chat',
+              initialState: runningState,
+              draftStore: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('studio-chat-input')))
+            .controller
+            ?.text,
+        'unsent chat draft',
+      );
+
+      await tester.tap(find.byKey(const Key('composer-queued-edit-0')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('studio-chat-input')))
+            .controller
+            ?.text,
+        'queued follow up',
+      );
+      expect(find.byKey(const Key('composer-queued-panel')), findsNothing);
+    },
+  );
+
+  testWidgets('StudioBoardView routes planning button to Product Manager', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: StudioBoardView(
+            client: _SearchMockStudioApiClient(
+              target: ServerTarget.local(port: 28860),
+            ),
+            projectId: 'stu_s',
+            onRequestAiEdit: (prompt, {roleId, contextLabel}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Plan with Product Manager'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('studio-plan-crs-ai-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Plan Board with Product Manager'), findsOneWidget);
+  });
+
+  testWidgets('StudioLeftRail exposes Rename project menu item', (tester) async {
+    StudioProjectInfo? renamedTarget;
+    final ctrl = StudioController(
+      client: _SearchMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      ),
+    );
+    addTearDown(ctrl.dispose);
+    const project = StudioProjectInfo(
+      id: 'stu_s',
+      name: 'Alpha Studio',
+      studioKind: 'game',
+      modules: ['game'],
+      rootPath: '/tmp/alpha',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    ctrl.projects = [project];
+    ctrl.activeProjectId = project.id;
+    final searchCtrl = TextEditingController();
+    addTearDown(searchCtrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 260,
+            height: 600,
+            child: StudioLeftRail(
+              controller: ctrl,
+              project: project,
+              assetSearchController: searchCtrl,
+              explorerTab: 0,
+              onExplorerTabChanged: (_) {},
+              threadsForScope: (_) => const [],
+              activeThreadByScope: const {},
+              splitDeskEnabled: false,
+              onNewProject: () {},
+              onOpenExistingProject: () {},
+              onRevealFolder: (_) {},
+              onRenameProject: (p) => renamedTarget = p,
+              onConfirmRemoveProject: (_) {},
+              onCreateSession: (_) {},
+              onSelectSession: (_, _) {},
+              onDeleteSession: (_, _) {},
+              onOpenProjectSettings: () {},
+              categoryIconFor: (_) => Icons.extension_outlined,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('studio-project-stu_s')),
+        matching: find.byIcon(Icons.more_horiz),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('studio-project-rename-stu_s')));
+    await tester.pumpAndSettle();
+    expect(renamedTarget?.id, 'stu_s');
+  });
+
+  testWidgets(
+    'StudioLeftRail matches Agent session display with relative time, menu, trash, working dots, and overflow',
+    (tester) async {
+      final threeHoursAgo = DateTime.now()
+          .subtract(const Duration(hours: 3))
+          .millisecondsSinceEpoch;
+      final client = _SidebarAgentStyleMockClient(
+        target: ServerTarget.local(port: 28860),
+        updatedAtMs: threeHoursAgo,
+      );
+      final searchCtrl = TextEditingController();
+      addTearDown(() {
+        searchCtrl.dispose();
+        client.dispose();
+      });
+
+      final ctrl = StudioController(client: client);
+      addTearDown(ctrl.dispose);
+      ctrl.projects = [_SidebarAgentStyleMockClient._project];
+      ctrl.activeProjectId = _SidebarAgentStyleMockClient._project.id;
+
+      StudioThreadInfo? compactedTarget;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 280,
+              height: 800,
+              child: StudioLeftRail(
+                controller: ctrl,
+                project: _SidebarAgentStyleMockClient._project,
+                assetSearchController: searchCtrl,
+                explorerTab: 0,
+                onExplorerTabChanged: (_) {},
+                threadsForScope: (scope) =>
+                    scope == 'chat' ? client.threads : const [],
+                activeThreadByScope: const {'chat': 't_1'},
+                splitDeskEnabled: false,
+                onNewProject: () {},
+                onOpenExistingProject: () {},
+                onRevealFolder: (_) {},
+                onRenameProject: (_) {},
+                onConfirmRemoveProject: (_) {},
+                onCreateSession: (_) {},
+                onSelectSession: (_, _) {},
+                onDeleteSession: (_, _) {},
+                onCompactSession: (_, thread) => compactedTarget = thread,
+                onOpenProjectSettings: () {},
+                categoryIconFor: (_) => Icons.extension_outlined,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-sidebar-thread-t_1')),
+          matching: find.byIcon(Icons.more_horiz),
+        ),
+        findsOneWidget,
+      );
+
+      final chatGroup = find.byKey(const Key('studio-nav-threads'));
+      final chatAdd = find.byKey(const Key('studio-new-session-chat'));
+      expect(tester.widget<RailRow>(chatGroup).selected, isFalse);
+      expect(
+        tester
+            .widget<RailRow>(find.byKey(const Key('studio-sidebar-thread-t_1')))
+            .selected,
+        isTrue,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find
+                  .ancestor(
+                    of: chatAdd,
+                    matching: find.byType(AnimatedOpacity),
+                  )
+                  .first,
+            )
+            .opacity,
+        0.0,
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(chatGroup));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find
+                  .ancestor(
+                    of: chatAdd,
+                    matching: find.byType(AnimatedOpacity),
+                  )
+                  .first,
+            )
+            .opacity,
+        1.0,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-sidebar-thread-t_1')),
+          matching: find.byIcon(Icons.delete_outline),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-sidebar-thread-t_1')),
+          matching: find.byIcon(Icons.close),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-sidebar-thread-t_2')),
+          matching: find.text('3h'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-sidebar-thread-loading-t_3')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('studio-sidebar-thread-t_6')), findsNothing);
+      expect(find.byKey(const Key('studio-show-more-chat')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-sidebar-thread-menu-t_1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('View summary…'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('session-summary-dialog')), findsOneWidget);
+      expect(find.text('Studio session'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('session-summary-close-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('session-summary-dialog')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-sidebar-thread-menu-t_1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('Compact & new session…'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(compactedTarget?.id, 't_1');
+
+      await tester.tap(find.byKey(const Key('studio-show-more-chat')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('studio-sidebar-thread-t_6')), findsOneWidget);
+    },
+  );
+
+  test(
+    'studio thread scope uses Git Changes prefix and keeps legacy compatibility',
+    () {
+      expect(studioScopePrefix('changes'), 'Git Changes · ');
+
+      const gitChanges = StudioThreadInfo(
+        id: 't_git',
+        projectId: 'stu_s',
+        kind: 'director',
+        title: 'Git Changes · Fix diff',
+        status: 'idle',
+      );
+      const legacyCr = StudioThreadInfo(
+        id: 't_legacy_cr',
+        projectId: 'stu_s',
+        kind: 'director',
+        title: 'Change Requests · Old CR',
+        status: 'idle',
+      );
+      const legacyChanges = StudioThreadInfo(
+        id: 't_legacy_ch',
+        projectId: 'stu_s',
+        kind: 'director',
+        title: 'Changes · Old change',
+        status: 'idle',
+      );
+
+      expect(studioThreadMatchesScope(gitChanges, 'changes'), isTrue);
+      expect(studioThreadMatchesScope(legacyCr, 'changes'), isTrue);
+      expect(studioThreadMatchesScope(legacyChanges, 'changes'), isTrue);
+
+      expect(studioThreadMatchesScope(gitChanges, 'chat'), isFalse);
+      expect(studioThreadMatchesScope(legacyCr, 'chat'), isFalse);
+      expect(studioThreadMatchesScope(legacyChanges, 'chat'), isFalse);
+
+      expect(studioDisplayTitleForThread(gitChanges, 'changes'), 'Fix diff');
+      expect(studioDisplayTitleForThread(legacyCr, 'changes'), 'Old CR');
+      expect(
+        studioDisplayTitleForThread(legacyChanges, 'changes'),
+        'Old change',
+      );
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView renders Trello subtask checklists on cards and retries failed subtasks',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _Phase3MockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      )
+        ..initialStatus = 'in_progress'
+        ..customSubtasks = [
+          const StudioCrSubtaskInfo(
+            id: 'st_done',
+            changeRequestId: 'scr_1',
+            projectId: 'stu_p3',
+            roleId: 'gameplay-coder',
+            title: 'Rules data model',
+            status: 'completed',
+          ),
+          const StudioCrSubtaskInfo(
+            id: 'st_failed',
+            changeRequestId: 'scr_1',
+            projectId: 'stu_p3',
+            roleId: 'gameplay-coder',
+            title: 'Turn resolver',
+            status: 'failed',
+            handoffNote:
+                'failed to create /tmp/session/ses-123: Permission denied',
+          ),
+          const StudioCrSubtaskInfo(
+            id: 'st_pending',
+            changeRequestId: 'scr_1',
+            projectId: 'stu_p3',
+            roleId: 'gameplay-coder',
+            title: 'Slice acceptance test',
+            dependsOn: ['st_failed'],
+            status: 'pending',
+          ),
+        ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('1/3'), findsOneWidget);
+      expect(find.text('Rules data model'), findsOneWidget);
+      expect(find.text('Turn resolver'), findsOneWidget);
+      expect(find.text('Slice acceptance test'), findsOneWidget);
+      expect(find.text('1 failed'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-cr-card-subtask-retry-scr_1-st_failed')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.retriedSubtaskIds, ['st_failed']);
+
+      client.customSubtasks = [
+        const StudioCrSubtaskInfo(
+          id: 'st_done',
+          changeRequestId: 'scr_1',
+          projectId: 'stu_p3',
+          roleId: 'gameplay-coder',
+          title: 'Rules data model',
+          status: 'completed',
+        ),
+        const StudioCrSubtaskInfo(
+          id: 'st_failed',
+          changeRequestId: 'scr_1',
+          projectId: 'stu_p3',
+          roleId: 'gameplay-coder',
+          title: 'Turn resolver',
+          status: 'failed',
+          handoffNote:
+              'failed to create /tmp/session/ses-123: Permission denied',
+        ),
+        const StudioCrSubtaskInfo(
+          id: 'st_pending',
+          changeRequestId: 'scr_1',
+          projectId: 'stu_p3',
+          roleId: 'gameplay-coder',
+          title: 'Slice acceptance test',
+          dependsOn: ['st_failed'],
+          status: 'pending',
+        ),
+      ];
+      await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Subtasks (3)'), findsOneWidget);
+      expect(find.text('1/3 · 33%'), findsOneWidget);
+      expect(find.text('DETAILS'), findsOneWidget);
+      expect(find.text('ACTIONS'), findsOneWidget);
+      expect(
+        find.text('failed to create /tmp/session/ses-123: Permission denied'),
+        findsOneWidget,
+      );
+      expect(find.text('Waiting on: st_failed'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-cr-subtask-retry-st_failed')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.retriedSubtaskIds, ['st_failed', 'st_failed']);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _SidebarAgentStyleMockClient extends StudioApiClient {
+  _SidebarAgentStyleMockClient({
+    required super.target,
+    required int updatedAtMs,
+  }) : threads = [
+         StudioThreadInfo(
+           id: 't_1',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Active session',
+           sessionId: 's_1',
+           status: 'idle',
+           updatedAtMs: updatedAtMs,
+         ),
+         StudioThreadInfo(
+           id: 't_2',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Idle session',
+           sessionId: 's_2',
+           status: 'idle',
+           updatedAtMs: updatedAtMs,
+         ),
+         StudioThreadInfo(
+           id: 't_3',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Running session',
+           sessionId: 's_3',
+           status: 'running',
+           updatedAtMs: updatedAtMs,
+         ),
+         StudioThreadInfo(
+           id: 't_4',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Fourth session',
+           sessionId: 's_4',
+           status: 'idle',
+           updatedAtMs: updatedAtMs,
+         ),
+         StudioThreadInfo(
+           id: 't_5',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Fifth session',
+           sessionId: 's_5',
+           status: 'idle',
+           updatedAtMs: updatedAtMs,
+         ),
+         StudioThreadInfo(
+           id: 't_6',
+           projectId: 'stu_style',
+           kind: 'director',
+           roleId: 'director',
+           title: 'Overflow session',
+           sessionId: 's_6',
+           status: 'idle',
+           updatedAtMs: updatedAtMs,
+         ),
+       ];
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_style',
+    rootPath: '/tmp/style-proj',
+    name: 'Style Proj',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  final List<StudioThreadInfo> threads;
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
+}
+
+class _SidebarCompactMockClient extends StudioApiClient {
+  _SidebarCompactMockClient({required super.target});
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_sb',
+    rootPath: '/tmp/sb-proj',
+    name: 'Sidebar Proj',
+    studioKind: 'game',
+    modules: ['game', 'dev'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  String? lastCreatedTitle;
+  String? lastCreatedId;
+  String? lastCompactReplacedThreadId;
+  final List<StudioThreadInfo> _threads = [];
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => const [_project];
+
+  @override
+  Future<StudioManifestDoc> getManifest(String projectId) async =>
+      const StudioManifestDoc(
+        projectId: 'stu_sb',
+        relPath: 'studio.jsonc',
+        content: '{}',
+        sha256: 'abcdef1234567890',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+      );
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async =>
+      const StudioNeedsReviewInfo();
+
+  @override
+  Future<List<StudioThreadInfo>> listThreads(String projectId) async =>
+      List.of(_threads);
+
+  @override
+  Future<StudioThreadInfo> createThread(
+    String projectId, {
+    String? kind,
+    String? roleId,
+    String? changeRequestId,
+    String? title,
+  }) async {
+    lastCreatedTitle = title;
+    final id = 't_sb_${_threads.length + 1}';
+    lastCreatedId = id;
+    final thread = StudioThreadInfo(
+      id: id,
+      projectId: projectId,
+      kind: kind ?? 'director',
+      roleId: roleId ?? 'director',
+      title: title ?? 'New session',
+      sessionId: 's_$id',
+      status: 'idle',
+      createdAtMs: 10,
+      updatedAtMs: 10,
+    );
+    _threads.insert(0, thread);
+    return thread;
+  }
+
+  @override
+  Future<StudioCompactReplaceThreadResult> compactAndReplaceThread(
+    String projectId,
+    String threadId, {
+    String? focus,
+  }) async {
+    lastCompactReplacedThreadId = threadId;
+    _threads.removeWhere((t) => t.id == threadId);
+    const replacement = StudioThreadInfo(
+      id: 't_compacted',
+      projectId: 'stu_sb',
+      kind: 'director',
+      roleId: 'director',
+      title: 'Board · New session',
+      sessionId: 's_compacted',
+      status: 'idle',
+      createdAtMs: 20,
+      updatedAtMs: 20,
+    );
+    _threads.insert(0, replacement);
+    return const StudioCompactReplaceThreadResult(
+      thread: replacement,
+      memorySummary: '[compacted-history]\nSaved goal',
+      memorySaved: true,
+    );
+  }
+
+  @override
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async => StudioChatStateInfo(
+    projectId: projectId,
+    sessionId: 's_$threadId',
+    roleId: 'director',
+    roleLabel: 'Director',
+    provider: 'openai',
+    model: 'gpt-5',
+    status: 'idle',
+  );
+}
+
+class _ScopedThreadsMockStudioApiClient extends StudioApiClient {
+  _ScopedThreadsMockStudioApiClient({required super.target});
+
+  String? lastCreatedTitle;
+  final List<StudioThreadInfo> _threads = [
+    const StudioThreadInfo(
+      id: 't_chat',
+      projectId: 'stu_scoped',
+      kind: 'director',
+      roleId: 'director',
+      title: 'Director 1',
+      sessionId: 's_chat',
+      status: 'idle',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    ),
+    const StudioThreadInfo(
+      id: 't_board',
+      projectId: 'stu_scoped',
+      kind: 'director',
+      roleId: 'director',
+      title: 'Board · Director 1',
+      sessionId: 's_board',
+      status: 'idle',
+      createdAtMs: 2,
+      updatedAtMs: 2,
+    ),
+    const StudioThreadInfo(
+      id: 't_changes',
+      projectId: 'stu_scoped',
+      kind: 'director',
+      roleId: 'director',
+      title: 'Changes · Director 1',
+      sessionId: 's_changes',
+      status: 'idle',
+      createdAtMs: 3,
+      updatedAtMs: 3,
+    ),
+  ];
+
+  @override
+  Future<List<StudioThreadInfo>> listThreads(String projectId) async =>
+      List.of(_threads);
+
+  @override
+  Future<StudioThreadInfo> createThread(
+    String projectId, {
+    String? kind,
+    String? roleId,
+    String? changeRequestId,
+    String? title,
+  }) async {
+    lastCreatedTitle = title;
+    final created = StudioThreadInfo(
+      id: 't_new_${_threads.length}',
+      projectId: projectId,
+      kind: kind ?? 'director',
+      roleId: roleId ?? 'director',
+      title: title ?? 'New',
+      sessionId: 's_new_${_threads.length}',
+      status: 'idle',
+      createdAtMs: 10,
+      updatedAtMs: 10,
+    );
+    _threads.insert(0, created);
+    return created;
+  }
+
+  @override
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async => StudioChatStateInfo(
+    projectId: projectId,
+    sessionId: 's_$threadId',
+    roleId: 'director',
+    roleLabel: 'Director',
+    provider: 'openai',
+    model: 'gpt-5',
+    status: 'idle',
+  );
+}
+
+class _SidebarTestStudioApiClient extends StudioApiClient {
+  _SidebarTestStudioApiClient({required super.target});
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_sb',
+    rootPath: '/tmp/sb-proj',
+    name: 'Sidebar Proj',
+    studioKind: 'game',
+    modules: ['game', 'dev'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => const [_project];
+
+  @override
+  Future<StudioManifestDoc> getManifest(String projectId) async =>
+      const StudioManifestDoc(
+        projectId: 'stu_sb',
+        relPath: 'studio.jsonc',
+        content: '{}',
+        sha256: 'abcdef1234567890',
+        studioKind: 'game',
+        modules: ['game', 'dev'],
+      );
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async =>
+      const StudioNeedsReviewInfo();
+}
+
+class _MultiThreadScrollMockClient extends StudioApiClient {
+  _MultiThreadScrollMockClient({required super.target});
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_scroll',
+    rootPath: '/tmp/scroll',
+    name: 'Scroll Proj',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  static StudioChatStateInfo _stateFor(String sessionId, String prefix) {
+    return StudioChatStateInfo(
+      projectId: 'stu_scroll',
+      sessionId: sessionId,
+      roleId: 'director',
+      roleLabel: 'Director',
+      provider: 'openai',
+      model: 'gpt-5',
+      status: 'idle',
+      entries: [
+        for (var i = 0; i < 40; i++)
+          StudioChatEntryInfo(
+            id: '$prefix-$i',
+            kind: i.isEven ? 'user' : 'assistant',
+            role: i.isEven ? 'operator' : 'director',
+            text: i < 20
+                ? '$prefix short $i'
+                : List.filled(18, '$prefix long line $i').join('\n'),
+            atMs: i + 1,
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async {
+    return threadId == 'thr_b'
+        ? _stateFor('sess_b', 'B')
+        : _stateFor('sess_a', 'A');
+  }
+}
+
+class _Phase4OnboardingMockClient extends StudioApiClient {
+  _Phase4OnboardingMockClient({required super.target});
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_p4',
+    rootPath: '/tmp/p4',
+    name: 'Tower Defense',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  bool constitutionDrafted = false;
+  int milestonesCreated = 0;
+  StudioNetworkPolicyInfo networkPolicy = const StudioNetworkPolicyInfo();
+  final List<String> installedBinaryIds = [];
+  final List<String> decidedPermissionIds = [];
+  bool _bunInstalled = false;
+  bool _permPending = true;
+
+  @override
+  Future<StudioNetworkPolicyInfo> getProjectNetworkPolicy(
+    String projectId,
+  ) async => networkPolicy;
+
+  @override
+  Future<StudioNetworkPolicyInfo> updateProjectNetworkPolicy(
+    String projectId, {
+    required String mode,
+    required List<String> allowlist,
+  }) async {
+    networkPolicy = StudioNetworkPolicyInfo(mode: mode, allowlist: allowlist);
+    return networkPolicy;
+  }
+
+  @override
+  Future<List<StudioBinaryStatusInfo>> listProjectBinaries(
+    String projectId,
+  ) async => [
+    StudioBinaryStatusInfo(
+      id: 'bun',
+      label: 'Bun',
+      description: 'Standalone JS runtime and package manager',
+      replaces: 'npm, npx, node',
+      executable: 'bun',
+      preferredRelPath: '.meerai/bin/bun',
+      source: _bunInstalled ? 'project' : 'none',
+      resolvedPath: _bunInstalled ? '/tmp/p4/.meerai/bin/bun' : null,
+      projectBinPath: '/tmp/p4/.meerai/bin/bun',
+      recommendedHosts: const ['registry.npmjs.org'],
+      installable: true,
+    ),
+  ];
+
+  @override
+  Future<StudioBinaryStatusInfo> installProjectBinary(
+    String projectId,
+    String binaryId,
+  ) async {
+    installedBinaryIds.add(binaryId);
+    _bunInstalled = true;
+    return (await listProjectBinaries(projectId)).first;
+  }
+
+  @override
+  Future<StudioBinaryStatusInfo> removeProjectBinary(
+    String projectId,
+    String binaryId,
+  ) async {
+    _bunInstalled = false;
+    return (await listProjectBinaries(projectId)).first;
+  }
+
+  @override
+  Future<List<StudioPermissionRequestInfo>> listPermissionRequests(
+    String projectId, {
+    bool pendingOnly = false,
+  }) async {
+    if (!_permPending && pendingOnly) return const [];
+    return [
+      StudioPermissionRequestInfo(
+        id: 'sperm_1',
+        projectId: projectId,
+        roleId: 'product-manager',
+        kind: 'network',
+        target: r'^registry\.npmjs\.org$',
+        reason: 'install three',
+        status: _permPending ? 'pending' : 'approved',
+      ),
+    ];
+  }
+
+  @override
+  Future<StudioPermissionRequestInfo> decidePermissionRequest(
+    String projectId,
+    String requestId, {
+    required bool approve,
+    String? note,
+  }) async {
+    decidedPermissionIds.add('$requestId:$approve');
+    _permPending = false;
+    return StudioPermissionRequestInfo(
+      id: requestId,
+      projectId: projectId,
+      roleId: 'product-manager',
+      kind: 'network',
+      target: r'^registry\.npmjs\.org$',
+      reason: 'install three',
+      status: approve ? 'approved' : 'denied',
+      decisionNote: note,
+    );
+  }
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async =>
+      StudioNeedsReviewInfo(
+        permissionRequests: await listPermissionRequests(
+          projectId,
+          pendingOnly: true,
+        ),
+      );
+
+  @override
+  Future<StudioGitDefaults> getGitDefaults() async => const StudioGitDefaults();
+
+  @override
+  Future<StudioProjectInfo> createProject({
+    required String name,
+    required String rootPath,
+    required String templateId,
+    String? studioKind,
+    List<String>? modules,
+    String? targetRuntime,
+    bool scaffold = true,
+    String? gitUserName,
+    String? gitUserEmail,
+  }) async => _project;
+
+  @override
+  Future<StudioConstitutionDoc> getConstitution(String projectId) async =>
+      const StudioConstitutionDoc(
+        projectId: 'stu_p4',
+        relPath: 'CONSTITUTION.md',
+        content: '# Init\n',
+        sha256: 'sha_0',
+      );
+
+  @override
+  Future<StudioConstitutionDoc> updateConstitution(
+    String projectId, {
+    required String content,
+    String? baseSha256,
+  }) async {
+    constitutionDrafted = true;
+    return StudioConstitutionDoc(
+      projectId: projectId,
+      relPath: 'CONSTITUTION.md',
+      content: content,
+      sha256: 'sha_1',
+    );
+  }
+
+  @override
+  Future<StudioMilestoneInfo> createMilestone(
+    String projectId, {
+    required String title,
+    String description = '',
+    int sortOrder = 0,
+    String? targetDate,
+  }) async {
+    milestonesCreated++;
+    return StudioMilestoneInfo(
+      id: 'sms_$milestonesCreated',
+      projectId: projectId,
+      title: title,
+      description: description,
+      sortOrder: sortOrder,
+    );
+  }
+
+  @override
+  Future<List<StudioCustomToolInfo>> listCustomTools(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioSkillInfo>> listProjectSkills(String projectId) async =>
+      const [];
+
+  @override
+  Future<StudioRoleInstructionsInfo> getRoleInstructions(
+    String projectId,
+    String roleId,
+  ) async => const StudioRoleInstructionsInfo(
+    projectId: 'stu_p4',
+    roleId: 'director',
+    relPath: 'studio/prompts/director.md',
+    content: '',
+  );
+}
+
+class _Phase3MockStudioApiClient extends StudioApiClient {
+  _Phase3MockStudioApiClient({required super.target});
+
+  String? executedCrId;
+  String? lastExecuteSchedule;
+  String? appliedCrId;
+  String? stoppedCrId;
+  String? continuedCrId;
+  String? revertedCrId;
+  String? lastSteerPrompt;
+  List<String>? lastReorderedIds;
+  bool includeSecondCr = false;
+  String? createdCrTitle;
+  String? pinToCrReviewId;
+  String? stagedPath;
+  bool? stagedValue;
+  String _crStatus = 'planned';
+  String _cr2Status = 'planned';
+  List<String> _order = ['scr_1', 'scr_2'];
+  set initialStatus(String value) => _crStatus = value;
+  final List<String> updatedStatuses = [];
+  final List<String> retriedSubtaskIds = [];
+  List<StudioCrSubtaskInfo>? customSubtasks;
+
+  @override
+  Future<StudioCrSubtaskInfo> retryChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? prompt,
+    bool freshSession = false,
+  }) async {
+    retriedSubtaskIds.add(subtaskId);
+    final list = customSubtasks;
+    if (list != null) {
+      final updated = list
+          .map(
+            (s) => s.id == subtaskId
+                ? StudioCrSubtaskInfo(
+                    id: s.id,
+                    changeRequestId: s.changeRequestId,
+                    projectId: s.projectId,
+                    roleId: s.roleId,
+                    title: s.title,
+                    promptText: s.promptText,
+                    dependsOn: s.dependsOn,
+                    status: 'running',
+                    costUsd: s.costUsd,
+                  )
+                : s,
+          )
+          .toList(growable: false);
+      customSubtasks = updated;
+      return updated.firstWhere((s) => s.id == subtaskId);
+    }
+    return StudioCrSubtaskInfo(
+      id: subtaskId,
+      changeRequestId: crId,
+      projectId: projectId,
+      roleId: 'director',
+      title: 'Retried subtask',
+      status: 'running',
+    );
+  }
+
+  @override
+  Future<List<StudioChangeRequestInfo>> reorderChangeRequests(
+    String projectId,
+    List<String> orderedIds,
+  ) async {
+    lastReorderedIds = List.of(orderedIds);
+    _order = List.of(orderedIds);
+    return listChangeRequests(projectId);
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> stopChangeRequest(
+    String projectId,
+    String crId,
+  ) async {
+    stoppedCrId = crId;
+    if (crId == 'scr_1') _crStatus = 'paused';
+    if (crId == 'scr_2') _cr2Status = 'paused';
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      title: crId == 'scr_1' ? 'Add hero rig' : 'Add audio cue',
+      status: 'paused',
+      executionMode: 'git_worktree',
+      baseCheckpointId: 'cp_base',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> continueChangeRequest(
+    String projectId,
+    String crId, {
+    String? prompt,
+    String? schedule,
+  }) async {
+    continuedCrId = crId;
+    if (crId == 'scr_1') _crStatus = 'in_progress';
+    if (crId == 'scr_2') _cr2Status = 'in_progress';
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      title: crId == 'scr_1' ? 'Add hero rig' : 'Add audio cue',
+      status: 'in_progress',
+      executionMode: 'git_worktree',
+      baseCheckpointId: 'cp_base',
+    );
+  }
+
+  @override
+  Future<int> steerChangeRequest(
+    String projectId,
+    String crId, {
+    required String prompt,
+  }) async {
+    lastSteerPrompt = prompt;
+    return 1;
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> revertChangeRequest(
+    String projectId,
+    String crId, {
+    bool force = false,
+  }) async {
+    revertedCrId = crId;
+    if (crId == 'scr_1') _crStatus = 'planned';
+    if (crId == 'scr_2') _cr2Status = 'planned';
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      title: crId == 'scr_1' ? 'Add hero rig' : 'Add audio cue',
+      status: 'planned',
+      executionMode: 'git_worktree',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async => StudioChangeRequestDetailInfo(
+    changeRequest: StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      milestoneId: 'sms_1',
+      title: 'Add hero rig',
+      brief: 'Create base skeletal rig',
+      status: _crStatus,
+      executionMode: 'git_worktree',
+      totalCostUsd: 0.42,
+    ),
+    subtasks: customSubtasks ??
+        [
+          StudioCrSubtaskInfo(
+            id: 'sst_1',
+            changeRequestId: crId,
+            projectId: projectId,
+            roleId: 'director',
+            title: 'Build hero rig',
+            status: _crStatus == 'queued' ? 'pending' : 'running',
+            costUsd: 0.42,
+            handoffNote: 'Waiting for ongoing CR',
+          ),
+        ],
+    logs: const [
+      StudioCrLogEntryInfo(
+        timestampMs: 1700000000000,
+        level: 'decision',
+        source: 'product-manager',
+        message: 'Queued in To Do to avoid touching src/main.ts',
+      ),
+    ],
+  );
+
+  @override
+  Future<StudioChangeRequestInfo> updateChangeRequest(
+    String projectId,
+    String crId, {
+    String? milestoneId,
+    String? title,
+    String? brief,
+    List<String>? acceptanceCriteria,
+    String? status,
+    String? executionMode,
+  }) async {
+    if (status != null) {
+      _crStatus = status;
+      updatedStatuses.add(status);
+    }
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      milestoneId: milestoneId ?? 'sms_1',
+      title: title ?? 'Add hero rig',
+      brief: brief ?? 'Create base skeletal rig',
+      status: _crStatus,
+      executionMode: executionMode ?? 'git_worktree',
+    );
+  }
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      const [
+        StudioMilestoneInfo(
+          id: 'sms_1',
+          projectId: 'stu_p3',
+          title: 'Vertical Slice',
+          status: 'active',
+        ),
+      ];
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async {
+    final map = <String, StudioChangeRequestInfo>{
+      'scr_1': StudioChangeRequestInfo(
+        id: 'scr_1',
+        projectId: 'stu_p3',
+        milestoneId: 'sms_1',
+        title: 'Add hero rig',
+        brief: 'Create base skeletal rig',
+        status: _crStatus,
+        executionMode: 'git_worktree',
+        baseCheckpointId: _crStatus == 'planned' ? null : 'cp_base',
+        subtasks: customSubtasks ?? const [],
+      ),
+      if (includeSecondCr)
+        'scr_2': StudioChangeRequestInfo(
+          id: 'scr_2',
+          projectId: 'stu_p3',
+          milestoneId: 'sms_1',
+          title: 'Add audio cue',
+          brief: 'Create hero footstep cue',
+          status: _cr2Status,
+          executionMode: 'checkpoint_direct',
+        ),
+    };
+    return [
+      for (final id in _order)
+        if (map.containsKey(id)) map[id]!,
+    ];
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> createChangeRequest(
+    String projectId, {
+    required String title,
+    String brief = '',
+    String? milestoneId,
+    List<String> acceptanceCriteria = const [],
+    String? executionMode,
+  }) async {
+    createdCrTitle = title;
+    return StudioChangeRequestInfo(
+      id: 'scr_2',
+      projectId: projectId,
+      title: title,
+      brief: brief,
+      status: 'planned',
+      executionMode: executionMode ?? 'checkpoint_direct',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> executeChangeRequest(
+    String projectId,
+    String crId, {
+    String? executionMode,
+    String? schedule,
+    String? advisorRole,
+  }) async {
+    executedCrId = crId;
+    lastExecuteSchedule = schedule;
+    _crStatus = schedule == 'queue' ? 'queued' : 'in_progress';
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      title: 'Add hero rig',
+      status: _crStatus,
+      executionMode: executionMode ?? 'git_worktree',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> applyChangeRequest(
+    String projectId,
+    String crId,
+  ) async {
+    appliedCrId = crId;
+    _crStatus = 'applied';
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      title: 'Add hero rig',
+      status: _crStatus,
+      executionMode: 'git_worktree',
+    );
+  }
+
+  @override
+  Future<List<StudioReviewInfo>> listReviews(
+    String projectId, {
+    String? status,
+  }) async => const [
+    StudioReviewInfo(
+      id: 'rev_1',
+      projectId: 'stu_p3',
+      assetId: 'asset_1',
+      title: 'Fix shadow acne',
+      status: 'open',
+      severity: 'major',
+      anchorKind: 'camera_3d',
+      anchorJson: '{}',
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    ),
+  ];
+
+  @override
+  Future<StudioChangeRequestInfo> createChangeRequestFromReview(
+    String projectId,
+    String reviewId, {
+    String? milestoneId,
+  }) async {
+    pinToCrReviewId = reviewId;
+    return StudioChangeRequestInfo(
+      id: 'scr_pin',
+      projectId: projectId,
+      title: 'Fix: Fix shadow acne',
+      status: 'planned',
+      executionMode: 'checkpoint_direct',
+    );
+  }
+
+  @override
+  Future<StudioGitChangesInfo> listGitChanges(String projectId) async =>
+      const StudioGitChangesInfo(
+        projectId: 'stu_p3',
+        isGitRepo: true,
+        entries: [
+          StudioGitChangeEntryInfo(
+            status: 'M',
+            path: 'assets/hero.md',
+            staged: false,
+            unstaged: true,
+          ),
+        ],
+      );
+
+  @override
+  Future<StudioGitFileDiffInfo> getGitFileDiff(
+    String projectId, {
+    required String path,
+    String status = 'M',
+  }) async => const StudioGitFileDiffInfo(
+    path: 'assets/hero.md',
+    status: 'M',
+    additions: 1,
+    deletions: 0,
+    rows: [
+      StudioGitDiffRowInfo(
+        kind: 'added',
+        right: StudioGitDiffCellInfo(lineNo: 1, text: '# Hero updated'),
+      ),
+    ],
+  );
+
+  @override
+  Future<void> stageGitFile(
+    String projectId, {
+    required String path,
+    required bool staged,
+  }) async {
+    stagedPath = path;
+    stagedValue = staged;
+  }
+}
+
+class _Phase2MockStudioApiClient extends StudioApiClient {
+  _Phase2MockStudioApiClient({required super.target});
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_p2',
+    rootPath: '/tmp/p2',
+    name: 'Phase 2 Demo',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  String? lastAnsweredRequestId;
+  List<String> lastAnsweredValues = const [];
+  String? lastUpdatedBaseSha;
+  String? lastUpdatedContent;
+
+  @override
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async => const StudioChatStateInfo(
+    projectId: 'stu_p2',
+    sessionId: 'sess_1',
+    roleId: 'director',
+    roleLabel: 'Director',
+    provider: 'openai',
+    model: 'gpt-4o',
+    status: 'idle',
+  );
+
+  @override
+  Future<void> answerThreadQuestion(
+    String projectId,
+    String threadId, {
+    required String requestId,
+    required List<StudioQuestionAnswerItem> answers,
+    bool cancel = false,
+  }) async {
+    lastAnsweredRequestId = requestId;
+    lastAnsweredValues = answers.expand((a) => a.selected).toList();
+  }
+
+  @override
+  Future<StudioConstitutionDoc> getConstitution(String projectId) async =>
+      const StudioConstitutionDoc(
+        projectId: 'stu_p2',
+        relPath: 'CONSTITUTION.md',
+        content: '# Game Constitution\n',
+        sha256: 'sha_v1',
+      );
+
+  @override
+  Future<StudioConstitutionProposalInfo> proposeConstitutionUpdate(
+    String projectId, {
+    required String prompt,
+  }) async => StudioConstitutionProposalInfo(
+    baseSha256: 'sha_v1',
+    currentVersion: 1,
+    proposedContent: '# Game Constitution\n\n## Revision v2\n\n- $prompt\n',
+    diffLines: [
+      const StudioConstitutionDiffLineInfo(
+        kind: 'context',
+        text: '# Game Constitution',
+      ),
+      StudioConstitutionDiffLineInfo(kind: 'added', text: '- $prompt'),
+    ],
+    generatedBy: 'structured',
+  );
+
+  @override
+  Future<StudioConstitutionDoc> updateConstitution(
+    String projectId, {
+    required String content,
+    String? baseSha256,
+  }) async {
+    lastUpdatedBaseSha = baseSha256;
+    lastUpdatedContent = content;
+    return StudioConstitutionDoc(
+      projectId: projectId,
+      relPath: 'CONSTITUTION.md',
+      content: content,
+      sha256: 'sha_v2',
+    );
+  }
+}
+
+class _McpVaultMockStudioApiClient extends StudioApiClient {
+  _McpVaultMockStudioApiClient({required super.target});
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => const [
+    StudioProjectInfo(
+      id: 'stu_1',
+      rootPath: '/tmp/proj',
+      name: 'Demo Studio',
+      studioKind: 'game',
+      modules: ['game'],
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    ),
+  ];
+
+  @override
+  Future<List<StudioMcpPresetInfo>> fetchMcpCatalog({
+    String? projectId,
+    String? scope,
+  }) async => const [
+    StudioMcpPresetInfo(
+      id: 'my-tools',
+      name: 'my-tools',
+      category: 'custom',
+      kind: 'utility',
+      transports: ['stdio'],
+      authModes: ['none'],
+      defaultApprovalMode: 'ask',
+      isOpenWeights: false,
+      estimatedUnitCostUsd: 0.0,
+      requiresExplicitApproval: false,
+      enabled: true,
+      configured: true,
+      trusted: false,
+      status: 'untrusted',
+      hasCredentials: false,
+    ),
+  ];
+}
+
+class _SearchMockStudioApiClient extends StudioApiClient {
+  _SearchMockStudioApiClient({required super.target});
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream.empty();
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_s',
+    rootPath: '/tmp/search-proj',
+    name: 'Search Proj',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => const [_project];
+
+  @override
+  Future<StudioManifestDoc> getManifest(String projectId) async =>
+      const StudioManifestDoc(
+        projectId: 'stu_s',
+        relPath: 'studio.jsonc',
+        content: '{}',
+        sha256: 'sha',
+        studioKind: 'game',
+        modules: ['game'],
+      );
+
+  @override
+  Future<List<StudioAssetInfo>> listAssets(
+    String projectId, {
+    String? kind,
+  }) async => const [
+    StudioAssetInfo(
+      id: 'a_hero',
+      projectId: 'stu_s',
+      relPath: 'assets/hero.png',
+      kind: 'sprite',
+      contentSha256: 'h1',
+      sizeBytes: 32,
+      metadataJson: '{}',
+      diagnosticsJson: '[]',
+      parseState: 'ok',
+      updatedAtMs: 1,
+    ),
+    StudioAssetInfo(
+      id: 'a_doc',
+      projectId: 'stu_s',
+      relPath: 'docs/notes.md',
+      kind: 'story',
+      contentSha256: 'h2',
+      sizeBytes: 32,
+      metadataJson: '{}',
+      diagnosticsJson: '[]',
+      parseState: 'ok',
+      updatedAtMs: 1,
+    ),
+  ];
+}
+
+class _LiveBoardSseMockClient extends StudioApiClient {
+  _LiveBoardSseMockClient({required super.target});
+
+  final StreamController<SseEvent> _events =
+      StreamController<SseEvent>.broadcast();
+  List<StudioMilestoneInfo> milestones = const [];
+  List<StudioChangeRequestInfo> changeRequests = const [];
+
+  void emitEvent(String data) {
+    _events.add(SseEvent(data: data));
+  }
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => _events.stream;
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      milestones;
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async => changeRequests;
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+    super.dispose();
+  }
 }

@@ -79,6 +79,12 @@ pub struct SetApiKeyRequest {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SetDefaultModelRequest {
+    pub provider: String,
+    pub model: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetProviderBaseUrlRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,

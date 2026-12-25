@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
+import 'studio_ai_edit_dialog.dart';
 
 class DesignTokensView extends StatefulWidget {
   const DesignTokensView({
@@ -11,11 +13,14 @@ class DesignTokensView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialExport,
+    this.onRequestAiEdit,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final String? initialExport;
+  final void Function(String prompt, {String? roleId, String? contextLabel})?
+  onRequestAiEdit;
 
   @override
   State<DesignTokensView> createState() => _DesignTokensViewState();
@@ -79,14 +84,22 @@ class _DesignTokensViewState extends State<DesignTokensView> {
                 ),
               ),
             ),
-            DropdownButton<String>(
-              value: _target,
-              items: const ['flutter', 'tailwind_react', 'swift_ui', 'compose', 'threejs_canvas_ui']
-                  .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _target = v);
-              },
+            SizedBox(
+              width: 165,
+              child: Select<String>(
+                dense: true,
+                value: _target,
+                options: const [
+                  SelectOption(value: 'flutter', label: 'Flutter'),
+                  SelectOption(value: 'tailwind_react', label: 'Tailwind / React'),
+                  SelectOption(value: 'swift_ui', label: 'SwiftUI'),
+                  SelectOption(value: 'compose', label: 'Compose'),
+                  SelectOption(value: 'threejs_canvas_ui', label: 'Three.js Canvas UI'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _target = v);
+                },
+              ),
             ),
             const SizedBox(width: 8),
             FilledButton(
@@ -94,6 +107,30 @@ class _DesignTokensViewState extends State<DesignTokensView> {
               onPressed: widget.client == null ? null : () => unawaited(_exportTokens()),
               child: const Text('Export Tokens'),
             ),
+            if (widget.onRequestAiEdit != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('design-tokens-ai-edit-btn'),
+                onPressed: () async {
+                  final instruction = await showStudioAiEditDialog(
+                    context,
+                    title: 'Generate / Edit Tokens with AI',
+                    hintText: 'Describe palette, typography, or contrast token updates…',
+                    roleId: 'ui-designer',
+                    targetPath: 'assets/design/tokens.json',
+                  );
+                  if (instruction != null && mounted) {
+                    widget.onRequestAiEdit!(
+                      instruction,
+                      roleId: 'ui-designer',
+                      contextLabel: 'Design Tokens',
+                    );
+                  }
+                },
+                icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                label: const Text('Edit with AI'),
+              ),
+            ],
           ],
         ),
         if (_error != null)

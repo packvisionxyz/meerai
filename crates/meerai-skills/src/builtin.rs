@@ -34,6 +34,7 @@ fn builtin_skill(id: &str, description: &str, body: &'static str) -> SkillDefini
         token_estimate: token_estimate(body),
         warnings: Vec::new(),
         supporting_files: Vec::new(),
+        embedded_files: std::collections::BTreeMap::new(),
     }
 }
 

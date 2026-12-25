@@ -16,6 +16,8 @@ pub enum StudioError {
     ApprovalRequired(String),
     #[error("forbidden: {0}")]
     Forbidden(String),
+    #[error("upstream error: {0}")]
+    Upstream(String),
     #[error("io error: {0}")]
     Io(String),
     #[error("internal error: {0}")]
@@ -37,5 +39,16 @@ impl From<std::io::Error> for StudioError {
 impl From<meerai_studio_core::kernel::KernelError> for StudioError {
     fn from(err: meerai_studio_core::kernel::KernelError) -> Self {
         Self::InvalidInput(err.to_string())
+    }
+}
+
+impl From<meerai_host::WorkspaceVcsError> for StudioError {
+    fn from(err: meerai_host::WorkspaceVcsError) -> Self {
+        match err {
+            meerai_host::WorkspaceVcsError::BadRequest(msg) => Self::InvalidInput(msg),
+            meerai_host::WorkspaceVcsError::NotFound(msg) => Self::NotFound(msg),
+            meerai_host::WorkspaceVcsError::Conflict(msg) => Self::Conflict(msg),
+            meerai_host::WorkspaceVcsError::Internal(inner) => Self::Internal(inner.to_string()),
+        }
     }
 }

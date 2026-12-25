@@ -1,9 +1,93 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use git2::{Repository, Status, StatusOptions};
 use serde::{Deserialize, Serialize};
 use similar::{DiffOp, TextDiff};
+
+use crate::checkpoints::{VcsResult, WorkspaceVcsError};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceGitChangesReport {
+    pub workspace_root: String,
+    pub is_git_repo: bool,
+    pub entries: Vec<FileChangeEntry>,
+}
+
+pub fn is_git_repo(root: &Path) -> bool {
+    if root.join(".git").exists() {
+        return true;
+    }
+    Repository::discover(root).is_ok_and(|repo| !repo.is_bare())
+}
+
+pub fn validate_safe_git_rel_path(rel_path: &str) -> VcsResult<String> {
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(WorkspaceVcsError::BadRequest(
+            "invalid relative path".to_string(),
+        ));
+    }
+    let (left, right) = trimmed.split_once(" -> ").unwrap_or((trimmed, trimmed));
+    for part in [left, right] {
+        let p = Path::new(part);
+        if p.is_absolute()
+            || p.components().any(|c| {
+                matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
+        {
+            return Err(WorkspaceVcsError::BadRequest(format!(
+                "path escapes workspace root: {trimmed}"
+            )));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn list_workspace_git_changes(workspace_root: &Path) -> WorkspaceGitChangesReport {
+    let git_repo = is_git_repo(workspace_root);
+    let entries = if git_repo {
+        list_git_changes(workspace_root)
+    } else {
+        Vec::new()
+    };
+    WorkspaceGitChangesReport {
+        workspace_root: workspace_root.to_string_lossy().to_string(),
+        is_git_repo: git_repo,
+        entries,
+    }
+}
+
+pub fn diff_workspace_git_file(
+    workspace_root: &Path,
+    rel_path: &str,
+    status: Option<&str>,
+) -> VcsResult<FileDiffView> {
+    let clean = validate_safe_git_rel_path(rel_path)?;
+    Ok(build_file_diff(
+        workspace_root,
+        &clean,
+        status.unwrap_or("M"),
+    ))
+}
+
+pub fn stage_workspace_git_file(
+    workspace_root: &Path,
+    rel_path: &str,
+    staged: bool,
+) -> VcsResult<String> {
+    let clean = validate_safe_git_rel_path(rel_path)?;
+    let res = if staged {
+        stage_file(workspace_root, &clean)
+    } else {
+        unstage_file(workspace_root, &clean)
+    };
+    res.map_err(WorkspaceVcsError::BadRequest)?;
+    Ok(clean)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileChangeEntry {
@@ -880,5 +964,42 @@ mod tests {
 
         let _ = fs::remove_dir_all(&clean_root);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shared_git_helpers_validate_paths_and_report_repo_state() {
+        assert!(validate_safe_git_rel_path("").is_err());
+        assert!(validate_safe_git_rel_path("../secret").is_err());
+        assert!(validate_safe_git_rel_path("/etc/passwd").is_err());
+        assert!(validate_safe_git_rel_path("a/b.txt -> ../c.txt").is_err());
+        assert_eq!(
+            validate_safe_git_rel_path("src/main.rs").unwrap(),
+            "src/main.rs"
+        );
+
+        let non_git = temp_dir("non-git-changes");
+        fs::create_dir_all(&non_git).unwrap();
+        let report = list_workspace_git_changes(&non_git);
+        assert!(!report.is_git_repo);
+        assert!(report.entries.is_empty());
+        let _ = fs::remove_dir_all(&non_git);
+
+        let git_root = temp_dir("git-shared-stage");
+        init_repo_with_commit(&git_root, &[("README.md", "# hi\n")]);
+        fs::write(git_root.join("README.md"), "# updated\n").unwrap();
+        let report = list_workspace_git_changes(&git_root);
+        assert!(report.is_git_repo);
+        assert!(report.entries.iter().any(|e| e.path == "README.md"));
+        let diff = diff_workspace_git_file(&git_root, "README.md", Some("M")).unwrap();
+        assert_eq!(diff.additions, 1);
+        stage_workspace_git_file(&git_root, "README.md", true).unwrap();
+        let after = list_workspace_git_changes(&git_root);
+        assert!(
+            after
+                .entries
+                .iter()
+                .any(|e| e.path == "README.md" && e.staged)
+        );
+        let _ = fs::remove_dir_all(&git_root);
     }
 }

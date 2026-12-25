@@ -10,6 +10,8 @@ import 'chat_scroll.dart';
 import 'copy_button.dart';
 import 'app_divider.dart';
 import 'app_icons.dart';
+import 'file_language_icon.dart';
+import 'horizontal_scroll_box.dart';
 import 'markdown_view.dart';
 import 'app_selection_area.dart';
 import 'shells.dart';
@@ -217,12 +219,14 @@ class UserMessageBubble extends StatefulWidget {
     super.key,
     required this.text,
     this.workspaceRoot,
+    this.onOpenFile,
     this.actions = const <Widget>[],
     this.maxWidth = 640,
   });
 
   final String text;
   final String? workspaceRoot;
+  final FileLinkCallback? onOpenFile;
   final List<Widget> actions;
   final double maxWidth;
 
@@ -313,34 +317,229 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     final icon = item.kind == UserMessageAttachmentKind.dir
         ? Icons.folder_outlined
         : Icons.insert_drive_file_outlined;
+    final onOpenFile = widget.onOpenFile;
+    final chipBody = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: colors.mutedForeground),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              baseName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.monoStyle(
+                11.5,
+                color: colors.foreground,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
     return Tooltip(
-      message: item.path,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
+      message: onOpenFile != null
+          ? '${item.path} — Open in side pane'
+          : item.path,
+      child: MouseRegion(
+        cursor: onOpenFile != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: Material(
           color: colors.surfaceInput,
-          borderRadius: AppRadii.radiusMd,
-          border: Border.all(color: colors.hairline),
+          shape: RoundedRectangleBorder(
+            borderRadius: AppRadii.radiusMd,
+            side: BorderSide(color: colors.hairline),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: onOpenFile != null
+              ? InkWell(
+                  key: Key('user-attachment-chip-${item.path}'),
+                  borderRadius: AppRadii.radiusMd,
+                  onTap: () => onOpenFile(item.path, null),
+                  child: chipBody,
+                )
+              : chipBody,
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 13, color: colors.mutedForeground),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                baseName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppTypography.monoStyle(
-                  11.5,
-                  color: colors.foreground,
+      ),
+    );
+  }
+
+  static final RegExp _quotedRefPattern = RegExp(
+    r'`([^`\n]+)`'
+    r'|@((?:\./|/)?[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*/?(?::(\d+)(?:-(\d+))?)?)',
+  );
+
+  static final RegExp _exactRefBodyPattern = RegExp(
+    r'^@?(\./|/)?([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*/?)(?::(\d+)(?:-(\d+))?)?$',
+  );
+
+  ({String path, int? line, String? suffix, bool isDirectory})? _parseUserRef(
+    String raw,
+  ) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty || trimmed.contains(' ') || trimmed.contains('://')) {
+      return null;
+    }
+    final match = _exactRefBodyPattern.firstMatch(trimmed);
+    if (match == null) return null;
+    final prefix = match.group(1) ?? '';
+    final body = match.group(2) ?? '';
+    final startStr = match.group(3);
+    final endStr = match.group(4);
+    final path = prefix == '/' ? '/$body' : '$prefix$body';
+    if (body.endsWith('/')) {
+      if (startStr != null || body == '/') return null;
+      return (path: path, line: null, suffix: null, isDirectory: true);
+    }
+    final slash = body.lastIndexOf('/');
+    final base = slash >= 0 ? body.substring(slash + 1) : body;
+    final dot = base.lastIndexOf('.');
+    final hasKnownExt =
+        dot > 0 &&
+        dot < base.length - 1 &&
+        isKnownFileExtension(base.substring(dot + 1));
+    final hasKnownName = isKnownBareFileName(base);
+    if (!hasKnownExt && !hasKnownName) return null;
+    final line = startStr != null ? int.tryParse(startStr) : null;
+    final suffix = startStr != null
+        ? (endStr != null ? ':$startStr-$endStr' : ':$startStr')
+        : null;
+    return (path: path, line: line, suffix: suffix, isDirectory: false);
+  }
+
+  Widget _buildBodyText(AppColors colors, String bodyText) {
+    final baseStyle = TextStyle(
+      fontSize: 13.5,
+      height: 1.55,
+      letterSpacing: -0.05,
+      color: colors.foreground,
+    );
+    final onOpenFile = widget.onOpenFile;
+    if (onOpenFile == null) {
+      return AppSelectionArea(
+        child: Text(bodyText, style: baseStyle),
+      );
+    }
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    var hasRef = false;
+    for (final match in _quotedRefPattern.allMatches(bodyText)) {
+      final before = match.start >= 7
+          ? bodyText.substring(match.start - 7, match.start)
+          : '';
+      final beforeS = match.start >= 8
+          ? bodyText.substring(match.start - 8, match.start)
+          : '';
+      if (before.endsWith('http://') || beforeS.endsWith('https://')) {
+        continue;
+      }
+      final candidate = match.group(1) ?? match.group(2) ?? '';
+      final parsed = _parseUserRef(
+        match.group(1) != null ? candidate : match.group(0)!,
+      );
+      if (parsed == null) continue;
+      hasRef = true;
+      if (match.start > cursor) {
+        spans.add(TextSpan(text: bodyText.substring(cursor, match.start)));
+      }
+      final trimmedPath = parsed.isDirectory && parsed.path.endsWith('/')
+          ? parsed.path.substring(0, parsed.path.length - 1)
+          : parsed.path;
+      final slash = trimmedPath.lastIndexOf('/');
+      final baseName = slash >= 0 ? trimmedPath.substring(slash + 1) : trimmedPath;
+      final displayLabel = parsed.isDirectory
+          ? '$baseName/'
+          : '$baseName${parsed.suffix ?? ''}';
+      final accent = parsed.isDirectory
+          ? colors.infoText
+          : fileLanguageAccentColor(parsed.path, colors);
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 1.5),
+            child: Tooltip(
+              message: parsed.isDirectory
+                  ? '${parsed.path} — Open folder in side pane'
+                  : '${parsed.path}${parsed.suffix ?? ''} — Open in side pane',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Material(
+                  color: colors.tintFill(accent),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: AppRadii.radiusSm,
+                    side: BorderSide(color: colors.tintBorder(accent), width: 0.8),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    borderRadius: AppRadii.radiusSm,
+                    hoverColor: accent.withValues(alpha: 0.16),
+                    onTap: () => onOpenFile(parsed.path, parsed.line),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5.5,
+                        vertical: 1.5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          SelectionContainer.disabled(
+                            child: IgnoreBaseline(
+                              child: parsed.isDirectory
+                                  ? Icon(
+                                      Icons.folder_outlined,
+                                      size: 11.5,
+                                      color: accent,
+                                    )
+                                  : FileLanguageIcon(
+                                      path: parsed.path,
+                                      size: 11.5,
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            displayLabel,
+                            textHeightBehavior: const TextHeightBehavior(
+                              applyHeightToFirstAscent: false,
+                              applyHeightToLastDescent: false,
+                            ),
+                            style: AppTypography.monoStyle(
+                              12.0,
+                              color: accent,
+                              height: 1.15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ],
+          ),
         ),
-      ),
+      );
+      cursor = match.end;
+    }
+
+    if (!hasRef) {
+      return AppSelectionArea(
+        child: Text(bodyText, style: baseStyle),
+      );
+    }
+    if (cursor < bodyText.length) {
+      spans.add(TextSpan(text: bodyText.substring(cursor)));
+    }
+    return AppSelectionArea(
+      child: Text.rich(TextSpan(style: baseStyle, children: spans)),
     );
   }
 
@@ -362,17 +561,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
 
     final bodyTextWidget = parsed.bodyText.isEmpty
         ? null
-        : AppSelectionArea(
-            child: Text(
-              parsed.bodyText,
-              style: TextStyle(
-                fontSize: 13.5,
-                height: 1.55,
-                letterSpacing: -0.05,
-                color: colors.foreground,
-              ),
-            ),
-          );
+        : _buildBodyText(colors, parsed.bodyText);
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -688,23 +877,10 @@ class _ToolCallCardState extends State<ToolCallCard> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final statusLower = (widget.status ?? '').trim().toLowerCase();
-    final isRunning =
-        statusLower == 'running' ||
-        statusLower == 'pending' ||
-        statusLower == 'in_progress';
-    final isError =
-        statusLower == 'failed' ||
-        statusLower == 'error' ||
-        statusLower == 'denied' ||
-        statusLower == 'cancelled';
-    final isDone =
-        statusLower == 'done' ||
-        statusLower == 'completed' ||
-        statusLower == 'ok' ||
-        statusLower == 'passed' ||
-        statusLower == 'success' ||
-        statusLower == 'succeeded';
+    final toolStatus = classifyToolStatus(widget.status);
+    final isRunning = toolStatus == ToolRunStatus.running;
+    final isError = toolStatus == ToolRunStatus.failed;
+    final isDone = toolStatus == ToolRunStatus.passed;
     final isSubagent = widget.type == 'subagent';
     final tone = isError
         ? AppTone.destructive
@@ -893,36 +1069,47 @@ class _ToolCallCardState extends State<ToolCallCard> {
                       clipBehavior: Clip.antiAlias,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxHeight: 280),
-                        child: SingleChildScrollView(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              for (var i = 0; i < visibleDiffCount; i++)
-                                Container(
-                                  color: switch (widget.editDiff[i].kind) {
-                                    'added' => colors.tintFill(colors.success),
-                                    'removed' => colors.tintFill(
-                                      colors.destructive,
-                                    ),
-                                    _ => Colors.transparent,
-                                  },
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 1.5,
-                                  ),
-                                  child: Text(
-                                    widget.editDiff[i].text,
-                                    style: AppTypography.monoStyle(
-                                      12.5,
+                        child: HorizontalScrollBox(
+                          minWidthToParent: true,
+                          child: SingleChildScrollView(
+                            primary: false,
+                            child: IntrinsicWidth(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  for (var i = 0; i < visibleDiffCount; i++)
+                                    Container(
                                       color: switch (widget.editDiff[i].kind) {
-                                        'added' => colors.successText,
-                                        'removed' => colors.destructiveText,
-                                        _ => colors.foreground,
+                                        'added' => colors.tintFill(
+                                          colors.success,
+                                        ),
+                                        'removed' => colors.tintFill(
+                                          colors.destructive,
+                                        ),
+                                        _ => Colors.transparent,
                                       },
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 1.5,
+                                      ),
+                                      child: Text(
+                                        widget.editDiff[i].text,
+                                        softWrap: false,
+                                        style: AppTypography.monoStyle(
+                                          12.5,
+                                          color:
+                                              switch (widget.editDiff[i].kind) {
+                                                'added' => colors.successText,
+                                                'removed' =>
+                                                  colors.destructiveText,
+                                                _ => colors.foreground,
+                                              },
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                            ],
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -968,18 +1155,24 @@ class _ToolCallCardState extends State<ToolCallCard> {
                     ),
                     const SizedBox(height: 4),
                     Container(
-                      padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
                         color: colors.background,
                         borderRadius: AppRadii.radiusSm,
                       ),
+                      clipBehavior: Clip.antiAlias,
                       constraints: const BoxConstraints(maxHeight: 240),
-                      child: SingleChildScrollView(
-                        child: Text(
-                          shownOutput,
-                          style: AppTypography.monoStyle(
-                            12.5,
-                            color: colors.foreground,
+                      child: HorizontalScrollBox(
+                        minWidthToParent: true,
+                        child: SingleChildScrollView(
+                          primary: false,
+                          padding: const EdgeInsets.all(10),
+                          child: Text(
+                            shownOutput,
+                            softWrap: false,
+                            style: AppTypography.monoStyle(
+                              12.5,
+                              color: colors.foreground,
+                            ),
                           ),
                         ),
                       ),
@@ -1502,23 +1695,10 @@ class _SubagentCardState extends State<SubagentCard> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final statusLower = (widget.status ?? '').trim().toLowerCase();
-    final isRunning =
-        statusLower == 'running' ||
-        statusLower == 'pending' ||
-        statusLower == 'in_progress';
-    final isError =
-        statusLower == 'failed' ||
-        statusLower == 'error' ||
-        statusLower == 'denied' ||
-        statusLower == 'cancelled';
-    final isDone =
-        statusLower == 'done' ||
-        statusLower == 'completed' ||
-        statusLower == 'ok' ||
-        statusLower == 'passed' ||
-        statusLower == 'success' ||
-        statusLower == 'succeeded';
+    final toolStatus = classifyToolStatus(widget.status);
+    final isRunning = toolStatus == ToolRunStatus.running;
+    final isError = toolStatus == ToolRunStatus.failed;
+    final isDone = toolStatus == ToolRunStatus.passed;
     final tone = isError
         ? AppTone.destructive
         : isRunning

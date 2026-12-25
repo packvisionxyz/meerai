@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_preview_launcher.dart';
 
 class AudioPreviewView extends StatelessWidget {
   const AudioPreviewView({
@@ -38,6 +41,17 @@ class AudioPreviewView extends StatelessWidget {
               ),
             ),
             const StatusBadge(label: 'OGG/MP3 transcoding: opt-in ffmpeg'),
+            if (client != null) ...[
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('audio-open-preview-btn'),
+                onPressed: () => unawaited(
+                  launchStudioPreview(client!, projectId, kind: 'sound'),
+                ),
+                icon: const Icon(Icons.open_in_new, size: 14),
+                label: const Text('Open Preview'),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 10),
@@ -73,6 +87,23 @@ class AudioPreviewView extends StatelessWidget {
                             ),
                           ),
                           StatusBadge(label: a.kind),
+                          if (client != null) ...[
+                            const SizedBox(width: 6),
+                            IconButton(
+                              key: Key('audio-preview-asset-${a.id}'),
+                              tooltip: 'Play in Preview',
+                              iconSize: 16,
+                              onPressed: () => unawaited(
+                                launchStudioPreview(
+                                  client!,
+                                  projectId,
+                                  assetId: a.id,
+                                  kind: 'sound',
+                                ),
+                              ),
+                              icon: const Icon(Icons.play_arrow_rounded),
+                            ),
+                          ],
                         ],
                       ),
                     );

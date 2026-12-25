@@ -1,9 +1,11 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use meerai_common::secrets::SecretStore;
 use meerai_host::{SessionOpener, SessionRegistry};
+use meerai_session::SessionId;
 use meerai_store::{
     NewStudioProject, Store, StudioKind, StudioModule, StudioProject, StudioProjectPatch,
 };
@@ -17,7 +19,8 @@ use tokio::sync::broadcast;
 
 use crate::error::StudioError;
 use crate::scaffold::{
-    ensure_scaffold_files, manifest_path, new_project_id, read_manifest_sha256, write_file_atomic,
+    StudioGitAuthor, ensure_scaffold_files, manifest_path, new_project_id, read_manifest_sha256,
+    write_file_atomic,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 128;
@@ -75,6 +78,113 @@ pub enum StudioEvent {
         review_id: String,
         status: String,
     },
+    CheckpointCreated {
+        project_id: String,
+        checkpoint_id: String,
+    },
+    ThreadUpdated {
+        project_id: String,
+        thread_id: String,
+        status: String,
+        title: Option<String>,
+    },
+    ChatDelta {
+        project_id: String,
+        thread_id: String,
+        session_id: String,
+        kind: String,
+        text: String,
+    },
+    ChatToolCall {
+        project_id: String,
+        thread_id: String,
+        session_id: String,
+        tool_name: String,
+        status: String,
+    },
+    ApprovalRequested {
+        project_id: String,
+        thread_id: Option<String>,
+        job_id: Option<String>,
+        session_id: String,
+        request_id: String,
+        tool_name: String,
+        summary: String,
+        effect: Option<String>,
+    },
+    QuestionRequested {
+        project_id: String,
+        thread_id: Option<String>,
+        job_id: Option<String>,
+        session_id: String,
+        request_id: String,
+    },
+    ConstitutionUpdated {
+        project_id: String,
+        version: i64,
+    },
+    ChangeRequestUpdated {
+        project_id: String,
+        change_request_id: String,
+        status: String,
+    },
+    MilestoneUpdated {
+        project_id: String,
+        milestone_id: String,
+        status: String,
+    },
+    WorkspaceChanged {
+        project_id: String,
+        paths: Vec<String>,
+    },
+    PermissionRequested {
+        project_id: String,
+        request_id: String,
+        role_id: String,
+        kind: String,
+        target: String,
+        reason: String,
+    },
+    PermissionUpdated {
+        project_id: String,
+        request_id: String,
+        status: String,
+    },
+    ProvidersUpdated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioMediaProvider {
+    pub id: String,
+    pub name: String,
+    pub modality: String,
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    pub has_api_key: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveStudioMediaProviderInput {
+    pub id: String,
+    pub name: String,
+    pub modality: String,
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    pub api_key: Option<String>,
+}
+
+const MEDIA_PROVIDERS_CONFIG_KEY: &str = "studio_media_providers";
+const MEDIA_PROVIDER_SECRET_PREFIX: &str = "studio:media:";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpenStudioProjectOutcome {
+    AlreadyRegistered(StudioProject),
+    Opened(StudioProject),
+    NeedsSetup {
+        root_path: String,
+        suggested_name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,13 +207,55 @@ pub struct StudioManifestDocument {
     pub manifest: StudioManifest,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioCrLogEntry {
+    pub timestamp_ms: i64,
+    pub level: String,
+    pub source: String,
+    pub message: String,
+}
+
+pub(crate) struct ActivePlaytestProcess {
+    pub(crate) project_id: String,
+    pub(crate) child: Arc<Mutex<Option<std::process::Child>>>,
+    pub(crate) logs: Arc<Mutex<Vec<String>>>,
+}
+
 struct StudioEngineInner {
-    _config: StudioEngineConfig,
+    config: StudioEngineConfig,
     store: Store,
     opener: Arc<dyn SessionOpener>,
-    _registry: Arc<SessionRegistry>,
-    _secrets: Arc<dyn SecretStore>,
+    registry: Arc<SessionRegistry>,
+    secrets: Arc<dyn SecretStore>,
     events: broadcast::Sender<StudioEvent>,
+    chat_sessions: Mutex<HashMap<String, (SessionId, String)>>,
+    forwarded_sessions: Mutex<HashSet<String>>,
+    notified_migration_sessions: Mutex<HashMap<String, u32>>,
+    watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
+    cr_logs: Mutex<HashMap<String, Vec<StudioCrLogEntry>>>,
+    board_io_lock: Mutex<()>,
+}
+
+impl Drop for StudioEngineInner {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.watchers.lock() {
+            for (_, handle) in map.drain() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut procs) = self.playtest_procs.lock() {
+            for (_, proc) in procs.drain() {
+                if let Ok(mut guard) = proc.child.lock()
+                    && let Some(mut child) = guard.take()
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -123,22 +275,322 @@ impl StudioEngine {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Ok(Self {
             inner: Arc::new(StudioEngineInner {
-                _config: config,
+                config,
                 store,
                 opener,
-                _registry: registry,
-                _secrets: secrets,
+                registry,
+                secrets,
                 events,
+                chat_sessions: Mutex::new(HashMap::new()),
+                forwarded_sessions: Mutex::new(HashSet::new()),
+                notified_migration_sessions: Mutex::new(HashMap::new()),
+                watchers: Mutex::new(HashMap::new()),
+                playtest_procs: Mutex::new(HashMap::new()),
+                cr_logs: Mutex::new(HashMap::new()),
+                board_io_lock: Mutex::new(()),
             }),
         })
+    }
+
+    pub(crate) fn with_board_lock<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self
+            .inner
+            .board_io_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
+    pub(crate) fn playtest_procs(&self) -> &Mutex<HashMap<String, ActivePlaytestProcess>> {
+        &self.inner.playtest_procs
+    }
+
+    pub(crate) fn append_cr_log(
+        &self,
+        cr_id: &str,
+        level: &str,
+        source: &str,
+        message: impl Into<String>,
+    ) {
+        let entry = StudioCrLogEntry {
+            timestamp_ms: meerai_core::env::now_millis() as i64,
+            level: level.to_string(),
+            source: source.to_string(),
+            message: message.into(),
+        };
+        if let Ok(mut map) = self.inner.cr_logs.lock() {
+            let list = map.entry(cr_id.to_string()).or_default();
+            list.push(entry);
+            if list.len() > 200 {
+                let drop_count = list.len() - 200;
+                list.drain(0..drop_count);
+            }
+        }
+    }
+
+    pub fn list_cr_logs(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+    ) -> Result<Vec<StudioCrLogEntry>, StudioError> {
+        let (_, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let mut out: Vec<StudioCrLogEntry> = Vec::new();
+        if let Ok(jobs) = self.list_cr_jobs(project_id, cr_id) {
+            for job in jobs {
+                if let Ok(params) = serde_json::from_str::<serde_json::Value>(&job.params_json)
+                    && let Some(arr) = params.get("logs").and_then(|v| v.as_array())
+                {
+                    for item in arr {
+                        if let Ok(entry) = serde_json::from_value::<StudioCrLogEntry>(item.clone())
+                        {
+                            out.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+        if let Ok(map) = self.inner.cr_logs.lock()
+            && let Some(live) = map.get(cr_id)
+        {
+            out.extend(live.iter().cloned());
+        }
+        out.sort_by(|a, b| {
+            a.timestamp_ms
+                .cmp(&b.timestamp_ms)
+                .then_with(|| a.source.cmp(&b.source))
+                .then_with(|| a.message.cmp(&b.message))
+        });
+        out.dedup_by(|a, b| {
+            a.timestamp_ms == b.timestamp_ms
+                && a.level == b.level
+                && a.source == b.source
+                && a.message == b.message
+        });
+        if out.len() > 200 {
+            let drop_count = out.len() - 200;
+            out.drain(0..drop_count);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn register_watcher(&self, project_id: &str, handle: tokio::task::AbortHandle) {
+        if let Ok(mut map) = self.inner.watchers.lock()
+            && let Some(prev) = map.insert(project_id.to_string(), handle)
+        {
+            prev.abort();
+        }
+    }
+
+    pub fn stop_project_watcher(&self, project_id: &str) {
+        if let Ok(mut map) = self.inner.watchers.lock()
+            && let Some(handle) = map.remove(project_id)
+        {
+            handle.abort();
+        }
+    }
+
+    pub(crate) fn mark_session_forwarded(&self, session_id: &str) -> bool {
+        self.inner
+            .forwarded_sessions
+            .lock()
+            .ok()
+            .is_some_and(|mut set| set.insert(session_id.to_string()))
+    }
+
+    pub(crate) fn unmark_session_forwarded(&self, session_id: &str) {
+        if let Ok(mut set) = self.inner.forwarded_sessions.lock() {
+            set.remove(session_id);
+        }
+    }
+
+    pub(crate) fn has_notified_migration_version(&self, session_id: &str, to_version: u32) -> bool {
+        self.inner
+            .notified_migration_sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).copied())
+            .is_some_and(|version| version >= to_version)
+    }
+
+    pub(crate) fn mark_migration_notified(&self, session_id: &str, to_version: u32) {
+        if let Ok(mut map) = self.inner.notified_migration_sessions.lock() {
+            map.insert(session_id.to_string(), to_version);
+        }
+    }
+
+    pub(crate) fn clear_migration_notice_session(&self, session_id: &str) {
+        if let Ok(mut map) = self.inner.notified_migration_sessions.lock() {
+            map.remove(session_id);
+        }
     }
 
     pub fn store(&self) -> &Store {
         &self.inner.store
     }
 
+    pub fn config_dir(&self) -> Option<&Path> {
+        self.inner.config.config_dir.as_deref()
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.inner.config.data_dir.as_deref()
+    }
+
+    pub fn secrets(&self) -> &Arc<dyn SecretStore> {
+        &self.inner.secrets
+    }
+
+    pub fn list_media_providers(&self) -> Result<Vec<StudioMediaProvider>, StudioError> {
+        let mut items: Vec<StudioMediaProvider> = self
+            .store()
+            .config()
+            .get(MEDIA_PROVIDERS_CONFIG_KEY)?
+            .unwrap_or_default();
+        for item in &mut items {
+            let secret_key = format!("{MEDIA_PROVIDER_SECRET_PREFIX}{}", item.id);
+            item.has_api_key = self
+                .secrets()
+                .get_key(&secret_key)
+                .ok()
+                .flatten()
+                .is_some_and(|k| !k.trim().is_empty());
+        }
+        Ok(items)
+    }
+
+    pub fn save_media_provider(
+        &self,
+        input: SaveStudioMediaProviderInput,
+    ) -> Result<StudioMediaProvider, StudioError> {
+        let id = input.id.trim().to_ascii_lowercase();
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(StudioError::InvalidInput(
+                "media provider id must use alphanumeric, '-', or '_'".to_string(),
+            ));
+        }
+        let modality = input.modality.trim().to_ascii_lowercase();
+        if !matches!(
+            modality.as_str(),
+            "image" | "video" | "audio" | "tts" | "3d" | "stt"
+        ) {
+            return Err(StudioError::InvalidInput(format!(
+                "unsupported media modality '{modality}'"
+            )));
+        }
+        let name = input.name.trim().to_string();
+        if name.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "media provider name must not be empty".to_string(),
+            ));
+        }
+        let secret_key = format!("{MEDIA_PROVIDER_SECRET_PREFIX}{id}");
+        if let Some(key) = input.api_key.as_deref() {
+            let trimmed = key.trim();
+            if trimmed.is_empty() {
+                let _ = self.secrets().delete_key(&secret_key);
+            } else {
+                self.secrets()
+                    .set_key(&secret_key, trimmed)
+                    .map_err(|err| StudioError::Internal(err.to_string()))?;
+            }
+        }
+        let has_api_key = self
+            .secrets()
+            .get_key(&secret_key)
+            .ok()
+            .flatten()
+            .is_some_and(|k| !k.trim().is_empty());
+        let record = StudioMediaProvider {
+            id: id.clone(),
+            name,
+            modality,
+            base_url: input
+                .base_url
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            default_model: input
+                .default_model
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            has_api_key,
+        };
+        let mut items: Vec<StudioMediaProvider> = self
+            .store()
+            .config()
+            .get(MEDIA_PROVIDERS_CONFIG_KEY)?
+            .unwrap_or_default();
+        if let Some(existing) = items.iter_mut().find(|item| item.id == id) {
+            *existing = record.clone();
+        } else {
+            items.push(record.clone());
+        }
+        self.store()
+            .config()
+            .set(MEDIA_PROVIDERS_CONFIG_KEY, &items)?;
+        self.emit(StudioEvent::ProvidersUpdated);
+        Ok(record)
+    }
+
+    pub fn delete_media_provider(&self, id: &str) -> Result<bool, StudioError> {
+        let trimmed = id.trim().to_ascii_lowercase();
+        let mut items: Vec<StudioMediaProvider> = self
+            .store()
+            .config()
+            .get(MEDIA_PROVIDERS_CONFIG_KEY)?
+            .unwrap_or_default();
+        let before = items.len();
+        items.retain(|item| item.id != trimmed);
+        let removed = items.len() != before;
+        if removed {
+            self.store()
+                .config()
+                .set(MEDIA_PROVIDERS_CONFIG_KEY, &items)?;
+        }
+        let secret_key = format!("{MEDIA_PROVIDER_SECRET_PREFIX}{trimmed}");
+        let _ = self.secrets().delete_key(&secret_key);
+        if removed {
+            self.emit(StudioEvent::ProvidersUpdated);
+        }
+        Ok(removed)
+    }
+
     pub(crate) fn opener(&self) -> &Arc<dyn SessionOpener> {
         &self.inner.opener
+    }
+
+    pub fn registry(&self) -> &Arc<SessionRegistry> {
+        &self.inner.registry
+    }
+
+    pub(crate) fn get_chat_session(&self, project_id: &str) -> Option<(SessionId, String)> {
+        self.inner
+            .chat_sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(project_id).cloned())
+    }
+
+    pub(crate) fn set_chat_session(
+        &self,
+        project_id: &str,
+        session_id: SessionId,
+        role_id: String,
+    ) {
+        if let Ok(mut map) = self.inner.chat_sessions.lock() {
+            map.insert(project_id.to_string(), (session_id, role_id));
+        }
+    }
+
+    pub(crate) fn clear_chat_session(&self, project_id: &str) -> Option<(SessionId, String)> {
+        self.inner
+            .chat_sessions
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(project_id))
     }
 
     pub(crate) fn emit(&self, event: StudioEvent) {
@@ -168,6 +620,14 @@ impl StudioEngine {
     pub fn create_project(
         &self,
         input: CreateStudioProjectInput,
+    ) -> Result<StudioProject, StudioError> {
+        self.create_project_with_git_author(input, None)
+    }
+
+    pub fn create_project_with_git_author(
+        &self,
+        input: CreateStudioProjectInput,
+        git_author: Option<&StudioGitAuthor>,
     ) -> Result<StudioProject, StudioError> {
         let name = input.name.trim().to_string();
         if name.is_empty() {
@@ -225,7 +685,7 @@ impl StudioEngine {
         }
 
         let manifest_sha256 = if input.scaffold {
-            ensure_scaffold_files(&canonical_root, &template, &manifest)?
+            ensure_scaffold_files(&canonical_root, &template, &manifest, git_author)?
         } else {
             read_manifest_sha256(&canonical_root)?
         };
@@ -245,13 +705,94 @@ impl StudioEngine {
             target_runtime: manifest.target_runtime,
             manifest_sha256,
         })?;
+        let _ = self.reindex_project(&project.id);
         let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
             project_id: project.id.clone(),
         });
         Ok(project)
     }
 
+    pub fn open_project(&self, root_path: &Path) -> Result<OpenStudioProjectOutcome, StudioError> {
+        if root_path.as_os_str().is_empty() {
+            return Err(StudioError::InvalidInput(
+                "root_path must not be empty".to_string(),
+            ));
+        }
+        let canonical_root = fs::canonicalize(root_path).map_err(|err| {
+            StudioError::InvalidInput(format!(
+                "invalid root_path '{}': {err}",
+                root_path.display()
+            ))
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(StudioError::InvalidInput(format!(
+                "root_path '{}' is not a directory",
+                canonical_root.display()
+            )));
+        }
+        let root_str = canonical_root.to_string_lossy().to_string();
+        if let Some(existing) = self.inner.store.studio().get_project_by_root(&root_str)? {
+            return Ok(OpenStudioProjectOutcome::AlreadyRegistered(existing));
+        }
+        let suggested_name = canonical_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Studio Project")
+            .to_string();
+        let mf_path = manifest_path(&canonical_root);
+        if !mf_path.is_file() {
+            return Ok(OpenStudioProjectOutcome::NeedsSetup {
+                root_path: root_str,
+                suggested_name,
+            });
+        }
+        let bytes = fs::read(&mf_path)?;
+        let content = String::from_utf8(bytes.clone())
+            .map_err(|err| StudioError::InvalidInput(format!("invalid UTF-8 manifest: {err}")))?;
+        let manifest = parse_manifest(&content)?;
+        let manifest_sha256 = Some(sha256_hex(&bytes));
+        let effective_modules = manifest
+            .modules
+            .iter()
+            .copied()
+            .map(id_to_module)
+            .collect::<Vec<_>>();
+        let project = self.inner.store.studio().create_project(NewStudioProject {
+            id: new_project_id()?,
+            root_path: root_str,
+            name: manifest.project_name,
+            studio_kind: id_to_kind(manifest.studio_kind),
+            modules: effective_modules,
+            target_runtime: manifest.target_runtime,
+            manifest_sha256,
+        })?;
+        let _ = self.reindex_project(&project.id);
+        let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
+            project_id: project.id.clone(),
+        });
+        Ok(OpenStudioProjectOutcome::Opened(project))
+    }
+
     pub fn delete_project(&self, id: &str) -> Result<(), StudioError> {
+        self.stop_project_watcher(id);
+        if let Ok(mut procs) = self.inner.playtest_procs.lock() {
+            let ids: Vec<String> = procs
+                .iter()
+                .filter(|(_, p)| p.project_id == id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for run_id in ids {
+                if let Some(proc) = procs.remove(&run_id)
+                    && let Ok(mut guard) = proc.child.lock()
+                    && let Some(mut child) = guard.take()
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
         let deleted = self.inner.store.studio().delete_project(id)?;
         if !deleted {
             return Err(StudioError::NotFound(format!("studio project '{id}'")));
@@ -264,10 +805,12 @@ impl StudioEngine {
 
     pub fn read_manifest(&self, id: &str) -> Result<StudioManifestDocument, StudioError> {
         let project = self.get_project(id)?;
-        let path = manifest_path(&PathBuf::from(&project.root_path));
+        let root = PathBuf::from(&project.root_path);
+        let rel_path = STUDIO_MANIFEST_REL_PATH;
+        let path = root.join(rel_path);
         if !path.is_file() {
             return Err(StudioError::NotFound(format!(
-                "manifest '{STUDIO_MANIFEST_REL_PATH}' for project '{id}'"
+                "manifest '{rel_path}' for project '{id}'"
             )));
         }
         let content = fs::read_to_string(&path)?;
@@ -275,7 +818,7 @@ impl StudioEngine {
         let manifest = parse_manifest(&content)?;
         Ok(StudioManifestDocument {
             project_id: project.id,
-            rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+            rel_path: rel_path.to_string(),
             content,
             sha256,
             manifest,
@@ -290,7 +833,8 @@ impl StudioEngine {
     ) -> Result<StudioManifestDocument, StudioError> {
         let project = self.get_project(id)?;
         let root = PathBuf::from(&project.root_path);
-        let path = manifest_path(&root);
+        let rel_path = STUDIO_MANIFEST_REL_PATH;
+        let path = root.join(rel_path);
         let current_sha = read_manifest_sha256(&root)?;
         if let Some(expected) = base_sha256
             && current_sha.as_deref() != Some(expected)
@@ -316,6 +860,7 @@ impl StudioEngine {
                 modules: Some(modules),
                 target_runtime: Some(manifest.target_runtime.clone()),
                 manifest_sha256: Some(Some(sha256.clone())),
+                network_policy: None,
                 last_indexed_at_ms: None,
             },
         )?;
@@ -324,11 +869,80 @@ impl StudioEngine {
         });
         Ok(StudioManifestDocument {
             project_id: project.id,
-            rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+            rel_path: rel_path.to_string(),
             content: raw_jsonc.to_string(),
             sha256,
             manifest,
         })
+    }
+
+    pub fn rename_project(&self, id: &str, name: &str) -> Result<StudioProject, StudioError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "project name must not be empty".to_string(),
+            ));
+        }
+        if trimmed.chars().count() > 120 {
+            return Err(StudioError::InvalidInput(
+                "project name must be 120 characters or fewer".to_string(),
+            ));
+        }
+        let _ = self.get_project(id)?;
+        let mut new_sha: Option<String> = None;
+        if let Ok(doc) = self.read_manifest(id) {
+            let mut manifest = doc.manifest;
+            manifest.project_name = trimmed.to_string();
+            let rendered = render_manifest_jsonc(&manifest)?;
+            let root = PathBuf::from(&self.get_project(id)?.root_path);
+            let path = root.join(STUDIO_MANIFEST_REL_PATH);
+            write_file_atomic(&path, rendered.as_bytes())?;
+            new_sha = Some(sha256_hex(rendered.as_bytes()));
+        }
+        let updated = self
+            .inner
+            .store
+            .studio()
+            .update_project(
+                id,
+                StudioProjectPatch {
+                    name: Some(trimmed.to_string()),
+                    studio_kind: None,
+                    modules: None,
+                    target_runtime: None,
+                    manifest_sha256: new_sha.map(Some),
+                    network_policy: None,
+                    last_indexed_at_ms: None,
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("studio project '{id}'")))?;
+        let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
+            project_id: id.to_string(),
+        });
+        Ok(updated)
+    }
+
+    pub fn update_project_defaults(
+        &self,
+        project_id: &str,
+        default_provider: Option<String>,
+        default_model: Option<String>,
+        default_effort: Option<String>,
+    ) -> Result<StudioManifestDocument, StudioError> {
+        let doc = self.read_manifest(project_id)?;
+        let mut manifest = doc.manifest;
+        manifest.default_provider = default_provider
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        manifest.default_model = default_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        manifest.default_effort = default_effort
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let rendered = render_manifest_jsonc(&manifest)
+            .map_err(|err| StudioError::InvalidInput(err.to_string()))?;
+        self.update_manifest(project_id, &rendered, Some(&doc.sha256))
     }
 
     pub fn update_modules(
@@ -395,7 +1009,7 @@ fn kind_to_id(kind: StudioKind) -> StudioKindId {
         StudioKind::Video => StudioKindId::Video,
         StudioKind::Audio => StudioKindId::Audio,
         StudioKind::Design => StudioKindId::Design,
-        StudioKind::AiDev => StudioKindId::AiDev,
+        StudioKind::Dev => StudioKindId::Dev,
         StudioKind::Motion => StudioKindId::Motion,
         StudioKind::Spatial3d => StudioKindId::Spatial3d,
         StudioKind::ComicStory => StudioKindId::ComicStory,
@@ -410,7 +1024,7 @@ fn id_to_kind(id: StudioKindId) -> StudioKind {
         StudioKindId::Video => StudioKind::Video,
         StudioKindId::Audio => StudioKind::Audio,
         StudioKindId::Design => StudioKind::Design,
-        StudioKindId::AiDev => StudioKind::AiDev,
+        StudioKindId::Dev => StudioKind::Dev,
         StudioKindId::Motion => StudioKind::Motion,
         StudioKindId::Spatial3d => StudioKind::Spatial3d,
         StudioKindId::ComicStory => StudioKind::ComicStory,
@@ -425,7 +1039,7 @@ pub(crate) fn module_to_id(module: StudioModule) -> StudioModuleId {
         StudioModule::Video => StudioModuleId::Video,
         StudioModule::Audio => StudioModuleId::Audio,
         StudioModule::Design => StudioModuleId::Design,
-        StudioModule::AiDev => StudioModuleId::AiDev,
+        StudioModule::Dev => StudioModuleId::Dev,
         StudioModule::Motion => StudioModuleId::Motion,
         StudioModule::Spatial3d => StudioModuleId::Spatial3d,
         StudioModule::ComicStory => StudioModuleId::ComicStory,
@@ -439,7 +1053,7 @@ fn id_to_module(id: StudioModuleId) -> StudioModule {
         StudioModuleId::Video => StudioModule::Video,
         StudioModuleId::Audio => StudioModule::Audio,
         StudioModuleId::Design => StudioModule::Design,
-        StudioModuleId::AiDev => StudioModule::AiDev,
+        StudioModuleId::Dev => StudioModule::Dev,
         StudioModuleId::Motion => StudioModule::Motion,
         StudioModuleId::Spatial3d => StudioModule::Spatial3d,
         StudioModuleId::ComicStory => StudioModule::ComicStory,
@@ -506,11 +1120,11 @@ mod tests {
                 scaffold: true,
             })
             .unwrap();
-        let ai_dev = engine
+        let dev = engine
             .create_project(CreateStudioProjectInput {
                 name: "Eval Lab".to_string(),
                 root_path: tmp.path().join("eval-lab"),
-                template_id: "ai_dev".to_string(),
+                template_id: "dev".to_string(),
                 studio_kind: None,
                 modules: None,
                 target_runtime: None,
@@ -534,9 +1148,18 @@ mod tests {
             .unwrap();
 
         assert_eq!(game.studio_kind, StudioKind::Game);
-        assert_eq!(game.modules, vec![StudioModule::Game]);
-        assert_eq!(ai_dev.studio_kind, StudioKind::AiDev);
-        assert_eq!(ai_dev.modules, vec![StudioModule::AiDev]);
+        assert_eq!(
+            game.modules,
+            vec![
+                StudioModule::Game,
+                StudioModule::Dev,
+                StudioModule::Audio,
+                StudioModule::Design,
+                StudioModule::Video,
+            ]
+        );
+        assert_eq!(dev.studio_kind, StudioKind::Dev);
+        assert_eq!(dev.modules, vec![StudioModule::Dev, StudioModule::Design]);
         assert_eq!(
             hybrid.modules,
             vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio]
@@ -570,5 +1193,132 @@ mod tests {
         assert!(engine.get_project(&game.id).is_err());
         assert!(game_manifest_path.is_file());
         assert!(game_const_path.is_file());
+    }
+
+    #[test]
+    fn project_defaults_and_worker_llm_inheritance_resolve_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Inherit Demo".to_string(),
+                root_path: tmp.path().join("inherit"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let renamed = engine.rename_project(&proj.id, "  Renamed Demo  ").unwrap();
+        assert_eq!(renamed.name, "Renamed Demo");
+        assert_eq!(engine.get_project(&proj.id).unwrap().name, "Renamed Demo");
+        assert_eq!(
+            engine
+                .read_manifest(&proj.id)
+                .unwrap()
+                .manifest
+                .project_name,
+            "Renamed Demo"
+        );
+        assert!(engine.rename_project(&proj.id, "   ").is_err());
+
+        let (p0, m0, e0) = engine
+            .resolve_effective_worker_llm(&proj.id, "dev")
+            .unwrap();
+        assert_eq!((p0, m0, e0), (None, None, None));
+
+        let updated = engine
+            .update_project_defaults(
+                &proj.id,
+                Some("openai".to_string()),
+                Some("gpt-5".to_string()),
+                Some("medium".to_string()),
+            )
+            .unwrap();
+        assert_eq!(updated.manifest.default_provider.as_deref(), Some("openai"));
+        assert_eq!(updated.manifest.default_model.as_deref(), Some("gpt-5"));
+        assert_eq!(updated.manifest.default_effort.as_deref(), Some("medium"));
+
+        let (p1, m1, e1) = engine
+            .resolve_effective_worker_llm(&proj.id, "dev")
+            .unwrap();
+        assert_eq!(p1.as_deref(), Some("openai"));
+        assert_eq!(m1.as_deref(), Some("gpt-5"));
+        assert_eq!(e1.as_deref(), Some("medium"));
+
+        engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                crate::workers::UpdateStudioWorkerInput {
+                    provider: Some("anthropic".to_string()),
+                    model: Some("claude-sonnet-4-5".to_string()),
+                    effort: Some("high".to_string()),
+                    mcp_servers: vec!["context7".to_string()],
+                    tool_profile: meerai_store::StudioToolProfile::Full,
+                    approval_mode: meerai_store::StudioApprovalMode::Ask,
+                    max_cost_usd: Some(5.0),
+                },
+            )
+            .unwrap();
+        let (p2, m2, e2) = engine
+            .resolve_effective_worker_llm(&proj.id, "dev")
+            .unwrap();
+        assert_eq!(p2.as_deref(), Some("anthropic"));
+        assert_eq!(m2.as_deref(), Some("claude-sonnet-4-5"));
+        assert_eq!(e2.as_deref(), Some("high"));
+
+        let (p3, m3, e3) = engine
+            .resolve_effective_worker_llm(&proj.id, "critic-qa")
+            .unwrap();
+        assert_eq!(p3.as_deref(), Some("openai"));
+        assert_eq!(m3.as_deref(), Some("gpt-5"));
+        assert_eq!(e3.as_deref(), Some("medium"));
+    }
+
+    #[test]
+    fn open_project_distinguishes_needs_setup_opened_and_already_registered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+
+        let plain_dir = tmp.path().join("plain-folder");
+        fs::create_dir_all(&plain_dir).unwrap();
+        let first = engine.open_project(&plain_dir).unwrap();
+        assert!(matches!(
+            first,
+            OpenStudioProjectOutcome::NeedsSetup { ref suggested_name, .. }
+                if suggested_name == "plain-folder"
+        ));
+
+        let configured_dir = tmp.path().join("configured-folder");
+        let created = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Saved Studio".to_string(),
+                root_path: configured_dir.clone(),
+                template_id: "design".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let again = engine.open_project(&configured_dir).unwrap();
+        assert!(matches!(
+            again,
+            OpenStudioProjectOutcome::AlreadyRegistered(p) if p.id == created.id
+        ));
+
+        engine.delete_project(&created.id).unwrap();
+        let reopened = engine.open_project(&configured_dir).unwrap();
+        match reopened {
+            OpenStudioProjectOutcome::Opened(p) => {
+                assert_eq!(p.name, "Saved Studio");
+                assert_eq!(p.studio_kind, StudioKind::Design);
+                assert_eq!(p.modules, vec![StudioModule::Design, StudioModule::Motion]);
+            }
+            other => panic!("expected Opened, got {other:?}"),
+        }
     }
 }

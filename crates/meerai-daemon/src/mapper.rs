@@ -1437,7 +1437,7 @@ fn map_question_answer(a: QuestionAnswer) -> QuestionAnswerDto {
     }
 }
 
-fn map_unified_line(line: UnifiedLine) -> UnifiedLineDto {
+pub(crate) fn map_unified_line(line: UnifiedLine) -> UnifiedLineDto {
     UnifiedLineDto {
         kind: match line.kind {
             UnifiedLineKind::FileHeader => UnifiedLineKindDto::FileHeader,

@@ -107,6 +107,7 @@ fn skill_definition(id: &str) -> SkillDefinition {
         token_estimate: 0,
         warnings: Vec::new(),
         supporting_files: Vec::new(),
+        embedded_files: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1503,6 +1504,7 @@ fn renders_agent_and_skill_mention_badges() {
         token_estimate: 0,
         warnings: Vec::new(),
         supporting_files: Vec::new(),
+        embedded_files: std::collections::BTreeMap::new(),
     }];
 
     for ch in "@reviewer".chars() {

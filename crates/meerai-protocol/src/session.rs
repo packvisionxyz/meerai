@@ -185,3 +185,17 @@ pub struct SetModeRequest {
 pub struct ApplyDefinitionRequest {
     pub name: String,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactReplaceSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactReplaceSessionResponse {
+    pub session: SessionSummaryDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_summary: Option<String>,
+    pub memory_saved: bool,
+}

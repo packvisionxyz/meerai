@@ -25,7 +25,8 @@ use meerai_tools::search_as_code::ScriptRuntime;
 
 use crate::host::{
     FALLBACK_PROVIDER, HubEnvResolverFactory, HubNetworkResolverFactory, HubSecretValuesFactory,
-    HubToolsetFactory, SessionHost, non_empty_env, pick_model, resolve_approval_mode,
+    HubToolsetFactory, SessionHost, StudioToolsetSlot, non_empty_env, pick_model,
+    resolve_approval_mode,
 };
 use crate::streamer::ProviderStreamer;
 use crate::toolsets::load_definitions_for_paths;
@@ -42,6 +43,9 @@ pub struct ProfileBootConfig {
     pub agent_model: Option<String>,
     pub shared_routing: Option<Arc<meerai_agents::RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
+    pub studio_toolset_slot: Option<StudioToolsetSlot>,
+    pub studio_env_resolver_slot: Option<crate::host::StudioEnvResolverSlot>,
+    pub studio_network_resolver_slot: Option<crate::host::StudioNetworkResolverSlot>,
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
     pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
     pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
@@ -266,6 +270,9 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         mcp_runtime: Default::default(),
         shared_routing: cfg.shared_routing,
         hub_toolset_factory: cfg.hub_toolset_factory,
+        studio_toolset_slot: cfg.studio_toolset_slot,
+        studio_env_resolver_slot: cfg.studio_env_resolver_slot,
+        studio_network_resolver_slot: cfg.studio_network_resolver_slot,
         hub_env_resolver_factory: cfg.hub_env_resolver_factory,
         hub_network_resolver_factory: cfg.hub_network_resolver_factory,
         hub_secret_values_factory: cfg.hub_secret_values_factory,
@@ -328,6 +335,9 @@ mod tests {
             agent_model: None,
             shared_routing: None,
             hub_toolset_factory: None,
+            studio_toolset_slot: None,
+            studio_env_resolver_slot: None,
+            studio_network_resolver_slot: None,
             hub_env_resolver_factory: None,
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,
@@ -347,6 +357,9 @@ mod tests {
             agent_model: None,
             shared_routing: None,
             hub_toolset_factory: None,
+            studio_toolset_slot: None,
+            studio_env_resolver_slot: None,
+            studio_network_resolver_slot: None,
             hub_env_resolver_factory: None,
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,

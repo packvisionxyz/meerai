@@ -2,92 +2,56 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../bridge/rust_bridge.dart';
-import 'api_errors.dart';
+import '../ui/shared/git_author_fields.dart';
+import 'json_api_transport.dart';
+import 'model_catalog_api.dart';
+import 'model_catalog_mixin.dart';
 import 'protocol_models.dart';
 import 'server_target.dart';
 import 'sse_client.dart';
+import 'workspace_vcs_models.dart';
 
-class HubApiClient {
+export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
+
+class HubApiClient
+    with ModelCatalogApiMixin
+    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
   HubApiClient({
-    required this._target,
+    required ServerTarget target,
     HttpClient? httpClient,
     SseClient? sseClient,
     this._bridge,
     this.requestTimeout = const Duration(seconds: 30),
-  })  : _http = httpClient ??
-            (HttpClient()
-              ..connectionTimeout = const Duration(seconds: 5)
-              ..idleTimeout = const Duration(seconds: 5)),
-        _sse = sseClient ?? SseClient();
+  }) : _transport = JsonApiTransport(
+         target: target,
+         apiName: 'Hub API',
+         allowedPrefix: '/api/hub',
+         httpClient: httpClient,
+         sseClient: sseClient,
+         requestTimeout: requestTimeout,
+       );
 
-  ServerTarget _target;
-  final HttpClient _http;
-  final SseClient _sse;
+  final JsonApiTransport _transport;
   final MeeraiRustBridge? _bridge;
   final Duration requestTimeout;
   final Map<String, String> _latestTurnIds = {};
 
-  ServerTarget get target => _target;
+  @override
+  JsonApiTransport get transport => _transport;
+
+  @override
+  String get modelApiPrefix => '/api/hub';
+
+  ServerTarget get target => _transport.target;
 
   String? latestRewindTurnId(String sessionId) => _latestTurnIds[sessionId];
 
   void updateTarget(ServerTarget next) {
-    _target = next;
+    _transport.updateTarget(next);
   }
 
-  Future<dynamic> _sendOnce(
-    String method,
-    Uri uri,
-    Object? body, {
-    Duration? timeout,
-  }) async {
-    final limit = timeout ?? requestTimeout;
-    final req = await _http.openUrl(method, uri).timeout(limit);
-    if (isLoopbackHost(uri.host)) {
-      req.persistentConnection = false;
-    }
-    final encodedBody = body != null ? utf8.encode(jsonEncode(body)) : null;
-    final expectsJsonContentType =
-        encodedBody != null ||
-        method == 'POST' ||
-        method == 'PUT' ||
-        method == 'PATCH';
-    target.applyHeaders(
-      req.headers,
-      isStateChanging: method != 'GET',
-      hasJsonBody: expectsJsonContentType,
-    );
-    if (encodedBody != null) {
-      req.contentLength = encodedBody.length;
-      req.add(encodedBody);
-    } else if (expectsJsonContentType) {
-      req.contentLength = 0;
-    }
-    final resp = await req.close().timeout(limit);
-    final text = await utf8.decodeStream(resp).timeout(limit);
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw HttpException(
-        'Hub API $method ${uri.path} failed (${resp.statusCode}): $text',
-        uri: uri,
-      );
-    }
-    if (text.trim().isEmpty) return null;
-    try {
-      return jsonDecode(text);
-    } on FormatException catch (err) {
-      throw HttpException(
-        'Hub API $method ${uri.path} returned invalid JSON: ${err.message}',
-        uri: uri,
-      );
-    }
-  }
-
-  Map<String, dynamic> _expectMap(Object? json, String context) {
-    if (json is Map) {
-      return Map<String, dynamic>.from(json);
-    }
-    throw FormatException('Hub API $context expected a JSON object');
-  }
+  Map<String, dynamic> _expectMap(Object? json, String context) =>
+      _transport.expectMap(json, context);
 
   Future<dynamic> _request(
     String method,
@@ -95,21 +59,13 @@ class HubApiClient {
     Map<String, String>? query,
     Object? body,
     Duration? timeout,
-  }) async {
-    assert(
-      path.startsWith('/api/hub'),
-      'HubApiClient must stay within /api/hub namespace: $path',
-    );
-    final uri = target.resolve(path, query);
-    try {
-      return await _sendOnce(method, uri, body, timeout: timeout);
-    } catch (err) {
-      final isIdempotent = method == 'GET' || method == 'HEAD';
-      if (!isIdempotent || !isRetryableTransportError(err)) rethrow;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      return _sendOnce(method, uri, body, timeout: timeout);
-    }
-  }
+  }) => _transport.request(
+    method,
+    path,
+    query: query,
+    body: body,
+    timeout: timeout,
+  );
 
   Future<List<HubWorkspace>> listWorkspaces() async {
     final json = await _request('GET', '/api/hub/workspaces');
@@ -131,6 +87,12 @@ class HubApiClient {
     return HubWorkspace.fromJson(json);
   }
 
+  Future<WorkspaceGitDefaults> getGitDefaults() async {
+    final json = await _request('GET', '/api/hub/git/defaults')
+        as Map<String, dynamic>;
+    return WorkspaceGitDefaults.fromJson(json);
+  }
+
   Future<HubWorkspace> createWorkspace({
     required String name,
     required String path,
@@ -138,7 +100,11 @@ class HubApiClient {
     String? model,
     List<Map<String, String>> dirs = const [],
     String? orchestratorInstructions,
+    String? gitUserName,
+    String? gitUserEmail,
   }) async {
+    final trimmedName = gitUserName?.trim() ?? '';
+    final trimmedEmail = gitUserEmail?.trim() ?? '';
     final json = await _request(
       'POST',
       '/api/hub/workspaces/create',
@@ -150,6 +116,8 @@ class HubApiClient {
         'model': ?model,
         if (dirs.isNotEmpty) 'dirs': dirs,
         'orchestrator_instructions': ?orchestratorInstructions,
+        if (trimmedName.isNotEmpty) 'git_user_name': trimmedName,
+        if (trimmedEmail.isNotEmpty) 'git_user_email': trimmedEmail,
       },
     ) as Map<String, dynamic>;
     return HubWorkspace.fromJson(json);
@@ -1682,24 +1650,41 @@ class HubApiClient {
     return list.map((e) => e.toString()).toList(growable: false);
   }
 
-  Future<ProvidersCatalog> fetchProvidersCatalog() async {
-    final json = await _request('GET', '/api/hub/providers');
+  Future<List<HubWorkspaceSkill>> listWorkspaceSkills(String workspace) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/skills',
+      query: {'workspace': workspace},
+    );
+    final raw = json is Map ? json['skills'] : json;
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => HubWorkspaceSkill.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<void> applySessionSkill(String sessionId, String skillName) async {
+    await _request(
+      'POST',
+      '/api/hub/sessions/${Uri.encodeComponent(sessionId)}/apply-skill',
+      body: {'name': skillName},
+    );
+  }
+
+  Future<ProvidersCatalog> setDefaultModel({
+    required String provider,
+    required String model,
+  }) async {
+    final json = await _request(
+      'PUT',
+      '/api/hub/defaults/model',
+      body: {'provider': provider, 'model': model},
+    );
     if (json is Map) {
       return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
     }
-    if (json is List) {
-      return ProvidersCatalog(
-        providers: json
-            .whereType<Map>()
-            .map((e) => ProviderSummary.fromJson(Map<String, dynamic>.from(e)))
-            .toList(growable: false),
-      );
-    }
-    return const ProvidersCatalog();
-  }
-
-  Future<List<ProviderSummary>> listProviders() async {
-    return (await fetchProvidersCatalog()).providers;
+    return fetchProvidersCatalog();
   }
 
   Future<void> setProviderApiKey(String providerId, String apiKey) async {
@@ -1718,6 +1703,7 @@ class HubApiClient {
     );
   }
 
+  @override
   Future<ProvidersCatalog> setModelContextWindow(
     String providerId,
     String model,
@@ -1781,184 +1767,6 @@ class HubApiClient {
     return ChatGptLoginAttempt.fromJson(json);
   }
 
-  Future<ProviderProbeResult> probeProviderModels(String providerId) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/$providerId/probe',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return ProviderProbeResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return ProviderProbeResult(providerId: providerId, reachable: false);
-  }
-
-  Future<LlamaServerStatus> fetchLlamaServerStatus() async {
-    final json = await _request('GET', '/api/hub/providers/llama-cpp/server');
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
-
-  Future<LlamaServerConfig> fetchLlamaServerConfig() async {
-    final json = await _request('GET', '/api/hub/providers/llama-cpp/config');
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> saveLlamaServerConfig(String content) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/config',
-      body: {'content': content},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> upsertLlamaServerModel(
-    Map<String, dynamic> body,
-  ) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/config/model',
-      body: body,
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> removeLlamaServerModel(String modelId) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/config/model/remove',
-      body: {'id': modelId},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerActionResult> startLlamaServer() async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/server/start',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
-
-  Future<LlamaServerActionResult> stopLlamaServer() async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/server/stop',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
-
-  Future<LlamaServerStatus> setLlamaServerCacheDir(String? cacheDir) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/cache',
-      body: {'cacheDir': cacheDir},
-    );
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
-
-  Future<LlamaCacheCleanupResult> cleanLlamaServerCache() async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/llama-cpp/cache/clean',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaCacheCleanupResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaCacheCleanupResult();
-  }
-
-  Future<HfDownloadStatus> fetchHfDownloadStatus() async {
-    final json = await _request('GET', '/api/hub/hf/download');
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfDownloadStatus> startHfDownload(Map<String, dynamic> body) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/hf/download',
-      body: body,
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfDownloadStatus> cancelHfDownload() async {
-    final json = await _request(
-      'POST',
-      '/api/hub/hf/download/cancel',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfLibrarySnapshot> fetchHfModels() async {
-    final json = await _request('GET', '/api/hub/hf/models');
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
-  }
-
-  Future<HfDownloadStatus> setHfDownloadDir(String? downloadDir) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/hf/config',
-      body: {'downloadDir': downloadDir},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfLibrarySnapshot> deleteHfModel(String repoId) async {
-    final json = await _request(
-      'POST',
-      '/api/hub/hf/models/delete',
-      body: {'repoId': repoId},
-    );
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
-  }
-
   Future<ProvidersCatalog> pasteChatGptLogin(
     String providerId,
     String attemptId,
@@ -1982,21 +1790,276 @@ class HubApiClient {
     );
   }
 
+  Future<List<WorkspaceCheckpointSummary>> fetchWorkspaceCheckpoints(
+    String workspace, {
+    int limit = 50,
+  }) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/checkpoints',
+      query: {'workspace': workspace, 'limit': '$limit'},
+    );
+    final map = _expectMap(json, 'fetchWorkspaceCheckpoints');
+    final raw = map['checkpoints'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => WorkspaceCheckpointSummary.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<WorkspaceCheckpointSummary> createWorkspaceCheckpoint(
+    String workspace, {
+    required String label,
+    String? reason,
+    String? snapshotId,
+    List<String> tags = const [],
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/checkpoints',
+      body: {
+        'workspace': workspace,
+        'label': label,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+        if (snapshotId != null && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
+        if (tags.isNotEmpty) 'tags': tags,
+      },
+    );
+    return WorkspaceCheckpointSummary.fromJson(
+      _expectMap(json, 'createWorkspaceCheckpoint'),
+    );
+  }
+
+  Future<WorkspaceCheckpointDiff> diffWorkspaceCheckpoint(
+    String workspace,
+    String fromRef, {
+    String? toRef,
+    bool includePatch = true,
+  }) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/checkpoints/diff',
+      query: {
+        'workspace': workspace,
+        'from': fromRef,
+        if (toRef != null && toRef.isNotEmpty) 'to': toRef,
+        'patch': includePatch ? 'true' : 'false',
+      },
+    );
+    return WorkspaceCheckpointDiff.fromJson(
+      _expectMap(json, 'diffWorkspaceCheckpoint'),
+    );
+  }
+
+  Future<WorkspaceCheckpointRestoreReport> restoreWorkspaceCheckpoint(
+    String workspace,
+    String checkpointId, {
+    List<String>? paths,
+    String? reason,
+    bool force = false,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/checkpoints/restore',
+      body: {
+        'workspace': workspace,
+        'checkpointId': checkpointId,
+        'paths': ?paths,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+        'force': force,
+      },
+    );
+    return WorkspaceCheckpointRestoreReport.fromJson(
+      _expectMap(json, 'restoreWorkspaceCheckpoint'),
+    );
+  }
+
+  Future<List<WorkspaceWorktreeItem>> fetchWorkspaceWorktrees(
+    String workspace,
+  ) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/worktrees',
+      query: {'workspace': workspace},
+    );
+    final map = _expectMap(json, 'fetchWorkspaceWorktrees');
+    final raw = map['worktrees'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => WorkspaceWorktreeItem.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<WorkspaceWorktreeDiff> diffAgentWorktree(
+    String agentId, {
+    bool includePatch = true,
+  }) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/agents/$agentId/worktree/diff',
+      query: {'patch': includePatch ? 'true' : 'false'},
+    );
+    return WorkspaceWorktreeDiff.fromJson(
+      _expectMap(json, 'diffAgentWorktree'),
+    );
+  }
+
+  Future<WorkspaceWorktreeApplyReport> applyAgentWorktree(
+    String agentId, {
+    bool removeAfter = true,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/agents/$agentId/worktree/apply',
+      body: {'removeAfter': removeAfter},
+    );
+    return WorkspaceWorktreeApplyReport.fromJson(
+      _expectMap(json, 'applyAgentWorktree'),
+    );
+  }
+
+  Future<void> discardAgentWorktree(String agentId) async {
+    await _request(
+      'POST',
+      '/api/hub/agents/$agentId/worktree/discard',
+      body: const {},
+    );
+  }
+
+  Future<WorkspaceGitChangesInfo> listWorkspaceGitChanges(
+    String workspace,
+  ) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/changes',
+      query: {'workspace': workspace},
+    );
+    return WorkspaceGitChangesInfo.fromJson(
+      _expectMap(json, 'listWorkspaceGitChanges'),
+    );
+  }
+
+  Future<WorkspaceGitFileDiffInfo> getWorkspaceGitFileDiff(
+    String workspace, {
+    required String path,
+    String status = 'M',
+  }) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/changes/diff',
+      query: {'workspace': workspace, 'path': path, 'status': status},
+    );
+    return WorkspaceGitFileDiffInfo.fromJson(
+      _expectMap(json, 'getWorkspaceGitFileDiff'),
+    );
+  }
+
+  Future<void> stageWorkspaceGitFile(
+    String workspace, {
+    required String path,
+    required bool staged,
+  }) async {
+    await _request(
+      'POST',
+      '/api/hub/workspaces/changes/stage',
+      body: {'workspace': workspace, 'path': path, 'staged': staged},
+    );
+  }
+
+  Future<WorkspaceDocProposalInfo> proposeWorkspaceInstructions(
+    String workspace, {
+    required String prompt,
+    String? agentId,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/instructions/propose',
+      body: {
+        'workspace': workspace,
+        'prompt': prompt,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+      },
+    );
+    return WorkspaceDocProposalInfo.fromJson(
+      _expectMap(json, 'proposeWorkspaceInstructions'),
+    );
+  }
+
+  Future<WorkspaceDocApplyResultInfo> applyWorkspaceInstructions(
+    String workspace, {
+    required String content,
+    String? baseSha256,
+    String? agentId,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/instructions/apply',
+      body: {
+        'workspace': workspace,
+        'content': content,
+        if (baseSha256 != null && baseSha256.isNotEmpty)
+          'baseSha256': baseSha256,
+        if (agentId != null && agentId.isNotEmpty) 'agentId': agentId,
+      },
+    );
+    final map = _expectMap(json, 'applyWorkspaceInstructions');
+    return WorkspaceDocApplyResultInfo(
+      content: map['content']?.toString() ?? content,
+      sha256: map['sha256']?.toString() ?? '',
+      checkpointId: map['checkpointId']?.toString(),
+    );
+  }
+
+  WorkspaceChangesAdapter toChangesAdapter(String workspace) {
+    return WorkspaceChangesAdapter(
+      listChanges: () => listWorkspaceGitChanges(workspace),
+      getFileDiff: ({required path, status = 'M'}) =>
+          getWorkspaceGitFileDiff(workspace, path: path, status: status),
+      stageFile: ({required path, required staged}) =>
+          stageWorkspaceGitFile(workspace, path: path, staged: staged),
+    );
+  }
+
+  WorkspaceDocProposalAdapter toDocProposalAdapter(
+    String workspace, {
+    String? agentId,
+  }) {
+    return WorkspaceDocProposalAdapter(
+      propose: (prompt) => proposeWorkspaceInstructions(
+        workspace,
+        prompt: prompt,
+        agentId: agentId,
+      ),
+      apply: ({required content, baseSha256}) => applyWorkspaceInstructions(
+        workspace,
+        content: content,
+        baseSha256: baseSha256,
+        agentId: agentId,
+      ),
+    );
+  }
+
   Stream<SseEvent> subscribeEvents({
     String? lastEventId,
     void Function(bool isReconnect)? onOpen,
   }) {
-    return _sse.connect(
-      target,
+    return _transport.subscribeEvents(
       '/api/hub/events',
-      initialLastEventId: lastEventId,
+      lastEventId: lastEventId,
       onOpen: onOpen,
     );
   }
 
   void close() {
     _latestTurnIds.clear();
-    _sse.close();
-    _http.close(force: true);
+    _transport.close();
   }
 }

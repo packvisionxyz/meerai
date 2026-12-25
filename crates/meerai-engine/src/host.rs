@@ -56,8 +56,36 @@ mod opener;
 
 pub const FALLBACK_PROVIDER: &str = "opencode-go";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineStudioToolProfile {
+    Readonly,
+    Creative,
+    Full,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineStudioPolicy {
+    pub project_id: String,
+    pub role_id: String,
+    pub tool_profile: EngineStudioToolProfile,
+    pub approval_mode: ApprovalMode,
+    pub mcp_servers: Vec<String>,
+    pub ask_mcp_servers: Vec<String>,
+    pub max_cost_usd: Option<f64>,
+    pub allow_custom_workspace_tools: bool,
+}
+
 pub type HubToolsetFactory =
     Arc<dyn Fn(&str, Option<&str>) -> Option<Box<dyn Toolset>> + Send + Sync>;
+pub type StudioToolsetFactory =
+    Arc<dyn Fn(&str, &str, bool) -> Option<Box<dyn Toolset>> + Send + Sync>;
+pub type StudioToolsetSlot = Arc<std::sync::OnceLock<StudioToolsetFactory>>;
+pub type StudioEnvResolverFactory =
+    Arc<dyn Fn(&str) -> Option<meerai_tools::SharedEnvResolver> + Send + Sync>;
+pub type StudioEnvResolverSlot = Arc<std::sync::OnceLock<StudioEnvResolverFactory>>;
+pub type StudioNetworkResolverFactory =
+    Arc<dyn Fn(&str) -> Option<meerai_tools::SharedNetworkPolicyResolver> + Send + Sync>;
+pub type StudioNetworkResolverSlot = Arc<std::sync::OnceLock<StudioNetworkResolverFactory>>;
 pub type HubEnvResolverFactory =
     Arc<dyn Fn(&str) -> Option<meerai_tools::SharedEnvResolver> + Send + Sync>;
 pub type HubNetworkResolverFactory =
@@ -221,6 +249,9 @@ pub struct SessionHost {
     pub mcp_runtime: Arc<McpAuthRuntime>,
     pub shared_routing: Option<Arc<RoutingCoordinator>>,
     pub hub_toolset_factory: Option<HubToolsetFactory>,
+    pub studio_toolset_slot: Option<StudioToolsetSlot>,
+    pub studio_env_resolver_slot: Option<StudioEnvResolverSlot>,
+    pub studio_network_resolver_slot: Option<StudioNetworkResolverSlot>,
     pub hub_env_resolver_factory: Option<HubEnvResolverFactory>,
     pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
     pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
@@ -528,6 +559,33 @@ impl SessionHost {
         agent_id: Option<String>,
         max_turn_secs_override: Option<u64>,
     ) -> Result<MultiTurnAgent> {
+        self.build_agent_with_studio_policy(
+            session,
+            provider,
+            model,
+            system,
+            read_only,
+            approval_mode,
+            agent_id,
+            max_turn_secs_override,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_agent_with_studio_policy(
+        &self,
+        session: Session,
+        provider: &str,
+        model: &str,
+        system: String,
+        read_only: bool,
+        approval_mode: ApprovalMode,
+        agent_id: Option<String>,
+        max_turn_secs_override: Option<u64>,
+        studio_policy: Option<EngineStudioPolicy>,
+    ) -> Result<MultiTurnAgent> {
         let shared_store = if agent_id.is_some() {
             Some(self.store()?)
         } else {
@@ -543,6 +601,12 @@ impl SessionHost {
             _ => None,
         };
         let is_hub_agent = hub_agent.is_some();
+        let is_studio_session = studio_policy.is_some();
+        let studio_allows_mcp_in_readonly = studio_policy.as_ref().is_some_and(|s| {
+            s.tool_profile == EngineStudioToolProfile::Readonly
+                && !s.mcp_servers.is_empty()
+                && s.approval_mode != ApprovalMode::Plan
+        });
         let is_hub_worker = hub_agent
             .as_ref()
             .is_some_and(|agent| agent.role == HubAgentRole::Worker);
@@ -567,13 +631,21 @@ impl SessionHost {
         } else {
             None
         };
-        let tool_profile = hub_agent.as_ref().map(|agent| {
-            if let Some(orch) = &hub_orchestrator {
-                clamp_tool_profile_rank(agent.tool_profile, orch.tool_profile)
-            } else {
-                agent.tool_profile
-            }
-        });
+        let tool_profile = if let Some(studio) = &studio_policy {
+            Some(match studio.tool_profile {
+                EngineStudioToolProfile::Readonly => HubToolProfile::Readonly,
+                EngineStudioToolProfile::Creative => HubToolProfile::Content,
+                EngineStudioToolProfile::Full => HubToolProfile::Full,
+            })
+        } else {
+            hub_agent.as_ref().map(|agent| {
+                if let Some(orch) = &hub_orchestrator {
+                    clamp_tool_profile_rank(agent.tool_profile, orch.tool_profile)
+                } else {
+                    agent.tool_profile
+                }
+            })
+        };
         let is_readonly_profile = matches!(tool_profile, Some(HubToolProfile::Readonly));
         let effective_read_only = read_only;
         let structurally_read_only = effective_read_only || is_readonly_profile;
@@ -585,6 +657,14 @@ impl SessionHost {
             .unwrap_or(MemoryScope::Workspace);
         let mode = if effective_read_only {
             ApprovalMode::Plan
+        } else if let Some(studio) = &studio_policy {
+            if studio.tool_profile == EngineStudioToolProfile::Readonly
+                && !studio_allows_mcp_in_readonly
+            {
+                ApprovalMode::Plan
+            } else {
+                studio.approval_mode
+            }
         } else if let Some(agent) = &hub_agent {
             if agent.role == HubAgentRole::Orchestrator {
                 ApprovalMode::Auto
@@ -603,37 +683,64 @@ impl SessionHost {
         } else {
             approval_mode
         };
-        let effective_caps: Option<HubAgentCapabilities> = hub_agent.as_ref().and_then(|agent| {
-            #[cfg(feature = "hub")]
-            if let Some(orch) = &hub_orchestrator {
-                let ws_dirs = hub_workspace
-                    .as_ref()
-                    .map(|ws| ws.dirs.as_slice())
-                    .unwrap_or(&[]);
-                let effective_profile = tool_profile.unwrap_or(agent.tool_profile);
-                let effective_mode = match mode {
-                    ApprovalMode::Plan => "plan",
-                    ApprovalMode::Ask => "ask",
-                    ApprovalMode::Auto => "auto",
-                };
-                let ws_net = hub_workspace
-                    .as_ref()
-                    .and_then(|ws| ws.network_policy.clone());
-                if let Some(req) = agent.capabilities.as_ref().or(orch.capabilities.as_ref()) {
-                    return Some(
-                        meerai_hub::clamp_worker_capabilities_with_workspace_network(
-                            req,
-                            orch,
-                            ws_dirs,
-                            ws_net,
-                            effective_profile,
-                            effective_mode,
-                        ),
-                    );
+        let effective_caps: Option<HubAgentCapabilities> = if let Some(studio) = &studio_policy {
+            let has_wildcard = studio.mcp_servers.iter().any(|s| s == "*");
+            let mcp_servers = if has_wildcard {
+                vec![meerai_store::HubMcpGrant {
+                    server: "*".to_string(),
+                    permission: HubPermissionLevel::Ask,
+                }]
+            } else {
+                studio
+                    .mcp_servers
+                    .iter()
+                    .filter(|server| {
+                        studio.approval_mode != ApprovalMode::Auto
+                            || studio.ask_mcp_servers.contains(*server)
+                    })
+                    .map(|s| meerai_store::HubMcpGrant {
+                        server: s.clone(),
+                        permission: HubPermissionLevel::Ask,
+                    })
+                    .collect()
+            };
+            Some(HubAgentCapabilities {
+                mcp_servers,
+                ..Default::default()
+            })
+        } else {
+            hub_agent.as_ref().and_then(|agent| {
+                #[cfg(feature = "hub")]
+                if let Some(orch) = &hub_orchestrator {
+                    let ws_dirs = hub_workspace
+                        .as_ref()
+                        .map(|ws| ws.dirs.as_slice())
+                        .unwrap_or(&[]);
+                    let effective_profile = tool_profile.unwrap_or(agent.tool_profile);
+                    let effective_mode = match mode {
+                        ApprovalMode::Plan => "plan",
+                        ApprovalMode::Ask => "ask",
+                        ApprovalMode::Auto => "auto",
+                    };
+                    let ws_net = hub_workspace
+                        .as_ref()
+                        .and_then(|ws| ws.network_policy.clone());
+                    if let Some(req) = agent.capabilities.as_ref().or(orch.capabilities.as_ref()) {
+                        return Some(
+                            meerai_hub::clamp_worker_capabilities_with_workspace_network(
+                                req,
+                                orch,
+                                ws_dirs,
+                                ws_net,
+                                effective_profile,
+                                effective_mode,
+                            ),
+                        );
+                    }
                 }
-            }
-            agent.capabilities.clone()
-        });
+                agent.capabilities.clone()
+            })
+        };
         let session_meta = session.meta();
         let workspace_root = session_meta.cwd.clone();
         let policy_project_root = hub_agent
@@ -725,8 +832,8 @@ impl SessionHost {
             policy = policy.with_extra_roots(extra_roots);
         }
 
-        let ws_catalog =
-            is_hub_agent.then(|| load_workspace_only_definitions(&policy_project_root));
+        let ws_catalog = (is_hub_agent || is_studio_session)
+            .then(|| load_workspace_only_definitions(&policy_project_root));
         let mut system = system;
         let mut agent_rules = Vec::new();
         let mut capability_allows = Vec::new();
@@ -772,6 +879,47 @@ impl SessionHost {
             }
             if let Some(perms) = agent.permissions_yaml.as_deref() {
                 agent_rules.extend(tighten_only_rules(perms));
+            }
+        }
+        if let Some(studio) = &studio_policy {
+            let has_wildcard_mcp = studio.mcp_servers.iter().any(|s| s == "*");
+            if !has_wildcard_mcp {
+                agent_rules.push(PermissionRule {
+                    action: ActionSelector::Action(PermissionAction::Mcp),
+                    resource: "*/*".to_string(),
+                    effect: Effect::Deny,
+                });
+                if studio.approval_mode == ApprovalMode::Auto {
+                    for server in &studio.mcp_servers {
+                        if server != "*" && !studio.ask_mcp_servers.contains(server) {
+                            agent_rules.push(PermissionRule {
+                                action: ActionSelector::Action(PermissionAction::Mcp),
+                                resource: format!("{server}/*"),
+                                effect: Effect::Allow,
+                            });
+                        }
+                    }
+                }
+            }
+            let denied_tools: &[&str] = match studio.tool_profile {
+                EngineStudioToolProfile::Readonly => &[
+                    "code-write_file",
+                    "code-edit_file",
+                    "code-shell",
+                    "sac-*",
+                    "custom-*",
+                ],
+                EngineStudioToolProfile::Creative | EngineStudioToolProfile::Full => &[],
+            };
+            if !denied_tools.is_empty() {
+                let tool_rules = denied_tools
+                    .iter()
+                    .map(|pat| ToolPermissionRule {
+                        pattern: (*pat).to_string(),
+                        effect: Effect::Deny,
+                    })
+                    .collect();
+                policy = policy.with_tool_rules(tool_rules);
             }
         }
         if let Some(caps) = &effective_caps {
@@ -860,7 +1008,7 @@ impl SessionHost {
             policy = policy.with_capability_allows(capability_allows);
         }
 
-        let effective_hooks = if is_hub_agent {
+        let effective_hooks = if is_hub_agent || is_studio_session {
             let user_hooks = self.user_settings_snapshot().hooks;
             let (entries, _) = load_hooks_for_run(
                 self.paths.config_dir.as_deref(),
@@ -872,6 +1020,14 @@ impl SessionHost {
             Arc::clone(&self.hooks)
         };
         let (effective_skills, custom_agents) = if let Some(catalog) = ws_catalog {
+            let mut skills = catalog.skills;
+            #[cfg(feature = "studio")]
+            if is_studio_session {
+                meerai_studio::skills::merge_builtin_studio_skills_for_root(
+                    &mut skills,
+                    &policy_project_root,
+                );
+            }
             let agents = catalog
                 .agents
                 .into_iter()
@@ -879,10 +1035,18 @@ impl SessionHost {
                     agent.enabled && !settings.disabled_subagents.iter().any(|d| d == &agent.id)
                 })
                 .collect();
-            (Arc::new(catalog.skills), agents)
+            (Arc::new(skills), agents)
         } else {
             (Arc::clone(&self.skill_catalog), self.custom_agents.clone())
         };
+        if (is_hub_agent || is_studio_session)
+            && let Some(index) = meerai_agents::prompt::skill_index(&effective_skills)
+        {
+            if !system.is_empty() {
+                system.push_str("\n\n");
+            }
+            system.push_str(&index);
+        }
 
         let (readable_roots, writable_roots) = if let Some(grants) = cap_dirs {
             let mut readable = Vec::new();
@@ -1050,6 +1214,35 @@ impl SessionHost {
             } else {
                 None
             };
+        let studio_env_resolver = studio_policy.as_ref().and_then(|studio| {
+            self.studio_env_resolver_slot
+                .as_ref()
+                .and_then(|s| s.get())
+                .and_then(|f| f(&studio.project_id))
+        });
+        let studio_network_resolver = if let Some(studio) = &studio_policy
+            && !structurally_read_only
+            && mode != ApprovalMode::Plan
+        {
+            self.studio_network_resolver_slot
+                .as_ref()
+                .and_then(|s| s.get())
+                .and_then(|f| f(&studio.project_id))
+                .map(|resolver| match settings_network.clone() {
+                    Some(settings_net) => {
+                        meerai_tools::SharedNetworkPolicyResolver::new(move || {
+                            resolver.resolve().narrow(&settings_net)
+                        })
+                    }
+                    None => resolver,
+                })
+        } else {
+            None
+        };
+        let effective_env_resolver = hub_env_resolver.clone().or(studio_env_resolver.clone());
+        let effective_network_resolver = hub_network_resolver
+            .clone()
+            .or(studio_network_resolver.clone());
         let mut code_tools = CodeTools::new(workspace_root.clone())
             .with_writable_roots(writable_roots)
             .with_readable_roots(readable_roots.clone())
@@ -1058,10 +1251,10 @@ impl SessionHost {
             .with_require_sandbox(require_for_shell)
             .with_strict_env(strict_env)
             .with_network_policy(network_policy.clone());
-        if let Some(resolver) = hub_env_resolver.clone() {
+        if let Some(resolver) = effective_env_resolver.clone() {
             code_tools = code_tools.with_env_resolver(resolver);
         }
-        if let Some(resolver) = hub_network_resolver.clone() {
+        if let Some(resolver) = effective_network_resolver.clone() {
             code_tools = code_tools.with_network_policy_resolver(resolver);
         }
         let repo_map =
@@ -1073,10 +1266,10 @@ impl SessionHost {
             .with_require_sandbox(require_for_scripts)
             .with_strict_env(strict_env)
             .with_network_policy(network_policy.clone());
-        if let Some(resolver) = hub_env_resolver.clone() {
+        if let Some(resolver) = effective_env_resolver.clone() {
             sac = sac.with_env_resolver(resolver);
         }
-        if let Some(resolver) = hub_network_resolver.clone() {
+        if let Some(resolver) = effective_network_resolver.clone() {
             sac = sac.with_network_policy_resolver(resolver);
         }
         if let Some(runtime) = self.script_runtime {
@@ -1118,6 +1311,16 @@ impl SessionHost {
         {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(hub_tools)));
         }
+        if let Some(studio) = &studio_policy
+            && let Some(factory) = self.studio_toolset_slot.as_ref().and_then(|s| s.get())
+            && let Some(studio_tools) = factory(
+                &studio.project_id,
+                &studio.role_id,
+                studio.tool_profile == EngineStudioToolProfile::Readonly,
+            )
+        {
+            initial_tools.push(Box::new(meerai_core::LazyToolset::new(studio_tools)));
+        }
         if !structurally_read_only
             && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
             && (!is_hub_worker
@@ -1129,22 +1332,34 @@ impl SessionHost {
                 AcpRunToolset::new(Arc::new(EngineAcpSpawner)).with_hooks(effective_hooks.clone()),
             ));
         }
-        if is_hub_agent && !structurally_read_only && mode != ApprovalMode::Plan {
+        let studio_allows_custom_tools = studio_policy
+            .as_ref()
+            .is_some_and(|s| s.allow_custom_workspace_tools);
+        if (is_hub_agent || studio_allows_custom_tools)
+            && !structurally_read_only
+            && mode != ApprovalMode::Plan
+        {
             let allow_full = tool_profile.is_none_or(|p| p == HubToolProfile::Full);
             let allow_scoped = matches!(
                 tool_profile,
                 Some(HubToolProfile::Content | HubToolProfile::Support)
             );
-            #[cfg(feature = "hub")]
-            let tools_trusted = {
-                let trust_root = std::fs::canonicalize(&policy_project_root)
-                    .unwrap_or_else(|_| policy_project_root.clone());
-                shared_store
-                    .as_ref()
-                    .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
+            let tools_trusted = if studio_allows_custom_tools {
+                true
+            } else {
+                #[cfg(feature = "hub")]
+                {
+                    let trust_root = std::fs::canonicalize(&policy_project_root)
+                        .unwrap_or_else(|_| policy_project_root.clone());
+                    shared_store
+                        .as_ref()
+                        .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
+                }
+                #[cfg(not(feature = "hub"))]
+                {
+                    false
+                }
             };
-            #[cfg(not(feature = "hub"))]
-            let tools_trusted = false;
             if tools_trusted && (allow_full || allow_scoped) {
                 let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
                 let allowed_custom: Vec<_> = custom_tools
@@ -1168,10 +1383,10 @@ impl SessionHost {
                         allowed_custom,
                     )
                     .with_strict_env(strict_env);
-                    if let Some(resolver) = hub_env_resolver.clone() {
+                    if let Some(resolver) = effective_env_resolver.clone() {
                         custom_toolset = custom_toolset.with_env_resolver(resolver);
                     }
-                    if let Some(resolver) = hub_network_resolver.clone() {
+                    if let Some(resolver) = effective_network_resolver.clone() {
                         custom_toolset = custom_toolset.with_network_policy_resolver(resolver);
                     }
                     initial_tools.push(Box::new(custom_toolset));
@@ -1181,9 +1396,10 @@ impl SessionHost {
         let mcp_registry = self.mcp_registry(&policy_project_root).await;
         let has_configured_mcp = !mcp_registry.servers().is_empty();
         let plan_mode = mode == ApprovalMode::Plan;
-        let filter_mcp_by_caps = effective_caps
-            .as_ref()
-            .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
+        let filter_mcp_by_caps = is_studio_session
+            || effective_caps
+                .as_ref()
+                .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
         let mcp_auth_service = self.mcp_auth_service();
         if has_configured_mcp && !is_hub_agent && !structurally_read_only {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(Box::new(
@@ -1193,7 +1409,10 @@ impl SessionHost {
         let (used_mcp_servers, used_mcp_tools) = session_used_mcp_servers(&session.events());
         let mut allowed_mcp_servers: Vec<String> = Vec::new();
         let mut live_mcp: Vec<Arc<meerai_mcp::McpToolset>> = Vec::new();
-        if has_configured_mcp && !plan_mode && !structurally_read_only {
+        if has_configured_mcp
+            && !plan_mode
+            && (!structurally_read_only || studio_allows_mcp_in_readonly)
+        {
             let mut to_reconnect: Vec<(meerai_mcp::McpServerConfig, bool)> = Vec::new();
             for config in mcp_registry.servers() {
                 if !config.is_connectable() {
@@ -2100,6 +2319,9 @@ mod resume_cache_tests {
             mcp_runtime: Default::default(),
             shared_routing: None,
             hub_toolset_factory: None,
+            studio_toolset_slot: None,
+            studio_env_resolver_slot: None,
+            studio_network_resolver_slot: None,
             hub_env_resolver_factory: None,
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,

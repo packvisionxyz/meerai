@@ -139,6 +139,7 @@ class MainFlutterWindow: NSWindow {
   private weak var titlebarMouseTarget: NSView?
   private var fileDropChannel: FlutterMethodChannel?
   private var fileDropOverlay: FileDropOverlayView?
+  private var fileOpsChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -173,7 +174,155 @@ class MainFlutterWindow: NSWindow {
     flutterViewController.view.addSubview(overlay)
     self.fileDropOverlay = overlay
 
+    let opsChannel = FlutterMethodChannel(
+      name: "meerai/file_ops",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    opsChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleFileOpsCall(call, result: result)
+    }
+    self.fileOpsChannel = opsChannel
+
     super.awakeFromNib()
+  }
+
+  private static let fileListPasteboardType = NSPasteboard.PasteboardType("code/file-list")
+  private static let filenamesPasteboardType = NSPasteboard.PasteboardType("NSFilenamesPboardType")
+  private static let fileOpPasteboardType = NSPasteboard.PasteboardType("xyz.packvision.meerai.file-op")
+
+  private func handleFileOpsCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any]
+    switch call.method {
+    case "writeFileClipboard":
+      let rawPaths = args?["paths"] as? [String] ?? []
+      let operation = (args?["operation"] as? String) == "cut" ? "cut" : "copy"
+      var urls: [URL] = []
+      var standardizedPaths: [String] = []
+      var seen = Set<String>()
+      for raw in rawPaths {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { continue }
+        let url = URL(fileURLWithPath: trimmed).standardizedFileURL
+        if seen.insert(url.path).inserted {
+          urls.append(url)
+          standardizedPaths.append(url.path)
+        }
+      }
+      if urls.isEmpty {
+        result(["ok": false, "changeCount": NSPasteboard.general.changeCount])
+        return
+      }
+      var items: [NSPasteboardItem] = []
+      for (index, url) in urls.enumerated() {
+        let item = NSPasteboardItem()
+        item.setString(url.absoluteString, forType: .fileURL)
+        if index == 0 {
+          if let plistData = try? PropertyListSerialization.data(
+            fromPropertyList: standardizedPaths,
+            format: .xml,
+            options: 0
+          ) {
+            item.setData(plistData, forType: Self.filenamesPasteboardType)
+          }
+          let fileList = urls.map { $0.absoluteString }.joined(separator: "\n")
+          if let fileListData = fileList.data(using: .utf8) {
+            item.setData(fileListData, forType: Self.fileListPasteboardType)
+          }
+          item.setString(operation, forType: Self.fileOpPasteboardType)
+        }
+        items.append(item)
+      }
+      let pb = NSPasteboard.general
+      pb.clearContents()
+      let ok = pb.writeObjects(items)
+      result(["ok": ok, "changeCount": pb.changeCount])
+
+    case "readFileClipboard":
+      let pb = NSPasteboard.general
+      var paths: [String] = []
+      var seen = Set<String>()
+      let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+      if let urls = pb.readObjects(forClasses: [NSURL.self], options: options) as? [NSURL] {
+        for url in urls {
+          let resolved = (url.filePathURL ?? (url as URL)).standardizedFileURL.path
+          if !resolved.isEmpty && seen.insert(resolved).inserted {
+            paths.append(resolved)
+          }
+        }
+      }
+      if paths.isEmpty,
+         let filenames = pb.propertyList(forType: Self.filenamesPasteboardType) as? [String] {
+        for raw in filenames {
+          let resolved = URL(fileURLWithPath: raw).standardizedFileURL.path
+          if !resolved.isEmpty && seen.insert(resolved).inserted {
+            paths.append(resolved)
+          }
+        }
+      }
+      if paths.isEmpty {
+        let rawList: String?
+        if let data = pb.data(forType: Self.fileListPasteboardType) {
+          rawList = String(data: data, encoding: .utf8)
+        } else {
+          rawList = pb.string(forType: Self.fileListPasteboardType)
+        }
+        if let rawList = rawList {
+          for line in rawList.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { continue }
+            if let url = URL(string: trimmed), url.isFileURL {
+              let resolved = ((url as NSURL).filePathURL ?? url).standardizedFileURL.path
+              if !resolved.isEmpty && seen.insert(resolved).inserted {
+                paths.append(resolved)
+              }
+            }
+          }
+        }
+      }
+      let opRaw = pb.string(forType: Self.fileOpPasteboardType)
+      let operation = opRaw == "cut" ? "cut" : "copy"
+      result([
+        "paths": paths,
+        "operation": operation,
+        "changeCount": pb.changeCount,
+      ])
+
+    case "clearFileClipboardIfUnchanged":
+      guard let expected = args?["changeCount"] as? Int else {
+        result(false)
+        return
+      }
+      let pb = NSPasteboard.general
+      if pb.changeCount == expected {
+        pb.clearContents()
+        result(true)
+      } else {
+        result(false)
+      }
+
+    case "revealInFileManager":
+      guard let path = args?["path"] as? String, !path.isEmpty else {
+        result(false)
+        return
+      }
+      NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+      result(true)
+
+    case "moveToTrash":
+      guard let path = args?["path"] as? String, !path.isEmpty else {
+        result(false)
+        return
+      }
+      do {
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        result(true)
+      } catch {
+        result(false)
+      }
+
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 
   private func isOverStandardWindowButton(_ point: NSPoint) -> Bool {
@@ -237,6 +386,18 @@ class MainFlutterWindow: NSWindow {
       let pt = event.locationInWindow
       if isInTitlebarContentArea(pt), let target = contentView?.hitTest(pt) {
         target.rightMouseUp(with: event)
+        return
+      }
+    case .otherMouseDown:
+      let pt = event.locationInWindow
+      if isInTitlebarContentArea(pt), let target = contentView?.hitTest(pt) {
+        target.otherMouseDown(with: event)
+        return
+      }
+    case .otherMouseUp:
+      let pt = event.locationInWindow
+      if isInTitlebarContentArea(pt), let target = contentView?.hitTest(pt) {
+        target.otherMouseUp(with: event)
         return
       }
     default:

@@ -2,10 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
-import '../../ui/format/relative_time.dart';
+import '../../ui/pick_directory.dart';
 import '../../ui/settings_window.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/copy_button.dart';
@@ -16,10 +17,13 @@ import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/merge_context_dialog.dart';
 import '../../ui/widgets/path_picker_dialog.dart';
 import '../../ui/widgets/popup_menu.dart';
+import '../../ui/widgets/rail_chrome.dart';
 import '../../ui/widgets/rail_organize_menu.dart';
+import '../../ui/widgets/rail_session_summary.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'hub_controller.dart';
 import 'hub_dialogs.dart';
+import 'hub_worker_card.dart';
 import 'hub_workspace_settings_dialog.dart';
 
 class HubWorkspaceRail extends StatefulWidget {
@@ -27,6 +31,7 @@ class HubWorkspaceRail extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onOpenSettings,
+    this.onOpenFiles,
     this.header,
     this.enabled = true,
     this.onOpenGlobalSettings,
@@ -37,6 +42,7 @@ class HubWorkspaceRail extends StatefulWidget {
 
   final HubController controller;
   final ValueChanged<HubWorkspaceSection?> onOpenSettings;
+  final VoidCallback? onOpenFiles;
   final Widget? header;
   final bool enabled;
   final VoidCallback? onOpenGlobalSettings;
@@ -54,12 +60,21 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
   final Set<String> _collapsedWorkspaces = {};
   final Set<String> _expandedWorkspaces = {};
   final Set<String> _expandedWorkerIds = {};
+  final Set<String> _expandedWorkerOverflowIds = {};
   bool _showStoppedWorkers = false;
+  bool _flatExpanded = false;
   final Map<String, List<String>> _localOrderOverrides = {};
   final Map<String, GlobalKey> _groupHeaderKeys = {};
   RailGroupBy _groupBy = RailGroupBy.directory;
   RailSortBy _sortBy = RailSortBy.manual;
   RailFilter _filter = RailFilter.all;
+
+  bool _hasPendingAttention(String sessionId) {
+    final controller = widget.controller;
+    return controller.allInboxItems.any((i) => i.sessionId == sessionId) ||
+        controller.allPermissionRequests.any((r) => r.sessionId == sessionId) ||
+        controller.allEnvRequests.any((r) => r.sessionId == sessionId);
+  }
 
   bool _threadMatchesFilter(HubThreadSummary thread) {
     return switch (_filter) {
@@ -67,9 +82,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       RailFilter.working => widget.controller.isSessionRunning(
         thread.sessionId,
       ),
-      RailFilter.attention => widget.controller.allInboxItems.any(
-        (item) => item.sessionId == thread.sessionId,
-      ),
+      RailFilter.attention => _hasPendingAttention(thread.sessionId),
     };
   }
 
@@ -184,29 +197,8 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
   }
 
   void _settleScrollAfterCollapse(String workspace) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_railScrollCtrl.positions.length == 1) {
-        final pos = _railScrollCtrl.position;
-        if (pos.pixels > pos.maxScrollExtent) {
-          pos.jumpTo(pos.maxScrollExtent);
-        }
-      }
-      final headerCtx = _groupHeaderKeys[workspace]?.currentContext;
-      if (headerCtx != null) {
-        unawaited(
-          Scrollable.ensureVisible(
-            headerCtx,
-            alignment: 0.0,
-            duration: Duration.zero,
-          ),
-        );
-      }
-    });
+    settleScrollAfterCollapse(_railScrollCtrl, _groupHeaderKeys[workspace]);
   }
-
-  String _formatRelativeTime(int updatedAtMs) =>
-      formatRelativeTime(updatedAtMs);
 
   Future<void> _showAddWorkspaceDialog(BuildContext context) async {
     final path = await showPathPickerDialog(
@@ -216,7 +208,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       hintText: '/path/to/folder',
       inputKey: const Key('hub-add-workspace-path'),
       confirmKey: const Key('confirm-add-workspace-button'),
-      pickDirectory: widget.pickDirectory,
+      pickDirectory: resolvePickDirectory(widget.pickDirectory),
     );
     if (path != null && path.isNotEmpty) {
       await widget.controller.registerWorkspace(path);
@@ -228,7 +220,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       context: context,
       builder: (_) => CreateWorkspaceWizardDialog(
         controller: widget.controller,
-        pickDirectory: widget.pickDirectory,
+        pickDirectory: resolvePickDirectory(widget.pickDirectory),
       ),
     );
   }
@@ -246,7 +238,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       context,
       title: title,
       isWorker: isWorker,
-      workerRoleLabel: wt.isNotEmpty ? _friendlyRole(wt) : 'Worker',
+      workerRoleLabel: wt.isNotEmpty ? friendlyWorkerRole(wt) : 'Worker',
       workerScope: (isWorker && wt.isNotEmpty) ? 'worker_type:$wt' : null,
     );
     if (choice == null) return;
@@ -259,16 +251,6 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     } else {
       await widget.controller.deleteThreadInWorkspace(workspace, sessionId);
     }
-  }
-
-  String _friendlyRole(String raw) {
-    final value = raw.trim();
-    if (value.isEmpty) return 'Helper';
-    return value
-        .split(RegExp(r'[_-]+'))
-        .where((p) => p.isNotEmpty)
-        .map((p) => '${p[0].toUpperCase()}${p.substring(1)}')
-        .join(' ');
   }
 
   Future<void> _showCompactThreadDialog(
@@ -325,8 +307,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
   }
 
   String _labelFor(HubThreadSummary thread) {
-    final title = thread.title?.trim() ?? '';
-    return title.isNotEmpty ? title : thread.sessionId;
+    return formatRailSessionTitle(thread.title, fallback: 'New chat');
   }
 
   Future<void> _confirmDeleteWorkspace(
@@ -405,159 +386,128 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     String? fallbackAgentId,
     double indent = 10,
   }) {
-    final colors = AppColors.of(context);
     final controller = widget.controller;
     final isSelectedWorkspace = workspace == controller.selectedWorkspace;
     final isSelected =
         isSelectedWorkspace && thread.sessionId == controller.activeSessionId;
-    final title = (thread.title?.trim().isNotEmpty ?? false)
-        ? thread.title!.trim()
-        : 'Chat ${index + 1}';
-    final meta = _formatRelativeTime(thread.updatedAtMs);
+    final title = _labelFor(thread);
+    final displayTitle = thread.isInternalOps ? '$title · Ops' : title;
     final isWorking = controller.isSessionRunning(thread.sessionId);
+    final hasAttention = _hasPendingAttention(thread.sessionId);
+    final summaryStatus = isWorking
+        ? RailSessionStatus.working
+        : (hasAttention
+            ? RailSessionStatus.attention
+            : RailSessionStatus.idle);
     final mergeTargets = wsThreads
         .where((t) => t.sessionId != thread.sessionId)
         .toList(growable: false);
     final targetAgentId = thread.agentId.isNotEmpty
         ? thread.agentId
         : (ownerAgent?.id ?? fallbackAgentId);
-    final row = Padding(
-      padding: EdgeInsets.only(left: indent, bottom: 1),
-      child: RailRow(
-        title: thread.isInternalOps ? '$title · Ops' : title,
-        selected: isSelected,
-        metaText: meta.isEmpty ? null : meta,
-        metaWidget: isWorking
-            ? Tooltip(
-                message: 'Working…',
-                waitDuration: const Duration(milliseconds: 350),
-                child: WorkingDotsIndicator(
-                  key: Key('thread-loading-${thread.sessionId}'),
+    final row = RailSessionRow(
+      title: displayTitle,
+      selected: isSelected,
+      updatedAtMs: thread.updatedAtMs,
+      isWorking: isWorking,
+      workingIndicatorKey: Key('thread-loading-${thread.sessionId}'),
+      hasPendingAttention: hasAttention,
+      enabled: widget.enabled,
+      indent: indent,
+      bottomSpacing: 2,
+      summary: RailSessionSummary(
+        id: thread.sessionId,
+        title: displayTitle,
+        modeLabel: 'Hub',
+        status: summaryStatus,
+        workspaceLabel: workspace.isEmpty ? null : p.basename(workspace),
+        workspacePath: workspace.isEmpty ? null : workspace,
+        contextLabel: ownerAgent?.name,
+        roleLabel: thread.isInternalOps ? 'Internal Ops' : null,
+        model: thread.model,
+        provider: thread.provider,
+        approvalMode: thread.approvalMode,
+        createdAtMs: thread.createdAtMs,
+        updatedAtMs: thread.updatedAtMs,
+      ),
+      onTap: () => controller.selectWorkspaceThread(
+        workspace,
+        thread.sessionId,
+        agentId: targetAgentId,
+      ),
+      menuKey: Key('thread-menu-${thread.sessionId}'),
+      menuTooltip: 'Chat actions',
+      onMenuSelected: (choice) {
+        switch (choice) {
+          case 'open':
+            if (widget.enabled) {
+              unawaited(
+                controller.selectWorkspaceThread(
+                  workspace,
+                  thread.sessionId,
+                  agentId: targetAgentId,
                 ),
-              )
-            : null,
-        revealTrailingOnHover: !isSelected,
-        onTap: widget.enabled
-            ? () => controller.selectWorkspaceThread(
-                workspace,
-                thread.sessionId,
-                agentId: targetAgentId,
-              )
-            : null,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            PopupMenu<String>(
-              key: Key('thread-menu-${thread.sessionId}'),
-              tooltip: 'Chat actions',
-              onSelected: (choice) {
-                switch (choice) {
-                  case 'open':
-                    if (widget.enabled) {
-                      unawaited(
-                        controller.selectWorkspaceThread(
-                          workspace,
-                          thread.sessionId,
-                          agentId: targetAgentId,
-                        ),
-                      );
-                    }
-                  case 'compact':
-                    if (widget.enabled) {
-                      unawaited(
-                        _showCompactThreadDialog(
-                          context,
-                          thread.sessionId,
-                          title,
-                        ),
-                      );
-                    }
-                  case 'merge':
-                    if (widget.enabled && mergeTargets.isNotEmpty) {
-                      unawaited(
-                        _showMergeThreadDialog(
-                          context,
-                          thread,
-                          title,
-                          mergeTargets,
-                        ),
-                      );
-                    }
-                  case 'copy_id':
-                    unawaited(
-                      Clipboard.setData(ClipboardData(text: thread.sessionId)),
-                    );
-                  case 'remove':
-                    if (widget.enabled) {
-                      unawaited(
-                        _showRemoveThreadDialog(
-                          context,
-                          workspace,
-                          thread.sessionId,
-                          title,
-                          agent: ownerAgent,
-                        ),
-                      );
-                    }
-                }
-              },
-              items: [
-                MenuItem(
-                  value: 'open',
-                  label: 'Open chat',
-                  enabled: widget.enabled,
+              );
+            }
+          case 'compact':
+            if (widget.enabled) {
+              unawaited(
+                _showCompactThreadDialog(context, thread.sessionId, title),
+              );
+            }
+          case 'merge':
+            if (widget.enabled && mergeTargets.isNotEmpty) {
+              unawaited(
+                _showMergeThreadDialog(context, thread, title, mergeTargets),
+              );
+            }
+          case 'copy_id':
+            unawaited(
+              Clipboard.setData(ClipboardData(text: thread.sessionId)),
+            );
+          case 'remove':
+            if (widget.enabled) {
+              unawaited(
+                _showRemoveThreadDialog(
+                  context,
+                  workspace,
+                  thread.sessionId,
+                  title,
+                  agent: ownerAgent,
                 ),
-                MenuItem(
-                  value: 'compact',
-                  label: 'Compact context…',
-                  enabled: widget.enabled,
-                ),
-                MenuItem(
-                  value: 'merge',
-                  label: 'Merge context into…',
-                  enabled: widget.enabled && mergeTargets.isNotEmpty,
-                ),
-                const MenuItem(value: 'copy_id', label: 'Copy chat ID'),
-                MenuItem(
-                  value: 'remove',
-                  label: 'Delete or summarize…',
-                  enabled: widget.enabled,
-                  destructive: true,
-                  dividerBefore: true,
-                ),
-              ],
-              child: SizedBox(
-                width: 22,
-                height: 22,
-                child: Icon(
-                  Icons.more_horiz,
-                  size: 14,
-                  color: colors.mutedForeground,
-                ),
-              ),
-            ),
-            IconButton(
-              key: Key('delete-thread-${thread.sessionId}'),
-              tooltip: 'Delete conversation',
-              onPressed: widget.enabled
-                  ? () => _showRemoveThreadDialog(
-                      context,
-                      workspace,
-                      thread.sessionId,
-                      title,
-                      agent: ownerAgent,
-                    )
-                  : null,
-              icon: Icon(
-                Icons.delete_outline,
-                size: 13.5,
-                color: colors.mutedForeground,
-              ),
-              constraints: const BoxConstraints.tightFor(width: 22, height: 22),
-              padding: EdgeInsets.zero,
-            ),
-          ],
+              );
+            }
+        }
+      },
+      menuItems: [
+        MenuItem(value: 'open', label: 'Open chat', enabled: widget.enabled),
+        MenuItem(
+          value: 'compact',
+          label: 'Compact context…',
+          enabled: widget.enabled,
         ),
+        MenuItem(
+          value: 'merge',
+          label: 'Merge context into…',
+          enabled: widget.enabled && mergeTargets.isNotEmpty,
+        ),
+        const MenuItem(value: 'copy_id', label: 'Copy chat ID'),
+        MenuItem(
+          value: 'remove',
+          label: 'Delete or summarize…',
+          enabled: widget.enabled,
+          destructive: true,
+          dividerBefore: true,
+        ),
+      ],
+      deleteKey: Key('delete-thread-${thread.sessionId}'),
+      deleteTooltip: 'Delete conversation',
+      onDelete: () => _showRemoveThreadDialog(
+        context,
+        workspace,
+        thread.sessionId,
+        title,
+        agent: ownerAgent,
       ),
     );
     if (ownerAgent != null || orderKey == null || onReorder == null) {
@@ -594,7 +544,16 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       final isWorkerSelected = controller.selectedAgentId == worker.id;
       final workerThreads = controller.threadsForAgent(worker.id);
       final expandedWorker = _expandedWorkerIds.contains(worker.id);
-      final roleLabel = _friendlyRole(worker.workerType ?? 'worker');
+      final expandedOverflow = _expandedWorkerOverflowIds.contains(worker.id);
+      final displayedWorkerThreads = expandedOverflow
+          ? workerThreads
+          : workerThreads.take(kRailVisibleLimit);
+      final hasVisibleSelectedChild =
+          expandedWorker &&
+          workspace == controller.selectedWorkspace &&
+          displayedWorkerThreads.any(
+            (t) => t.sessionId == controller.activeSessionId,
+          );
       final dotColor = worker.isTerminated
           ? colors.mutedForeground.withValues(alpha: 0.45)
           : (worker.isPaused ? colors.warning : colors.success);
@@ -609,10 +568,8 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
             child: RailRow(
               key: Key('rail-worker-${worker.id}'),
               title: worker.name,
-              selected: isWorkerSelected,
-              metaText: workerThreads.isEmpty
-                  ? roleLabel
-                  : '$roleLabel · ${workerThreads.length}',
+              selected: isWorkerSelected && !hasVisibleSelectedChild,
+              revealTrailingOnHover: true,
               leading: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -675,6 +632,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         Icons.add,
                         size: 13.5,
                         color: colors.mutedForeground,
+                      ),
+                      style: const ButtonStyle(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       constraints: const BoxConstraints.tightFor(
                         width: 22,
@@ -768,8 +728,12 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                   ),
                 ),
               )
-            else
-              for (var j = 0; j < workerThreads.length; j++)
+            else ...[
+              for (
+                var j = 0;
+                j < workerThreads.length && j < kRailVisibleLimit;
+                j++
+              )
                 _buildThreadRow(
                   context,
                   workspace,
@@ -779,6 +743,44 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                   ownerAgent: worker,
                   indent: 20,
                 ),
+              if (workerThreads.length > kRailVisibleLimit)
+                CollapsibleOverflow(
+                  toggleKey: Key('hub-worker-show-more-${worker.id}'),
+                  expanded: _expandedWorkerOverflowIds.contains(worker.id),
+                  hiddenCount: workerThreads.length - kRailVisibleLimit,
+                  hasActiveHidden: workerThreads
+                      .skip(kRailVisibleLimit)
+                      .any(
+                        (t) =>
+                            t.sessionId == controller.activeSessionId ||
+                            controller.isSessionRunning(t.sessionId) ||
+                            _hasPendingAttention(t.sessionId),
+                      ),
+                  onToggle: () => setState(() {
+                    if (_expandedWorkerOverflowIds.contains(worker.id)) {
+                      _expandedWorkerOverflowIds.remove(worker.id);
+                    } else {
+                      _expandedWorkerOverflowIds.add(worker.id);
+                    }
+                  }),
+                  children: [
+                    for (
+                      var j = kRailVisibleLimit;
+                      j < workerThreads.length;
+                      j++
+                    )
+                      _buildThreadRow(
+                        context,
+                        workspace,
+                        wsThreads,
+                        workerThreads[j],
+                        j,
+                        ownerAgent: worker,
+                        indent: 20,
+                      ),
+                  ],
+                ),
+            ],
           ],
         ],
       );
@@ -874,9 +876,6 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     final colors = AppColors.of(context);
     final controller = widget.controller;
     final isSelectedWorkspace = ws.workspace == controller.selectedWorkspace;
-    final isActive = isSelectedWorkspace
-        ? controller.orchestrator?.state == 'active'
-        : ws.orchestrator?.state == 'active';
     final collapsed = _collapsedWorkspaces.contains(ws.workspace);
     final expanded = _expandedWorkspaces.contains(ws.workspace);
     final orderKey = 'hub:${ws.workspace}';
@@ -923,17 +922,16 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       children: [
         KeyedSubtree(
           key: _headerKeyFor(ws.workspace),
-          child: _HubWorkspaceGroupHeader(
+          child: RailDirectoryGroupHeader(
             groupKey: Key('hub-workspace-group-${ws.name}'),
             addButtonKey: Key('hub-new-chat-in-${ws.name}'),
             menuKey: Key('workspace-menu-${ws.name}'),
             label: ws.name,
             fullPath: ws.workspace,
             collapsed: collapsed,
-            isSelected: isSelectedWorkspace,
-            isActive: isActive,
-            onTap: !widget.enabled
-                ? null
+            isActive: isSelectedWorkspace,
+            onToggle: !widget.enabled
+                ? () {}
                 : () {
                     if (!isSelectedWorkspace) {
                       setState(() => _collapsedWorkspaces.remove(ws.workspace));
@@ -948,24 +946,60 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                       }
                     });
                   },
-            onNewChat: !widget.enabled
+            addTooltip: 'New chat in ${ws.name}',
+            onAdd: !widget.enabled
                 ? null
                 : () {
                     setState(() => _collapsedWorkspaces.remove(ws.workspace));
                     controller.startNewChatInWorkspace(ws.workspace);
                   },
-            onOpenSettings: !widget.enabled
-                ? null
-                : () async {
+            menuTooltip: 'Workspace actions',
+            menuItems: [
+              MenuItem(
+                value: 'new_chat',
+                label: 'New chat',
+                enabled: widget.enabled,
+              ),
+              MenuItem(
+                value: 'settings',
+                label: 'Workspace settings',
+                enabled: widget.enabled,
+              ),
+              MenuItem(
+                value: 'copy_path',
+                label: 'Copy workspace path',
+                enabled: ws.workspace.isNotEmpty,
+              ),
+              MenuItem(
+                value: 'remove_workspace',
+                label: 'Remove workspace',
+                enabled: widget.enabled,
+                destructive: true,
+                dividerBefore: true,
+              ),
+            ],
+            onMenuSelected: (choice) {
+              if (!widget.enabled) return;
+              switch (choice) {
+                case 'new_chat':
+                  setState(() => _collapsedWorkspaces.remove(ws.workspace));
+                  controller.startNewChatInWorkspace(ws.workspace);
+                case 'settings':
+                  unawaited(() async {
                     if (!isSelectedWorkspace) {
                       await controller.selectWorkspace(ws.workspace);
                     }
                     if (!mounted) return;
                     widget.onOpenSettings(null);
-                  },
-            onRemoveWorkspace: !widget.enabled
-                ? null
-                : () => unawaited(_confirmDeleteWorkspace(context, ws)),
+                  }());
+                case 'copy_path':
+                  if (ws.workspace.isNotEmpty) {
+                    unawaited(Clipboard.setData(ClipboardData(text: ws.workspace)));
+                  }
+                case 'remove_workspace':
+                  unawaited(_confirmDeleteWorkspace(context, ws));
+              }
+            },
           ),
         ),
         if (!collapsed) ...[
@@ -1125,6 +1159,15 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                       : () => controller.startNewChat(forOrchestrator: true),
                 ),
                 const SizedBox(height: 6),
+                if (widget.onOpenFiles != null)
+                  RailRow(
+                    key: const Key('hub-open-files-button'),
+                    title: 'Files',
+                    icon: Icons.folder_outlined,
+                    onTap: !widget.enabled || selected == null
+                        ? null
+                        : widget.onOpenFiles,
+                  ),
                 RailRow(
                   key: const Key('hub-workspace-settings-button'),
                   title: 'Workspace & Team',
@@ -1259,7 +1302,15 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                           controller: _railScrollCtrl,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           children: [
-                            for (var i = 0; i < flatEntries.length; i++)
+                            for (
+                              var i = 0;
+                              i < flatEntries.length &&
+                                  i <
+                                      (_flatExpanded
+                                          ? flatEntries.length
+                                          : kRailVisibleLimit * 2);
+                              i++
+                            )
                               _buildThreadRow(
                                 context,
                                 flatEntries[i].workspace,
@@ -1269,7 +1320,31 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                                 flatEntries[i].thread,
                                 i,
                                 fallbackAgentId: flatEntries[i].fallbackAgentId,
-                                indent: 0,
+                                indent: 10,
+                              ),
+                            if (flatEntries.length > kRailVisibleLimit * 2)
+                              CollapsibleOverflow(
+                                toggleKey: const Key('hub-flat-show-more'),
+                                expanded: _flatExpanded,
+                                hiddenCount:
+                                    flatEntries.length - kRailVisibleLimit * 2,
+                                hasActiveHidden: flatEntries
+                                    .skip(kRailVisibleLimit * 2)
+                                    .any(
+                                      (e) =>
+                                          e.thread.sessionId ==
+                                              controller.activeSessionId ||
+                                          controller.isSessionRunning(
+                                            e.thread.sessionId,
+                                          ) ||
+                                          _hasPendingAttention(
+                                            e.thread.sessionId,
+                                          ),
+                                    ),
+                                onToggle: () => setState(
+                                  () => _flatExpanded = !_flatExpanded,
+                                ),
+                                children: const [],
                               ),
                           ],
                         ))
@@ -1303,224 +1378,8 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                           ],
                         )),
           ),
-          if (widget.onOpenGlobalSettings != null) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: AppRadii.radiusMd,
-                child: InkWell(
-                  key: const Key('open-settings-button'),
-                  borderRadius: AppRadii.radiusMd,
-                  hoverColor: colors.hoverSurface,
-                  onTap: widget.onOpenGlobalSettings,
-                  child: Container(
-                    height: 34,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.settings_outlined,
-                          size: 15.5,
-                          color: colors.mutedForeground,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Settings',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w400,
-                            color: colors.sidebarForeground,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ] else
-            const SizedBox(height: 8),
+          RailSettingsFooter(onTap: widget.onOpenGlobalSettings),
         ],
-      ),
-    );
-  }
-}
-
-class _HubWorkspaceGroupHeader extends StatefulWidget {
-  const _HubWorkspaceGroupHeader({
-    required this.groupKey,
-    required this.addButtonKey,
-    required this.menuKey,
-    required this.label,
-    required this.fullPath,
-    required this.collapsed,
-    required this.isSelected,
-    required this.isActive,
-    this.onTap,
-    this.onNewChat,
-    this.onOpenSettings,
-    this.onRemoveWorkspace,
-  });
-
-  final Key groupKey;
-  final Key addButtonKey;
-  final Key menuKey;
-  final String label;
-  final String fullPath;
-  final bool collapsed;
-  final bool isSelected;
-  final bool isActive;
-  final VoidCallback? onTap;
-  final VoidCallback? onNewChat;
-  final VoidCallback? onOpenSettings;
-  final VoidCallback? onRemoveWorkspace;
-
-  @override
-  State<_HubWorkspaceGroupHeader> createState() =>
-      _HubWorkspaceGroupHeaderState();
-}
-
-class _HubWorkspaceGroupHeaderState extends State<_HubWorkspaceGroupHeader> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final showMenuIcon = _hovered || widget.isSelected;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Tooltip(
-        message: widget.fullPath,
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: AppRadii.radiusMd,
-          child: InkWell(
-            key: widget.groupKey,
-            borderRadius: AppRadii.radiusMd,
-            hoverColor: colors.hoverSurface,
-            onTap: widget.onTap,
-            child: Container(
-              height: 28,
-              padding: const EdgeInsets.fromLTRB(4, 0, 2, 0),
-              child: Row(
-                children: [
-                  ChevronIcon.disclosure(
-                    expanded: !widget.collapsed,
-                    size: 13,
-                    color: colors.mutedForeground,
-                  ),
-                  const SizedBox(width: 2),
-                  FolderIcon(
-                    size: 13.5,
-                    color: widget.isSelected
-                        ? colors.foreground
-                        : colors.mutedForeground,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      widget.label,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: widget.isSelected
-                            ? colors.foreground
-                            : colors.mutedForeground,
-                      ),
-                    ),
-                  ),
-                  if (widget.onNewChat != null && _hovered)
-                    IconButton(
-                      key: widget.addButtonKey,
-                      tooltip: 'New chat in ${widget.label}',
-                      onPressed: widget.onNewChat,
-                      icon: Icon(
-                        Icons.add,
-                        size: 14,
-                        color: colors.mutedForeground,
-                      ),
-                      constraints: const BoxConstraints.tightFor(
-                        width: 22,
-                        height: 22,
-                      ),
-                      padding: EdgeInsets.zero,
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: PulsingDot(
-                        color: widget.isActive
-                            ? colors.success
-                            : colors.warning,
-                        size: 5,
-                        pulse: false,
-                      ),
-                    ),
-                  PopupMenu<String>(
-                    key: widget.menuKey,
-                    tooltip: 'Workspace actions',
-                    onSelected: (choice) {
-                      switch (choice) {
-                        case 'new_chat':
-                          widget.onNewChat?.call();
-                        case 'settings':
-                          widget.onOpenSettings?.call();
-                        case 'copy_path':
-                          if (widget.fullPath.isNotEmpty) {
-                            unawaited(
-                              Clipboard.setData(
-                                ClipboardData(text: widget.fullPath),
-                              ),
-                            );
-                          }
-                        case 'remove_workspace':
-                          widget.onRemoveWorkspace?.call();
-                      }
-                    },
-                    items: [
-                      MenuItem(
-                        value: 'new_chat',
-                        label: 'New chat',
-                        enabled: widget.onNewChat != null,
-                      ),
-                      MenuItem(
-                        value: 'settings',
-                        label: 'Workspace settings',
-                        enabled: widget.onOpenSettings != null,
-                      ),
-                      MenuItem(
-                        value: 'copy_path',
-                        label: 'Copy workspace path',
-                        enabled: widget.fullPath.isNotEmpty,
-                      ),
-                      MenuItem(
-                        value: 'remove_workspace',
-                        label: 'Remove workspace',
-                        enabled: widget.onRemoveWorkspace != null,
-                        destructive: true,
-                        dividerBefore: true,
-                      ),
-                    ],
-                    child: SizedBox(
-                      width: 20,
-                      height: 22,
-                      child: Icon(
-                        Icons.more_horiz,
-                        size: 13.5,
-                        color: colors.mutedForeground.withValues(
-                          alpha: showMenuIcon ? 0.9 : 0.0,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

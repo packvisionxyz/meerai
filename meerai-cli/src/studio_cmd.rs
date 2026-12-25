@@ -75,22 +75,24 @@ pub(crate) async fn run_studio(command: StudioCommand) -> Result<()> {
         } => {
             let raw_suite = fs::read_to_string(&suite)
                 .with_context(|| format!("read eval suite {}", suite.display()))?;
-            let run = engine.run_eval_suite(
-                &project_id,
-                EvalRunInput {
-                    suite_asset_id: None,
-                    raw_suite: Some(raw_suite),
-                    git_ref: None,
-                    models: vec![ArenaModelTarget {
-                        provider: "local".to_string(),
-                        model: "baseline".to_string(),
-                        estimated_cost_usd: 0.0,
-                        mock_output: None,
-                    }],
-                    max_eval_cost_usd: None,
-                    mock_outputs: Default::default(),
-                },
-            )?;
+            let run = engine
+                .run_eval_suite(
+                    &project_id,
+                    EvalRunInput {
+                        suite_asset_id: None,
+                        raw_suite: Some(raw_suite),
+                        git_ref: None,
+                        models: vec![ArenaModelTarget {
+                            provider: "local".to_string(),
+                            model: "baseline".to_string(),
+                            estimated_cost_usd: 0.0,
+                            mock_output: None,
+                        }],
+                        max_eval_cost_usd: None,
+                        mock_outputs: Default::default(),
+                    },
+                )
+                .await?;
             println!(
                 "Eval run {} ({}): {}",
                 run.id,

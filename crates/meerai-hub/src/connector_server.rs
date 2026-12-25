@@ -1033,6 +1033,10 @@ mod tests {
         let grandchild_pid: libc::pid_t = line.trim().parse().unwrap();
 
         terminate_child(&mut child, pgid).await;
+        let deadline = Instant::now() + KILL_WAIT_TIMEOUT;
+        while unsafe { libc::kill(grandchild_pid, 0) } == 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         assert_ne!(unsafe { libc::kill(grandchild_pid, 0) }, 0);
     }
 

@@ -250,11 +250,49 @@ void main() {
     await tester.tap(find.text('Open dialog'));
     await tester.pumpAndSettle();
 
+    expect(find.byKey(const Key('path-picker-browse')), findsOneWidget);
     await tester.tap(find.byKey(const Key('test-path-confirm')));
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('test-path-confirm')), findsOneWidget);
     expect(result, isNull);
+  });
+
+  testWidgets('showPathPickerDialog populates path when browse returns folder', (
+    tester,
+  ) async {
+    String? result;
+    await tester.pumpWidget(
+      _host(
+        Builder(
+          builder: (context) => Center(
+            child: TextButton(
+              onPressed: () async {
+                result = await showPathPickerDialog(
+                  context,
+                  title: 'Add Existing Folder',
+                  confirmLabel: 'Add',
+                  hintText: '/path/to/folder',
+                  inputKey: const Key('test-path-input-2'),
+                  confirmKey: const Key('test-path-confirm-2'),
+                  pickDirectory: ({initialDirectory}) async => '/tmp/demo-dir',
+                );
+              },
+              child: const Text('Open picker'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('path-picker-browse')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('test-path-confirm-2')));
+    await tester.pumpAndSettle();
+
+    expect(result, '/tmp/demo-dir');
   });
 
   testWidgets('showMergeContextDialog returns the chosen target', (

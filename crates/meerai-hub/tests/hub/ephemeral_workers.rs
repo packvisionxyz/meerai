@@ -70,6 +70,8 @@ async fn ephemeral_worker_spawns_on_demand_reaps_after_ttl_preserves_history_and
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -216,6 +218,8 @@ async fn scheduled_worker_spawns_parks_safely_and_terminates_immediately() {
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -329,6 +333,8 @@ async fn worker_type_memory_isolation_readonly_safety_and_dirty_worktree_guard()
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -480,6 +486,8 @@ async fn create_thread_ensure_orchestrator_prompt_save_and_scoped_summarize_dele
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 

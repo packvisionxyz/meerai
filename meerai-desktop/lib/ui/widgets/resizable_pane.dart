@@ -1,9 +1,31 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 
 enum PaneEdge { left, right }
+
+class _PaneWidthCap extends InheritedWidget {
+  const _PaneWidthCap({
+    required this.maxWidth,
+    required super.child,
+  });
+
+  final double maxWidth;
+
+  static double? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_PaneWidthCap>()
+        ?.maxWidth;
+  }
+
+  @override
+  bool updateShouldNotify(covariant _PaneWidthCap oldWidget) {
+    return oldWidget.maxWidth != maxWidth;
+  }
+}
 
 class ResizablePane extends StatefulWidget {
   const ResizablePane({
@@ -14,6 +36,8 @@ class ResizablePane extends StatefulWidget {
     required this.defaultWidth,
     required this.edge,
     required this.onWidthChanged,
+    this.handleKey,
+    this.showDivider = false,
     required this.child,
   });
 
@@ -23,6 +47,8 @@ class ResizablePane extends StatefulWidget {
   final double defaultWidth;
   final PaneEdge edge;
   final ValueChanged<double> onWidthChanged;
+  final Key? handleKey;
+  final bool showDivider;
   final Widget child;
 
   @override
@@ -33,17 +59,21 @@ class _ResizablePaneState extends State<ResizablePane> {
   bool _hovered = false;
   bool _dragging = false;
 
-  double get _effectiveMax =>
-      widget.maxWidth < widget.minWidth ? widget.minWidth : widget.maxWidth;
+  double _effectiveMaxFor(BuildContext context) {
+    final cap = _PaneWidthCap.maybeOf(context);
+    final rawMax = cap != null ? math.min(widget.maxWidth, cap) : widget.maxWidth;
+    return rawMax < widget.minWidth ? widget.minWidth : rawMax;
+  }
 
-  double _clamped(double value) => value.clamp(widget.minWidth, _effectiveMax);
+  double _clamped(double value, double effectiveMax) =>
+      value.clamp(widget.minWidth, effectiveMax);
 
-  void _onDragUpdate(DragUpdateDetails details) {
-    final current = _clamped(widget.width);
+  void _onDragUpdate(DragUpdateDetails details, double effectiveMax) {
+    final current = _clamped(widget.width, effectiveMax);
     final delta = widget.edge == PaneEdge.left
         ? details.delta.dx
         : -details.delta.dx;
-    final next = _clamped(current + delta);
+    final next = _clamped(current + delta, effectiveMax);
     if (next != current) {
       widget.onWidthChanged(next);
     }
@@ -54,6 +84,7 @@ class _ResizablePaneState extends State<ResizablePane> {
     final colors = AppColors.of(context);
     final active = _hovered || _dragging;
     final isLeft = widget.edge == PaneEdge.left;
+    final effectiveMax = _effectiveMaxFor(context);
 
     final handle = Semantics(
       label: 'Resize pane',
@@ -62,25 +93,42 @@ class _ResizablePaneState extends State<ResizablePane> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
+          key: widget.handleKey,
           behavior: HitTestBehavior.opaque,
-          onDoubleTap: () => widget.onWidthChanged(_clamped(widget.defaultWidth)),
+          onDoubleTap: () =>
+              widget.onWidthChanged(_clamped(widget.defaultWidth, effectiveMax)),
           onHorizontalDragStart: (_) => setState(() => _dragging = true),
-          onHorizontalDragUpdate: _onDragUpdate,
+          onHorizontalDragUpdate: (details) =>
+              _onDragUpdate(details, effectiveMax),
           onHorizontalDragEnd: (_) => setState(() => _dragging = false),
           onHorizontalDragCancel: () => setState(() => _dragging = false),
           child: SizedBox(
             width: 8,
             height: double.infinity,
-            child: Center(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                width: active ? 2.5 : 0,
-                height: active ? 48 : 0,
-                decoration: BoxDecoration(
-                  color: active ? colors.focusRing : Colors.transparent,
-                  borderRadius: AppRadii.radiusFull,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (widget.showDivider)
+                  Positioned(
+                    top: 0,
+                    bottom: 0,
+                    left: isLeft ? null : 0,
+                    right: isLeft ? 0 : null,
+                    child: ColoredBox(
+                      color: active ? Colors.transparent : colors.hairline,
+                      child: const SizedBox(width: 1),
+                    ),
+                  ),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: active ? 2.5 : 0,
+                  height: active ? 48 : 0,
+                  decoration: BoxDecoration(
+                    color: active ? colors.focusRing : Colors.transparent,
+                    borderRadius: AppRadii.radiusFull,
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ),
@@ -88,7 +136,7 @@ class _ResizablePaneState extends State<ResizablePane> {
     );
 
     return SizedBox(
-      width: _clamped(widget.width),
+      width: _clamped(widget.width, effectiveMax),
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -129,15 +177,37 @@ class AdaptiveWorkbench extends StatelessWidget {
   final VoidCallback? onDismissRightOverlay;
   final double overlayBreakpoint;
 
+  double _paneWidthOf(Widget? pane, {required bool open}) {
+    if (!open || pane == null) return 0;
+    if (pane is ResizablePane) {
+      final effMax = pane.maxWidth < pane.minWidth ? pane.minWidth : pane.maxWidth;
+      return pane.width.clamp(pane.minWidth, effMax);
+    }
+    return 0;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final isLight = colors.brightness == Brightness.light;
+    const minCenterWidth = 320.0;
 
     return LayoutBuilder(
       builder: (context, constraints) {
         final useOverlay = constraints.maxWidth < overlayBreakpoint;
         final dockedRight = !useOverlay && rightOpen && rightPane != null;
+
+        final rawLeftWidth = _paneWidthOf(leftPane, open: leftOpen);
+        final rawRightWidth = _paneWidthOf(rightPane, open: dockedRight);
+        final maxLeftWidth =
+            (constraints.maxWidth - minCenterWidth - rawRightWidth)
+                .clamp(200.0, 480.0);
+        final effectiveLeftWidth = leftOpen && leftPane != null
+            ? math.min(rawLeftWidth, maxLeftWidth)
+            : 0.0;
+        final maxRightWidth =
+            (constraints.maxWidth - minCenterWidth - effectiveLeftWidth)
+                .clamp(320.0, 1400.0);
 
         final row = ColoredBox(
           color: colors.sidebar,
@@ -145,11 +215,17 @@ class AdaptiveWorkbench extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (leftOpen && leftPane != null)
-                ColoredBox(color: colors.sidebar, child: leftPane!),
+                ColoredBox(
+                  color: colors.sidebar,
+                  child: _PaneWidthCap(
+                    maxWidth: maxLeftWidth,
+                    child: leftPane!,
+                  ),
+                ),
               Expanded(
                 child: Container(
                   key: const Key('workbench-chat-surface'),
-                  margin: const EdgeInsets.all(6),
+                  margin: const EdgeInsets.only(bottom: 6),
                   decoration: BoxDecoration(
                     color: colors.chatSurface,
                     borderRadius: AppRadii.radiusLg,
@@ -163,7 +239,13 @@ class AdaptiveWorkbench extends StatelessWidget {
                   offstage: !dockedRight,
                   child: TickerMode(
                     enabled: dockedRight,
-                    child: ColoredBox(color: colors.sidebar, child: rightPane!),
+                    child: ColoredBox(
+                      color: colors.sidebar,
+                      child: _PaneWidthCap(
+                        maxWidth: maxRightWidth,
+                        child: rightPane!,
+                      ),
+                    ),
                   ),
                 ),
             ],
@@ -190,7 +272,7 @@ class AdaptiveWorkbench extends StatelessWidget {
           );
         }
 
-        final overlayMaxWidth = (constraints.maxWidth - 40).clamp(260.0, 460.0);
+        final overlayMaxWidth = (constraints.maxWidth - 24).clamp(320.0, 960.0);
 
         return Stack(
           fit: StackFit.expand,
@@ -234,7 +316,10 @@ class AdaptiveWorkbench extends StatelessWidget {
                         ],
                       ),
                       clipBehavior: Clip.antiAlias,
-                      child: rightPane!,
+                      child: _PaneWidthCap(
+                        maxWidth: overlayMaxWidth,
+                        child: rightPane!,
+                      ),
                     ),
                   ),
                 ),

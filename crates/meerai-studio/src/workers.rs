@@ -1,7 +1,18 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+use meerai_agents::{AgentEvent, ItemDelta};
+use meerai_common::settings::EffortLevel;
+use meerai_common::workspace_tools::{CustomToolEffect, CustomWorkspaceTool};
+use meerai_core::EffectClass;
 use meerai_core::prompt;
+use meerai_host::{
+    ModelSampling, ResolvedAgentApplication, StudioSessionPolicy, StudioSessionToolProfile,
+    UnifiedLine,
+};
+use meerai_policy::ApprovalMode;
+use meerai_session::SessionId;
 use meerai_store::{
     NewStudioGenerationJob, StudioApprovalMode, StudioAssetEdge, StudioAssetKind,
     StudioEdgeRelation, StudioGenerationJob, StudioGenerationJobPatch, StudioJobKind,
@@ -9,8 +20,9 @@ use meerai_store::{
     UpsertStudioWorkerConfig,
 };
 use meerai_studio_core::kernel::{
-    STUDIO_CONSTITUTION_REL_PATH, StudioModuleId, find_mcp_preset, find_worker_role, is_editor_mcp,
-    roles_for_modules, sha256_hex,
+    STUDIO_CONSTITUTION_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_ROLES_DIR, StudioModuleId,
+    StudioWorkerRoleSpec, find_mcp_preset, find_worker_role, is_editor_mcp, roles_for_modules,
+    sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,12 +38,71 @@ pub struct StudioConstitutionDocument {
     pub sha256: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioConstitutionProposal {
+    pub base_sha256: String,
+    pub current_version: i64,
+    pub proposed_content: String,
+    pub diff_lines: Vec<UnifiedLine>,
+    pub generated_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioRoleInstructions {
+    pub project_id: String,
+    pub role_id: String,
+    pub rel_path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioCustomRoleSpec {
+    pub role_id: String,
+    pub label: String,
+    #[serde(default = "default_custom_group")]
+    pub discipline_group: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub instructions: String,
+    #[serde(default = "default_creative_str")]
+    pub tool_profile: String,
+    #[serde(default = "default_auto_str")]
+    pub approval_mode: String,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+}
+
+fn default_custom_group() -> String {
+    "custom".to_string()
+}
+
+fn default_creative_str() -> String {
+    "creative".to_string()
+}
+
+fn default_auto_str() -> String {
+    "auto".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioProjectSkill {
+    pub id: String,
+    pub source: String,
+    pub description: String,
+    pub rel_path: String,
+    pub model_invocable: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioWorkerView {
     pub project_id: String,
     pub role_id: String,
     pub label: String,
     pub discipline_group: String,
+    pub summary: String,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -74,7 +145,9 @@ impl StudioEngine {
         project_id: &str,
     ) -> Result<StudioConstitutionDocument, StudioError> {
         let project = self.get_project(project_id)?;
-        let path = PathBuf::from(&project.root_path).join(STUDIO_CONSTITUTION_REL_PATH);
+        let root = PathBuf::from(&project.root_path);
+        let rel_path = STUDIO_CONSTITUTION_REL_PATH;
+        let path = root.join(rel_path);
         let content = if path.is_file() {
             fs::read_to_string(&path)?
         } else {
@@ -83,7 +156,7 @@ impl StudioEngine {
         let sha256 = sha256_hex(content.as_bytes());
         Ok(StudioConstitutionDocument {
             project_id: project.id,
-            rel_path: STUDIO_CONSTITUTION_REL_PATH.to_string(),
+            rel_path: rel_path.to_string(),
             content,
             sha256,
         })
@@ -96,30 +169,365 @@ impl StudioEngine {
         base_sha256: Option<&str>,
     ) -> Result<StudioConstitutionDocument, StudioError> {
         let project = self.get_project(project_id)?;
-        let path = PathBuf::from(&project.root_path).join(STUDIO_CONSTITUTION_REL_PATH);
-        let current_sha = if path.is_file() {
-            Some(sha256_hex(&fs::read(&path)?))
-        } else {
-            None
-        };
-        if let Some(expected) = base_sha256
-            && current_sha.as_deref() != Some(expected)
-        {
-            return Err(StudioError::Conflict(
-                "constitution changed on disk (base_sha256 mismatch)".to_string(),
-            ));
+        let root = PathBuf::from(&project.root_path);
+        let rel_path = STUDIO_CONSTITUTION_REL_PATH;
+        let next_version = project.constitution_version + 1;
+        let report = meerai_host::apply_document_update_with_checkpoint(
+            &root,
+            self.data_dir(),
+            rel_path,
+            content,
+            base_sha256,
+            format!("Pre-constitution v{next_version}"),
+            "operator",
+            vec!["constitution".to_string()],
+        )?;
+        if let Some(cp) = report.checkpoint {
+            self.emit(StudioEvent::CheckpointCreated {
+                project_id: project.id.clone(),
+                checkpoint_id: cp.id,
+            });
         }
-        write_file_atomic(&path, content.as_bytes())?;
-        let sha256 = sha256_hex(content.as_bytes());
+        let version = self
+            .store()
+            .studio()
+            .increment_constitution_version(project_id)
+            .unwrap_or(next_version);
+        self.emit(StudioEvent::ConstitutionUpdated {
+            project_id: project.id.clone(),
+            version,
+        });
         self.emit(StudioEvent::ProjectUpdated {
             project_id: project.id.clone(),
         });
         Ok(StudioConstitutionDocument {
             project_id: project.id,
-            rel_path: STUDIO_CONSTITUTION_REL_PATH.to_string(),
-            content: content.to_string(),
-            sha256,
+            rel_path: report.rel_path,
+            content: report.content,
+            sha256: report.sha256,
         })
+    }
+
+    pub fn propose_constitution_update(
+        &self,
+        project_id: &str,
+        prompt: &str,
+    ) -> Result<StudioConstitutionProposal, StudioError> {
+        let project = self.get_project(project_id)?;
+        let rel_path = STUDIO_CONSTITUTION_REL_PATH;
+        let current = self.read_constitution(project_id)?;
+        let next_version = project.constitution_version + 1;
+        let proposal = meerai_host::propose_document_update(
+            rel_path,
+            &current.content,
+            prompt,
+            &format!("Revision v{next_version}"),
+            None,
+        )?;
+        Ok(StudioConstitutionProposal {
+            base_sha256: proposal.base_sha256,
+            current_version: project.constitution_version,
+            proposed_content: proposal.proposed_content,
+            diff_lines: proposal.diff_lines,
+            generated_by: proposal.generated_by,
+        })
+    }
+
+    pub async fn propose_constitution_update_with_llm(
+        &self,
+        project_id: &str,
+        prompt: &str,
+    ) -> Result<StudioConstitutionProposal, StudioError> {
+        let project = self.get_project(project_id)?;
+        let rel_path = STUDIO_CONSTITUTION_REL_PATH;
+        let current = self.read_constitution(project_id)?;
+        let next_version = project.constitution_version + 1;
+        let generated = if let Ok((Some(provider), Some(model), _)) =
+            self.resolve_effective_worker_llm(project_id, "director")
+        {
+            let system = "You are a Studio Director updating a project constitution markdown file. \
+                          Apply the requested change cleanly while keeping existing valid rules, \
+                          formatting, and headings. Favor Three.js WebGPU, procedural 3D/2D assets, \
+                          and optional Blender/Aseprite workflows. Return ONLY the full updated \
+                          markdown document with no code fences or commentary.";
+            let user_prompt = format!(
+                "Current constitution (v{}):\n\n{}\n\nRequested update:\n{}",
+                project.constitution_version, current.content, prompt
+            );
+            self.opener()
+                .complete_prompt(&provider, &model, system, &user_prompt)
+                .await
+                .ok()
+                .map(|c| c.text.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let proposal = meerai_host::propose_document_update(
+            rel_path,
+            &current.content,
+            prompt,
+            &format!("Revision v{next_version}"),
+            generated,
+        )?;
+        Ok(StudioConstitutionProposal {
+            base_sha256: proposal.base_sha256,
+            current_version: project.constitution_version,
+            proposed_content: proposal.proposed_content,
+            diff_lines: proposal.diff_lines,
+            generated_by: proposal.generated_by,
+        })
+    }
+
+    pub fn update_project_governance(
+        &self,
+        project_id: &str,
+        project_max_cost_usd: Option<f64>,
+        role_tier_models: BTreeMap<String, String>,
+    ) -> Result<meerai_store::StudioProject, StudioError> {
+        if let Some(cap) = project_max_cost_usd
+            && cap < 0.0
+        {
+            return Err(StudioError::InvalidInput(
+                "project_max_cost_usd must be non-negative".to_string(),
+            ));
+        }
+        let json = serde_json::to_string(&role_tier_models)
+            .map_err(|err| StudioError::Internal(err.to_string()))?;
+        let updated = self
+            .store()
+            .studio()
+            .update_project_governance(project_id, Some(project_max_cost_usd), Some(json))?
+            .ok_or_else(|| StudioError::NotFound(format!("studio project '{project_id}'")))?;
+        self.emit(StudioEvent::ProjectUpdated {
+            project_id: updated.id.clone(),
+        });
+        Ok(updated)
+    }
+
+    pub fn read_role_instructions(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<StudioRoleInstructions, StudioError> {
+        validate_role_id(role_id)?;
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let rel_path = format!("{STUDIO_PROMPTS_DIR}/{role_id}.md");
+        let path = root.join(&rel_path);
+        let content = if path.is_file() {
+            fs::read_to_string(&path)?
+        } else {
+            String::new()
+        };
+        Ok(StudioRoleInstructions {
+            project_id: project.id,
+            role_id: role_id.to_string(),
+            rel_path,
+            content,
+        })
+    }
+
+    pub fn write_role_instructions(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        content: &str,
+    ) -> Result<StudioRoleInstructions, StudioError> {
+        validate_role_id(role_id)?;
+        let project = self.get_project(project_id)?;
+        let root = fs::canonicalize(&project.root_path)?;
+        let rel_path = format!("{STUDIO_PROMPTS_DIR}/{role_id}.md");
+        let dir = root.join(STUDIO_PROMPTS_DIR);
+        fs::create_dir_all(&dir)?;
+        let target = dir.join(format!("{role_id}.md"));
+        write_file_atomic(&target, content.as_bytes())?;
+        self.emit(StudioEvent::WorkerConfigUpdated {
+            project_id: project.id.clone(),
+            role_id: role_id.to_string(),
+        });
+        Ok(StudioRoleInstructions {
+            project_id: project.id,
+            role_id: role_id.to_string(),
+            rel_path,
+            content: content.to_string(),
+        })
+    }
+
+    pub fn list_custom_roles(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StudioCustomRoleSpec>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let mut out: Vec<StudioCustomRoleSpec> = Vec::new();
+        let dir = root.join(STUDIO_ROLES_DIR);
+        if dir.is_dir() {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if !matches!(ext, "yml" | "yaml") {
+                    continue;
+                }
+                if let Ok(raw) = fs::read_to_string(&path)
+                    && let Ok(spec) = serde_yaml::from_str::<StudioCustomRoleSpec>(&raw)
+                    && !out.iter().any(|existing| existing.role_id == spec.role_id)
+                {
+                    out.push(spec);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.role_id.cmp(&b.role_id));
+        Ok(out)
+    }
+
+    pub fn upsert_custom_role(
+        &self,
+        project_id: &str,
+        spec: StudioCustomRoleSpec,
+    ) -> Result<StudioCustomRoleSpec, StudioError> {
+        validate_role_id(&spec.role_id)?;
+        let project = self.get_project(project_id)?;
+        let dir = PathBuf::from(&project.root_path).join(STUDIO_ROLES_DIR);
+        fs::create_dir_all(&dir)?;
+        let target = dir.join(format!("{}.yml", spec.role_id));
+        let rendered =
+            serde_yaml::to_string(&spec).map_err(|err| StudioError::Internal(err.to_string()))?;
+        write_file_atomic(&target, rendered.as_bytes())?;
+        if !spec.instructions.trim().is_empty() {
+            let _ = self.write_role_instructions(project_id, &spec.role_id, &spec.instructions);
+        }
+        self.emit(StudioEvent::WorkerConfigUpdated {
+            project_id: project.id,
+            role_id: spec.role_id.clone(),
+        });
+        Ok(spec)
+    }
+
+    pub fn delete_custom_role(&self, project_id: &str, role_id: &str) -> Result<bool, StudioError> {
+        validate_role_id(role_id)?;
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let mut deleted = false;
+        let target = root.join(STUDIO_ROLES_DIR).join(format!("{role_id}.yml"));
+        if target.is_file() {
+            fs::remove_file(&target)?;
+            deleted = true;
+        }
+        if deleted {
+            self.emit(StudioEvent::WorkerConfigUpdated {
+                project_id: project.id,
+                role_id: role_id.to_string(),
+            });
+        }
+        Ok(deleted)
+    }
+
+    pub fn list_project_custom_tools(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<CustomWorkspaceTool>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let (tools, _) = meerai_common::workspace_tools::load_workspace_custom_tools(
+            &PathBuf::from(&project.root_path),
+        );
+        Ok(tools)
+    }
+
+    pub fn save_project_custom_tool(
+        &self,
+        project_id: &str,
+        tool: CustomWorkspaceTool,
+    ) -> Result<CustomWorkspaceTool, StudioError> {
+        let id = tool.id.trim();
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err(StudioError::InvalidInput(format!("invalid tool id '{id}'")));
+        }
+        if tool.command.trim().is_empty() {
+            return Err(StudioError::InvalidInput(
+                "tool command must not be empty".to_string(),
+            ));
+        }
+        let project = self.get_project(project_id)?;
+        let dir = PathBuf::from(&project.root_path).join(".meerai/tools");
+        fs::create_dir_all(&dir)?;
+        let target = dir.join(format!("{id}.yml"));
+        let rendered =
+            serde_yaml::to_string(&tool).map_err(|err| StudioError::Internal(err.to_string()))?;
+        write_file_atomic(&target, rendered.as_bytes())?;
+        self.emit(StudioEvent::ProjectUpdated {
+            project_id: project.id,
+        });
+        Ok(tool)
+    }
+
+    pub fn delete_project_custom_tool(
+        &self,
+        project_id: &str,
+        tool_id: &str,
+    ) -> Result<bool, StudioError> {
+        validate_role_id(tool_id)?;
+        let project = self.get_project(project_id)?;
+        let target = PathBuf::from(&project.root_path)
+            .join(".meerai/tools")
+            .join(format!("{tool_id}.yml"));
+        if target.is_file() {
+            fs::remove_file(&target)?;
+            self.emit(StudioEvent::ProjectUpdated {
+                project_id: project.id,
+            });
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn resolve_project_skill_definitions(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<meerai_common::definitions::SkillDefinition>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = fs::canonicalize(&project.root_path)
+            .unwrap_or_else(|_| PathBuf::from(&project.root_path));
+        let mut defs = meerai_common::definitions::load_workspace_only_definitions(&root);
+        crate::skills::merge_builtin_studio_skills(&mut defs.skills, &project.modules);
+        Ok(defs.skills)
+    }
+
+    pub fn list_project_skills(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StudioProjectSkill>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = fs::canonicalize(&project.root_path)
+            .unwrap_or_else(|_| PathBuf::from(&project.root_path));
+        let skills = self.resolve_project_skill_definitions(project_id)?;
+        Ok(skills
+            .into_iter()
+            .map(|skill| {
+                let rel_path =
+                    if skill.source == meerai_common::definitions::DefinitionSource::Builtin {
+                        skill.path.to_string_lossy().replace('\\', "/")
+                    } else {
+                        skill
+                            .path
+                            .strip_prefix(&root)
+                            .unwrap_or(&skill.path)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    };
+                StudioProjectSkill {
+                    id: skill.id,
+                    source: skill.source.label(),
+                    description: skill.description.unwrap_or_default(),
+                    rel_path,
+                    model_invocable: skill.model_invocable,
+                }
+            })
+            .collect())
     }
 
     pub fn resolve_role_prompt(
@@ -129,7 +537,21 @@ impl StudioEngine {
     ) -> Result<String, StudioError> {
         validate_role_id(role_id)?;
         let project = self.get_project(project_id)?;
-        let mut parts = vec![base_role_instruction(role_id).to_string()];
+        let mut parts = Vec::new();
+        if let Ok(spec) = self.resolve_worker_role(project_id, role_id) {
+            let summary = spec.summary.trim();
+            if summary.is_empty() {
+                parts.push(format!("Role: {} (`{}`).", spec.label, spec.role_id));
+            } else {
+                parts.push(format!(
+                    "Role: {} (`{}`) — {}",
+                    spec.label, spec.role_id, summary
+                ));
+            }
+        }
+        parts.push(base_role_instruction(role_id).to_string());
+        parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
+        parts.push(self.format_project_environment_prompt(project_id)?);
 
         let constitution = self.read_constitution(project_id)?;
         if !constitution.content.trim().is_empty() {
@@ -137,9 +559,7 @@ impl StudioEngine {
         }
 
         let root = fs::canonicalize(&project.root_path)?;
-        let override_path = root
-            .join(".meerai/studio/prompts")
-            .join(format!("{role_id}.md"));
+        let override_path = root.join(STUDIO_PROMPTS_DIR).join(format!("{role_id}.md"));
         if override_path.is_file() {
             let canonical_override = fs::canonicalize(&override_path)?;
             if !canonical_override.starts_with(&root) {
@@ -171,12 +591,13 @@ impl StudioEngine {
             let default_profile = StudioToolProfile::parse(&spec.default_tool_profile)
                 .unwrap_or(StudioToolProfile::Creative);
             let default_approval = StudioApprovalMode::parse(&spec.default_approval_mode)
-                .unwrap_or(StudioApprovalMode::Ask);
+                .unwrap_or(StudioApprovalMode::Auto);
             out.push(StudioWorkerView {
                 project_id: project.id.clone(),
                 role_id: spec.role_id,
                 label: spec.label,
                 discipline_group: spec.discipline_group,
+                summary: spec.summary,
                 provider: cfg.and_then(|c| c.provider.clone()),
                 model: cfg.and_then(|c| c.model.clone()),
                 effort: cfg.and_then(|c| c.effort.clone()),
@@ -192,7 +613,75 @@ impl StudioEngine {
                 updated_at_ms: cfg.map(|c| c.updated_at_ms),
             });
         }
+        for custom in self.list_custom_roles(project_id)? {
+            if out.iter().any(|w| w.role_id == custom.role_id) {
+                continue;
+            }
+            let cfg = saved.iter().find(|item| item.role_id == custom.role_id);
+            let spent_usd = self
+                .store()
+                .studio()
+                .sum_role_cost_usd(project_id, &custom.role_id)?;
+            let default_profile = StudioToolProfile::parse(&custom.tool_profile)
+                .unwrap_or(StudioToolProfile::Creative);
+            let default_approval = StudioApprovalMode::parse(&custom.approval_mode)
+                .unwrap_or(StudioApprovalMode::Auto);
+            out.push(StudioWorkerView {
+                project_id: project.id.clone(),
+                role_id: custom.role_id,
+                label: custom.label,
+                discipline_group: custom.discipline_group,
+                summary: custom.summary,
+                provider: cfg.and_then(|c| c.provider.clone()),
+                model: cfg.and_then(|c| c.model.clone()),
+                effort: cfg.and_then(|c| c.effort.clone()),
+                mcp_servers: cfg
+                    .map(|c| c.mcp_servers.clone())
+                    .unwrap_or(custom.mcp_servers),
+                tool_profile: cfg.map(|c| c.tool_profile).unwrap_or(default_profile),
+                approval_mode: cfg.map(|c| c.approval_mode).unwrap_or(default_approval),
+                max_cost_usd: cfg.and_then(|c| c.max_cost_usd).or(custom.max_cost_usd),
+                spent_usd,
+                updated_at_ms: cfg.map(|c| c.updated_at_ms),
+            });
+        }
         Ok(out)
+    }
+
+    pub fn resolve_worker_role(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<StudioWorkerRoleSpec, StudioError> {
+        if let Some(built_in) = find_worker_role(role_id) {
+            return Ok(built_in);
+        }
+        let needle = role_id.trim().to_ascii_lowercase();
+        if let Some(custom) = self
+            .list_custom_roles(project_id)?
+            .into_iter()
+            .find(|r| r.role_id.eq_ignore_ascii_case(&needle))
+        {
+            return Ok(StudioWorkerRoleSpec {
+                role_id: custom.role_id,
+                label: custom.label,
+                discipline_group: custom.discipline_group,
+                summary: custom.summary,
+                required_module: None,
+                default_mcps: custom.mcp_servers,
+                default_tool_profile: custom.tool_profile,
+                default_approval_mode: custom.approval_mode,
+                default_max_cost_usd: custom.max_cost_usd.unwrap_or(2.0),
+            });
+        }
+        Err(StudioError::InvalidInput(format!(
+            "unknown worker role '{role_id}'"
+        )))
+    }
+
+    pub fn sum_project_cost_usd(&self, project_id: &str) -> Result<f64, StudioError> {
+        let jobs = self.store().studio().list_jobs(project_id, 10_000)?;
+        Ok(jobs.into_iter().filter_map(|j| j.cost_usd).sum())
     }
 
     pub fn upsert_worker_config(
@@ -202,8 +691,7 @@ impl StudioEngine {
         input: UpdateStudioWorkerInput,
     ) -> Result<StudioWorkerView, StudioError> {
         validate_role_id(role_id)?;
-        let spec = find_worker_role(role_id)
-            .ok_or_else(|| StudioError::InvalidInput(format!("unknown worker role '{role_id}'")))?;
+        let spec = self.resolve_worker_role(project_id, role_id)?;
         if let Some(cap) = input.max_cost_usd
             && cap < 0.0
         {
@@ -225,6 +713,22 @@ impl StudioEngine {
                 approval_mode: input.approval_mode,
                 max_cost_usd: input.max_cost_usd,
             })?;
+        let host_mode = match saved.approval_mode {
+            StudioApprovalMode::Plan => ApprovalMode::Plan,
+            StudioApprovalMode::Ask => ApprovalMode::Ask,
+            StudioApprovalMode::Auto => ApprovalMode::Auto,
+        };
+        if let Ok(threads) = self.store().studio().list_threads(project_id) {
+            for thread in threads {
+                if thread.role_id.as_deref() == Some(saved.role_id.as_str())
+                    && let Some(sid) = thread.session_id.as_deref()
+                {
+                    let _ = self
+                        .registry()
+                        .set_approval_mode(&SessionId::from_raw(sid), host_mode);
+                }
+            }
+        }
         let spent_usd = self
             .store()
             .studio()
@@ -238,6 +742,7 @@ impl StudioEngine {
             role_id: saved.role_id,
             label: spec.label,
             discipline_group: spec.discipline_group,
+            summary: spec.summary,
             provider: saved.provider,
             model: saved.model,
             effort: saved.effort,
@@ -247,6 +752,118 @@ impl StudioEngine {
             max_cost_usd: saved.max_cost_usd,
             spent_usd,
             updated_at_ms: Some(saved.updated_at_ms),
+        })
+    }
+
+    pub fn check_worker_budget(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        additional_estimate_usd: f64,
+    ) -> Result<Option<f64>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let spec = self.resolve_worker_role(project_id, role_id)?;
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, &spec.role_id)?;
+        let cap = saved
+            .as_ref()
+            .and_then(|c| c.max_cost_usd)
+            .or(Some(spec.default_max_cost_usd));
+        let prior_spend = self
+            .store()
+            .studio()
+            .sum_role_cost_usd(project_id, &spec.role_id)?;
+        let mut remaining_role: Option<f64> = None;
+        if let Some(cap) = cap {
+            let over = if additional_estimate_usd > 0.0 {
+                prior_spend + additional_estimate_usd > cap + 1e-9
+            } else {
+                prior_spend >= cap - 1e-9
+            };
+            if over {
+                return Err(StudioError::BudgetExceeded(format!(
+                    "role '{}' spend ({prior_spend:.4}) + estimate ({additional_estimate_usd:.4}) exceeds max_cost_usd ({cap:.4})",
+                    spec.role_id
+                )));
+            }
+            remaining_role = Some((cap - prior_spend).max(0.0));
+        }
+        if let Some(proj_cap) = project.project_max_cost_usd {
+            let proj_spend = self.sum_project_cost_usd(project_id)?;
+            let over = if additional_estimate_usd > 0.0 {
+                proj_spend + additional_estimate_usd > proj_cap + 1e-9
+            } else {
+                proj_spend >= proj_cap - 1e-9
+            };
+            if over {
+                return Err(StudioError::BudgetExceeded(format!(
+                    "project spend ({proj_spend:.4}) + estimate ({additional_estimate_usd:.4}) exceeds project_max_cost_usd ({proj_cap:.4})"
+                )));
+            }
+            let rem_proj = (proj_cap - proj_spend).max(0.0);
+            remaining_role = Some(remaining_role.map_or(rem_proj, |r| r.min(rem_proj)));
+        }
+        Ok(remaining_role)
+    }
+
+    pub fn build_worker_session_policy(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<StudioSessionPolicy, StudioError> {
+        let spec = self.resolve_worker_role(project_id, role_id)?;
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, &spec.role_id)?;
+        let raw_profile = saved
+            .as_ref()
+            .map(|c| c.tool_profile)
+            .or_else(|| StudioToolProfile::parse(&spec.default_tool_profile).ok())
+            .unwrap_or(StudioToolProfile::Creative);
+        let tool_profile = match raw_profile {
+            StudioToolProfile::Readonly => StudioSessionToolProfile::Readonly,
+            StudioToolProfile::Creative => StudioSessionToolProfile::Creative,
+            StudioToolProfile::Full => StudioSessionToolProfile::Full,
+        };
+        let raw_approval = saved
+            .as_ref()
+            .map(|c| c.approval_mode)
+            .or_else(|| StudioApprovalMode::parse(&spec.default_approval_mode).ok())
+            .unwrap_or(StudioApprovalMode::Auto);
+        let approval_mode = match raw_approval {
+            StudioApprovalMode::Plan => ApprovalMode::Plan,
+            StudioApprovalMode::Ask => ApprovalMode::Ask,
+            StudioApprovalMode::Auto => ApprovalMode::Auto,
+        };
+        let mcp_servers = saved
+            .as_ref()
+            .map(|c| c.mcp_servers.clone())
+            .unwrap_or(spec.default_mcps);
+        let ask_mcp_servers: Vec<String> = if raw_approval == StudioApprovalMode::Auto {
+            Vec::new()
+        } else {
+            mcp_servers
+                .iter()
+                .filter(|s| is_editor_mcp(s))
+                .cloned()
+                .collect()
+        };
+        let max_cost_usd = saved
+            .as_ref()
+            .and_then(|c| c.max_cost_usd)
+            .or(Some(spec.default_max_cost_usd));
+        Ok(StudioSessionPolicy {
+            project_id: project_id.to_string(),
+            role_id: spec.role_id,
+            tool_profile,
+            approval_mode,
+            mcp_servers,
+            ask_mcp_servers,
+            max_cost_usd,
+            allow_custom_workspace_tools: raw_profile != StudioToolProfile::Readonly,
         })
     }
 
@@ -276,18 +893,17 @@ impl StudioEngine {
                 "prompt_text must not be empty".to_string(),
             ));
         }
-        let spec = find_worker_role(&input.role_id).ok_or_else(|| {
-            StudioError::InvalidInput(format!("unknown worker role '{}'", input.role_id))
-        })?;
+        let spec = self.resolve_worker_role(project_id, &input.role_id)?;
         let project = self.get_project(project_id)?;
         let saved = self
             .store()
             .studio()
             .get_worker_config(project_id, &spec.role_id)?;
-        let approval_mode = saved.as_ref().map(|c| c.approval_mode).unwrap_or_else(|| {
-            StudioApprovalMode::parse(&spec.default_approval_mode)
-                .unwrap_or(StudioApprovalMode::Ask)
-        });
+        let effective_approval = saved
+            .as_ref()
+            .map(|c| c.approval_mode)
+            .or_else(|| StudioApprovalMode::parse(&spec.default_approval_mode).ok())
+            .unwrap_or(StudioApprovalMode::Auto);
         let max_cost_usd = saved
             .as_ref()
             .and_then(|c| c.max_cost_usd)
@@ -301,7 +917,7 @@ impl StudioEngine {
 
         if let Some(server) = input.mcp_server.as_deref()
             && is_editor_mcp(server)
-            && approval_mode != StudioApprovalMode::Auto
+            && effective_approval != StudioApprovalMode::Auto
             && !input.approved_by_operator
         {
             return Err(StudioError::ApprovalRequired(format!(
@@ -317,6 +933,14 @@ impl StudioEngine {
                 spec.role_id, prior_spend, estimated_cost, cap
             )));
         }
+        if let Some(proj_cap) = project.project_max_cost_usd {
+            let proj_spend = self.sum_project_cost_usd(project_id)?;
+            if proj_spend + estimated_cost > proj_cap + 1e-9 {
+                return Err(StudioError::BudgetExceeded(format!(
+                    "project spend ({proj_spend:.4}) + estimate ({estimated_cost:.4}) exceeds project_max_cost_usd ({proj_cap:.4})"
+                )));
+            }
+        }
 
         let source_asset_id = match input.source_rel_path.as_deref() {
             Some(rel) if !rel.trim().is_empty() => {
@@ -331,13 +955,16 @@ impl StudioEngine {
             _ => None,
         };
 
-        let params_json = serde_json::json!({
+        let mut params_value = serde_json::json!({
             "provider": saved.as_ref().and_then(|c| c.provider.as_deref()),
             "model": saved.as_ref().and_then(|c| c.model.as_deref()),
             "effort": saved.as_ref().and_then(|c| c.effort.as_deref()),
             "approved_by_operator": input.approved_by_operator,
-        })
-        .to_string();
+        });
+        let params_json = {
+            let _ = &mut params_value;
+            params_value.to_string()
+        };
 
         let job = self.store().studio().create_job(NewStudioGenerationJob {
             id: new_job_id()?,
@@ -375,6 +1002,82 @@ impl StudioEngine {
         Ok(job)
     }
 
+    pub fn dispatch_cr_subtask_job(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        role_id: &str,
+        prompt_text: &str,
+        worktree_path: Option<&str>,
+        approved_by_operator: bool,
+    ) -> Result<StudioGenerationJob, StudioError> {
+        self.dispatch_cr_subtask_job_with_resume(
+            project_id,
+            cr_id,
+            subtask_id,
+            role_id,
+            prompt_text,
+            worktree_path,
+            approved_by_operator,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_cr_subtask_job_with_resume(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        role_id: &str,
+        prompt_text: &str,
+        worktree_path: Option<&str>,
+        approved_by_operator: bool,
+        resume_session_id: Option<&str>,
+    ) -> Result<StudioGenerationJob, StudioError> {
+        let enriched_prompt = format!(
+            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}\n\nKeep deliverables in visible project directories (`src/`, `assets/`, `studio/`, `docs/`), verify your output, and summarize created or modified files."
+        );
+        let job = self.dispatch_worker(
+            project_id,
+            DispatchWorkerInput {
+                role_id: role_id.to_string(),
+                job_kind: StudioJobKind::Generate,
+                mcp_server: None,
+                mcp_tool: None,
+                prompt_text: enriched_prompt,
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: None,
+                approved_by_operator,
+            },
+        )?;
+        let mut params = serde_json::from_str::<serde_json::Value>(&job.params_json)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        params["changeRequestId"] = serde_json::Value::String(cr_id.to_string());
+        params["subtaskId"] = serde_json::Value::String(subtask_id.to_string());
+        if let Some(wt) = worktree_path {
+            params["worktreePath"] = serde_json::Value::String(wt.to_string());
+        }
+        if let Some(sid) = resume_session_id.filter(|s| !s.trim().is_empty()) {
+            params["resumeSessionId"] = serde_json::Value::String(sid.to_string());
+        }
+        let updated = self
+            .store()
+            .studio()
+            .update_job(
+                &job.id,
+                StudioGenerationJobPatch {
+                    params_json: Some(params.to_string()),
+                    ..Default::default()
+                },
+            )?
+            .unwrap_or(job);
+        Ok(updated)
+    }
+
     pub fn list_jobs(
         &self,
         project_id: &str,
@@ -404,6 +1107,16 @@ impl StudioEngine {
                 existing.status.as_str()
             )));
         }
+        let existing_session = serde_json::from_str::<serde_json::Value>(&existing.params_json)
+            .ok()
+            .and_then(|v| {
+                v.get("sessionId")
+                    .and_then(|s| s.as_str())
+                    .map(String::from)
+            });
+        if let Some(sid) = existing_session {
+            let _ = self.registry().cancel_turn(&SessionId::from_raw(sid));
+        }
         let now = meerai_core::env::now_millis() as i64;
         let updated = self
             .store()
@@ -423,6 +1136,652 @@ impl StudioEngine {
             status: updated.status.as_str().to_string(),
         });
         Ok(updated)
+    }
+
+    pub fn resolve_effective_worker_llm(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<(Option<String>, Option<String>, Option<String>), StudioError> {
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, role_id)?;
+        let project = self.get_project(project_id)?;
+        let tiers: BTreeMap<String, String> =
+            serde_json::from_str(&project.role_tier_models_json).unwrap_or_default();
+        let tier_slot = tiers
+            .get(role_tier_for(role_id))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let (tier_provider, tier_model) = match tier_slot {
+            Some(spec) => match spec.split_once('/') {
+                Some((p, m)) => (Some(p.to_string()), Some(m.to_string())),
+                None => (None, Some(spec.to_string())),
+            },
+            None => (None, None),
+        };
+        let manifest_doc = self.read_manifest(project_id).ok();
+        let manifest = manifest_doc.as_ref().map(|d| &d.manifest);
+        let provider = saved
+            .as_ref()
+            .and_then(|c| c.provider.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or(tier_provider)
+            .or_else(|| {
+                manifest
+                    .and_then(|m| m.default_provider.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let model = saved
+            .as_ref()
+            .and_then(|c| c.model.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or(tier_model)
+            .or_else(|| {
+                manifest
+                    .and_then(|m| m.default_model.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+        let effort = saved
+            .as_ref()
+            .and_then(|c| c.effort.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                manifest
+                    .and_then(|m| m.default_effort.clone())
+                    .filter(|s| !s.trim().is_empty())
+            });
+        Ok((provider, model, effort))
+    }
+
+    pub fn spawn_job_execution(&self, project_id: String, job_id: String) {
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _ = engine.run_job_background(&project_id, &job_id).await;
+        });
+    }
+
+    async fn run_job_background(&self, project_id: &str, job_id: &str) -> Result<(), StudioError> {
+        let Some(job) = self
+            .store()
+            .studio()
+            .get_job(job_id)?
+            .filter(|j| j.project_id == project_id)
+        else {
+            return Ok(());
+        };
+        if job.status != StudioJobStatus::Queued {
+            return Ok(());
+        }
+        let project = self.get_project(project_id)?;
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, &job.worker_role)?;
+        let spec = self.resolve_worker_role(project_id, &job.worker_role).ok();
+        let (eff_provider, eff_model, eff_effort) =
+            self.resolve_effective_worker_llm(project_id, &job.worker_role)?;
+
+        let approval_mode = saved
+            .as_ref()
+            .map(|c| c.approval_mode)
+            .or_else(|| {
+                spec.as_ref()
+                    .and_then(|s| StudioApprovalMode::parse(&s.default_approval_mode).ok())
+            })
+            .unwrap_or(StudioApprovalMode::Auto);
+        let host_approval = match approval_mode {
+            StudioApprovalMode::Plan => ApprovalMode::Plan,
+            StudioApprovalMode::Ask => ApprovalMode::Ask,
+            StudioApprovalMode::Auto => ApprovalMode::Auto,
+        };
+        let max_cost_usd = saved
+            .as_ref()
+            .and_then(|c| c.max_cost_usd)
+            .or_else(|| spec.as_ref().map(|s| s.default_max_cost_usd));
+
+        let mut params = serde_json::from_str::<serde_json::Value>(&job.params_json)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let cr_id_opt = params
+            .get("changeRequestId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let subtask_id_opt = params
+            .get("subtaskId")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let worktree_opt = params
+            .get("worktreePath")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let mut job_logs: Vec<crate::engine::StudioCrLogEntry> = params
+            .get("logs")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let push_log =
+            |logs: &mut Vec<crate::engine::StudioCrLogEntry>, level: &str, msg: String| {
+                let entry = crate::engine::StudioCrLogEntry {
+                    timestamp_ms: meerai_core::env::now_millis() as i64,
+                    level: level.to_string(),
+                    source: job.worker_role.clone(),
+                    message: msg.clone(),
+                };
+                logs.push(entry);
+                if logs.len() > 200 {
+                    let drop_count = logs.len() - 200;
+                    logs.drain(0..drop_count);
+                }
+                if let Some(cr_id) = cr_id_opt.as_deref() {
+                    self.append_cr_log(cr_id, level, &job.worker_role, msg);
+                }
+            };
+        push_log(
+            &mut job_logs,
+            "info",
+            format!("Started subtask job {job_id}"),
+        );
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                status: Some(StudioJobStatus::Running),
+                params_json: Some(params.to_string()),
+                ..Default::default()
+            },
+        );
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: job_id.to_string(),
+            status: StudioJobStatus::Running.as_str().to_string(),
+        });
+
+        let root = params
+            .get("worktreePath")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| PathBuf::from(&project.root_path));
+        let policy = self.build_worker_session_policy(project_id, &job.worker_role)?;
+        let resume_sid = params
+            .get("resumeSessionId")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        let mut resumed = false;
+        let opened = if let Some(ref sid) = resume_sid {
+            match self
+                .opener()
+                .open_studio_session(&SessionId::from_raw(sid.clone()), &root, policy.clone())
+                .await
+            {
+                Ok(session) => {
+                    resumed = true;
+                    push_log(
+                        &mut job_logs,
+                        "info",
+                        format!("Resumed prior session {sid}"),
+                    );
+                    Ok(session)
+                }
+                Err(_) => self.opener().create_studio_session(&root, policy).await,
+            }
+        } else {
+            self.opener().create_studio_session(&root, policy).await
+        };
+        let opened = match opened {
+            Ok(session) => session,
+            Err(err) => {
+                self.finish_job_failed(
+                    project_id,
+                    job_id,
+                    &job.worker_role,
+                    params,
+                    format!("{err:#}"),
+                );
+                return Ok(());
+            }
+        };
+        let summary = self.registry().register_opened(opened);
+        let session_id = summary.session_id;
+        params["sessionId"] = serde_json::Value::String(session_id.to_string());
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                params_json: Some(params.to_string()),
+                ..Default::default()
+            },
+        );
+
+        if !resumed {
+            let instructions = self
+                .resolve_role_prompt(project_id, &job.worker_role)
+                .unwrap_or_default();
+            let _ = self.registry().apply_agent(
+                &session_id,
+                ResolvedAgentApplication {
+                    name: job.worker_role.clone(),
+                    instructions,
+                    model: None,
+                    context_window_tokens: None,
+                    effort_levels: None,
+                },
+            );
+        }
+        let _ = self
+            .registry()
+            .set_approval_mode(&session_id, host_approval);
+        let remaining_budget = max_cost_usd.map(|cap| {
+            let prior = self
+                .store()
+                .studio()
+                .sum_role_cost_usd(project_id, &job.worker_role)
+                .unwrap_or(0.0);
+            (cap - prior).max(0.0)
+        });
+        let _ = self
+            .registry()
+            .set_budget(&session_id, None, remaining_budget);
+
+        if let Some(model_id) = eff_model.as_deref() {
+            let provider_id = eff_provider.as_deref().unwrap_or(summary.provider.as_str());
+            if let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id) {
+                let effort = eff_effort.as_deref().and_then(parse_effort_level);
+                let _ = self.registry().set_model(
+                    &session_id,
+                    resolved.provider,
+                    resolved.display_model,
+                    resolved.command_model,
+                    resolved.context_window_tokens,
+                    ModelSampling {
+                        effort,
+                        effort_levels: resolved.effort_levels,
+                        temperature: None,
+                    },
+                );
+            }
+        } else if let Some(effort) = eff_effort.as_deref().and_then(parse_effort_level) {
+            let _ = self
+                .registry()
+                .set_sampling(&session_id, Some(effort), None);
+        }
+
+        let mut rx = self.registry().subscribe_agent_events();
+        if let Err(err) = self
+            .registry()
+            .submit_prompt(&session_id, job.prompt_text.clone(), None)
+        {
+            self.finish_job_failed(
+                project_id,
+                job_id,
+                &job.worker_role,
+                params,
+                format!("{err:#}"),
+            );
+            let _ = self.registry().close_and_wait_session(&session_id).await;
+            return Ok(());
+        }
+
+        let mut assistant_text = String::new();
+        let mut final_error: Option<String> = None;
+        let mut final_cost: Option<f64> = None;
+
+        loop {
+            let (ev_sid, event) = match rx.recv().await {
+                Ok(item) => item,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            };
+            if ev_sid != session_id {
+                continue;
+            }
+            match event {
+                AgentEvent::ItemDelta {
+                    delta: ItemDelta::AgentText(text),
+                    ..
+                } => assistant_text.push_str(&text),
+                AgentEvent::ItemStarted {
+                    item: meerai_agents::SessionItem::ToolCall { name, .. },
+                    ..
+                } => {
+                    push_log(&mut job_logs, "tool", format!("Running tool: {name}"));
+                    if let Some(cr_id) = cr_id_opt.as_deref() {
+                        self.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: project_id.to_string(),
+                            change_request_id: cr_id.to_string(),
+                            status: "log".to_string(),
+                        });
+                    }
+                }
+                AgentEvent::ApprovalRequested { request } => {
+                    push_log(
+                        &mut job_logs,
+                        "decision",
+                        format!("Waiting for approval: {}", request.preview.title),
+                    );
+                    self.emit(StudioEvent::ApprovalRequested {
+                        project_id: project_id.to_string(),
+                        thread_id: None,
+                        job_id: Some(job_id.to_string()),
+                        session_id: session_id.to_string(),
+                        request_id: request.request_id.to_string(),
+                        tool_name: request.preview.title,
+                        summary: request.preview.detail,
+                        effect: request.effect.map(|e| {
+                            match e {
+                                EffectClass::Read => "read",
+                                EffectClass::Write => "write",
+                                EffectClass::Execute => "execute",
+                                EffectClass::External => "external",
+                            }
+                            .to_string()
+                        }),
+                    });
+                }
+                AgentEvent::QuestionAsked { request } => {
+                    push_log(
+                        &mut job_logs,
+                        "decision",
+                        "Waiting for operator answer".to_string(),
+                    );
+                    self.emit(StudioEvent::QuestionRequested {
+                        project_id: project_id.to_string(),
+                        thread_id: None,
+                        job_id: Some(job_id.to_string()),
+                        session_id: session_id.to_string(),
+                        request_id: request.request_id.to_string(),
+                    });
+                }
+                AgentEvent::TurnCompleted { .. } => break,
+                AgentEvent::Error { message, .. } => {
+                    final_error = Some(message);
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        if let Some(detail) = self.registry().session_detail(&session_id) {
+            final_cost = detail.usage.est_cost_usd;
+        }
+        let _ = self.registry().close_and_wait_session(&session_id).await;
+
+        let now = meerai_core::env::now_millis() as i64;
+        if let Some(err) = final_error {
+            push_log(&mut job_logs, "error", err.clone());
+            if let Ok(val) = serde_json::to_value(&job_logs) {
+                params["logs"] = val;
+            }
+            let _ = self.store().studio().update_job(
+                job_id,
+                StudioGenerationJobPatch {
+                    status: Some(StudioJobStatus::Failed),
+                    params_json: Some(params.to_string()),
+                    cost_usd: Some(final_cost),
+                    error_message: Some(Some(err.clone())),
+                    completed_at_ms: Some(Some(now)),
+                    ..Default::default()
+                },
+            );
+            self.emit(StudioEvent::JobUpdated {
+                project_id: project_id.to_string(),
+                job_id: job_id.to_string(),
+                status: StudioJobStatus::Failed.as_str().to_string(),
+            });
+            if let (Some(cr_id), Some(subtask_id)) =
+                (cr_id_opt.as_deref(), subtask_id_opt.as_deref())
+            {
+                self.advance_cr_dag_after_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    crate::board_store::StudioSubtaskStatus::Failed,
+                    Some(err),
+                    worktree_opt.as_deref(),
+                );
+            }
+            return Ok(());
+        }
+
+        let latest_status = self
+            .store()
+            .studio()
+            .get_job(job_id)?
+            .map(|j| j.status)
+            .unwrap_or(StudioJobStatus::Running);
+        if latest_status == StudioJobStatus::Cancelled {
+            push_log(
+                &mut job_logs,
+                "decision",
+                format!("Cancelled subtask job {job_id}"),
+            );
+            if let Ok(val) = serde_json::to_value(&job_logs) {
+                params["logs"] = val;
+            }
+            let _ = self.store().studio().update_job(
+                job_id,
+                StudioGenerationJobPatch {
+                    params_json: Some(params.to_string()),
+                    cost_usd: Some(final_cost),
+                    ..Default::default()
+                },
+            );
+            return Ok(());
+        }
+
+        let truncated: String = assistant_text.trim().chars().take(4000).collect();
+        if !truncated.is_empty() {
+            let summary: String = truncated.chars().take(500).collect();
+            push_log(&mut job_logs, "output", summary);
+        }
+        push_log(
+            &mut job_logs,
+            "info",
+            format!("Completed subtask job {job_id}"),
+        );
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        params["assistantOutput"] = serde_json::Value::String(truncated.clone());
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                status: Some(StudioJobStatus::Completed),
+                params_json: Some(params.to_string()),
+                cost_usd: Some(final_cost),
+                completed_at_ms: Some(Some(now)),
+                ..Default::default()
+            },
+        );
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: job_id.to_string(),
+            status: StudioJobStatus::Completed.as_str().to_string(),
+        });
+        if let (Some(cr_id), Some(subtask_id)) = (
+            params.get("changeRequestId").and_then(|v| v.as_str()),
+            params.get("subtaskId").and_then(|v| v.as_str()),
+        ) {
+            self.advance_cr_dag_after_subtask(
+                project_id,
+                cr_id,
+                subtask_id,
+                crate::board_store::StudioSubtaskStatus::Completed,
+                Some(truncated),
+                params.get("worktreePath").and_then(|v| v.as_str()),
+            );
+        }
+        let _ = self.reindex_project(project_id);
+        Ok(())
+    }
+
+    fn advance_cr_dag_after_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        status: crate::board_store::StudioSubtaskStatus,
+        note: Option<String>,
+        worktree_path: Option<&str>,
+    ) {
+        use crate::board_store::{
+            StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtaskPatch,
+            StudioSubtaskStatus,
+        };
+        let _ = self.update_cr_subtask(
+            project_id,
+            subtask_id,
+            StudioCrSubtaskPatch {
+                status: Some(status),
+                handoff_note: note.map(Some),
+                ..Default::default()
+            },
+        );
+        let Ok(subtasks) = self.list_cr_subtasks(project_id, cr_id) else {
+            return;
+        };
+        if status == StudioSubtaskStatus::Failed {
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: "subtask_failed".to_string(),
+            });
+            return;
+        }
+        let completed_ids: std::collections::HashSet<&str> = subtasks
+            .iter()
+            .filter(|s| s.status == StudioSubtaskStatus::Completed)
+            .map(|s| s.id.as_str())
+            .collect();
+        let mut dispatched_any = false;
+        for st in &subtasks {
+            if st.status == StudioSubtaskStatus::Pending
+                && st
+                    .depends_on
+                    .iter()
+                    .all(|dep| completed_ids.contains(dep.as_str()))
+                && let Ok(job) = self.dispatch_cr_subtask_job(
+                    project_id,
+                    cr_id,
+                    &st.id,
+                    &st.role_id,
+                    &st.prompt_text,
+                    worktree_path,
+                    true,
+                )
+            {
+                let _ = self.update_cr_subtask(
+                    project_id,
+                    &st.id,
+                    StudioCrSubtaskPatch {
+                        status: Some(StudioSubtaskStatus::Running),
+                        job_id: Some(Some(job.id.clone())),
+                        ..Default::default()
+                    },
+                );
+                self.spawn_job_execution(project_id.to_string(), job.id);
+                dispatched_any = true;
+            }
+        }
+        if !dispatched_any
+            && !subtasks.is_empty()
+            && subtasks
+                .iter()
+                .all(|s| s.status == StudioSubtaskStatus::Completed)
+        {
+            let _ = self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    ..Default::default()
+                },
+            );
+            self.append_cr_log(
+                cr_id,
+                "info",
+                "scheduler",
+                "All subtasks completed; moved to In Review",
+            );
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+            });
+            self.try_start_next_queued_cr(project_id);
+        } else {
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: StudioChangeRequestStatus::InProgress.as_str().to_string(),
+            });
+        }
+    }
+
+    fn finish_job_failed(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        worker_role: &str,
+        mut params: serde_json::Value,
+        message: String,
+    ) {
+        let now = meerai_core::env::now_millis() as i64;
+        let mut job_logs: Vec<crate::engine::StudioCrLogEntry> = params
+            .get("logs")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        job_logs.push(crate::engine::StudioCrLogEntry {
+            timestamp_ms: now,
+            level: "error".to_string(),
+            source: worker_role.to_string(),
+            message: message.clone(),
+        });
+        if job_logs.len() > 200 {
+            let drop_count = job_logs.len() - 200;
+            job_logs.drain(0..drop_count);
+        }
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        if let Some(cr_id) = params.get("changeRequestId").and_then(|v| v.as_str()) {
+            self.append_cr_log(cr_id, "error", worker_role, message.clone());
+        }
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                status: Some(StudioJobStatus::Failed),
+                params_json: Some(params.to_string()),
+                error_message: Some(Some(message.clone())),
+                completed_at_ms: Some(Some(now)),
+                ..Default::default()
+            },
+        );
+        self.emit(StudioEvent::JobUpdated {
+            project_id: project_id.to_string(),
+            job_id: job_id.to_string(),
+            status: StudioJobStatus::Failed.as_str().to_string(),
+        });
+        if let (Some(cr_id), Some(subtask_id)) = (
+            params.get("changeRequestId").and_then(|v| v.as_str()),
+            params.get("subtaskId").and_then(|v| v.as_str()),
+        ) {
+            self.advance_cr_dag_after_subtask(
+                project_id,
+                cr_id,
+                subtask_id,
+                crate::board_store::StudioSubtaskStatus::Failed,
+                Some(message),
+                params.get("worktreePath").and_then(|v| v.as_str()),
+            );
+        }
     }
 
     fn ensure_placeholder_asset(
@@ -472,6 +1831,7 @@ fn validate_role_id(role_id: &str) -> Result<(), StudioError> {
 fn base_role_instruction(role_id: &str) -> &'static str {
     match role_id {
         "director" => prompt::STUDIO_DIRECTOR_INSTRUCTIONS,
+        "product-manager" => prompt::STUDIO_PRODUCT_MANAGER_INSTRUCTIONS,
         "critic-qa" => prompt::STUDIO_CRITIC_QA_INSTRUCTIONS,
         "storyteller" | "artist-2d" | "artist-3d" | "tech-artist-3d" | "animator" | "gfx-vfx"
         | "audio-designer" | "level-designer" | "ui-designer" | "physics-engineer"
@@ -487,8 +1847,8 @@ fn base_role_instruction(role_id: &str) -> &'static str {
         | "icon-smith"
         | "accessibility-auditor"
         | "design-coder" => prompt::STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS,
-        "prompt-architect" | "eval-engineer" | "workflow-builder" | "mcp-engineer"
-        | "red-teamer" => prompt::STUDIO_AI_DEV_SPECIALIST_INSTRUCTIONS,
+        "dev" | "prompt-architect" | "eval-engineer" | "workflow-builder" | "mcp-engineer"
+        | "red-teamer" => prompt::STUDIO_DEV_SPECIALIST_INSTRUCTIONS,
         _ => prompt::STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS,
     }
 }
@@ -508,6 +1868,17 @@ fn infer_asset_kind(rel_path: &str) -> StudioAssetKind {
     }
 }
 
+pub(crate) fn parse_effort_level(raw: &str) -> Option<EffortLevel> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Some(EffortLevel::Low),
+        "medium" => Some(EffortLevel::Medium),
+        "high" => Some(EffortLevel::High),
+        "extrahigh" | "extra_high" | "extra high" | "xhigh" => Some(EffortLevel::ExtraHigh),
+        "max" => Some(EffortLevel::Max),
+        _ => None,
+    }
+}
+
 fn new_job_id() -> Result<String, StudioError> {
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
@@ -515,9 +1886,332 @@ fn new_job_id() -> Result<String, StudioError> {
     Ok(format!("sjob_{hex}"))
 }
 
+fn role_tier_for(role_id: &str) -> &'static str {
+    match role_id {
+        "director" | "product-manager" => "director",
+        "critic-qa" | "accessibility-auditor" | "red-teamer" | "eval-engineer" => "critic",
+        "localization" | "icon-smith" => "fast",
+        _ => "builder",
+    }
+}
+
+pub fn parse_custom_tool_effect(raw: &str) -> CustomToolEffect {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "read" => CustomToolEffect::Read,
+        "write" => CustomToolEffect::Write,
+        "external" => CustomToolEffect::External,
+        _ => CustomToolEffect::Execute,
+    }
+}
+
 fn new_asset_id() -> Result<String, StudioError> {
     let mut bytes = [0u8; 10];
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("sast_{hex}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use meerai_common::secrets::MemorySecretStore;
+    use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
+    use meerai_session::{SessionId, SessionSummary, TurnId};
+    use meerai_store::{Store, StudioKind, StudioModule};
+
+    use super::*;
+    use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};
+
+    struct DummyOpener;
+
+    #[meerai_core::async_trait]
+    impl SessionOpener for DummyOpener {
+        async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+        async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn fork_session(
+            &self,
+            _id: &SessionId,
+            _turn: &TurnId,
+        ) -> anyhow::Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn constitution_propose_apply_checkpoints_bumps_version_and_conflicts_on_stale_sha() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Const Test".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let proposal = engine
+            .propose_constitution_update(&proj.id, "Lock art style to cel-shaded low-poly")
+            .unwrap();
+        assert_eq!(proposal.current_version, 1);
+        assert!(proposal.proposed_content.contains("cel-shaded low-poly"));
+        assert!(!proposal.diff_lines.is_empty());
+
+        let applied = engine
+            .update_constitution(
+                &proj.id,
+                &proposal.proposed_content,
+                Some(&proposal.base_sha256),
+            )
+            .unwrap();
+        assert_eq!(applied.content, proposal.proposed_content);
+        assert_eq!(
+            engine.get_project(&proj.id).unwrap().constitution_version,
+            2
+        );
+
+        let stale = engine
+            .update_constitution(&proj.id, "bad overwrite", Some(&proposal.base_sha256))
+            .unwrap_err();
+        assert!(matches!(stale, StudioError::Conflict(_)));
+    }
+
+    #[test]
+    fn list_project_skills_discovers_all_roots_and_skips_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("studio_skills_proj");
+        fs::create_dir_all(proj_dir.join(".meerai/skills/alpha")).unwrap();
+        fs::create_dir_all(proj_dir.join(".agents/skills/beta")).unwrap();
+        fs::create_dir_all(proj_dir.join(".agents/skills/alpha")).unwrap();
+        fs::create_dir_all(proj_dir.join(".claude/skills/gamma")).unwrap();
+        fs::write(
+            proj_dir.join(".meerai/skills/alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: \"From meerai\"\n---\nBody A\n",
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join(".agents/skills/alpha/SKILL.md"),
+            "---\nname: alpha\ndescription: Shadowed\n---\nShadow\n",
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join(".agents/skills/beta/SKILL.md"),
+            "---\nname: beta\ndescription: From agents\ndisable-model-invocation: true\n---\nBody B\n",
+        )
+        .unwrap();
+        fs::write(
+            proj_dir.join(".claude/skills/gamma/SKILL.md"),
+            "---\nname: gamma\ndescription: From claude\n---\nBody C\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tmp.path().join("outside_skill");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(
+                outside.join("SKILL.md"),
+                "---\nname: escape\ndescription: Should be skipped\n---\nBad\n",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(&outside, proj_dir.join(".meerai/skills/escape")).unwrap();
+        }
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(crate::CreateStudioProjectInput {
+                name: "Skills Test".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![meerai_store::StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let skills = engine.list_project_skills(&proj.id).unwrap();
+        let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "alpha",
+                "beta",
+                "gamma",
+                "studio-cinematic-threejs",
+                "studio-gameplay-systems",
+                "studio-pixel-lighting",
+                "studio-shader-craft",
+                "studio-world-direction",
+            ]
+        );
+        assert_eq!(skills[0].source, ".meerai");
+        assert_eq!(skills[0].description, "From meerai");
+        assert!(skills[0].model_invocable);
+        assert_eq!(skills[1].source, ".agents");
+        assert!(!skills[1].model_invocable);
+        assert_eq!(skills[2].source, ".claude");
+        assert_eq!(skills[3].source, "built-in");
+        assert!(!ids.contains(&"studio-explainer-video"));
+    }
+
+    #[test]
+    fn custom_role_in_studio_roles_and_project_cost_sum() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("role-proj");
+        fs::create_dir_all(proj_dir.join(STUDIO_ROLES_DIR)).unwrap();
+        fs::write(
+            proj_dir.join(STUDIO_ROLES_DIR).join("shader-guru.yml"),
+            "role_id: shader-guru\n\
+             label: Shader Guru\n\
+             discipline_group: Game\n\
+             summary: Authors WGSL and TSL shaders.\n\
+             tool_profile: creative\n\
+             approval_mode: auto\n\
+             mcp_servers: []\n\
+             instructions: Write clean TSL node shaders.\n",
+        )
+        .unwrap();
+
+        let data = tempfile::tempdir().unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(crate::CreateStudioProjectInput {
+                name: "Role Test".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![meerai_store::StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let role = engine.resolve_worker_role(&proj.id, "shader-guru").unwrap();
+        assert_eq!(role.label, "Shader Guru");
+        assert_eq!(role.default_tool_profile, "creative");
+        assert_eq!(role.default_approval_mode, "auto");
+
+        let prompt_text = engine.resolve_role_prompt(&proj.id, "shader-guru").unwrap();
+        assert!(prompt_text.contains("Shader Guru"));
+        assert!(prompt_text.contains("Authors WGSL and TSL shaders."));
+        assert!(prompt_text.contains("Agentic Studio Operating Charter"));
+
+        let builtin_prompt = engine.resolve_role_prompt(&proj.id, "gfx-vfx").unwrap();
+        assert!(builtin_prompt.contains("GFX & VFX (`gfx-vfx`)"));
+        assert!(builtin_prompt.contains("particle emitters"));
+
+        engine
+            .store()
+            .studio()
+            .create_job(NewStudioGenerationJob {
+                id: "job_cost_1".to_string(),
+                project_id: proj.id.clone(),
+                job_kind: StudioJobKind::Generate,
+                worker_role: "shader-guru".to_string(),
+                mcp_server: None,
+                mcp_tool: None,
+                status: StudioJobStatus::Completed,
+                prompt_text: "test".to_string(),
+                params_json: "{}".to_string(),
+                seed: None,
+                source_asset_id: None,
+                output_asset_id: None,
+                cost_usd: Some(1.75),
+            })
+            .unwrap();
+        let spent = engine.sum_project_cost_usd(&proj.id).unwrap();
+        assert!((spent - 1.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resolve_role_prompt_injects_tmp_network_and_live_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(crate::CreateStudioProjectInput {
+                name: "Env Prompt Test".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![meerai_store::StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let bun_exe = crate::binaries::executable_name("bun");
+        let bun_path =
+            crate::binaries::studio_project_bin_dir(std::path::Path::new(&proj.root_path))
+                .join(&bun_exe);
+        fs::create_dir_all(bun_path.parent().unwrap()).unwrap();
+        fs::write(&bun_path, b"fake-bun").unwrap();
+
+        let prompt_text = engine.resolve_role_prompt(&proj.id, "dev").unwrap();
+        assert!(prompt_text.contains("## Project Runtime & Tools"));
+        assert!(prompt_text.contains(".meerai/tmp/"));
+        assert!(prompt_text.contains("Outbound network policy: deny (offline)."));
+        assert!(prompt_text.contains(&format!("available (project): `{}`", bun_path.display())));
+        for id in ["bun", "uv", "ffmpeg", "rg", "just"] {
+            assert!(prompt_text.contains(&format!("`{id}`")));
+        }
+    }
 }

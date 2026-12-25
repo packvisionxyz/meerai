@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
+import '../../api/sse_client.dart';
 import '../../api/studio_api_client.dart';
+import '../../core/async_controller_mixin.dart';
 import 'viewports/asset_preview_tabs.dart';
 
 class StudioNavCategory {
@@ -24,7 +28,7 @@ const List<String> allStudioModules = [
   'video',
   'audio',
   'design',
-  'ai_dev',
+  'dev',
   'motion',
   'spatial_3d',
   'comic_story',
@@ -37,7 +41,7 @@ String studioModuleLabel(String id) {
     'video' => 'Video',
     'audio' => 'Audio',
     'design' => 'Design',
-    'ai_dev' => 'AI Dev',
+    'dev' || 'ai_dev' => 'Dev',
     'motion' => 'Motion',
     'spatial_3d' => '3D Stage',
     'comic_story' => 'Story',
@@ -47,11 +51,47 @@ String studioModuleLabel(String id) {
   };
 }
 
+String studioModuleDescription(String id) {
+  return switch (id) {
+    'game' =>
+      'Three.js 3D/2D scenes, sprites, Spine rigs, physics, VFX, maps, and narrative.',
+    'video' => 'Timeline NLE, captions, OTIO/MP4 export, and shot workflows.',
+    'audio' => 'DAW multitrack mixing, SFX bank, Foley, and LUFS mastering.',
+    'design' => 'Design Canvas artboards, WCAG audits, and DTCG tokens.',
+    'dev' => 'Prompt Arena, Eval Matrix, Agent Flows, Traces, and MCP Lab.',
+    'motion' => 'Motion Canvas kinetic typography and dotLottie animation.',
+    'spatial_3d' => 'Spatial 3D staging, lighting rigs, and product turntables.',
+    'comic_story' => 'Comic panels, gutters, speech balloons, and story sheets.',
+    'course_docs' => 'Lessons, quizzes, decks, and narrated course docs.',
+    _ => 'Domain tools, viewports, and specialist workers.',
+  };
+}
+
 List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
   final out = <StudioNavCategory>[
     const StudioNavCategory(
+      id: 'chat',
+      label: 'Studio Chat',
+      section: 'Workspace',
+    ),
+    const StudioNavCategory(
+      id: 'board',
+      label: 'Board',
+      section: 'Workspace',
+    ),
+    const StudioNavCategory(
       id: 'overview',
       label: 'Overview & Workers',
+      section: 'Workspace',
+    ),
+    const StudioNavCategory(
+      id: 'files',
+      label: 'Files',
+      section: 'Workspace',
+    ),
+    const StudioNavCategory(
+      id: 'changes',
+      label: 'Git Changes',
       section: 'Workspace',
     ),
     const StudioNavCategory(
@@ -62,6 +102,11 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
     const StudioNavCategory(
       id: 'review',
       label: 'Review Pins',
+      section: 'Workspace',
+    ),
+    const StudioNavCategory(
+      id: 'checkpoints',
+      label: 'Checkpoints',
       section: 'Workspace',
     ),
     const StudioNavCategory(
@@ -77,37 +122,37 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
   ];
 
   final active = modules.toSet();
-  if (active.contains('ai_dev')) {
+  if (active.contains('dev') || active.contains('ai_dev')) {
     out.addAll(const [
       StudioNavCategory(
         id: 'ai_prompt_arena',
         label: 'Prompt Arena',
-        section: 'AI Dev',
-        moduleId: 'ai_dev',
+        section: 'Dev',
+        moduleId: 'dev',
       ),
       StudioNavCategory(
         id: 'ai_eval_matrix',
         label: 'Eval Matrix',
-        section: 'AI Dev',
-        moduleId: 'ai_dev',
+        section: 'Dev',
+        moduleId: 'dev',
       ),
       StudioNavCategory(
         id: 'ai_agent_flows',
         label: 'Agent Flows & A2A',
-        section: 'AI Dev',
-        moduleId: 'ai_dev',
+        section: 'Dev',
+        moduleId: 'dev',
       ),
       StudioNavCategory(
         id: 'ai_traces',
         label: 'Traces',
-        section: 'AI Dev',
-        moduleId: 'ai_dev',
+        section: 'Dev',
+        moduleId: 'dev',
       ),
       StudioNavCategory(
         id: 'ai_mcp_lab',
         label: 'MCP Lab',
-        section: 'AI Dev',
-        moduleId: 'ai_dev',
+        section: 'Dev',
+        moduleId: 'dev',
       ),
     ]);
   }
@@ -254,22 +299,38 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
   return out;
 }
 
-class StudioController extends ChangeNotifier {
-  StudioController({StudioApiClient? client}) : _client = client;
+class StudioController extends ChangeNotifier with AsyncControllerMixin {
+  StudioController({StudioApiClient? client}) : _client = client {
+    if (_client != null) {
+      _subscribeSse();
+    }
+  }
 
   StudioApiClient? _client;
+  StreamSubscription<SseEvent>? _sseSub;
+  int boardRevision = 0;
+  int needsReviewRevision = 0;
   bool loading = false;
-  String? error;
+  set error(String? value) => setError(value, notify: false);
   List<StudioTemplateInfo> templates = const [];
   List<StudioProjectInfo> projects = const [];
   String? activeProjectId;
-  String activeTab = 'overview';
+  String activeTab = 'chat';
   StudioManifestDoc? activeManifest;
   List<StudioAssetInfo> assets = const [];
   String assetFilter = '';
   final List<StudioAssetTab> openTabs = [];
   String? activeAssetId;
   bool reindexing = false;
+  String currentDir = '';
+  String? parentDir;
+  List<StudioFileEntry> dirEntries = const [];
+  bool dirLoading = false;
+  String? dirError;
+  bool showHiddenFiles = false;
+  String? selectedFilePath;
+  StudioTextFile? selectedFile;
+  String? fileReadError;
 
   StudioApiClient? get client => _client;
 
@@ -300,10 +361,61 @@ class StudioController extends ChangeNotifier {
     return studioCategoriesForModules(project.modules);
   }
 
+  String get activeTabLabel {
+    if (activeTab == 'asset_preview') return 'Asset Preview';
+    for (final cat in activeCategories) {
+      if (cat.id == activeTab) return cat.label;
+    }
+    return 'Studio Chat';
+  }
+
+  Future<StudioProjectInfo?> renameProject(
+    String projectId,
+    String name,
+  ) async {
+    final client = _client;
+    if (client == null) return null;
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    final updated = await client.renameProject(projectId, trimmed);
+    if (isDisposed) return updated;
+    projects = [
+      for (final item in projects)
+        if (item.id == projectId) updated else item,
+    ];
+    if (activeProjectId == projectId) {
+      try {
+        activeManifest = await client.getManifest(projectId);
+      } catch (_) {}
+    }
+    safeNotify();
+    return updated;
+  }
+
+  Future<void> updateProjectDefaults({
+    String? provider,
+    String? model,
+    String? effort,
+  }) async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) return;
+    activeManifest = await client.updateProjectDefaults(
+      project.id,
+      defaultProvider: provider,
+      defaultModel: model,
+      defaultEffort: effort,
+    );
+    safeNotify();
+  }
+
   void setClient(StudioApiClient? next) {
     if (identical(_client, next)) return;
+    unawaited(_sseSub?.cancel());
+    _sseSub = null;
     _client = next;
     if (_client != null) {
+      _subscribeSse();
       refresh();
     } else {
       templates = const [];
@@ -313,21 +425,84 @@ class StudioController extends ChangeNotifier {
       assets = const [];
       openTabs.clear();
       activeAssetId = null;
+      _resetFileBrowser();
       error = null;
-      notifyListeners();
+      safeNotify();
     }
   }
 
-  bool _disposed = false;
+  void _subscribeSse() {
+    final client = _client;
+    if (client == null) return;
+    unawaited(_sseSub?.cancel());
+    _sseSub = client
+        .subscribeEvents(
+          onOpen: (isReconnect) {
+            if (isReconnect && !isDisposed) {
+              boardRevision++;
+              needsReviewRevision++;
+              safeNotify();
+            }
+          },
+        )
+        .listen(
+          _handleSseEvent,
+          onError: (_) {},
+        );
+  }
+
+  void _handleSseEvent(SseEvent event) {
+    if (isDisposed) return;
+    final json = event.tryDecodeJson();
+    if (json == null) return;
+    final type = json['type']?.toString();
+    if (type == null || type.isEmpty) return;
+    final rawData = json['data'];
+    final data = rawData is Map ? rawData : null;
+    final projectId =
+        data?['project_id']?.toString() ?? data?['projectId']?.toString();
+    if (projectId != null &&
+        activeProjectId != null &&
+        projectId != activeProjectId) {
+      return;
+    }
+    switch (type) {
+      case 'milestone_updated':
+      case 'job_updated':
+        boardRevision++;
+        safeNotify();
+      case 'change_request_updated':
+        boardRevision++;
+        needsReviewRevision++;
+        safeNotify();
+      case 'approval_requested':
+      case 'question_requested':
+      case 'permission_requested':
+      case 'permission_updated':
+        needsReviewRevision++;
+        safeNotify();
+      case 'asset_indexed':
+      case 'asset_removed':
+        unawaited(_loadAssets());
+    }
+  }
+
+  void _resetFileBrowser() {
+    currentDir = '';
+    parentDir = null;
+    dirEntries = const [];
+    dirLoading = false;
+    dirError = null;
+    selectedFilePath = null;
+    selectedFile = null;
+    fileReadError = null;
+  }
 
   @override
   void dispose() {
-    _disposed = true;
+    unawaited(_sseSub?.cancel());
+    _sseSub = null;
     super.dispose();
-  }
-
-  void _safeNotify() {
-    if (!_disposed) notifyListeners();
   }
 
   Future<void> refresh() async {
@@ -335,12 +510,12 @@ class StudioController extends ChangeNotifier {
     if (client == null) return;
     loading = true;
     error = null;
-    _safeNotify();
+    safeNotify();
     try {
       final fetchedTemplates = await client.fetchTemplates();
-      if (_disposed) return;
+      if (isDisposed) return;
       final fetchedProjects = await client.listProjects();
-      if (_disposed) return;
+      if (isDisposed) return;
       templates = fetchedTemplates;
       projects = fetchedProjects;
       if (activeProjectId == null ||
@@ -348,42 +523,126 @@ class StudioController extends ChangeNotifier {
         activeProjectId = projects.isEmpty ? null : projects.first.id;
       }
       await _loadActiveManifest();
-      if (_disposed) return;
+      if (isDisposed) return;
       await _loadAssets();
+      if (isDisposed) return;
+      if (activeProjectId != null) {
+        await navigateDir(currentDir, notifyStart: false);
+      } else {
+        _resetFileBrowser();
+      }
     } catch (err) {
       error = err.toString();
     } finally {
       loading = false;
-      _safeNotify();
+      safeNotify();
     }
+  }
+
+  Future<StudioOpenProjectResult> openProject(String rootPath) async {
+    final client = _client;
+    if (client == null) {
+      throw StateError('Daemon is not running');
+    }
+    final result = await client.openProject(rootPath);
+    if (result.project != null) {
+      final fetched = await client.listProjects();
+      if (isDisposed) return result;
+      projects = fetched;
+      _resetFileBrowser();
+      await selectProject(result.project!.id);
+    }
+    return result;
   }
 
   Future<void> selectProject(String projectId, {String? tab}) async {
     activeProjectId = projectId;
     openTabs.clear();
     activeAssetId = null;
+    _resetFileBrowser();
     final cats = activeCategories;
     if (tab != null && cats.any((c) => c.id == tab)) {
       activeTab = tab;
     } else if (!cats.any((c) => c.id == activeTab)) {
-      activeTab = 'overview';
+      activeTab = 'chat';
     }
-    notifyListeners();
+    safeNotify();
     await _loadActiveManifest();
+    if (isDisposed) return;
     await _loadAssets();
-    notifyListeners();
+    if (isDisposed) return;
+    await navigateDir('', notifyStart: false);
+    safeNotify();
+  }
+
+  Future<void> navigateDir(String relPath, {bool notifyStart = true}) async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) return;
+    dirLoading = true;
+    dirError = null;
+    if (notifyStart) safeNotify();
+    try {
+      final listing = await client.listProjectFiles(
+        project.id,
+        path: relPath,
+        showHidden: showHiddenFiles,
+      );
+      if (isDisposed) return;
+      currentDir = listing.relPath;
+      parentDir = listing.parentRelPath;
+      dirEntries = listing.entries;
+    } catch (err) {
+      if (isDisposed) return;
+      dirError = err.toString();
+    } finally {
+      dirLoading = false;
+      safeNotify();
+    }
+  }
+
+  Future<void> navigateUp() async {
+    final parent = parentDir;
+    if (parent == null) return;
+    await navigateDir(parent);
+  }
+
+  Future<void> toggleShowHiddenFiles() async {
+    showHiddenFiles = !showHiddenFiles;
+    await navigateDir(currentDir);
+  }
+
+  Future<void> openFilePreview(String relPath) async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) return;
+    activeTab = 'files';
+    selectedFilePath = relPath;
+    selectedFile = null;
+    fileReadError = null;
+    safeNotify();
+    try {
+      final file = await client.readProjectFile(project.id, relPath);
+      if (isDisposed || selectedFilePath != relPath) return;
+      selectedFile = file;
+    } catch (err) {
+      if (isDisposed || selectedFilePath != relPath) return;
+      fileReadError = err.toString();
+    } finally {
+      safeNotify();
+    }
   }
 
   void selectTab(String tabId) {
     if (activeTab == tabId) return;
     activeTab = tabId;
-    notifyListeners();
+    safeNotify();
   }
 
   void setAssetFilter(String query) {
     if (assetFilter == query) return;
     assetFilter = query;
-    notifyListeners();
+    safeNotify();
   }
 
   void openAsset(StudioAssetInfo asset, {bool pin = false}) {
@@ -392,7 +651,7 @@ class StudioController extends ChangeNotifier {
       if (pin) openTabs[existingIdx].pinned = true;
       activeAssetId = asset.id;
       activeTab = 'asset_preview';
-      notifyListeners();
+      safeNotify();
       return;
     }
     if (pin) {
@@ -407,14 +666,14 @@ class StudioController extends ChangeNotifier {
     }
     activeAssetId = asset.id;
     activeTab = 'asset_preview';
-    notifyListeners();
+    safeNotify();
   }
 
   void pinTab(String assetId) {
     final idx = openTabs.indexWhere((t) => t.asset.id == assetId);
     if (idx < 0 || openTabs[idx].pinned) return;
     openTabs[idx].pinned = true;
-    notifyListeners();
+    safeNotify();
   }
 
   void closeTab(String assetId) {
@@ -425,7 +684,7 @@ class StudioController extends ChangeNotifier {
         activeTab = 'overview';
       }
     }
-    notifyListeners();
+    safeNotify();
   }
 
   Future<void> reindexActiveProject() async {
@@ -433,7 +692,7 @@ class StudioController extends ChangeNotifier {
     final project = activeProject;
     if (client == null || project == null || reindexing) return;
     reindexing = true;
-    notifyListeners();
+    safeNotify();
     try {
       await client.reindexProject(project.id);
       await _loadAssets();
@@ -442,7 +701,19 @@ class StudioController extends ChangeNotifier {
       error = err.toString();
     } finally {
       reindexing = false;
-      notifyListeners();
+      safeNotify();
+    }
+  }
+
+  Future<StudioGitDefaults> fetchGitDefaults() async {
+    final client = _client;
+    if (client == null) {
+      return const StudioGitDefaults();
+    }
+    try {
+      return await client.getGitDefaults();
+    } catch (_) {
+      return const StudioGitDefaults();
     }
   }
 
@@ -454,6 +725,8 @@ class StudioController extends ChangeNotifier {
     List<String>? modules,
     String? targetRuntime,
     bool scaffold = true,
+    String? gitUserName,
+    String? gitUserEmail,
   }) async {
     final client = _client;
     if (client == null) {
@@ -467,12 +740,14 @@ class StudioController extends ChangeNotifier {
       modules: modules,
       targetRuntime: targetRuntime,
       scaffold: scaffold,
+      gitUserName: gitUserName,
+      gitUserEmail: gitUserEmail,
     );
     projects = [created, ...projects.where((p) => p.id != created.id)];
     activeProjectId = created.id;
     activeTab = 'overview';
     await _loadActiveManifest();
-    notifyListeners();
+    safeNotify();
     return created;
   }
 
@@ -486,7 +761,7 @@ class StudioController extends ChangeNotifier {
       activeTab = 'overview';
       await _loadActiveManifest();
     }
-    notifyListeners();
+    safeNotify();
   }
 
   Future<void> toggleModule(String moduleId) async {
@@ -511,7 +786,7 @@ class StudioController extends ChangeNotifier {
       activeTab = 'overview';
     }
     await _loadActiveManifest();
-    notifyListeners();
+    safeNotify();
   }
 
   Future<void> _loadActiveManifest() async {

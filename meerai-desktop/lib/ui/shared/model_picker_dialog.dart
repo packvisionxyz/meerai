@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/model_catalog_api.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
@@ -13,6 +14,72 @@ import '../widgets/select.dart';
 import '../widgets/shells.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
+
+Future<void> showModelPickerDialog(
+  BuildContext context, {
+  required ModelCatalogApi catalogApi,
+  required String? activeProvider,
+  required String? activeModel,
+  required String? activeEffort,
+  required double? activeTemperature,
+  required Future<void> Function(String provider, String model) onSelectModel,
+  required Future<void> Function(String effort) onChangeEffort,
+  required Future<void> Function(double? temperature) onChangeTemperature,
+  required FutureOr<void> Function(String?) onOpenProviders,
+  Future<void> Function(
+    String provider,
+    String model,
+    int? contextWindowTokens,
+  )?
+  onChangeContextWindow,
+  Future<void> Function(String provider, String model)? onForgetModel,
+  List<String> availableEfforts = const [
+    'low',
+    'medium',
+    'high',
+    'extrahigh',
+    'max',
+  ],
+  String providersButtonLabel = 'Configure providers',
+  FutureOr<void> Function()? onOpenHfModels,
+  PickDirectoryCallback? pickDirectory,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (_) => ModelPickerDialog(
+      activeProvider: activeProvider,
+      activeModel: activeModel,
+      activeEffort: activeEffort,
+      activeTemperature: activeTemperature,
+      availableEfforts: availableEfforts,
+      providersButtonLabel: providersButtonLabel,
+      loadCatalog: catalogApi.fetchProvidersCatalog,
+      onSelectModel: onSelectModel,
+      onChangeEffort: onChangeEffort,
+      onChangeTemperature: onChangeTemperature,
+      onChangeContextWindow:
+          onChangeContextWindow ??
+          (provider, model, tokens) async {
+            await catalogApi.setModelContextWindow(provider, model, tokens);
+          },
+      onForgetModel: onForgetModel,
+      onProbeProvider: catalogApi.probeProviderModels,
+      loadLlamaServerStatus: catalogApi.fetchLlamaServerStatus,
+      onStartLlamaServer: catalogApi.startLlamaServer,
+      onStopLlamaServer: catalogApi.stopLlamaServer,
+      loadLlamaServerConfig: catalogApi.fetchLlamaServerConfig,
+      onSaveLlamaServerConfig: catalogApi.saveLlamaServerConfig,
+      onUpsertLlamaServerModel: catalogApi.upsertLlamaServerModel,
+      onRemoveLlamaServerModel: catalogApi.removeLlamaServerModel,
+      onSetLlamaServerCacheDir: catalogApi.setLlamaServerCacheDir,
+      onCleanLlamaServerCache: catalogApi.cleanLlamaServerCache,
+      loadHfModels: catalogApi.fetchHfModels,
+      onOpenHfModels: onOpenHfModels,
+      pickDirectory: pickDirectory,
+      onOpenProviders: onOpenProviders,
+    ),
+  );
+}
 
 class ModelPickerDialog extends StatefulWidget {
   const ModelPickerDialog({

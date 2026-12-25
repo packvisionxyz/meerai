@@ -1,10 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use meerai_host::{HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus};
 use meerai_mcp::config::{WORKSPACE_MCP_CONFIG_FILE, validate_server_name};
-use meerai_studio_core::kernel::{StudioMcpPreset, built_in_mcp_presets};
+use meerai_studio_core::kernel::{
+    StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,
+    built_in_mcp_presets,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -25,7 +28,7 @@ pub struct StudioMcpCatalogEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpdateStudioMcpConfigInput {
-    pub project_id: String,
+    pub project_id: Option<String>,
     pub enabled: bool,
     pub transport: String,
     pub command: Option<String>,
@@ -35,37 +38,61 @@ pub struct UpdateStudioMcpConfigInput {
 }
 
 impl StudioEngine {
+    fn resolve_mcp_target(
+        &self,
+        project_id: Option<&str>,
+        scope: Option<&str>,
+    ) -> Result<(Option<PathBuf>, Option<PathBuf>), StudioError> {
+        let wants_global = scope
+            .map(|s| s.trim().eq_ignore_ascii_case("global"))
+            .unwrap_or(false)
+            || project_id.is_none_or(|s| s.trim().is_empty());
+        if wants_global {
+            let Some(cfg_dir) = self.config_dir() else {
+                return Ok((None, None));
+            };
+            return Ok((Some(cfg_dir.to_path_buf()), Some(cfg_dir.join("mcp.json"))));
+        }
+        let pid = project_id.unwrap().trim();
+        let project = self.get_project(pid)?;
+        let root = PathBuf::from(&project.root_path);
+        let cfg = root.join(WORKSPACE_MCP_CONFIG_FILE);
+        Ok((Some(root), Some(cfg)))
+    }
+
     pub async fn list_mcp_catalog(
         &self,
         project_id: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<Vec<StudioMcpCatalogEntry>, StudioError> {
         let presets = built_in_mcp_presets();
-        let (server_infos, auth_statuses, configured_map) = match project_id {
-            Some(pid) => {
-                let project = self.get_project(pid)?;
-                let root = PathBuf::from(&project.root_path);
+        let (root_opt, config_path_opt) = self.resolve_mcp_target(project_id, scope)?;
+        let (server_infos, auth_statuses, configured_map) = match (root_opt, config_path_opt) {
+            (Some(root), Some(config_path)) => {
                 let infos = self.opener().mcp_servers(&root).await.unwrap_or_default();
                 let auths = self
                     .opener()
                     .mcp_auth_status(&root, None, false)
                     .await
                     .unwrap_or_default();
-                let map = read_mcp_json_servers(&root);
+                let map = read_mcp_json_servers(&config_path);
                 (infos, auths, map)
             }
-            None => (Vec::new(), Vec::new(), BTreeMap::new()),
+            _ => (Vec::new(), Vec::new(), BTreeMap::new()),
         };
 
-        let out = presets
+        let mut seen = HashSet::new();
+        let mut out: Vec<StudioMcpCatalogEntry> = presets
             .into_iter()
             .map(|preset| {
+                seen.insert(preset.id.clone());
                 let info = server_infos.iter().find(|s| s.name == preset.id);
                 let auth = auth_statuses.iter().find(|a| a.server == preset.id);
-                let configured_enabled = configured_map.get(&preset.id).copied();
-                let configured = configured_enabled.is_some() || info.is_some();
+                let configured_meta = configured_map.get(&preset.id);
+                let configured = configured_meta.is_some() || info.is_some();
                 let enabled = info
                     .map(|s| s.enabled)
-                    .or(configured_enabled)
+                    .or_else(|| configured_meta.map(|m| m.0))
                     .unwrap_or(preset.default_enabled);
                 let trusted = info.is_some_and(|s| {
                     !matches!(
@@ -90,6 +117,64 @@ impl StudioEngine {
                 }
             })
             .collect();
+
+        let mut custom_names: Vec<String> = configured_map
+            .keys()
+            .chain(server_infos.iter().map(|s| &s.name))
+            .filter(|name| !seen.contains(*name))
+            .cloned()
+            .collect();
+        custom_names.sort();
+        custom_names.dedup();
+        for name in custom_names {
+            let info = server_infos.iter().find(|s| s.name == name);
+            let auth = auth_statuses.iter().find(|a| a.server == name);
+            let configured_meta = configured_map.get(&name);
+            let transport = configured_meta
+                .map(|m| m.1)
+                .unwrap_or(StudioMcpTransportKind::Stdio);
+            let enabled = info
+                .map(|s| s.enabled)
+                .or_else(|| configured_meta.map(|m| m.0))
+                .unwrap_or(true);
+            let trusted = info.is_some_and(|s| {
+                !matches!(
+                    s.status,
+                    HostMcpStatus::Untrusted | HostMcpStatus::Undeclared
+                )
+            });
+            let status = info
+                .map(host_mcp_status_label)
+                .unwrap_or(if enabled { "configured" } else { "disabled" })
+                .to_string();
+            let has_credentials = auth.is_some_and(|a| a.has_token || !a.env_keys.is_empty());
+            let detail = info.and_then(|s| s.detail.clone());
+            out.push(StudioMcpCatalogEntry {
+                preset: StudioMcpPreset {
+                    id: name.clone(),
+                    name,
+                    category: StudioMcpCategory::Custom,
+                    kind: StudioMcpKind::Utility,
+                    transports: vec![transport],
+                    auth_modes: vec![
+                        StudioMcpAuthMode::None,
+                        StudioMcpAuthMode::Bearer,
+                        StudioMcpAuthMode::Env,
+                    ],
+                    default_approval_mode: "ask".to_string(),
+                    is_open_weights: false,
+                    estimated_unit_cost_usd: 0.0,
+                    requires_explicit_approval: false,
+                    default_enabled: false,
+                },
+                enabled,
+                configured: true,
+                trusted,
+                status,
+                has_credentials,
+                detail,
+            });
+        }
         Ok(out)
     }
 
@@ -99,9 +184,13 @@ impl StudioEngine {
         input: UpdateStudioMcpConfigInput,
     ) -> Result<(), StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(&input.project_id)?;
-        let root = PathBuf::from(&project.root_path);
-        let config_path = root.join(WORKSPACE_MCP_CONFIG_FILE);
+        let (Some(root), Some(config_path)) =
+            self.resolve_mcp_target(input.project_id.as_deref(), None)?
+        else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
 
         let mut root_obj: Map<String, Value> = if config_path.is_file() {
             let raw = fs::read_to_string(&config_path)?;
@@ -172,17 +261,52 @@ impl StudioEngine {
         Ok(())
     }
 
+    pub async fn delete_mcp_server_config(
+        &self,
+        project_id: Option<&str>,
+        server: &str,
+    ) -> Result<bool, StudioError> {
+        validate_server_name(server).map_err(StudioError::InvalidInput)?;
+        let (Some(root), Some(config_path)) = self.resolve_mcp_target(project_id, None)? else {
+            return Ok(false);
+        };
+        if !config_path.is_file() {
+            return Ok(false);
+        }
+        let raw = fs::read_to_string(&config_path)?;
+        let mut root_obj: Map<String, Value> =
+            serde_json::from_str(&raw).map_err(|err| StudioError::InvalidInput(err.to_string()))?;
+        let removed = root_obj
+            .get_mut("mcpServers")
+            .and_then(Value::as_object_mut)
+            .is_some_and(|map| map.remove(server).is_some());
+        if removed {
+            let rendered = serde_json::to_string_pretty(&Value::Object(root_obj))
+                .map_err(|err| StudioError::Internal(err.to_string()))?;
+            write_file_atomic(&config_path, format!("{rendered}\n").as_bytes())?;
+            self.opener().invalidate_mcp(&root).await;
+            self.emit(StudioEvent::McpConfigUpdated {
+                server: server.to_string(),
+            });
+        }
+        Ok(removed)
+    }
+
     pub async fn store_mcp_bearer(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
         token: &str,
     ) -> Result<HostMcpAuthStatus, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
         let status = self
             .opener()
-            .mcp_auth_store_bearer(Path::new(&project.root_path), server, token)
+            .mcp_auth_store_bearer(&root, server, token)
             .await?;
         self.emit(StudioEvent::McpConfigUpdated {
             server: server.to_string(),
@@ -192,15 +316,19 @@ impl StudioEngine {
 
     pub async fn store_mcp_env(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
         values: BTreeMap<String, String>,
     ) -> Result<HostMcpAuthStatus, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
         let status = self
             .opener()
-            .mcp_auth_store_env(Path::new(&project.root_path), server, values)
+            .mcp_auth_store_env(&root, server, values)
             .await?;
         self.emit(StudioEvent::McpConfigUpdated {
             server: server.to_string(),
@@ -210,15 +338,16 @@ impl StudioEngine {
 
     pub async fn clear_mcp_credentials(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
     ) -> Result<HostMcpAuthStatus, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
-        let status = self
-            .opener()
-            .mcp_auth_clear(Path::new(&project.root_path), server)
-            .await?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
+        let status = self.opener().mcp_auth_clear(&root, server).await?;
         self.emit(StudioEvent::McpConfigUpdated {
             server: server.to_string(),
         });
@@ -227,28 +356,33 @@ impl StudioEngine {
 
     pub async fn start_mcp_oauth(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
     ) -> Result<HostMcpOAuthStart, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
-        Ok(self
-            .opener()
-            .mcp_auth_start(Path::new(&project.root_path), server)
-            .await?)
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
+        Ok(self.opener().mcp_auth_start(&root, server).await?)
     }
 
     pub async fn complete_mcp_oauth(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
         callback_input: &str,
     ) -> Result<HostMcpAuthStatus, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
         let status = self
             .opener()
-            .mcp_auth_complete(Path::new(&project.root_path), server, callback_input)
+            .mcp_auth_complete(&root, server, callback_input)
             .await?;
         self.emit(StudioEvent::McpConfigUpdated {
             server: server.to_string(),
@@ -258,15 +392,41 @@ impl StudioEngine {
 
     pub async fn test_mcp_server(
         &self,
-        project_id: &str,
+        project_id: Option<&str>,
         server: &str,
     ) -> Result<Vec<HostMcpAuthStatus>, StudioError> {
         validate_server_name(server).map_err(StudioError::InvalidInput)?;
-        let project = self.get_project(project_id)?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
         Ok(self
             .opener()
-            .mcp_auth_status(Path::new(&project.root_path), Some(server), true)
+            .mcp_auth_status(&root, Some(server), true)
             .await?)
+    }
+
+    pub async fn reconnect_mcp_server(
+        &self,
+        project_id: Option<&str>,
+        server: &str,
+    ) -> Result<Vec<HostMcpAuthStatus>, StudioError> {
+        validate_server_name(server).map_err(StudioError::InvalidInput)?;
+        let (Some(root), _) = self.resolve_mcp_target(project_id, None)? else {
+            return Err(StudioError::InvalidInput(
+                "studio config directory is not available".to_string(),
+            ));
+        };
+        self.opener().invalidate_mcp(&root).await;
+        let statuses = self
+            .opener()
+            .mcp_auth_status(&root, Some(server), true)
+            .await?;
+        self.emit(StudioEvent::McpConfigUpdated {
+            server: server.to_string(),
+        });
+        Ok(statuses)
     }
 
     pub async fn trust_project_mcp(&self, project_id: &str) -> Result<String, StudioError> {
@@ -294,9 +454,8 @@ impl StudioEngine {
     }
 }
 
-fn read_mcp_json_servers(root: &Path) -> BTreeMap<String, bool> {
+fn read_mcp_json_servers(path: &Path) -> BTreeMap<String, (bool, StudioMcpTransportKind)> {
     let mut map = BTreeMap::new();
-    let path = root.join(WORKSPACE_MCP_CONFIG_FILE);
     let Ok(raw) = fs::read_to_string(path) else {
         return map;
     };
@@ -309,7 +468,16 @@ fn read_mcp_json_servers(root: &Path) -> BTreeMap<String, bool> {
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            map.insert(name.clone(), enabled);
+            let transport = match entry
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("http") | Some("sse") => StudioMcpTransportKind::Http,
+                _ => StudioMcpTransportKind::Stdio,
+            };
+            map.insert(name.clone(), (enabled, transport));
         }
     }
     map

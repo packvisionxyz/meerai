@@ -9,8 +9,8 @@ use meerai_store::{
 };
 use meerai_studio_core::game::{
     GeneratedModuleFile, NarrativeAuditReport, SpinePoseResult, audit_narrative_locales,
-    evaluate_spine_pose, generate_threejs_modules, generate_tier2_adapter_manifest,
-    parse_narrative_graph, parse_spine_skeleton,
+    evaluate_spine_pose, generate_tier2_adapter_manifest, parse_narrative_graph,
+    parse_spine_skeleton,
 };
 use meerai_studio_core::kernel::sha256_hex;
 use meerai_studio_physics::{
@@ -27,6 +27,68 @@ const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
 pub const PLAYTEST_NON_SANDBOXED_DISCLOSURE: &str = "External preview/playtest runs as a supervised host process or local PTY inheriting user OS policy. It is NOT a sandbox.";
 
 impl StudioEngine {
+    pub fn validate_shader_asset(
+        &self,
+        project_id: &str,
+        asset_id: &str,
+        stage_override: Option<&str>,
+    ) -> Result<serde_json::Value, StudioError> {
+        let doc = self.read_asset_document(project_id, asset_id)?;
+        let lower = doc.rel_path.to_ascii_lowercase();
+        let explicit_stage = stage_override.and_then(meerai_studio_render::ShaderStageKind::parse);
+        let inferred_stage = if lower.ends_with(".vert") {
+            Some(meerai_studio_render::ShaderStageKind::Vertex)
+        } else if lower.ends_with(".comp") {
+            Some(meerai_studio_render::ShaderStageKind::Compute)
+        } else if lower.ends_with(".frag") {
+            Some(meerai_studio_render::ShaderStageKind::Fragment)
+        } else {
+            None
+        };
+        let stage = explicit_stage.or(inferred_stage);
+        let mut value = if lower.ends_with(".wgsl") {
+            serde_json::to_value(meerai_studio_render::validate_shader(
+                meerai_studio_render::ShaderLanguage::Wgsl,
+                stage,
+                &doc.content,
+            ))
+            .map_err(|e| StudioError::Internal(e.to_string()))?
+        } else if lower.ends_with(".glsl")
+            || lower.ends_with(".vert")
+            || lower.ends_with(".frag")
+            || lower.ends_with(".comp")
+        {
+            serde_json::to_value(meerai_studio_render::validate_shader(
+                meerai_studio_render::ShaderLanguage::Glsl,
+                stage,
+                &doc.content,
+            ))
+            .map_err(|e| StudioError::Internal(e.to_string()))?
+        } else if lower.ends_with(".vfx.json") {
+            serde_json::to_value(meerai_studio_core::game::validate_vfx_and_shader(
+                &doc.content,
+                "vfx",
+            ))
+            .map_err(|e| StudioError::Internal(e.to_string()))?
+        } else if lower.ends_with(".tsl.ts") {
+            serde_json::json!({
+                "valid": true,
+                "kind": "tsl",
+                "diagnostics": [],
+                "note": "TSL shaders are type-checked by TypeScript (npm run build)."
+            })
+        } else {
+            return Err(StudioError::InvalidInput(format!(
+                "unsupported shader or VFX asset '{}'",
+                doc.rel_path
+            )));
+        };
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("relPath".to_string(), serde_json::json!(doc.rel_path));
+        }
+        Ok(value)
+    }
+
     pub fn capture_turntable_snapshots(
         &self,
         project_id: &str,
@@ -42,19 +104,21 @@ impl StudioEngine {
             height.clamp(16, 1024),
         )
         .map_err(|e| StudioError::InvalidInput(e.to_string()))?;
-        let snap_dir = Path::new(&project.root_path).join(".meerai/studio/snapshots");
+        let snap_dir =
+            Path::new(&project.root_path).join(meerai_studio_core::kernel::STUDIO_RENDERS_DIR);
         fs::create_dir_all(&snap_dir)?;
         let mut records = Vec::with_capacity(frames.len());
         for (yaw_deg, png) in frames {
             let sha = sha256_hex(&png);
             let rel = format!(
-                ".meerai/studio/snapshots/{}_yaw{}.png",
+                "{}/{}_yaw{}.png",
+                meerai_studio_core::kernel::STUDIO_RENDERS_DIR,
                 &sha[..12],
                 yaw_deg.round() as i32
             );
             let full = Path::new(&project.root_path).join(&rel);
             write_file_atomic(&full, &png)?;
-            let id = format!("ssnap_{}", &sha[..16]);
+            let id = format!("ssnap_y{}_{}", yaw_deg.round() as i32, &sha[..12]);
             let rec = self.store().studio().create_snapshot(NewStudioSnapshot {
                 id,
                 project_id: project_id.to_string(),
@@ -91,7 +155,11 @@ impl StudioEngine {
             )));
         }
         let sha = sha256_hex(png_bytes);
-        let rel = format!(".meerai/studio/snapshots/{}.png", &sha[..16]);
+        let rel = format!(
+            "{}/{}.png",
+            meerai_studio_core::kernel::STUDIO_RENDERS_DIR,
+            &sha[..16]
+        );
         let full = Path::new(&project.root_path).join(&rel);
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent)?;
@@ -169,7 +237,20 @@ impl StudioEngine {
         let runtime = target_runtime
             .or(project.target_runtime.as_deref())
             .unwrap_or("threejs_webgpu");
-        let mut files = generate_threejs_modules(&project.name);
+        let assets = self
+            .store()
+            .studio()
+            .list_assets(project_id, None)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| meerai_studio_core::game::StudioAssetManifestEntry {
+                rel_path: a.rel_path,
+                kind: a.kind.as_str().to_string(),
+                sha256: a.content_sha256,
+            })
+            .collect::<Vec<_>>();
+        let mut files =
+            meerai_studio_core::game::generate_threejs_modules_from_assets(&project.name, &assets);
         if runtime != "threejs_webgpu" {
             files.push(generate_tier2_adapter_manifest(&project.name, runtime));
         }
@@ -200,13 +281,14 @@ impl StudioEngine {
         command_display: &str,
         operator_confirmed: bool,
     ) -> Result<StudioPlaytestRun, StudioError> {
-        let _ = self.get_project(project_id)?;
+        let project = self.get_project(project_id)?;
         if !operator_confirmed {
             return Err(StudioError::ApprovalRequired(
                 PLAYTEST_NON_SANDBOXED_DISCLOSURE.to_string(),
             ));
         }
-        if command_display.trim().is_empty() {
+        let command = command_display.trim();
+        if command.is_empty() {
             return Err(StudioError::InvalidInput(
                 "playtest command_display must not be empty".to_string(),
             ));
@@ -214,17 +296,97 @@ impl StudioEngine {
         let now = now_millis() as i64;
         let id = format!(
             "splay_{}",
-            &sha256_hex(format!("{project_id}:{now}:{command_display}").as_bytes())[..16]
+            &sha256_hex(format!("{project_id}:{now}:{command}").as_bytes())[..16]
         );
-        Ok(self
+        let run = self
             .store()
             .studio()
             .create_playtest_run(NewStudioPlaytestRun {
-                id,
+                id: id.clone(),
                 project_id: project_id.to_string(),
-                command_display: command_display.trim().to_string(),
+                command_display: command.to_string(),
                 state: StudioPlaytestState::Running,
-            })?)
+            })?;
+
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", command]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", command]);
+            c
+        };
+        cmd.current_dir(&project.root_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| StudioError::Internal(format!("failed to spawn playtest: {err}")))?;
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let spawn_reader = |stream: Box<dyn std::io::Read + Send>,
+                            buf: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+                            prefix: &'static str| {
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let reader = std::io::BufReader::new(stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(mut guard) = buf.lock() {
+                        if guard.len() >= 500 {
+                            let drop_n = guard.len() - 499;
+                            guard.drain(0..drop_n);
+                        }
+                        if prefix.is_empty() {
+                            guard.push(line);
+                        } else {
+                            guard.push(format!("{prefix}{line}"));
+                        }
+                    }
+                }
+            });
+        };
+        if let Some(stdout) = child.stdout.take() {
+            spawn_reader(Box::new(stdout), std::sync::Arc::clone(&logs), "");
+        }
+        if let Some(stderr) = child.stderr.take() {
+            spawn_reader(Box::new(stderr), std::sync::Arc::clone(&logs), "[stderr] ");
+        }
+
+        if let Ok(mut procs) = self.playtest_procs().lock() {
+            procs.insert(
+                id,
+                crate::engine::ActivePlaytestProcess {
+                    project_id: project_id.to_string(),
+                    child: std::sync::Arc::new(std::sync::Mutex::new(Some(child))),
+                    logs,
+                },
+            );
+        }
+        Ok(run)
+    }
+
+    pub fn get_playtest_logs(
+        &self,
+        project_id: &str,
+        run_id: &str,
+    ) -> Result<Vec<String>, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let procs = self
+            .playtest_procs()
+            .lock()
+            .map_err(|_| StudioError::Internal("playtest process table poisoned".to_string()))?;
+        let Some(proc) = procs.get(run_id) else {
+            return Ok(Vec::new());
+        };
+        if proc.project_id != project_id {
+            return Err(StudioError::Forbidden(
+                "playtest run does not belong to project".to_string(),
+            ));
+        }
+        let lines = proc.logs.lock().map(|g| g.clone()).unwrap_or_default();
+        Ok(lines)
     }
 
     pub fn stop_playtest_run(
@@ -233,9 +395,28 @@ impl StudioEngine {
         run_id: &str,
     ) -> Result<StudioPlaytestRun, StudioError> {
         let _ = self.get_project(project_id)?;
+        let mut exit_code = Some(0);
+        if let Ok(procs) = self.playtest_procs().lock()
+            && let Some(proc) = procs.get(run_id)
+            && proc.project_id == project_id
+            && let Ok(mut guard) = proc.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            match child.try_wait() {
+                Ok(Some(status)) => exit_code = status.code(),
+                _ => {
+                    let _ = child.kill();
+                    exit_code = child.wait().ok().and_then(|s| s.code()).or(Some(-1));
+                }
+            }
+        }
         self.store()
             .studio()
-            .finish_playtest_run(run_id, StudioPlaytestState::Exited, Some(0))?
+            .finish_playtest_run(
+                run_id,
+                StudioPlaytestState::Exited,
+                exit_code.map(i64::from),
+            )?
             .ok_or_else(|| StudioError::NotFound(format!("studio playtest run '{run_id}'")))
     }
 }
@@ -325,12 +506,22 @@ mod tests {
         assert!(proj_dir.join("src/generated/world-bootstrap.ts").is_file());
 
         assert!(matches!(
-            engine.start_playtest_run(&project.id, "pnpm dev", false),
+            engine.start_playtest_run(&project.id, "echo hello-playtest", false),
             Err(StudioError::ApprovalRequired(_))
         ));
         let run = engine
-            .start_playtest_run(&project.id, "pnpm dev", true)
+            .start_playtest_run(&project.id, "echo hello-playtest", true)
             .unwrap();
+        let mut saw_output = false;
+        for _ in 0..40 {
+            let lines = engine.get_playtest_logs(&project.id, &run.id).unwrap();
+            if lines.iter().any(|l| l.contains("hello-playtest")) {
+                saw_output = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(saw_output, "expected playtest stdout to be captured");
         let stopped = engine.stop_playtest_run(&project.id, &run.id).unwrap();
         assert_eq!(stopped.state, StudioPlaytestState::Exited);
     }

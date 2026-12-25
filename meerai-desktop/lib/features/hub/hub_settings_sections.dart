@@ -5,11 +5,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/widgets/app_card.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/app_divider.dart';
 import '../../ui/widgets/field.dart';
+import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/select.dart';
+import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/status_badge.dart';
 import '../../ui/widgets/app_switch.dart';
 import '../../ui/widgets/switch_row.dart';
@@ -444,8 +447,8 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
                 },
               ),
             ),
-            OutlinedButton(
-              style: AppButtonStyles.fieldOutlined(context),
+            FilledButton(
+              style: AppButtonStyles.fieldFilled(context),
               onPressed: _saving ? null : _saveBudget,
               child: Text(_saving ? 'Saving…' : 'Save limit'),
             ),
@@ -552,8 +555,8 @@ class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
             hintText: 'Domains, e.g. api.github.com',
           ),
         );
-        final saveBtn = OutlinedButton(
-          style: AppButtonStyles.fieldOutlined(context),
+        final saveBtn = FilledButton(
+          style: AppButtonStyles.fieldFilled(context),
           onPressed: _saving ? null : _saveNetwork,
           child: Text(_saving ? 'Saving…' : 'Save'),
         );
@@ -852,25 +855,6 @@ class _HubDangerZoneSectionState extends State<HubDangerZoneSection> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final info = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          'Danger Zone',
-          style: TextStyle(
-            fontSize: 13.5,
-            fontWeight: FontWeight.w600,
-            color: colors.destructive,
-          ),
-        ),
-        const SizedBox(height: 2),
-        Text(
-          'Reset runtime state or remove this workspace from Hub.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-      ],
-    );
     final resetBtn = OutlinedButton(
       key: const Key('reset-workspace-button'),
       onPressed: _busy ? null : _reset,
@@ -878,39 +862,19 @@ class _HubDangerZoneSectionState extends State<HubDangerZoneSection> {
     );
     final deleteBtn = OutlinedButton(
       key: const Key('delete-workspace-button'),
-      style: AppButtonStyles.fieldDestructive(context),
+      style: AppButtonStyles.toolbarDestructive(context),
       onPressed: _busy ? null : _delete,
       child: const Text('Delete Workspace'),
     );
 
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          if (constraints.maxWidth < 560) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                info,
-                const SizedBox(height: AppSpacing.md),
-                Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.sm,
-                  children: [resetBtn, deleteBtn],
-                ),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: info),
-              const SizedBox(width: AppSpacing.md),
-              resetBtn,
-              const SizedBox(width: AppSpacing.sm),
-              deleteBtn,
-            ],
-          );
-        },
+    return AppCard(
+      tone: AppTone.destructive,
+      title: 'Danger Zone',
+      subtitle: 'Reset runtime state or remove this workspace from Hub.',
+      child: Wrap(
+        spacing: AppSpacing.sm,
+        runSpacing: AppSpacing.sm,
+        children: [resetBtn, deleteBtn],
       ),
     );
   }
@@ -955,23 +919,30 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
   ) async {
     await showDialog<void>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(title),
-        content: Column(
+      builder: (dialogCtx) => FormDialog(
+        title: title,
+        icon: Icons.webhook_outlined,
+        maxWidth: 460,
+        body: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (url != null && url.isNotEmpty) ...[
-              const Text('Webhook URL'),
-              const SizedBox(height: 4),
-              SelectableText(url, style: AppTypography.monoStyle(12)),
-              const SizedBox(height: 12),
+              Field(
+                label: 'Webhook URL',
+                child: SelectableText(url, style: AppTypography.monoStyle(12)),
+              ),
+              if (token != null && token.isNotEmpty)
+                const SizedBox(height: AppSpacing.md),
             ],
-            if (token != null && token.isNotEmpty) ...[
-              const Text('Secret token (shown once — copy now)'),
-              const SizedBox(height: 4),
-              SelectableText(token, style: AppTypography.monoStyle(12)),
-            ],
+            if (token != null && token.isNotEmpty)
+              Field(
+                label: 'Secret token (shown once — copy now)',
+                child: SelectableText(
+                  token,
+                  style: AppTypography.monoStyle(12),
+                ),
+              ),
           ],
         ),
         actions: [
@@ -996,33 +967,48 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
     final promptCtrl = TextEditingController(text: trigger.prompt);
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(
-          trigger.kind == 'webhook' ? 'Edit webhook' : 'Edit schedule',
-        ),
-        content: Column(
+      builder: (dialogCtx) => FormDialog(
+        title: trigger.kind == 'webhook' ? 'Edit webhook' : 'Edit schedule',
+        icon: trigger.kind == 'webhook'
+            ? Icons.webhook_outlined
+            : Icons.schedule_outlined,
+        maxWidth: 460,
+        body: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: specCtrl,
-              style: AppTypography.monoStyle(12.5),
-              decoration: InputDecoration(
-                labelText: trigger.kind == 'webhook' ? 'Event key' : 'Cron',
+            Field(
+              label: trigger.kind == 'webhook' ? 'Event key' : 'Cron',
+              child: TextField(
+                controller: specCtrl,
+                style: AppTypography.monoStyle(12.5),
+                decoration: InputDecoration(
+                  hintText:
+                      trigger.kind == 'webhook' ? 'event-name' : '0 9 * * *',
+                ),
               ),
             ),
             if (trigger.kind == 'schedule') ...[
-              const SizedBox(height: 8),
-              TextField(
-                controller: tzCtrl,
-                decoration: const InputDecoration(labelText: 'Timezone'),
+              const SizedBox(height: AppSpacing.md),
+              Field(
+                label: 'Timezone',
+                child: TextField(
+                  controller: tzCtrl,
+                  decoration: const InputDecoration(hintText: 'UTC'),
+                ),
               ),
             ],
-            const SizedBox(height: 8),
-            TextField(
-              controller: promptCtrl,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(labelText: 'Prompt'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Prompt',
+              child: TextField(
+                controller: promptCtrl,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  hintText: 'What should happen?',
+                ),
+              ),
             ),
           ],
         ),
@@ -1118,264 +1104,324 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
+        SettingsGroup(
+          title: 'Add Automation',
           children: [
-            SizedBox(
-              width: 130,
-              child: Select<String>(
-                value: _kind,
-                options: const [
-                  SelectOption(value: 'schedule', label: 'Schedule'),
-                  SelectOption(value: 'webhook', label: 'Webhook'),
-                ],
-                onChanged: (next) {
-                  if (next != null) setState(() => _kind = next);
-                },
-              ),
-            ),
-            SizedBox(
-              width: 170,
-              child: Select<String>(
-                key: const Key('hub-automation-role-dropdown'),
-                value: activeType == 'orchestrator' ||
-                        types.any((t) => t.id == activeType)
-                    ? activeType
-                    : 'orchestrator',
-                hint: 'Who runs this',
-                options: [
-                  const SelectOption(
-                    value: 'orchestrator',
-                    label: 'Assistant',
-                  ),
-                  for (final t in types)
-                    SelectOption(value: t.id, label: t.title),
-                ],
-                onChanged: (next) => setState(() => _workerType = next),
-              ),
-            ),
-            if (_kind == 'schedule') ...[
-              SizedBox(
-                width: 190,
-                child: Select<String>(
-                  key: const Key('hub-automation-preset-dropdown'),
-                  value: _preset,
-                  options: [
-                    for (final p in hubSchedulePresets)
-                      SelectOption(value: p.$2, label: p.$1),
-                    const SelectOption(
-                      value: 'custom',
-                      label: 'Custom schedule',
-                    ),
-                  ],
-                  onChanged: (next) {
-                    if (next != null) setState(() => _preset = next);
-                  },
-                ),
-              ),
-              if (_preset == 'custom')
-                SizedBox(
-                  width: 140,
-                  child: TextField(
-                    key: const Key('hub-automation-custom-spec'),
-                    controller: _customSpecCtrl,
-                    style: AppTypography.monoStyle(12.5),
-                    decoration: const InputDecoration(hintText: '0 * * * *'),
-                  ),
-                ),
-              SizedBox(
-                width: 120,
-                child: TextField(
-                  controller: _timezoneCtrl,
-                  decoration: const InputDecoration(hintText: 'UTC'),
-                ),
-              ),
-            ] else ...[
-              SizedBox(
-                width: 170,
-                child: TextField(
-                  controller: _customSpecCtrl,
-                  style: AppTypography.monoStyle(12.5),
-                  decoration: const InputDecoration(hintText: 'event-name'),
-                ),
-              ),
-              SizedBox(
-                width: 130,
-                child: Select<String>(
-                  value: _authMode,
-                  options: const [
-                    SelectOption(value: 'bearer', label: 'Bearer token'),
-                    SelectOption(value: 'hmac_sha256', label: 'HMAC SHA-256'),
-                  ],
-                  onChanged: (next) {
-                    if (next != null) setState(() => _authMode = next);
-                  },
-                ),
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('hub-automation-prompt'),
-                controller: _promptCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'What should happen?',
-                ),
-                onSubmitted: (_) => _submit(activeType),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            FilledButton(
-              key: const Key('hub-automation-add-button'),
-              style: AppButtonStyles.fieldFilled(context),
-              onPressed: _busy ? null : () => _submit(activeType),
-              child: Text(_busy ? 'Adding…' : 'Add'),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        if (triggers.isEmpty)
-          Text(
-            'No automations configured yet.',
-            style: Theme.of(context).textTheme.bodySmall,
-          )
-        else
-          for (final trigger in triggers) ...[
-            Builder(
-              builder: (context) {
-                final isWebhook = trigger.kind == 'webhook';
-                final friendly = isWebhook
-                    ? 'Webhook: ${trigger.spec}'
-                    : formatHumanSchedule(trigger.spec);
-                final roleLabel = _resolveRoleLabel(trigger);
-                final tz = trigger.timezone;
-                final metaParts = <String>[
-                  if (!isWebhook && friendly != trigger.spec.trim())
-                    trigger.spec,
-                  if (!isWebhook && tz != null && tz.isNotEmpty) tz,
-                  if (!isWebhook && trigger.nextFireMs != null)
-                    'next ${DateTime.fromMillisecondsSinceEpoch(trigger.nextFireMs!).toLocal().toString().substring(0, 16)}',
-                  if (isWebhook && trigger.webhookUrl != null)
-                    trigger.webhookUrl!,
-                  if (isWebhook && trigger.authMode.isNotEmpty)
-                    trigger.authMode,
-                ];
-                return ListRow(
-                  title: friendly,
-                  subtitle: trigger.prompt,
-                  meta: metaParts.isEmpty ? null : metaParts.join(' · '),
-                  badge: ListRowBadge(
-                    label: roleLabel,
-                    tone: isWebhook ? AppTone.info : AppTone.neutral,
-                    width: 112,
-                  ),
-                  trailingWidth: triggers.any((t) => t.kind == 'webhook')
-                      ? 174.0
-                      : 118.0,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
+            Padding(
+              padding: AppInsets.card,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.sm,
                     children: [
-                      if (isWebhook) ...[
-                        IconButton(
-                          tooltip: 'Rotate webhook token',
-                          constraints: const BoxConstraints.tightFor(
-                            width: 28,
-                            height: 28,
-                          ),
-                          padding: EdgeInsets.zero,
-                          onPressed: () async {
-                            final ok = await showConfirmDialog(
-                              context,
-                              title: 'Rotate webhook token?',
-                              message:
-                                  'Invalidate the old token and generate a new secret for "${trigger.spec}"?',
-                              confirmLabel: 'Rotate',
-                            );
-                            if (!ok || !mounted) return;
-                            final res = await widget.controller
-                                .rotateTriggerToken(trigger.id);
-                            if (res != null && mounted && context.mounted) {
-                              await _showWebhookTokenDialog(
-                                context,
-                                'New webhook token',
-                                res.webhookUrl ?? trigger.webhookUrl,
-                                res.webhookToken,
-                              );
-                            }
+                      SizedBox(
+                        width: 130,
+                        child: Select<String>(
+                          value: _kind,
+                          options: const [
+                            SelectOption(value: 'schedule', label: 'Schedule'),
+                            SelectOption(value: 'webhook', label: 'Webhook'),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) setState(() => _kind = next);
                           },
-                          icon: const Icon(Icons.key_outlined, size: 15),
                         ),
-                        IconButton(
-                          tooltip: 'Revoke webhook token',
-                          constraints: const BoxConstraints.tightFor(
-                            width: 28,
-                            height: 28,
+                      ),
+                      SizedBox(
+                        width: 170,
+                        child: Select<String>(
+                          key: const Key('hub-automation-role-dropdown'),
+                          value: activeType == 'orchestrator' ||
+                                  types.any((t) => t.id == activeType)
+                              ? activeType
+                              : 'orchestrator',
+                          hint: 'Who runs this',
+                          options: [
+                            const SelectOption(
+                              value: 'orchestrator',
+                              label: 'Assistant',
+                            ),
+                            for (final t in types)
+                              SelectOption(value: t.id, label: t.title),
+                          ],
+                          onChanged: (next) =>
+                              setState(() => _workerType = next),
+                        ),
+                      ),
+                      if (_kind == 'schedule') ...[
+                        SizedBox(
+                          width: 190,
+                          child: Select<String>(
+                            key: const Key('hub-automation-preset-dropdown'),
+                            value: _preset,
+                            options: [
+                              for (final p in hubSchedulePresets)
+                                SelectOption(value: p.$2, label: p.$1),
+                              const SelectOption(
+                                value: 'custom',
+                                label: 'Custom schedule',
+                              ),
+                            ],
+                            onChanged: (next) {
+                              if (next != null) setState(() => _preset = next);
+                            },
                           ),
-                          padding: EdgeInsets.zero,
-                          onPressed: () async {
-                            final ok = await showConfirmDialog(
-                              context,
-                              title: 'Revoke webhook token?',
-                              message:
-                                  'Disable incoming requests for "${trigger.spec}" until a new token is generated?',
-                              confirmLabel: 'Revoke',
-                            );
-                            if (!ok || !mounted) return;
-                            await widget.controller
-                                .revokeTriggerToken(trigger.id);
-                          },
-                          icon: const Icon(Icons.link_off_outlined, size: 15),
+                        ),
+                        if (_preset == 'custom')
+                          SizedBox(
+                            width: 140,
+                            child: TextField(
+                              key: const Key('hub-automation-custom-spec'),
+                              controller: _customSpecCtrl,
+                              style: AppTypography.monoStyle(12.5),
+                              decoration: const InputDecoration(
+                                hintText: '0 * * * *',
+                              ),
+                            ),
+                          ),
+                        SizedBox(
+                          width: 120,
+                          child: TextField(
+                            controller: _timezoneCtrl,
+                            decoration: const InputDecoration(hintText: 'UTC'),
+                          ),
+                        ),
+                      ] else ...[
+                        SizedBox(
+                          width: 170,
+                          child: TextField(
+                            controller: _customSpecCtrl,
+                            style: AppTypography.monoStyle(12.5),
+                            decoration: const InputDecoration(
+                              hintText: 'event-name',
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 130,
+                          child: Select<String>(
+                            value: _authMode,
+                            options: const [
+                              SelectOption(
+                                value: 'bearer',
+                                label: 'Bearer token',
+                              ),
+                              SelectOption(
+                                value: 'hmac_sha256',
+                                label: 'HMAC SHA-256',
+                              ),
+                            ],
+                            onChanged: (next) {
+                              if (next != null) {
+                                setState(() => _authMode = next);
+                              }
+                            },
+                          ),
                         ),
                       ],
-                      IconButton(
-                        tooltip: 'Edit automation',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 28,
-                          height: 28,
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('hub-automation-prompt'),
+                          controller: _promptCtrl,
+                          decoration: const InputDecoration(
+                            hintText: 'What should happen?',
+                          ),
+                          onSubmitted: (_) => _submit(activeType),
                         ),
-                        padding: EdgeInsets.zero,
-                        onPressed: () => _editTrigger(context, trigger),
-                        icon: const Icon(Icons.edit_outlined, size: 15),
                       ),
-                      AppSwitch(
-                        value: trigger.enabled,
-                        onChanged: (enabled) =>
-                            widget.controller.toggleTrigger(trigger, enabled),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        tooltip: 'Delete automation',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 28,
-                          height: 28,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onPressed: () async {
-                          final ok = await showConfirmDialog(
-                            context,
-                            title: 'Delete automation?',
-                            message: 'Delete automation "$friendly"?',
-                            confirmLabel: 'Delete',
-                          );
-                          if (ok && mounted) {
-                            await widget.controller.deleteTrigger(trigger.id);
-                          }
-                        },
-                        icon: const Icon(Icons.delete_outline, size: 15),
+                      const SizedBox(width: AppSpacing.sm),
+                      FilledButton(
+                        key: const Key('hub-automation-add-button'),
+                        style: AppButtonStyles.fieldFilled(context),
+                        onPressed: _busy ? null : () => _submit(activeType),
+                        child: Text(_busy ? 'Adding…' : 'Add'),
                       ),
                     ],
                   ),
-                );
-              },
+                ],
+              ),
             ),
-            const SizedBox(height: AppSpacing.sm),
           ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
+          title: 'Configured Automations (${triggers.length})',
+          children: triggers.isEmpty
+              ? [
+                  Padding(
+                    padding: AppInsets.card,
+                    child: Text(
+                      'No automations configured yet.',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ]
+              : [
+                  for (final trigger in triggers)
+                    Builder(
+                      builder: (context) {
+                        final isWebhook = trigger.kind == 'webhook';
+                        final friendly = isWebhook
+                            ? 'Webhook: ${trigger.spec}'
+                            : formatHumanSchedule(trigger.spec);
+                        final roleLabel = _resolveRoleLabel(trigger);
+                        final tz = trigger.timezone;
+                        final metaParts = <String>[
+                          if (!isWebhook && friendly != trigger.spec.trim())
+                            trigger.spec,
+                          if (!isWebhook && tz != null && tz.isNotEmpty) tz,
+                          if (!isWebhook && trigger.nextFireMs != null)
+                            'next ${DateTime.fromMillisecondsSinceEpoch(trigger.nextFireMs!).toLocal().toString().substring(0, 16)}',
+                          if (isWebhook && trigger.webhookUrl != null)
+                            trigger.webhookUrl!,
+                          if (isWebhook && trigger.authMode.isNotEmpty)
+                            trigger.authMode,
+                        ];
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          child: ListRow(
+                            title: friendly,
+                            subtitle: trigger.prompt,
+                            meta: metaParts.isEmpty
+                                ? null
+                                : metaParts.join(' · '),
+                            badge: ListRowBadge(
+                              label: roleLabel,
+                              tone: isWebhook ? AppTone.info : AppTone.neutral,
+                              width: 112,
+                            ),
+                            trailingWidth:
+                                triggers.any((t) => t.kind == 'webhook')
+                                ? 174.0
+                                : 118.0,
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (isWebhook) ...[
+                                  IconButton(
+                                    tooltip: 'Rotate webhook token',
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 28,
+                                      height: 28,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () async {
+                                      final ok = await showConfirmDialog(
+                                        context,
+                                        title: 'Rotate webhook token?',
+                                        message:
+                                            'Invalidate the old token and generate a new secret for "${trigger.spec}"?',
+                                        confirmLabel: 'Rotate',
+                                      );
+                                      if (!ok || !mounted) return;
+                                      final res = await widget.controller
+                                          .rotateTriggerToken(trigger.id);
+                                      if (res != null &&
+                                          mounted &&
+                                          context.mounted) {
+                                        await _showWebhookTokenDialog(
+                                          context,
+                                          'New webhook token',
+                                          res.webhookUrl ?? trigger.webhookUrl,
+                                          res.webhookToken,
+                                        );
+                                      }
+                                    },
+                                    icon: const Icon(
+                                      Icons.key_outlined,
+                                      size: 15,
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Revoke webhook token',
+                                    constraints: const BoxConstraints.tightFor(
+                                      width: 28,
+                                      height: 28,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    onPressed: () async {
+                                      final ok = await showConfirmDialog(
+                                        context,
+                                        title: 'Revoke webhook token?',
+                                        message:
+                                            'Disable incoming requests for "${trigger.spec}" until a new token is generated?',
+                                        confirmLabel: 'Revoke',
+                                      );
+                                      if (!ok || !mounted) return;
+                                      await widget.controller
+                                          .revokeTriggerToken(trigger.id);
+                                    },
+                                    icon: const Icon(
+                                      Icons.link_off_outlined,
+                                      size: 15,
+                                    ),
+                                  ),
+                                ],
+                                IconButton(
+                                  tooltip: 'Edit automation',
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 28,
+                                    height: 28,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () =>
+                                      _editTrigger(context, trigger),
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 15,
+                                  ),
+                                ),
+                                AppSwitch(
+                                  value: trigger.enabled,
+                                  onChanged: (enabled) => widget.controller
+                                      .toggleTrigger(trigger, enabled),
+                                ),
+                                const SizedBox(width: 6),
+                                IconButton(
+                                  tooltip: 'Delete automation',
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 28,
+                                    height: 28,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: () async {
+                                    final ok = await showConfirmDialog(
+                                      context,
+                                      title: 'Delete automation?',
+                                      message:
+                                          'Delete automation "$friendly"?',
+                                      confirmLabel: 'Delete',
+                                    );
+                                    if (ok && mounted) {
+                                      await widget.controller.deleteTrigger(
+                                        trigger.id,
+                                      );
+                                    }
+                                  },
+                                  icon: const Icon(
+                                    Icons.delete_outline,
+                                    size: 15,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                ],
+        ),
       ],
     );
   }

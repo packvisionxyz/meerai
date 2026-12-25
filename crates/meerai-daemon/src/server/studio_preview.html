@@ -1,0 +1,1665 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MeerAI Studio Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c0e13;
+      --panel: #131720;
+      --panel-2: #1a202c;
+      --border: #283042;
+      --text: #e6ebf5;
+      --muted: #8b96ad;
+      --accent: #5b9dff;
+      --ok: #38c172;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      overflow: hidden;
+    }
+    .app {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      grid-template-rows: 46px 1fr;
+      height: 100%;
+    }
+    header {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--muted);
+      font-size: 11px;
+      font-family: var(--mono);
+      white-space: nowrap;
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(56,193,114,0.45); background: rgba(56,193,114,0.1); }
+    .pill.bad { color: var(--bad); border-color: rgba(239,68,68,0.45); background: rgba(239,68,68,0.1); }
+    .pill.warn { color: var(--warn); border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.1); }
+    .spacer { flex: 1; }
+    button, select, input[type="text"], input[type="number"] {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font: inherit;
+      font-size: 12px;
+    }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    button.active { background: rgba(91,157,255,0.2); border-color: var(--accent); color: #fff; }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .sidebar-top {
+      padding: 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .tabs button {
+      padding: 3px 7px;
+      font-size: 11px;
+    }
+    .asset-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px;
+    }
+    .asset-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 7px 8px;
+      margin-bottom: 3px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .asset-item:hover { background: var(--panel-2); border-color: var(--border); }
+    .asset-item.selected { background: rgba(91,157,255,0.16); border-color: rgba(91,157,255,0.55); }
+    .asset-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .asset-meta { font-size: 10.5px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    main {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      padding: 12px;
+      gap: 10px;
+      overflow: hidden;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .stage {
+      flex: 1;
+      min-height: 0;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+    .stage-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .canvas-wrap {
+      flex: 1;
+      min-height: 260px;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #0a0c11;
+      overflow: hidden;
+    }
+    .canvas-wrap.checker {
+      background-image:
+        linear-gradient(45deg, #202533 25%, transparent 25%),
+        linear-gradient(-45deg, #202533 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #202533 75%),
+        linear-gradient(-45deg, transparent 75%, #202533 75%);
+      background-size: 20px 20px;
+      background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+      background-color: #151923;
+    }
+    .canvas-wrap.light { background: #e8edf5; }
+    canvas.fill { width: 100%; height: 100%; display: block; }
+    iframe.scene-frame { width: 100%; height: 100%; border: 0; background: #0a0c11; flex: 1; }
+    pre.code {
+      margin: 0;
+      padding: 10px;
+      background: #0a0c11;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      overflow: auto;
+      max-height: 260px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .empty {
+      margin: auto;
+      color: var(--muted);
+      text-align: center;
+      padding: 24px;
+      max-width: 460px;
+      line-height: 1.5;
+    }
+    .timeline-track {
+      position: relative;
+      height: 30px;
+      background: #0a0c11;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .timeline-part {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      border-radius: 4px;
+      padding: 0 6px;
+      font-size: 10.5px;
+      display: flex;
+      align-items: center;
+      overflow: hidden;
+      white-space: nowrap;
+      color: #fff;
+      font-family: var(--mono);
+    }
+    .timeline-cue {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2px;
+      background: #fbbf24;
+    }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 10px;
+    }
+    .thumb-card {
+      background: #0a0c11;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      cursor: pointer;
+    }
+    .thumb-card img { width: 100%; height: 110px; object-fit: contain; background: #10141d; border-radius: 4px; }
+    .thumb-card span { font-size: 10.5px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .diag-list { display: flex; flex-direction: column; gap: 4px; }
+    .diag-item {
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      border: 1px solid rgba(239,68,68,0.4);
+      background: rgba(239,68,68,0.1);
+      color: #fecaca;
+    }
+    .layer-checks { display: flex; flex-wrap: wrap; gap: 8px; }
+    .layer-checks label { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); }
+    .status-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">MeerAI Studio Preview</div>
+      <span class="pill" id="projectPill">project</span>
+      <span class="pill" id="modePill">ready</span>
+      <div class="spacer"></div>
+      <button id="sceneTabBtn" type="button">Live Scene</button>
+      <button id="refreshBtn" type="button">Refresh</button>
+    </header>
+    <aside>
+      <div class="sidebar-top">
+        <input id="searchInput" type="text" placeholder="Filter assets..." />
+        <div class="tabs" id="categoryTabs"></div>
+      </div>
+      <div class="asset-list" id="assetList"></div>
+    </aside>
+    <main>
+      <div class="toolbar" id="toolbar"></div>
+      <div class="stage" id="stage"></div>
+    </main>
+  </div>
+  <script>
+  (() => {
+    'use strict';
+
+    const match = window.location.pathname.match(/^\/api\/studio\/projects\/([^/]+)\/preview\/?$/);
+    const projectId = match ? decodeURIComponent(match[1]) : '';
+    const params = new URLSearchParams(window.location.search);
+    const CATEGORIES = [
+      { id: 'all', label: 'All' },
+      { id: 'sound', label: 'Sound' },
+      { id: 'vfx', label: 'Effect' },
+      { id: 'model3d', label: '3D Model' },
+      { id: 'model2d', label: '2D / Spine' },
+      { id: 'tilemap', label: 'Tilemap' },
+      { id: 'scene', label: 'Scene' },
+    ];
+
+    const state = {
+      projectId,
+      assets: [],
+      category: CATEGORIES.some(c => c.id === params.get('kind')) ? params.get('kind') : 'all',
+      search: '',
+      activeAsset: null,
+      sceneUrl: params.get('sceneUrl') || '',
+      cameraPreset: params.get('cam') || 'hero',
+      qualityTier: params.get('quality') || 'med',
+      seed: params.get('seed') || '42',
+      cleanup: null,
+      model3dCtrl: null,
+    };
+
+    const projectPill = document.getElementById('projectPill');
+    const modePill = document.getElementById('modePill');
+    const categoryTabs = document.getElementById('categoryTabs');
+    const assetList = document.getElementById('assetList');
+    const searchInput = document.getElementById('searchInput');
+    const toolbar = document.getElementById('toolbar');
+    const stage = document.getElementById('stage');
+
+    projectPill.textContent = projectId || 'no-project';
+
+    function el(tag, attrs, ...children) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null) continue;
+          if (k === 'class') node.className = v;
+          else if (k === 'text') node.textContent = String(v);
+          else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+          else node.setAttribute(k, String(v));
+        }
+      }
+      for (const ch of children) {
+        if (ch === null || ch === undefined) continue;
+        node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch);
+      }
+      return node;
+    }
+
+    function clear(node) {
+      while (node.firstChild) node.removeChild(node.firstChild);
+    }
+
+    function setCleanup(fn) {
+      if (typeof state.cleanup === 'function') {
+        try { state.cleanup(); } catch (_) {}
+      }
+      state.cleanup = fn || null;
+      state.model3dCtrl = null;
+    }
+
+    function assetFileUrl(assetId) {
+      return `/api/studio/projects/${encodeURIComponent(state.projectId)}/assets/${encodeURIComponent(assetId)}/file`;
+    }
+
+    async function fetchJson(url, opts) {
+      const resp = await fetch(url, Object.assign({ credentials: 'same-origin' }, opts));
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        throw new Error(`${resp.status} ${text || resp.statusText}`);
+      }
+      return resp.json();
+    }
+
+    async function fetchText(url) {
+      const resp = await fetch(url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+      return resp.text();
+    }
+
+    async function fetchBytes(url) {
+      const resp = await fetch(url, { credentials: 'same-origin' });
+      if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+      return resp.arrayBuffer();
+    }
+
+    function classifyAsset(asset) {
+      const p = (asset.relPath || '').toLowerCase();
+      if (p.endsWith('.wav') || p.endsWith('.mp3') || p.endsWith('.ogg') || p.endsWith('.sfx.json') || p.endsWith('.daw.json')) return 'sound';
+      if (p.endsWith('.wgsl') || p.endsWith('.glsl') || p.endsWith('.frag') || p.endsWith('.vert') || p.endsWith('.comp') || p.endsWith('.vfx.json') || p.endsWith('.tsl.ts')) return 'vfx';
+      if (p.endsWith('.glb') || p.endsWith('.gltf') || p.endsWith('.obj') || p.endsWith('.ply') || p.endsWith('.spz')) return 'model3d';
+      if (p.endsWith('.map2d.json') || p.endsWith('.tmj') || p.endsWith('.ldtk') || p.endsWith('.map3d.json')) return 'tilemap';
+      if (p.endsWith('.spine.json') || p.endsWith('.atlas') || p.endsWith('.animsm.json') || p.endsWith('.png') || p.endsWith('.jpg') || p.endsWith('.jpeg') || p.endsWith('.webp') || p.endsWith('.gif') || p.endsWith('.svg')) return 'model2d';
+      return 'other';
+    }
+
+    function safeLocalSceneUrl(raw) {
+      const trimmed = (raw || '').trim();
+      if (!trimmed) return null;
+      try {
+        const u = new URL(trimmed);
+        if (u.protocol !== 'http:') return null;
+        if (u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return null;
+        return u;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function renderCategoryTabs() {
+      clear(categoryTabs);
+      for (const cat of CATEGORIES) {
+        categoryTabs.appendChild(el('button', {
+          type: 'button',
+          class: state.category === cat.id ? 'active' : '',
+          text: cat.label,
+          onclick: () => {
+            state.category = cat.id;
+            renderCategoryTabs();
+            renderAssetList();
+            if (cat.id === 'scene') renderScenePreview();
+          }
+        }));
+      }
+    }
+
+    function renderAssetList() {
+      clear(assetList);
+      const q = state.search.trim().toLowerCase();
+      const filtered = state.assets.filter(a => {
+        const cat = classifyAsset(a);
+        if (state.category !== 'all' && state.category !== 'scene' && cat !== state.category) return false;
+        if (q && !(a.relPath || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      if (!filtered.length) {
+        assetList.appendChild(el('div', { class: 'empty', text: 'No matching assets.' }));
+        return;
+      }
+      for (const asset of filtered) {
+        const parts = (asset.relPath || '').split('/');
+        const name = parts[parts.length - 1] || asset.id;
+        const selected = state.activeAsset && state.activeAsset.id === asset.id;
+        assetList.appendChild(el('button', {
+          type: 'button',
+          class: selected ? 'asset-item selected' : 'asset-item',
+          onclick: () => selectAsset(asset.id),
+        },
+          el('span', { class: 'asset-name', text: name }),
+          el('span', { class: 'asset-meta', text: `${classifyAsset(asset)} · ${asset.relPath}` })
+        ));
+      }
+    }
+
+    async function loadAssets() {
+      if (!state.projectId) {
+        clear(stage);
+        stage.appendChild(el('div', { class: 'empty', text: 'Missing project ID in URL.' }));
+        return;
+      }
+      try {
+        const data = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/assets`);
+        state.assets = Array.isArray(data.assets) ? data.assets : [];
+        renderCategoryTabs();
+        renderAssetList();
+        const wanted = params.get('asset');
+        if (wanted) {
+          const found = state.assets.find(a => a.id === wanted || a.relPath === wanted);
+          if (found) { await selectAsset(found.id); return; }
+        }
+        if (state.category === 'scene' || state.sceneUrl) {
+          renderScenePreview();
+          return;
+        }
+        const first = state.assets.find(a => state.category === 'all' || classifyAsset(a) === state.category) || state.assets[0];
+        if (first) await selectAsset(first.id);
+        else renderScenePreview();
+      } catch (err) {
+        clear(toolbar);
+        clear(stage);
+        modePill.textContent = 'error';
+        modePill.className = 'pill bad';
+        stage.appendChild(el('div', { class: 'empty', text: `Failed to load assets: ${err.message}` }));
+      }
+    }
+
+    async function selectAsset(assetId) {
+      const asset = state.assets.find(a => a.id === assetId || a.relPath === assetId);
+      if (!asset) return false;
+      state.activeAsset = asset;
+      renderAssetList();
+      setCleanup(null);
+      clear(toolbar);
+      clear(stage);
+      const cat = classifyAsset(asset);
+      modePill.className = 'pill';
+      modePill.textContent = cat;
+      try {
+        if (cat === 'sound') await renderSoundPreview(asset);
+        else if (cat === 'vfx') await renderVfxPreview(asset);
+        else if (cat === 'model3d') await renderModel3dPreview(asset);
+        else if (cat === 'model2d') await renderModel2dPreview(asset);
+        else if (cat === 'tilemap') await renderTilemapPreview(asset);
+        else await renderTextFallback(asset);
+      } catch (err) {
+        clear(stage);
+        stage.appendChild(el('div', { class: 'empty', text: `Preview error for ${asset.relPath}: ${err.message}` }));
+      }
+      return true;
+    }
+
+    async function renderTextFallback(asset) {
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      const text = await fetchText(assetFileUrl(asset.id));
+      stage.appendChild(el('div', { class: 'stage-scroll' }, el('pre', { class: 'code', text })));
+    }
+
+    async function renderSoundPreview(asset) {
+      const lower = asset.relPath.toLowerCase();
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      if (lower.endsWith('.json')) {
+        const raw = await fetchText(assetFileUrl(asset.id));
+        let summary = 'Audio config';
+        try {
+          const doc = JSON.parse(raw);
+          const tracks = Array.isArray(doc.tracks) ? doc.tracks.length : 0;
+          summary = `id=${doc.id || '?'} · sample_rate=${doc.sample_rate || '?'} · tracks=${tracks}`;
+        } catch (_) {}
+        toolbar.appendChild(el('span', { class: 'pill ok', text: summary }));
+        stage.appendChild(el('div', { class: 'stage-scroll' }, el('pre', { class: 'code', text: raw })));
+        return;
+      }
+
+      const audio = el('audio', { controls: '', preload: 'metadata', src: assetFileUrl(asset.id) });
+      const speedSel = el('select', {
+        onchange: () => { audio.playbackRate = parseFloat(speedSel.value) || 1; }
+      },
+        el('option', { value: '0.5', text: '0.5x' }),
+        el('option', { value: '1', selected: '', text: '1.0x' }),
+        el('option', { value: '1.5', text: '1.5x' }),
+      );
+      const loopBtn = el('button', {
+        type: 'button',
+        text: 'Loop: Off',
+        onclick: () => {
+          audio.loop = !audio.loop;
+          loopBtn.textContent = audio.loop ? 'Loop: On' : 'Loop: Off';
+          loopBtn.className = audio.loop ? 'active' : '';
+        }
+      });
+      toolbar.appendChild(loopBtn);
+      toolbar.appendChild(speedSel);
+
+      const canvas = el('canvas', { width: '900', height: '220', style: 'width:100%;height:220px;background:#0a0c11;border:1px solid #283042;border-radius:6px;cursor:pointer;' });
+      const metricsRow = el('div', { class: 'row' });
+      const body = el('div', { class: 'stage-scroll' }, metricsRow, canvas, audio);
+      stage.appendChild(body);
+
+      let wave = null;
+      function drawWave() {
+        const ctx = canvas.getContext('2d');
+        const w = canvas.width, h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#0a0c11';
+        ctx.fillRect(0, 0, w, h);
+        if (wave && Array.isArray(wave.spectrogramBins) && wave.spectrogramBins.length) {
+          const bins = wave.spectrogramBins;
+          const bw = w / bins.length;
+          for (let i = 0; i < bins.length; i++) {
+            const v = Math.max(0, Math.min(1, bins[i]));
+            ctx.fillStyle = `rgba(91,157,255,${0.08 + v * 0.25})`;
+            ctx.fillRect(i * bw, h - v * h, Math.max(1, bw - 1), v * h);
+          }
+        }
+        const peaks = wave && Array.isArray(wave.waveformPeaks) ? wave.waveformPeaks : [];
+        const mid = h / 2;
+        ctx.strokeStyle = '#283042';
+        ctx.beginPath(); ctx.moveTo(0, mid); ctx.lineTo(w, mid); ctx.stroke();
+        if (peaks.length) {
+          const step = w / peaks.length;
+          ctx.fillStyle = '#5b9dff';
+          for (let i = 0; i < peaks.length; i++) {
+            const amp = Math.max(0.02, Math.min(1, Math.abs(peaks[i]))) * (h * 0.44);
+            ctx.fillRect(i * step, mid - amp, Math.max(1, step - 1), amp * 2);
+          }
+        }
+        if (audio.duration > 0) {
+          const x = (audio.currentTime / audio.duration) * w;
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillRect(x, 0, 2, h);
+        }
+      }
+
+      canvas.addEventListener('click', (ev) => {
+        if (!audio.duration || !Number.isFinite(audio.duration)) return;
+        const rect = canvas.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+        audio.currentTime = frac * audio.duration;
+        drawWave();
+      });
+
+      let raf = 0;
+      function tick() {
+        drawWave();
+        raf = requestAnimationFrame(tick);
+      }
+      tick();
+      setCleanup(() => { cancelAnimationFrame(raf); audio.pause(); });
+
+      try {
+        wave = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/audio/${encodeURIComponent(asset.id)}/waveform`);
+        metricsRow.appendChild(el('span', { class: 'pill ok', text: `${wave.sampleRate} Hz` }));
+        metricsRow.appendChild(el('span', { class: 'pill', text: `${wave.channels} ch` }));
+        metricsRow.appendChild(el('span', { class: 'pill', text: `${wave.durationMs} ms` }));
+        metricsRow.appendChild(el('span', { class: 'pill', text: `${Number(wave.integratedLufs).toFixed(1)} LUFS` }));
+        metricsRow.appendChild(el('span', { class: 'pill', text: `${Number(wave.truePeakDbtp).toFixed(1)} dBTP` }));
+      } catch (err) {
+        metricsRow.appendChild(el('span', { class: 'pill warn', text: `Waveform unavailable: ${err.message}` }));
+      }
+    }
+
+    async function renderVfxPreview(asset) {
+      const lower = asset.relPath.toLowerCase();
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      const source = await fetchText(assetFileUrl(asset.id));
+      let valReport = null;
+      try {
+        valReport = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/shaders/${encodeURIComponent(asset.id)}/validate`);
+      } catch (err) {
+        valReport = { valid: false, diagnostics: [{ message: err.message }] };
+      }
+
+      const ok = Boolean(valReport && valReport.valid);
+      toolbar.appendChild(el('span', {
+        class: ok ? 'pill ok' : 'pill bad',
+        text: ok ? 'naga/schema: valid' : 'naga/schema: errors'
+      }));
+
+      const scroll = el('div', { class: 'stage-scroll' });
+      stage.appendChild(scroll);
+
+      const diags = (valReport && (valReport.diagnostics || valReport.errors)) || [];
+      if (Array.isArray(diags) && diags.length) {
+        const box = el('div', { class: 'diag-list' });
+        for (const d of diags) {
+          const msg = typeof d === 'string'
+            ? d
+            : `${d.line ? `L${d.line}:${d.column || 1} ` : ''}${d.message || JSON.stringify(d)}`;
+          box.appendChild(el('div', { class: 'diag-item', text: msg }));
+        }
+        scroll.appendChild(box);
+      }
+      if (valReport && Array.isArray(valReport.entry_points) && valReport.entry_points.length) {
+        const eps = el('div', { class: 'row' });
+        for (const ep of valReport.entry_points) {
+          eps.appendChild(el('span', { class: 'pill', text: `${ep.stage}:${ep.name}` }));
+        }
+        scroll.appendChild(eps);
+      }
+
+      if (lower.endsWith('.vfx.json')) {
+        try {
+          const doc = JSON.parse(source);
+          const meta = el('div', { class: 'row' });
+          if (doc.gpu_tier) meta.appendChild(el('span', { class: 'pill ok', text: `tier: ${doc.gpu_tier}` }));
+          if (doc.emitter_count !== undefined) meta.appendChild(el('span', { class: 'pill', text: `emitters: ${doc.emitter_count}` }));
+          if (doc.max_particles !== undefined) meta.appendChild(el('span', { class: 'pill', text: `max_particles: ${doc.max_particles}` }));
+          if (doc.flipbook) {
+            meta.appendChild(el('span', { class: 'pill', text: `flipbook: ${doc.flipbook.cols}x${doc.flipbook.rows} @ ${doc.flipbook.fps}fps (${doc.flipbook.frame_px}px)` }));
+          }
+          if (doc.shader_ref) {
+            const target = state.assets.find(a => a.relPath === doc.shader_ref);
+            if (target) {
+              meta.appendChild(el('button', {
+                type: 'button',
+                text: `Open ${doc.shader_ref}`,
+                onclick: () => selectAsset(target.id)
+              }));
+            } else {
+              meta.appendChild(el('span', { class: 'pill', text: `shader_ref: ${doc.shader_ref}` }));
+            }
+          }
+          scroll.appendChild(meta);
+
+          const parts = Array.isArray(doc.parts) ? doc.parts : [];
+          if (parts.length) {
+            const maxT = Math.max(0.1, ...parts.map(p => Number(p.tEnd ?? p.t_end ?? 0)), Number(doc.audio_cue_ms || 0) / 1000);
+            const track = el('div', { class: 'timeline-track' });
+            const colors = { anticipation: '#6366f1', impact: '#ef4444', dissipation: '#0ea5e9', loop: '#10b981' };
+            for (const p of parts) {
+              const s = Number(p.tStart ?? p.t_start ?? 0);
+              const e = Number(p.tEnd ?? p.t_end ?? s + 0.1);
+              const left = Math.max(0, Math.min(100, (s / maxT) * 100));
+              const width = Math.max(2, Math.min(100 - left, ((e - s) / maxT) * 100));
+              track.appendChild(el('div', {
+                class: 'timeline-part',
+                style: `left:${left}%;width:${width}%;background:${colors[p.phase] || '#475569'};`,
+                text: `${p.id} (${p.phase})`
+              }));
+            }
+            if (doc.audio_cue_ms !== undefined && doc.audio_cue_ms !== null) {
+              const cuePct = Math.max(0, Math.min(100, (Number(doc.audio_cue_ms) / 1000 / maxT) * 100));
+              track.appendChild(el('div', { class: 'timeline-cue', style: `left:${cuePct}%;`, title: `SFX cue ${doc.audio_cue_ms} ms` }));
+            }
+            scroll.appendChild(track);
+          }
+        } catch (_) {}
+        scroll.appendChild(el('pre', { class: 'code', text: source }));
+        return;
+      }
+
+      if (lower.endsWith('.glsl') || lower.endsWith('.frag')) {
+        const canvas = el('canvas', { width: '800', height: '400', style: 'width:100%;height:360px;background:#000;border:1px solid #283042;border-radius:6px;' });
+        const fpsPill = el('span', { class: 'pill', text: '0 fps' });
+        let playing = true;
+        let tSec = 0;
+        const playBtn = el('button', {
+          type: 'button',
+          class: 'active',
+          text: 'Pause',
+          onclick: () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; }
+        });
+        const resetBtn = el('button', { type: 'button', text: 'Reset t=0', onclick: () => { tSec = 0; } });
+        toolbar.appendChild(playBtn);
+        toolbar.appendChild(resetBtn);
+        toolbar.appendChild(fpsPill);
+        scroll.appendChild(canvas);
+
+        const runStatus = startGlslQuad(canvas, source, () => playing, () => tSec, (v) => { tSec = v; }, (fps) => { fpsPill.textContent = `${fps} fps`; });
+        if (runStatus.error) {
+          scroll.appendChild(el('div', { class: 'diag-item', text: `WebGL2 preview: ${runStatus.error}` }));
+        }
+        setCleanup(runStatus.cleanup);
+      } else if (lower.endsWith('.wgsl') && navigator.gpu) {
+        const note = el('span', { class: 'pill warn', text: 'WebGPU WGSL runner' });
+        toolbar.appendChild(note);
+        const canvas = el('canvas', { width: '800', height: '320', style: 'width:100%;height:300px;background:#000;border:1px solid #283042;border-radius:6px;' });
+        scroll.appendChild(canvas);
+        const wgslRes = await tryRunWgslQuad(canvas, source);
+        if (wgslRes.error) {
+          note.textContent = 'WGSL validated (runner skipped)';
+          scroll.appendChild(el('div', { class: 'pill warn', text: wgslRes.error }));
+        } else {
+          note.className = 'pill ok';
+          note.textContent = 'WebGPU live';
+          setCleanup(wgslRes.cleanup);
+        }
+      } else if (valReport && valReport.note) {
+        scroll.appendChild(el('span', { class: 'pill', text: valReport.note }));
+      }
+      scroll.appendChild(el('pre', { class: 'code', text: source }));
+    }
+
+    function startGlslQuad(canvas, source, isPlaying, getT, setT, onFps) {
+      const gl = canvas.getContext('webgl2');
+      if (!gl) return { error: 'WebGL2 unavailable in this browser.', cleanup: null };
+      const vsSrc = `#version 300 es
+        in vec2 aPos;
+        out vec2 vUv;
+        void main() {
+          vUv = aPos * 0.5 + 0.5;
+          gl_Position = vec4(aPos, 0.0, 1.0);
+        }`;
+      let fsSrc = source;
+      if (source.includes('mainImage') && !source.includes('void main(')) {
+        fsSrc = `#version 300 es
+          precision highp float;
+          uniform float iTime;
+          uniform vec3 iResolution;
+          uniform vec4 iMouse;
+          out vec4 _meeraiOut;
+          ${source}
+          void main() { mainImage(_meeraiOut, gl_FragCoord.xy); }`;
+      } else if (!source.includes('#version')) {
+        fsSrc = `#version 300 es\nprecision highp float;\n${source}`;
+      }
+
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          const log = gl.getShaderInfoLog(s) || 'compile failed';
+          gl.deleteShader(s);
+          throw new Error(log);
+        }
+        return s;
+      };
+      let prog;
+      try {
+        const vs = compile(gl.VERTEX_SHADER, vsSrc);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        prog = gl.createProgram();
+        gl.attachShader(prog, vs);
+        gl.attachShader(prog, fs);
+        gl.linkProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(prog) || 'link failed');
+        }
+      } catch (err) {
+        return { error: err.message, cleanup: null };
+      }
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+      const loc = gl.getAttribLocation(prog, 'aPos');
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      let mx = 0, my = 0;
+      const onMove = (e) => {
+        const r = canvas.getBoundingClientRect();
+        mx = e.clientX - r.left;
+        my = r.height - (e.clientY - r.top);
+      };
+      canvas.addEventListener('mousemove', onMove);
+
+      const uTime = gl.getUniformLocation(prog, 'uTime');
+      const uRes = gl.getUniformLocation(prog, 'uResolution');
+      const uMouse = gl.getUniformLocation(prog, 'uMouse');
+      const iTime = gl.getUniformLocation(prog, 'iTime');
+      const iRes = gl.getUniformLocation(prog, 'iResolution');
+      const iMouse = gl.getUniformLocation(prog, 'iMouse');
+
+      let raf = 0, last = performance.now(), frames = 0, fpsTimer = last;
+      const frame = (now) => {
+        const dt = (now - last) / 1000;
+        last = now;
+        if (isPlaying()) setT(getT() + Math.min(dt, 0.1));
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.useProgram(prog);
+        if (uTime) gl.uniform1f(uTime, getT());
+        if (uRes) gl.uniform2f(uRes, canvas.width, canvas.height);
+        if (uMouse) gl.uniform2f(uMouse, mx, my);
+        if (iTime) gl.uniform1f(iTime, getT());
+        if (iRes) gl.uniform3f(iRes, canvas.width, canvas.height, 1.0);
+        if (iMouse) gl.uniform4f(iMouse, mx, my, 0.0, 0.0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        frames++;
+        if (now - fpsTimer >= 500) {
+          onFps(Math.round((frames * 1000) / (now - fpsTimer)));
+          frames = 0;
+          fpsTimer = now;
+        }
+        raf = requestAnimationFrame(frame);
+      };
+      raf = requestAnimationFrame(frame);
+      return {
+        error: null,
+        cleanup: () => {
+          cancelAnimationFrame(raf);
+          canvas.removeEventListener('mousemove', onMove);
+          gl.deleteBuffer(buf);
+          gl.deleteProgram(prog);
+        }
+      };
+    }
+
+    async function tryRunWgslQuad(canvas, source) {
+      try {
+        const adapter = await navigator.gpu.requestAdapter();
+        if (!adapter) return { error: 'No WebGPU adapter found.', cleanup: null };
+        const device = await adapter.requestDevice();
+        const ctx = canvas.getContext('webgpu');
+        const fmt = navigator.gpu.getPreferredCanvasFormat();
+        ctx.configure({ device, format: fmt });
+        const vsMod = device.createShaderModule({
+          code: `@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+            var pos = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+            return vec4<f32>(pos[i], 0.0, 1.0);
+          }`
+        });
+        const fsMod = device.createShaderModule({ code: source });
+        const info = await fsMod.getCompilationInfo();
+        const errs = info.messages.filter(m => m.type === 'error');
+        if (errs.length) return { error: errs[0].message, cleanup: null };
+        const epMatch = source.match(/@fragment[\s\S]*?fn\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        const fsEntry = epMatch ? epMatch[1] : 'fs_main';
+        const pipeline = device.createRenderPipeline({
+          layout: 'auto',
+          vertex: { module: vsMod, entryPoint: 'vs' },
+          fragment: { module: fsMod, entryPoint: fsEntry, targets: [{ format: fmt }] },
+          primitive: { topology: 'triangle-list' },
+        });
+        const encoder = device.createCommandEncoder();
+        const pass = encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: 'clear', clearValue: { r: 0.05, g: 0.06, b: 0.09, a: 1 }, storeOp: 'store' }]
+        });
+        pass.setPipeline(pipeline);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([encoder.finish()]);
+        return { error: null, cleanup: () => device.destroy() };
+      } catch (err) {
+        return { error: err.message, cleanup: null };
+      }
+    }
+
+    async function renderModel3dPreview(asset) {
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      const wireBtn = el('button', { type: 'button', text: 'Wireframe' });
+      const spinBtn = el('button', { type: 'button', class: 'active', text: 'Auto-Spin' });
+      toolbar.appendChild(wireBtn);
+      toolbar.appendChild(spinBtn);
+      for (const preset of ['hero', 'wide', 'closeup', 'overhead']) {
+        toolbar.appendChild(el('button', {
+          type: 'button',
+          text: preset,
+          onclick: () => { if (state.model3dCtrl) state.model3dCtrl.setCamera(preset); }
+        }));
+      }
+
+      const canvas = el('canvas', { class: 'fill' });
+      const wrap = el('div', { class: 'canvas-wrap' }, canvas);
+      const chips = el('div', { class: 'row', style: 'padding:8px 10px;border-top:1px solid #283042;background:#131720;' });
+      stage.appendChild(wrap);
+      stage.appendChild(chips);
+
+      try {
+        const meta = JSON.parse(asset.metadataJson || '{}');
+        for (const [k, v] of Object.entries(meta)) {
+          if (typeof v === 'number' || typeof v === 'string') {
+            chips.appendChild(el('span', { class: 'pill', text: `${k}: ${v}` }));
+          }
+        }
+      } catch (_) {}
+
+      const lower = asset.relPath.toLowerCase();
+      let geom = null;
+      if (lower.endsWith('.glb')) {
+        geom = parseGlb(await fetchBytes(assetFileUrl(asset.id)));
+      } else if (lower.endsWith('.obj')) {
+        geom = parseObj(await fetchText(assetFileUrl(asset.id)));
+      } else if (lower.endsWith('.ply')) {
+        geom = parseAsciiPly(await fetchText(assetFileUrl(asset.id)));
+      }
+
+      if (!geom || !geom.positions.length) {
+        clear(wrap);
+        wrap.appendChild(el('div', { class: 'empty', text: `Interactive mesh buffer preview unavailable for ${asset.relPath}. Check metadata chips below or capture a turntable snapshot.` }));
+        renderSnapshotGallery(chips);
+        return;
+      }
+
+      const ctrl = startModelViewer(canvas, geom);
+      state.model3dCtrl = ctrl;
+      if (ctrl.error) {
+        clear(wrap);
+        wrap.appendChild(el('div', { class: 'empty', text: ctrl.error }));
+        return;
+      }
+      ctrl.setCamera(state.cameraPreset);
+      let wire = false, spin = true;
+      wireBtn.onclick = () => { wire = !wire; wireBtn.className = wire ? 'active' : ''; ctrl.setWireframe(wire); };
+      spinBtn.onclick = () => { spin = !spin; spinBtn.className = spin ? 'active' : ''; ctrl.setAutoSpin(spin); };
+      chips.appendChild(el('span', { class: 'pill ok', text: `${geom.positions.length / 3} verts` }));
+      setCleanup(ctrl.cleanup);
+    }
+
+    function normalizeGeometry(positions, normals, isPoints) {
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let i = 0; i < positions.length; i += 3) {
+        const x = positions[i], y = positions[i+1], z = positions[i+2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, cz = (minZ + maxZ) / 2;
+      const span = Math.max(1e-5, maxX - minX, maxY - minY, maxZ - minZ);
+      const scale = 2.0 / span;
+      const pos = new Float32Array(positions.length);
+      for (let i = 0; i < positions.length; i += 3) {
+        pos[i] = (positions[i] - cx) * scale;
+        pos[i+1] = (positions[i+1] - cy) * scale;
+        pos[i+2] = (positions[i+2] - cz) * scale;
+      }
+      let norm = normals && normals.length === positions.length ? new Float32Array(normals) : null;
+      if (!norm) {
+        norm = new Float32Array(positions.length);
+        if (isPoints) {
+          for (let i = 0; i < norm.length; i += 3) { norm[i+1] = 1; }
+        } else {
+          for (let i = 0; i < pos.length; i += 9) {
+            const ax = pos[i+3] - pos[i], ay = pos[i+4] - pos[i+1], az = pos[i+5] - pos[i+2];
+            const bx = pos[i+6] - pos[i], by = pos[i+7] - pos[i+1], bz = pos[i+8] - pos[i+2];
+            let nx = ay*bz - az*by, ny = az*bx - ax*bz, nz = ax*by - ay*bx;
+            const len = Math.hypot(nx, ny, nz) || 1;
+            nx /= len; ny /= len; nz /= len;
+            for (let k = 0; k < 3; k++) { norm[i + k*3] = nx; norm[i + k*3 + 1] = ny; norm[i + k*3 + 2] = nz; }
+          }
+        }
+      }
+      return { positions: pos, normals: norm, isPoints: Boolean(isPoints) };
+    }
+
+    function parseGlb(buffer) {
+      const dv = new DataView(buffer);
+      if (buffer.byteLength < 20 || dv.getUint32(0, true) !== 0x46546C67) return null;
+      let offset = 12, jsonChunk = null, binChunk = null;
+      while (offset + 8 <= buffer.byteLength) {
+        const len = dv.getUint32(offset, true);
+        const type = dv.getUint32(offset + 4, true);
+        const start = offset + 8;
+        if (type === 0x4E4F534A) jsonChunk = new TextDecoder().decode(new Uint8Array(buffer, start, len));
+        else if (type === 0x004E4942) binChunk = new DataView(buffer, start, len);
+        offset = start + len;
+      }
+      if (!jsonChunk || !binChunk) return null;
+      const gltf = JSON.parse(jsonChunk);
+      const readVec = (accIdx) => {
+        const acc = gltf.accessors && gltf.accessors[accIdx];
+        if (!acc || acc.bufferView === undefined) return [];
+        const bv = gltf.bufferViews[acc.bufferView];
+        const base = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+        const stride = bv.byteStride || 0;
+        const comps = acc.type === 'VEC3' ? 3 : acc.type === 'VEC2' ? 2 : 1;
+        const out = new Array(acc.count * comps);
+        for (let i = 0; i < acc.count; i++) {
+          const itemOff = base + i * (stride || comps * 4);
+          for (let c = 0; c < comps; c++) out[i * comps + c] = binChunk.getFloat32(itemOff + c * 4, true);
+        }
+        return out;
+      };
+      const readIdx = (accIdx) => {
+        const acc = gltf.accessors && gltf.accessors[accIdx];
+        if (!acc || acc.bufferView === undefined) return [];
+        const bv = gltf.bufferViews[acc.bufferView];
+        const base = (bv.byteOffset || 0) + (acc.byteOffset || 0);
+        const out = new Array(acc.count);
+        for (let i = 0; i < acc.count; i++) {
+          if (acc.componentType === 5121) out[i] = binChunk.getUint8(base + i);
+          else if (acc.componentType === 5123) out[i] = binChunk.getUint16(base + i * 2, true);
+          else out[i] = binChunk.getUint32(base + i * 4, true);
+        }
+        return out;
+      };
+      const positions = [], normals = [];
+      for (const mesh of (gltf.meshes || [])) {
+        for (const prim of (mesh.primitives || [])) {
+          if (!prim.attributes || prim.attributes.POSITION === undefined) continue;
+          const p = readVec(prim.attributes.POSITION);
+          const n = prim.attributes.NORMAL !== undefined ? readVec(prim.attributes.NORMAL) : [];
+          if (prim.indices !== undefined) {
+            const idx = readIdx(prim.indices);
+            for (const vi of idx) {
+              positions.push(p[vi*3]||0, p[vi*3+1]||0, p[vi*3+2]||0);
+              if (n.length) normals.push(n[vi*3]||0, n[vi*3+1]||0, n[vi*3+2]||0);
+            }
+          } else {
+            for (let i = 0; i < p.length; i++) positions.push(p[i]);
+            for (let i = 0; i < n.length; i++) normals.push(n[i]);
+          }
+        }
+      }
+      return positions.length ? normalizeGeometry(positions, normals.length ? normals : null, false) : null;
+    }
+
+    function parseObj(text) {
+      const verts = [], norms = [], positions = [], normals = [];
+      for (const raw of text.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line.startsWith('v ')) {
+          const p = line.split(/\s+/);
+          verts.push(parseFloat(p[1])||0, parseFloat(p[2])||0, parseFloat(p[3])||0);
+        } else if (line.startsWith('vn ')) {
+          const p = line.split(/\s+/);
+          norms.push(parseFloat(p[1])||0, parseFloat(p[2])||0, parseFloat(p[3])||0);
+        } else if (line.startsWith('f ')) {
+          const items = line.split(/\s+/).slice(1).map(tok => tok.split('/'));
+          for (let i = 1; i + 1 < items.length; i++) {
+            for (const tok of [items[0], items[i], items[i+1]]) {
+              const vi = (parseInt(tok[0], 10) - 1) * 3;
+              positions.push(verts[vi]||0, verts[vi+1]||0, verts[vi+2]||0);
+              if (tok[2]) {
+                const ni = (parseInt(tok[2], 10) - 1) * 3;
+                normals.push(norms[ni]||0, norms[ni+1]||0, norms[ni+2]||0);
+              }
+            }
+          }
+        }
+      }
+      return positions.length ? normalizeGeometry(positions, normals.length === positions.length ? normals : null, false) : null;
+    }
+
+    function parseAsciiPly(text) {
+      const lines = text.split(/\r?\n/);
+      let count = 0, headerEnd = -1, ascii = false;
+      for (let i = 0; i < lines.length; i++) {
+        const l = lines[i].trim();
+        if (l.startsWith('format ascii')) ascii = true;
+        if (l.startsWith('element vertex')) count = parseInt(l.split(/\s+/)[2], 10) || 0;
+        if (l === 'end_header') { headerEnd = i + 1; break; }
+      }
+      if (!ascii || headerEnd < 0 || count <= 0) return null;
+      const positions = [];
+      for (let i = 0; i < count && headerEnd + i < lines.length; i++) {
+        const p = lines[headerEnd + i].trim().split(/\s+/);
+        if (p.length >= 3) positions.push(parseFloat(p[0])||0, parseFloat(p[1])||0, parseFloat(p[2])||0);
+      }
+      return positions.length ? normalizeGeometry(positions, null, true) : null;
+    }
+
+    function mat4Perspective(fovRad, aspect, near, far) {
+      const f = 1 / Math.tan(fovRad / 2), nf = 1 / (near - far);
+      return new Float32Array([f/aspect,0,0,0, 0,f,0,0, 0,0,(far+near)*nf,-1, 0,0,2*far*near*nf,0]);
+    }
+
+    function mat4LookAt(eye, target) {
+      let zx = eye[0]-target[0], zy = eye[1]-target[1], zz = eye[2]-target[2];
+      let zlen = Math.hypot(zx, zy, zz) || 1; zx /= zlen; zy /= zlen; zz /= zlen;
+      let xx = zz, xy = 0, xz = -zx;
+      let xlen = Math.hypot(xx, xy, xz) || 1; xx /= xlen; xy /= xlen; xz /= xlen;
+      const yx = zy*xz - zz*xy, yy = zz*xx - zx*xz, yz = zx*xy - zy*xx;
+      return new Float32Array([
+        xx, yx, zx, 0,
+        xy, yy, zy, 0,
+        xz, yz, zz, 0,
+        -(xx*eye[0]+xy*eye[1]+xz*eye[2]), -(yx*eye[0]+yy*eye[1]+yz*eye[2]), -(zx*eye[0]+zy*eye[1]+zz*eye[2]), 1
+      ]);
+    }
+
+    function startModelViewer(canvas, geom) {
+      const gl = canvas.getContext('webgl2', { antialias: true });
+      if (!gl) return { error: 'WebGL2 unavailable in this browser.', cleanup: null };
+      const vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, `#version 300 es
+        uniform mat4 uProj, uView;
+        in vec3 aPos, aNorm;
+        out vec3 vNorm, vPos;
+        void main() {
+          vNorm = aNorm;
+          vPos = aPos;
+          gl_PointSize = 3.0;
+          gl_Position = uProj * uView * vec4(aPos, 1.0);
+        }`);
+      gl.compileShader(vs);
+      const fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, `#version 300 es
+        precision highp float;
+        in vec3 vNorm, vPos;
+        uniform vec3 uCamPos;
+        uniform float uWire;
+        out vec4 outColor;
+        void main() {
+          if (uWire > 0.5) { outColor = vec4(0.42, 0.68, 1.0, 1.0); return; }
+          vec3 N = normalize(vNorm);
+          vec3 V = normalize(uCamPos - vPos);
+          vec3 L = normalize(vec3(0.6, 0.9, 0.7));
+          vec3 R = normalize(vec3(-0.7, 0.4, -0.6));
+          float diff = max(dot(N, L), 0.0);
+          float hemi = 0.5 + 0.5 * N.y;
+          float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * max(dot(N, R) + 0.5, 0.0);
+          vec3 col = vec3(0.14, 0.17, 0.23) * (0.6 + 0.4 * hemi)
+                   + vec3(0.76, 0.80, 0.88) * diff * 0.85
+                   + vec3(0.36, 0.62, 1.0) * rim * 0.55;
+          outColor = vec4(pow(col, vec3(1.0/2.2)), 1.0);
+        }`);
+      gl.compileShader(fs);
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+      gl.deleteShader(vs); gl.deleteShader(fs);
+
+      const pBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, pBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geom.positions, gl.STATIC_DRAW);
+      const pLoc = gl.getAttribLocation(prog, 'aPos');
+      gl.enableVertexAttribArray(pLoc);
+      gl.vertexAttribPointer(pLoc, 3, gl.FLOAT, false, 0, 0);
+
+      const nBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, nBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, geom.normals, gl.STATIC_DRAW);
+      const nLoc = gl.getAttribLocation(prog, 'aNorm');
+      gl.enableVertexAttribArray(nLoc);
+      gl.vertexAttribPointer(nLoc, 3, gl.FLOAT, false, 0, 0);
+
+      const gridVerts = [];
+      for (let i = -3; i <= 3; i++) {
+        gridVerts.push(i*0.5, -1.0, -1.5, i*0.5, -1.0, 1.5);
+        gridVerts.push(-1.5, -1.0, i*0.5, 1.5, -1.0, i*0.5);
+      }
+      const gBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, gBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.STATIC_DRAW);
+
+      let yaw = 0.6, pitch = 0.35, dist = 3.8, wireframe = false, autoSpin = true;
+      let dragging = false, lx = 0, ly = 0;
+      const onDown = (e) => { dragging = true; lx = e.clientX; ly = e.clientY; };
+      const onUp = () => { dragging = false; };
+      const onMove = (e) => {
+        if (!dragging) return;
+        yaw -= (e.clientX - lx) * 0.008;
+        pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - ly) * 0.008));
+        lx = e.clientX; ly = e.clientY;
+      };
+      const onWheel = (e) => {
+        e.preventDefault();
+        dist = Math.max(1.2, Math.min(12.0, dist + e.deltaY * 0.003));
+      };
+      canvas.addEventListener('mousedown', onDown);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('mousemove', onMove);
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+
+      const setCamera = (preset) => {
+        state.cameraPreset = preset;
+        if (preset === 'wide') { yaw = 0.7; pitch = 0.42; dist = 5.8; }
+        else if (preset === 'closeup') { yaw = 0.55; pitch = 0.25; dist = 2.0; }
+        else if (preset === 'overhead') { yaw = 0.1; pitch = 1.25; dist = 4.6; }
+        else { yaw = 0.62; pitch = 0.34; dist = 3.6; }
+      };
+
+      const uProj = gl.getUniformLocation(prog, 'uProj');
+      const uView = gl.getUniformLocation(prog, 'uView');
+      const uCamPos = gl.getUniformLocation(prog, 'uCamPos');
+      const uWire = gl.getUniformLocation(prog, 'uWire');
+
+      let raf = 0, last = performance.now();
+      const render = (now) => {
+        const dt = Math.min((now - last) / 1000, 0.1);
+        last = now;
+        if (autoSpin && !dragging) yaw += dt * 0.35;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+        const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        gl.viewport(0, 0, w, h);
+        gl.enable(gl.DEPTH_TEST);
+        gl.clearColor(0.04, 0.05, 0.07, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        gl.useProgram(prog);
+        const eye = [Math.cos(pitch)*Math.sin(yaw)*dist, Math.sin(pitch)*dist, Math.cos(pitch)*Math.cos(yaw)*dist];
+        gl.uniformMatrix4fv(uProj, false, mat4Perspective(Math.PI / 4, w / h, 0.05, 50));
+        gl.uniformMatrix4fv(uView, false, mat4LookAt(eye, [0, 0, 0]));
+        gl.uniform3f(uCamPos, eye[0], eye[1], eye[2]);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, gBuf);
+        gl.vertexAttribPointer(pLoc, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform1f(uWire, 1.0);
+        gl.drawArrays(gl.LINES, 0, gridVerts.length / 3);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, pBuf);
+        gl.vertexAttribPointer(pLoc, 3, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, nBuf);
+        gl.vertexAttribPointer(nLoc, 3, gl.FLOAT, false, 0, 0);
+        gl.uniform1f(uWire, wireframe ? 1.0 : 0.0);
+        const mode = geom.isPoints ? gl.POINTS : (wireframe ? gl.LINE_STRIP : gl.TRIANGLES);
+        gl.drawArrays(mode, 0, geom.positions.length / 3);
+        raf = requestAnimationFrame(render);
+      };
+      raf = requestAnimationFrame(render);
+      return {
+        error: null,
+        setCamera,
+        setWireframe: (v) => { wireframe = v; },
+        setAutoSpin: (v) => { autoSpin = v; },
+        cleanup: () => {
+          cancelAnimationFrame(raf);
+          canvas.removeEventListener('mousedown', onDown);
+          window.removeEventListener('mouseup', onUp);
+          window.removeEventListener('mousemove', onMove);
+          canvas.removeEventListener('wheel', onWheel);
+          gl.deleteBuffer(pBuf); gl.deleteBuffer(nBuf); gl.deleteBuffer(gBuf); gl.deleteProgram(prog);
+        }
+      };
+    }
+
+    async function renderModel2dPreview(asset) {
+      const lower = asset.relPath.toLowerCase();
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      if (lower.endsWith('.spine.json')) {
+        await renderSpinePreview(asset);
+        return;
+      }
+      if (lower.endsWith('.atlas') || lower.endsWith('.animsm.json')) {
+        await renderTextFallback(asset);
+        return;
+      }
+
+      let zoom = 1, pixelated = true, flipbook = false, cols = 4, rows = 4, fps = 8, frameIdx = 0;
+      let playing = true;
+      const wrap = el('div', { class: 'canvas-wrap checker' });
+      const bgSel = el('select', { onchange: () => { wrap.className = `canvas-wrap ${bgSel.value}`; } },
+        el('option', { value: 'checker', text: 'Checker' }),
+        el('option', { value: '', text: 'Dark' }),
+        el('option', { value: 'light', text: 'Light' }),
+      );
+      const pxBtn = el('button', { type: 'button', class: 'active', text: 'Crisp Pixels', onclick: () => { pixelated = !pixelated; pxBtn.className = pixelated ? 'active' : ''; img.style.imageRendering = pixelated ? 'pixelated' : 'auto'; } });
+      const zoomSel = el('select', { onchange: () => { zoom = parseFloat(zoomSel.value) || 1; img.style.transform = `scale(${zoom})`; } },
+        el('option', { value: '0.5', text: '50%' }),
+        el('option', { value: '1', selected: '', text: '100%' }),
+        el('option', { value: '2', text: '200%' }),
+        el('option', { value: '4', text: '400%' }),
+      );
+      const fbBtn = el('button', { type: 'button', text: 'Flipbook Mode' });
+      const colsIn = el('input', { type: 'number', min: '1', max: '32', value: '4', style: 'width:54px;', title: 'Columns' });
+      const rowsIn = el('input', { type: 'number', min: '1', max: '32', value: '4', style: 'width:54px;', title: 'Rows' });
+      const fpsIn = el('input', { type: 'number', min: '1', max: '60', value: '8', style: 'width:54px;', title: 'FPS' });
+
+      const img = el('img', { src: assetFileUrl(asset.id), style: 'max-width:95%;max-height:95%;image-rendering:pixelated;transform-origin:center;' });
+      const fbCanvas = el('canvas', { width: '320', height: '320', style: 'display:none;max-width:95%;max-height:95%;image-rendering:pixelated;' });
+      wrap.appendChild(img);
+      wrap.appendChild(fbCanvas);
+      toolbar.appendChild(bgSel);
+      toolbar.appendChild(pxBtn);
+      toolbar.appendChild(zoomSel);
+      toolbar.appendChild(fbBtn);
+      toolbar.appendChild(el('span', { class: 'pill', text: 'cols/rows/fps:' }));
+      toolbar.appendChild(colsIn);
+      toolbar.appendChild(rowsIn);
+      toolbar.appendChild(fpsIn);
+      stage.appendChild(wrap);
+
+      let raf = 0, last = performance.now();
+      const loop = (now) => {
+        if (flipbook && playing && img.complete && img.naturalWidth > 0) {
+          cols = Math.max(1, parseInt(colsIn.value, 10) || 1);
+          rows = Math.max(1, parseInt(rowsIn.value, 10) || 1);
+          fps = Math.max(1, parseInt(fpsIn.value, 10) || 8);
+          if (now - last >= 1000 / fps) {
+            last = now;
+            frameIdx = (frameIdx + 1) % (cols * rows);
+            const fw = img.naturalWidth / cols, fh = img.naturalHeight / rows;
+            const c = frameIdx % cols, r = Math.floor(frameIdx / cols);
+            const ctx = fbCanvas.getContext('2d');
+            fbCanvas.width = Math.max(1, Math.floor(fw));
+            fbCanvas.height = Math.max(1, Math.floor(fh));
+            ctx.imageSmoothingEnabled = !pixelated;
+            ctx.clearRect(0, 0, fbCanvas.width, fbCanvas.height);
+            ctx.drawImage(img, c * fw, r * fh, fw, fh, 0, 0, fbCanvas.width, fbCanvas.height);
+          }
+        }
+        raf = requestAnimationFrame(loop);
+      };
+      raf = requestAnimationFrame(loop);
+      fbBtn.onclick = () => {
+        flipbook = !flipbook;
+        fbBtn.className = flipbook ? 'active' : '';
+        img.style.display = flipbook ? 'none' : 'block';
+        fbCanvas.style.display = flipbook ? 'block' : 'none';
+      };
+      setCleanup(() => cancelAnimationFrame(raf));
+    }
+
+    async function renderSpinePreview(asset) {
+      const raw = await fetchText(assetFileUrl(asset.id));
+      let skel = {};
+      try { skel = JSON.parse(raw); } catch (_) {}
+      const noticePill = el('span', { class: 'pill ok', text: 'Spine 4.2 Skeleton' });
+      let timeS = 0, playing = true;
+      const playBtn = el('button', { type: 'button', class: 'active', text: 'Pause', onclick: () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; } });
+      const scrub = el('input', { type: 'range', min: '0', max: '2', step: '0.02', value: '0', style: 'width:160px;' });
+      scrub.oninput = () => { timeS = parseFloat(scrub.value) || 0; };
+      toolbar.appendChild(noticePill);
+      toolbar.appendChild(playBtn);
+      toolbar.appendChild(scrub);
+
+      const canvas = el('canvas', { class: 'fill' });
+      stage.appendChild(el('div', { class: 'canvas-wrap' }, canvas));
+
+      try {
+        const res = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/spine/evaluate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rawSpine: raw, timeS: 0 }),
+        });
+        noticePill.textContent = `${res.boneCount} bones · clean-room Apache-2.0`;
+      } catch (_) {}
+
+      const bones = Array.isArray(skel.bones) ? skel.bones : [];
+      function solveWorld(t) {
+        const map = {};
+        for (const b of bones) {
+          const parent = b.parent ? map[b.parent] : null;
+          const baseX = Number(b.x || 0), baseY = Number(b.y || 0);
+          const animRot = b.parent ? Math.sin(t * 3.14159) * 8.0 : 0;
+          const rot = ((Number(b.rotation || 0) + animRot) * Math.PI) / 180;
+          if (!parent) {
+            map[b.name] = { x: baseX, y: baseY, rot, len: Number(b.length || 24) };
+          } else {
+            const c = Math.cos(parent.rot), s = Math.sin(parent.rot);
+            map[b.name] = {
+              x: parent.x + baseX * c - baseY * s,
+              y: parent.y + baseX * s + baseY * c,
+              rot: parent.rot + rot,
+              len: Number(b.length || 24),
+            };
+          }
+        }
+        return map;
+      }
+
+      let raf = 0, last = performance.now();
+      const draw = (now) => {
+        const dt = Math.min((now - last) / 1000, 0.1);
+        last = now;
+        if (playing) { timeS = (timeS + dt) % 2.0; scrub.value = timeS.toFixed(2); }
+        const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#0a0c11';
+        ctx.fillRect(0, 0, w, h);
+        const ox = w * 0.5, oy = h * 0.65, scale = 3.2;
+        ctx.strokeStyle = '#283042';
+        ctx.beginPath(); ctx.moveTo(0, oy); ctx.lineTo(w, oy); ctx.moveTo(ox, 0); ctx.lineTo(ox, h); ctx.stroke();
+        const world = solveWorld(timeS);
+        ctx.font = '11px monospace';
+        for (const b of bones) {
+          const p = world[b.name];
+          const sx = ox + p.x * scale, sy = oy - p.y * scale;
+          const ex = sx + Math.cos(p.rot) * p.len * scale, ey = sy - Math.sin(p.rot) * p.len * scale;
+          ctx.strokeStyle = '#5b9dff';
+          ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+          ctx.fillStyle = '#fbbf24';
+          ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#e6ebf5';
+          ctx.fillText(b.name, sx + 6, sy - 6);
+        }
+        raf = requestAnimationFrame(draw);
+      };
+      raf = requestAnimationFrame(draw);
+      setCleanup(() => cancelAnimationFrame(raf));
+    }
+
+    function tileColor(id) {
+      const hue = (id * 47) % 360;
+      return `hsl(${hue}, 48%, 42%)`;
+    }
+
+    async function renderTilemapPreview(asset) {
+      const lower = asset.relPath.toLowerCase();
+      toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
+      const raw = await fetchText(assetFileUrl(asset.id));
+      let doc = {};
+      try { doc = JSON.parse(raw); } catch (err) {
+        stage.appendChild(el('div', { class: 'empty', text: `Invalid map JSON: ${err.message}` }));
+        return;
+      }
+      const hoverPill = el('span', { class: 'pill', text: 'hover tile' });
+      let showGrid = true;
+      const gridBtn = el('button', { type: 'button', class: 'active', text: 'Grid', onclick: () => { showGrid = !showGrid; gridBtn.className = showGrid ? 'active' : ''; draw(); } });
+      toolbar.appendChild(gridBtn);
+      toolbar.appendChild(hoverPill);
+
+      const canvas = el('canvas', { class: 'fill' });
+      const layerBar = el('div', { class: 'layer-checks', style: 'padding:6px 10px;border-top:1px solid #283042;background:#131720;' });
+      stage.appendChild(el('div', { class: 'canvas-wrap' }, canvas));
+      stage.appendChild(layerBar);
+
+      if (lower.endsWith('.map3d.json')) {
+        const placements = Array.isArray(doc.placements) ? doc.placements : [];
+        const splats = Array.isArray(doc.splats) ? doc.splats : [];
+        layerBar.appendChild(el('span', { class: 'pill', text: `placements: ${placements.length}` }));
+        layerBar.appendChild(el('span', { class: 'pill', text: `splats: ${splats.length}` }));
+        function draw() {
+          const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
+          if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#0a0c11'; ctx.fillRect(0, 0, w, h);
+          const ox = w/2, oy = h/2, s = 22;
+          if (showGrid) {
+            ctx.strokeStyle = '#1f2636';
+            for (let g = -20; g <= 20; g++) {
+              ctx.beginPath(); ctx.moveTo(ox+g*s, 0); ctx.lineTo(ox+g*s, h); ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(0, oy+g*s); ctx.lineTo(w, oy+g*s); ctx.stroke();
+            }
+          }
+          ctx.font = '11px monospace';
+          for (const pl of placements) {
+            const x = ox + Number(pl.position?.[0] || 0) * s;
+            const z = oy + Number(pl.position?.[2] || 0) * s;
+            ctx.fillStyle = '#5b9dff';
+            ctx.beginPath(); ctx.arc(x, z, 6, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#e6ebf5';
+            ctx.fillText(pl.id || pl.asset_rel_path || 'obj', x + 8, z + 4);
+          }
+        }
+        draw();
+        return;
+      }
+
+      const layers = [];
+      let mapW = Number(doc.width || 16), mapH = Number(doc.height || 16);
+      if (lower.endsWith('.tmj') && Array.isArray(doc.layers)) {
+        for (const l of doc.layers) {
+          if (Array.isArray(l.data)) {
+            layers.push({ name: l.name || 'layer', visible: l.visible !== false, w: l.width || mapW, h: l.height || mapH, data: l.data });
+          }
+        }
+      } else if (lower.endsWith('.ldtk') && Array.isArray(doc.levels) && doc.levels[0]) {
+        const lvl = doc.levels[0];
+        for (const li of (lvl.layerInstances || [])) {
+          if (Array.isArray(li.intGridCsv) && li.intGridCsv.length) {
+            mapW = li.__cWid || mapW; mapH = li.__cHei || mapH;
+            layers.push({ name: li.__identifier || 'intGrid', visible: true, w: mapW, h: mapH, data: li.intGridCsv });
+          }
+        }
+      } else if (Array.isArray(doc.tiles)) {
+        layers.push({ name: 'tiles', visible: true, w: mapW, h: mapH, data: doc.tiles });
+      }
+      if (!layers.length) {
+        layers.push({ name: 'bounds', visible: true, w: mapW, h: mapH, data: [] });
+      }
+      for (const layer of layers) {
+        const cb = el('input', { type: 'checkbox' });
+        cb.checked = layer.visible;
+        cb.onchange = () => { layer.visible = cb.checked; draw(); };
+        layerBar.appendChild(el('label', {}, cb, layer.name));
+      }
+
+      let zoom = 24, panX = 20, panY = 20;
+      const draw = () => {
+        const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#0a0c11'; ctx.fillRect(0, 0, w, h);
+        for (const layer of layers) {
+          if (!layer.visible) continue;
+          for (let y = 0; y < layer.h; y++) {
+            for (let x = 0; x < layer.w; x++) {
+              const id = layer.data[y * layer.w + x] || 0;
+              if (id > 0) {
+                ctx.fillStyle = tileColor(id);
+                ctx.fillRect(panX + x * zoom, panY + y * zoom, zoom, zoom);
+              }
+            }
+          }
+        }
+        if (showGrid) {
+          ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+          for (let x = 0; x <= mapW; x++) { ctx.beginPath(); ctx.moveTo(panX + x * zoom, panY); ctx.lineTo(panX + x * zoom, panY + mapH * zoom); ctx.stroke(); }
+          for (let y = 0; y <= mapH; y++) { ctx.beginPath(); ctx.moveTo(panX, panY + y * zoom); ctx.lineTo(panX + mapW * zoom, panY + y * zoom); ctx.stroke(); }
+        }
+      };
+      const onMove = (e) => {
+        const r = canvas.getBoundingClientRect();
+        const col = Math.floor((e.clientX - r.left - panX) / zoom);
+        const row = Math.floor((e.clientY - r.top - panY) / zoom);
+        if (col >= 0 && col < mapW && row >= 0 && row < mapH) {
+          const top = layers.find(l => l.visible && l.data.length);
+          const tid = top ? (top.data[row * top.w + col] || 0) : 0;
+          hoverPill.textContent = `col ${col}, row ${row}, tile ${tid}`;
+        }
+      };
+      const onWheel = (e) => { e.preventDefault(); zoom = Math.max(6, Math.min(64, zoom - Math.sign(e.deltaY) * 2)); draw(); };
+      canvas.addEventListener('mousemove', onMove);
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+      draw();
+      setCleanup(() => { canvas.removeEventListener('mousemove', onMove); canvas.removeEventListener('wheel', onWheel); });
+    }
+
+    function renderSnapshotGallery(container) {
+      const snaps = state.assets.filter(a => (a.relPath || '').toLowerCase().startsWith('studio/renders/') && a.relPath.toLowerCase().endsWith('.png'));
+      if (!snaps.length) return;
+      const g = el('div', { class: 'gallery', style: 'width:100%;' });
+      for (const s of snaps) {
+        g.appendChild(el('div', { class: 'thumb-card', onclick: () => selectAsset(s.id) },
+          el('img', { src: assetFileUrl(s.id), alt: s.relPath }),
+          el('span', { text: s.relPath.split('/').pop() || s.relPath })
+        ));
+      }
+      container.appendChild(g);
+    }
+
+    function renderScenePreview() {
+      setCleanup(null);
+      clear(toolbar);
+      clear(stage);
+      modePill.className = 'pill';
+      modePill.textContent = 'scene';
+      const urlInput = el('input', { type: 'text', value: state.sceneUrl, placeholder: 'http://127.0.0.1:5173', style: 'width:240px;' });
+      const camSel = el('select', {},
+        el('option', { value: 'hero', text: 'cam: hero' }),
+        el('option', { value: 'wide', text: 'cam: wide' }),
+        el('option', { value: 'closeup', text: 'cam: closeup' }),
+        el('option', { value: 'overhead', text: 'cam: overhead' }),
+      );
+      camSel.value = state.cameraPreset;
+      const qualSel = el('select', {},
+        el('option', { value: 'low', text: 'quality: low' }),
+        el('option', { value: 'med', text: 'quality: med' }),
+        el('option', { value: 'high', text: 'quality: high' }),
+      );
+      qualSel.value = state.qualityTier;
+      const seedIn = el('input', { type: 'text', value: state.seed, style: 'width:68px;', title: 'Seed' });
+      const goBtn = el('button', { type: 'button', class: 'active', text: 'Load Scene' });
+      const openBtn = el('button', { type: 'button', text: 'Open Tab' });
+      toolbar.appendChild(urlInput);
+      toolbar.appendChild(camSel);
+      toolbar.appendChild(qualSel);
+      toolbar.appendChild(seedIn);
+      toolbar.appendChild(goBtn);
+      toolbar.appendChild(openBtn);
+
+      const load = () => {
+        clear(stage);
+        state.sceneUrl = urlInput.value.trim();
+        state.cameraPreset = camSel.value;
+        state.qualityTier = qualSel.value;
+        state.seed = seedIn.value.trim() || '42';
+        const safe = safeLocalSceneUrl(state.sceneUrl);
+        if (!safe) {
+          const wrap = el('div', { class: 'stage-scroll' });
+          wrap.appendChild(el('div', { class: 'empty', text: 'Enter a loopback dev server URL (http://127.0.0.1:<port> or http://localhost:<port>) to preview the live Three.js scene.' }));
+          renderSnapshotGallery(wrap);
+          stage.appendChild(wrap);
+          return;
+        }
+        safe.searchParams.set('cam', state.cameraPreset);
+        safe.searchParams.set('quality', state.qualityTier);
+        safe.searchParams.set('seed', state.seed);
+        openBtn.onclick = () => window.open(safe.toString(), '_blank', 'noopener,noreferrer');
+        stage.appendChild(el('iframe', { class: 'scene-frame', src: safe.toString(), sandbox: 'allow-scripts allow-same-origin' }));
+      };
+      goBtn.onclick = load;
+      camSel.onchange = load;
+      qualSel.onchange = load;
+      load();
+    }
+
+    searchInput.addEventListener('input', () => { state.search = searchInput.value; renderAssetList(); });
+    document.getElementById('refreshBtn').addEventListener('click', loadAssets);
+    document.getElementById('sceneTabBtn').addEventListener('click', () => {
+      state.category = 'scene';
+      renderCategoryTabs();
+      renderScenePreview();
+    });
+
+    window.__MEERAI_PREVIEW__ = {
+      selectAsset,
+      setCamera: (preset) => {
+        state.cameraPreset = preset;
+        if (state.model3dCtrl) state.model3dCtrl.setCamera(preset);
+        else if (state.category === 'scene') renderScenePreview();
+      },
+      getState: () => ({
+        projectId: state.projectId,
+        category: state.category,
+        activeAssetId: state.activeAsset ? state.activeAsset.id : null,
+        activeAssetPath: state.activeAsset ? state.activeAsset.relPath : null,
+        camera: state.cameraPreset,
+        assetCount: state.assets.length,
+      }),
+    };
+
+    renderCategoryTabs();
+    loadAssets();
+  })();
+  </script>
+</body>
+</html>

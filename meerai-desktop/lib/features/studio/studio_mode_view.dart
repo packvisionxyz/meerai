@@ -1,64 +1,106 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../api/server_target.dart';
+import '../../api/client_factories.dart';
 import '../../api/studio_api_client.dart';
+import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
+import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
-import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
+import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/confirm_dialog.dart';
-import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/drawer_tab_controller.dart';
+import '../../ui/widgets/form_dialog.dart';
+import '../../ui/widgets/quick_pick_dialog.dart';
+import '../../ui/widgets/workbench_scaffold.dart';
 import 'studio_controller.dart';
+import 'studio_drawer_panel.dart';
+import 'studio_left_rail.dart';
+import 'studio_project_settings_modal.dart';
+import 'studio_stage.dart';
+import 'studio_thread_scope.dart';
 import 'template_gallery_dialog.dart';
-import 'viewports/agent_flow_view.dart';
-import 'viewports/agent_trace_view.dart';
-import 'viewports/asset_preview_tabs.dart';
-import 'viewports/audio_daw_view.dart';
-import 'viewports/audio_preview_view.dart';
-import 'viewports/constitution_view.dart';
-import 'viewports/design_canvas_view.dart';
-import 'viewports/design_tokens_view.dart';
-import 'viewports/eval_matrix_view.dart';
-import 'viewports/game_workbench_views.dart';
-import 'viewports/mcp_lab_view.dart';
-import 'viewports/model_3d_viewport.dart';
-import 'viewports/motion_editor_view.dart';
-import 'viewports/phase9_views.dart';
-import 'viewports/physics_sandbox_view.dart';
-import 'viewports/prompt_arena_view.dart';
-import 'viewports/screen_designer_view.dart';
-import 'viewports/spine_editor_view.dart';
-import 'viewports/sprite_workshop_view.dart';
-import 'viewports/video_nle_view.dart';
-import 'viewports/worker_jobs_view.dart';
 
-typedef StudioClientFactory = StudioApiClient Function(ServerTarget target);
+export '../../api/client_factories.dart' show StudioClientFactory;
+
+IconData studioCategoryIcon(String id) {
+  return switch (id) {
+    'chat' => Icons.chat_bubble_outline,
+    'board' => Icons.view_kanban_outlined,
+    'changes' => Icons.difference_outlined,
+    'overview' => Icons.dashboard_outlined,
+    'files' => Icons.folder_outlined,
+    'constitution' => Icons.description_outlined,
+    'review' => Icons.pin_drop_outlined,
+    'checkpoints' => Icons.history_outlined,
+    'links' => Icons.link_outlined,
+    'exports' => Icons.outbox_outlined,
+    'ai_prompt_arena' => Icons.compare_outlined,
+    'ai_eval_matrix' => Icons.grid_on_outlined,
+    'ai_agent_flows' => Icons.account_tree_outlined,
+    'ai_traces' => Icons.timeline_outlined,
+    'ai_mcp_lab' => Icons.extension_outlined,
+    'design_canvas' => Icons.design_services_outlined,
+    'design_tokens' => Icons.palette_outlined,
+    'audio_daw' => Icons.graphic_eq_outlined,
+    'audio_sfx' => Icons.volume_up_outlined,
+    'video_timeline' => Icons.movie_edit,
+    'video_captions' => Icons.subtitles_outlined,
+    'motion_graphics' => Icons.animation_outlined,
+    'game_3d' || 'spatial_staging' => Icons.view_in_ar_outlined,
+    'game_2d' => Icons.grid_view_outlined,
+    'game_spine' => Icons.accessibility_new_outlined,
+    'game_vfx' => Icons.auto_awesome_outlined,
+    'game_maps' => Icons.map_outlined,
+    'game_screens' => Icons.screenshot_monitor_outlined,
+    'game_narrative' => Icons.forum_outlined,
+    'game_physics' => Icons.science_outlined,
+    'comic_pages' => Icons.menu_book_outlined,
+    'course_builder' => Icons.school_outlined,
+    _ => Icons.widgets_outlined,
+  };
+}
 
 class StudioModeView extends StatefulWidget {
   const StudioModeView({
     super.key,
     required this.daemonController,
     required this.chrome,
+    this.bridge,
+    this.ideLauncher,
     this.sidebarHeader,
     this.clientFactory,
     this.pickDirectory,
+    this.pickFile,
     this.onOpenHub,
     this.onOpenProviders,
+    this.onOpenStudioDefaults,
+    this.onOpenStudioMcpVault,
+    this.onOpenHfModels,
     this.onOpenGlobalSettings,
     this.onNavStateChanged,
+    this.draftStore,
   });
 
   final DaemonController daemonController;
   final ShellChromeState chrome;
+  final MeeraiRustBridge? bridge;
+  final IdeLauncher? ideLauncher;
   final Widget? sidebarHeader;
   final StudioClientFactory? clientFactory;
   final PickDirectoryCallback? pickDirectory;
+  final Future<String?> Function()? pickFile;
   final VoidCallback? onOpenHub;
   final VoidCallback? onOpenProviders;
+  final VoidCallback? onOpenStudioDefaults;
+  final VoidCallback? onOpenStudioMcpVault;
+  final FutureOr<void> Function()? onOpenHfModels;
   final VoidCallback? onOpenGlobalSettings;
   final VoidCallback? onNavStateChanged;
+  final ComposerDraftStore? draftStore;
 
   @override
   State<StudioModeView> createState() => _StudioModeViewState();
@@ -66,9 +108,268 @@ class StudioModeView extends StatefulWidget {
 
 class _StudioModeViewState extends State<StudioModeView> {
   final StudioController _controller = StudioController();
+  final TextEditingController _assetSearchCtrl = TextEditingController();
+  final DrawerTabController<StudioDrawerTab> _drawerCtrl =
+      DrawerTabController<StudioDrawerTab>(idPrefix: 'studio-tab');
   StudioApiClient? _ownedClient;
   String? _lastTargetKey;
   bool _backendInitialized = false;
+  int _explorerTab = 0;
+  bool _splitDeskEnabled = false;
+  bool _chatOnLeft = false;
+  double _splitChatWidth = 420;
+  bool _narrowShowChat = false;
+  String? _contextOverrideLabel;
+  String? _pendingContextPrompt;
+  String? _pendingContextRoleId;
+  List<StudioThreadInfo> _projectThreads = const [];
+  final Map<String, String?> _activeThreadByScope = {};
+  String? _threadsLoadedProjectId;
+  String? _needsReviewLoadedProjectId;
+
+  List<StudioThreadInfo> _threadsForScope(String scope) => _projectThreads
+      .where((t) => studioThreadMatchesScope(t, scope))
+      .toList(growable: false);
+
+  String _titleForDrawerTab(StudioDrawerTab kind, int existingCount) {
+    return (kind == StudioDrawerTab.terminal && existingCount > 0)
+        ? '${kind.label} ${existingCount + 1}'
+        : kind.label;
+  }
+
+  void _toggleWorkersDrawer() {
+    if (widget.chrome.studioRightRailOpen &&
+        _drawerCtrl.activeTab?.kind == StudioDrawerTab.workers) {
+      widget.chrome.toggleStudioRightRail(open: false);
+      return;
+    }
+    _openDrawerTab(StudioDrawerTab.workers);
+  }
+
+  Future<void> _loadProjectThreads(StudioProjectInfo project) async {
+    final client = _controller.client;
+    if (client == null) return;
+    _threadsLoadedProjectId = project.id;
+    try {
+      final list = await client.listThreads(project.id);
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() {
+        _projectThreads = list;
+        for (final scope in const ['chat', 'board', 'changes']) {
+          final scoped = _threadsForScope(scope);
+          final current = _activeThreadByScope[scope];
+          if ((current == null || !scoped.any((t) => t.id == current)) &&
+              scoped.isNotEmpty) {
+            _activeThreadByScope[scope] = scoped.first.id;
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadNeedsReviewCount(StudioProjectInfo project) async {
+    final client = _controller.client;
+    if (client == null) return;
+    _needsReviewLoadedProjectId = project.id;
+    try {
+      final nr = await client.fetchNeedsReview(project.id);
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      widget.chrome.updateStudioRuntimeState(needsReviewCount: nr.totalCount);
+    } catch (_) {}
+  }
+
+  Future<void> _createSidebarSession(String scope) async {
+    final project = _controller.activeProject;
+    final client = _controller.client;
+    if (project == null || client == null) return;
+    final prefix = studioScopePrefix(scope);
+    final defaultRole = scope == 'board' ? 'product-manager' : 'director';
+    try {
+      final created = await client.createThread(
+        project.id,
+        kind: defaultRole == 'director' ? 'director' : 'direct_worker',
+        roleId: defaultRole,
+        title: '${prefix}New session',
+      );
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() {
+        _projectThreads = [created, ..._projectThreads];
+        _activeThreadByScope[scope] = created.id;
+        if (scope != 'chat') {
+          _splitDeskEnabled = true;
+        }
+      });
+      _controller.selectTab(scope);
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to create session: $err')),
+      );
+    }
+  }
+
+  void _selectSidebarSession(String scope, String threadId) {
+    setState(() {
+      _activeThreadByScope[scope] = threadId;
+      if (scope != 'chat') {
+        _splitDeskEnabled = true;
+      }
+    });
+    _controller.selectTab(scope);
+  }
+
+  Future<void> _compactSidebarSession(
+    String scope,
+    StudioThreadInfo thread,
+  ) async {
+    final project = _controller.activeProject;
+    final client = _controller.client;
+    if (project == null || client == null) return;
+    final label = studioDisplayTitleForThread(thread, scope);
+    final focus = await showTextPromptDialog(
+      context,
+      title: 'Compact & new session',
+      message:
+          'Summarize "$label" into saved memory and open a fresh session.',
+      label: 'Focus (optional)',
+      hintText: 'Preserve decisions, asset notes, or open tasks…',
+      confirmLabel: 'Compact & New',
+      confirmKey: const Key('studio-confirm-compact-menu-btn'),
+      icon: Icons.compress_outlined,
+    );
+    if (focus == null || !mounted) return;
+    try {
+      final result = await client.compactAndReplaceThread(
+        project.id,
+        thread.id,
+        focus: focus.isEmpty ? null : focus,
+      );
+      if (!mounted) return;
+      setState(() {
+        _projectThreads = [
+          result.thread,
+          ..._projectThreads.where((t) => t.id != thread.id),
+        ];
+        _activeThreadByScope[scope] = result.thread.id;
+        if (scope != 'chat') {
+          _splitDeskEnabled = true;
+        }
+      });
+      _controller.selectTab(scope);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.memorySummary != null
+                ? 'Compacted memory into a new session.'
+                : 'Created a new session.',
+          ),
+        ),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to compact session: $err')),
+      );
+    }
+  }
+
+  Future<void> _deleteSidebarSession(
+    String scope,
+    StudioThreadInfo thread,
+  ) async {
+    final project = _controller.activeProject;
+    final client = _controller.client;
+    if (project == null || client == null) return;
+    final label = studioDisplayTitleForThread(thread, scope);
+    final action = await showDeleteSessionDialog(
+      context,
+      title: 'Delete session "$label"?',
+      message:
+          'Delete this session and its saved history, or compact its memory into a new session.',
+      deleteLabel: 'Delete',
+      compactLabel: 'Compact & New Session',
+      deleteKey: const Key('studio-confirm-delete-session-btn'),
+      compactKey: const Key('studio-confirm-compact-replace-session-btn'),
+    );
+    if (action == DeleteSessionAction.cancel || !mounted) return;
+    try {
+      if (action == DeleteSessionAction.compactAndNew) {
+        final result = await client.compactAndReplaceThread(
+          project.id,
+          thread.id,
+        );
+        if (!mounted) return;
+        setState(() {
+          _projectThreads = [
+            result.thread,
+            ..._projectThreads.where((t) => t.id != thread.id),
+          ];
+          _activeThreadByScope[scope] = result.thread.id;
+          if (scope != 'chat') {
+            _splitDeskEnabled = true;
+          }
+        });
+        _controller.selectTab(scope);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.memorySummary != null
+                  ? 'Compacted memory into a new session.'
+                  : 'Created a new session.',
+            ),
+          ),
+        );
+        return;
+      }
+      await client.deleteThread(project.id, thread.id);
+      if (!mounted) return;
+      setState(() {
+        _projectThreads = _projectThreads
+            .where((t) => t.id != thread.id)
+            .toList(growable: false);
+        if (_activeThreadByScope[scope] == thread.id) {
+          final remaining = _threadsForScope(scope);
+          _activeThreadByScope[scope] = remaining.isNotEmpty
+              ? remaining.first.id
+              : null;
+        }
+      });
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to delete session: $err')),
+      );
+    }
+  }
+
+  void _handleTranscriptFileTap(String path, int? line) {
+    _drawerCtrl.openFileAtLine(
+      path,
+      line,
+      filesKind: StudioDrawerTab.files,
+      filesTitle: StudioDrawerTab.files.label,
+    );
+    widget.chrome.toggleStudioRightRail(open: true);
+    if (mounted) setState(() {});
+  }
+
+  void _openDrawerTab(StudioDrawerTab kind, {bool allowDuplicate = false}) {
+    _drawerCtrl.openKind(
+      kind,
+      titleBuilder: _titleForDrawerTab,
+      allowDuplicate: allowDuplicate,
+    );
+    widget.chrome.toggleStudioRightRail(open: true);
+    if (mounted) setState(() {});
+  }
+
+  void _closeDrawerTab(String id) {
+    final empty = _drawerCtrl.closeTab(id);
+    if (empty) {
+      widget.chrome.toggleStudioRightRail(open: false);
+    }
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -77,10 +378,79 @@ class _StudioModeViewState extends State<StudioModeView> {
     widget.daemonController.addListener(_syncDaemonClient);
     widget.chrome.onStudioNewProject = () => unawaited(_openTemplateGallery());
     widget.chrome.onStudioRefresh = () => unawaited(_controller.refresh());
+    widget.chrome.onStudioOpenSearch = () => unawaited(_openStudioSearch());
+    widget.chrome.onStudioOpenProjectSettings = () =>
+        unawaited(_openProjectSettings());
+    widget.chrome.onStudioToggleTerminal = () =>
+        _openDrawerTab(StudioDrawerTab.terminal);
+    widget.chrome.onStudioOpenReview = () =>
+        _openDrawerTab(StudioDrawerTab.review);
+    widget.chrome.onStudioOpenFiles = () =>
+        _openDrawerTab(StudioDrawerTab.files);
+    widget.chrome.onStudioOpenWorkers = () =>
+        _openDrawerTab(StudioDrawerTab.workers);
+    widget.chrome.onStudioOpenProjectTab = () =>
+        _openDrawerTab(StudioDrawerTab.project);
     widget.chrome.onStudioNavigateTo = (projectId, {tab}) async {
       await _controller.selectProject(projectId, tab: tab);
     };
     _syncDaemonClient();
+  }
+
+  Future<void> _renameProjectDialog(StudioProjectInfo item) async {
+    final nextName = await showTextPromptDialog(
+      context,
+      title: 'Rename project',
+      label: 'Project name',
+      initialValue: item.name,
+      confirmLabel: 'Rename',
+      icon: Icons.drive_file_rename_outline,
+      inputKey: const Key('studio-rename-project-input'),
+      confirmKey: const Key('studio-rename-project-confirm'),
+      validator: (value) =>
+          value.trim().isEmpty ? 'Enter a project name.' : null,
+    );
+    if (nextName == null || !mounted) return;
+    final trimmed = nextName.trim();
+    if (trimmed == item.name) return;
+    try {
+      await _controller.renameProject(item.id, trimmed);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Renamed project to "$trimmed".')),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to rename project: $err')),
+      );
+    }
+  }
+
+  Future<void> _openProjectSettings([
+    StudioSettingsSection initialSection = StudioSettingsSection.constitution,
+  ]) async {
+    final project = _controller.activeProject;
+    if (project == null || !mounted) return;
+    await StudioProjectSettingsModal.show(
+      context,
+      client: _controller.client,
+      project: project,
+      manifest: _controller.activeManifest,
+      initialSection: initialSection,
+      onToggleModule: (moduleId) =>
+          unawaited(_controller.toggleModule(moduleId)),
+      onSaveDefaults: ({provider, model, effort}) =>
+          _controller.updateProjectDefaults(
+            provider: provider,
+            model: model,
+            effort: effort,
+          ),
+      onRenameProject: (name) => _controller.renameProject(project.id, name),
+      onOpenStudioDefaults: widget.onOpenStudioDefaults,
+      onOpenProviders: widget.onOpenProviders,
+      onOpenMcpVault: widget.onOpenStudioMcpVault,
+    );
   }
 
   @override
@@ -95,11 +465,46 @@ class _StudioModeViewState extends State<StudioModeView> {
 
   @override
   void dispose() {
+    widget.chrome.onStudioOpenSearch = null;
+    widget.chrome.onStudioOpenProjectSettings = null;
+    widget.chrome.onStudioToggleTerminal = null;
+    widget.chrome.onStudioOpenReview = null;
+    widget.chrome.onStudioOpenFiles = null;
+    widget.chrome.onStudioOpenWorkers = null;
+    widget.chrome.onStudioOpenProjectTab = null;
     widget.daemonController.removeListener(_syncDaemonClient);
     _controller.removeListener(_onStudioChanged);
+    _assetSearchCtrl.dispose();
+    _drawerCtrl.dispose();
     _controller.dispose();
     _ownedClient?.dispose();
     super.dispose();
+  }
+
+  Future<void> _openStudioSearch() async {
+    if (_controller.activeProject == null) return;
+    final picked = await showDialog<StudioAssetInfo>(
+      context: context,
+      builder: (_) => QuickPickDialog<StudioAssetInfo>(
+        dialogKey: const Key('studio-search-dialog'),
+        searchKey: const Key('studio-search-input'),
+        title: 'Search project assets',
+        searchHint: 'Search project assets…',
+        emptyText: 'No matching assets.',
+        items: _controller.assets,
+        filter: (a, q) =>
+            a.relPath.toLowerCase().contains(q) ||
+            a.kind.toLowerCase().contains(q) ||
+            a.id.toLowerCase().contains(q),
+        titleOf: (a) => a.relPath,
+        subtitleOf: (a) => a.kind,
+        iconOf: (_) => Icons.perm_media_outlined,
+        itemKeyOf: (a) => Key('studio-search-result-${a.id}'),
+      ),
+    );
+    if (picked != null && mounted) {
+      _controller.openAsset(picked);
+    }
   }
 
   void _syncDaemonClient() {
@@ -134,20 +539,102 @@ class _StudioModeViewState extends State<StudioModeView> {
     widget.chrome.updateStudio(
       activeProjectId: project?.id,
       activeProjectName: project?.name,
+      activeProjectPath: project?.rootPath,
       activeKind: project?.studioKind,
       activeModules: project?.modules ?? const [],
       activeTab: _controller.activeTab,
+      activeTabLabel: _controller.activeTabLabel,
     );
     widget.onNavStateChanged?.call();
+    if (project == null) {
+      _threadsLoadedProjectId = null;
+      _needsReviewLoadedProjectId = null;
+      _projectThreads = const [];
+      _activeThreadByScope.clear();
+      widget.chrome.updateStudioRuntimeState(needsReviewCount: 0);
+    } else {
+      if (project.id != _threadsLoadedProjectId) {
+        _projectThreads = const [];
+        _activeThreadByScope.clear();
+        unawaited(_loadProjectThreads(project));
+      }
+      if (project.id != _needsReviewLoadedProjectId) {
+        unawaited(_loadNeedsReviewCount(project));
+      }
+    }
     if (mounted) setState(() {});
   }
 
-  Future<void> _openTemplateGallery() async {
+  Future<String?> _pickDirectory({String? initialDirectory}) {
+    return resolvePickDirectory(widget.pickDirectory)(
+      initialDirectory: initialDirectory,
+    );
+  }
+
+  Future<void> _revealInFileManager(String dirPath) async {
+    try {
+      if (Platform.isMacOS) {
+        await Process.run('open', [dirPath]);
+      } else if (Platform.isWindows) {
+        await Process.run('explorer', [dirPath]);
+      } else {
+        await Process.run('xdg-open', [dirPath]);
+      }
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not open folder: $err')),
+      );
+    }
+  }
+
+  Future<void> _openExistingProject() async {
+    final picked = await _pickDirectory(
+      initialDirectory: _controller.activeProject?.rootPath,
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    try {
+      final res = await _controller.openProject(picked);
+      if (!mounted) return;
+      if (res.project != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Opened "${res.project!.name}".')),
+        );
+        return;
+      }
+      if (res.needsSetup) {
+        await _openTemplateGallery(
+          initialRootPath: res.rootPath,
+          initialName: res.suggestedName,
+          bannerMessage:
+              'No studio.jsonc found in this folder. Choose a studio template and modules to set up this project.',
+        );
+      }
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to open Studio project: $err')),
+      );
+    }
+  }
+
+  Future<void> _openTemplateGallery({
+    String? initialRootPath,
+    String? initialName,
+    String? bannerMessage,
+  }) async {
+    final gitDefaults = await _controller.fetchGitDefaults();
+    if (!mounted) return;
     final result = await showDialog<TemplateGalleryResult>(
       context: context,
       builder: (_) => TemplateGalleryDialog(
         templates: _controller.templates,
-        pickDirectory: widget.pickDirectory,
+        pickDirectory: _pickDirectory,
+        initialRootPath: initialRootPath,
+        initialName: initialName,
+        initialGitUserName: gitDefaults.userName,
+        initialGitUserEmail: gitDefaults.userEmail,
+        bannerMessage: bannerMessage,
       ),
     );
     if (result == null || !mounted) return;
@@ -159,6 +646,8 @@ class _StudioModeViewState extends State<StudioModeView> {
         studioKind: result.studioKind,
         modules: result.modules,
         targetRuntime: result.targetRuntime,
+        gitUserName: result.gitUserName,
+        gitUserEmail: result.gitUserEmail,
       );
     } catch (err) {
       if (!mounted) return;
@@ -183,883 +672,195 @@ class _StudioModeViewState extends State<StudioModeView> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
     final project = _controller.activeProject;
+    final drawerTabs = [
+      for (final tab in _drawerCtrl.tabs)
+        StudioRightTabInstance(id: tab.id, kind: tab.kind, title: tab.title),
+    ];
 
     return ListenableBuilder(
       listenable: widget.chrome,
       builder: (context, _) {
-        return Row(
-          children: [
-            if (widget.chrome.studioLeftRailOpen)
-              Container(
-                width: widget.chrome.studioLeftWidth,
-                decoration: BoxDecoration(
-                  color: colors.card,
-                  border: Border(right: BorderSide(color: colors.hairline)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (widget.sidebarHeader != null) widget.sidebarHeader!,
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Projects',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w600,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ),
-                          FilledButton.icon(
-                            key: const Key('studio-new-project-btn'),
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              minimumSize: const Size(0, 26),
-                              textStyle: const TextStyle(fontSize: 11.5),
-                            ),
-                            onPressed: _controller.client == null
-                                ? null
-                                : () => unawaited(_openTemplateGallery()),
-                            icon: const Icon(Icons.add, size: 13),
-                            label: const Text('New'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_controller.projects.isNotEmpty)
-                      SizedBox(
-                        height: (_controller.projects.length * 40.0).clamp(
-                          40.0,
-                          160.0,
-                        ),
-                        child: ListView(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          children: [
-                            for (final item in _controller.projects)
-                              _ProjectRow(
-                                project: item,
-                                selected: item.id == project?.id,
-                                onTap: () => unawaited(
-                                  _controller.selectProject(item.id),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    if (project != null) ...[
-                      Divider(height: 1, color: colors.hairline),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: _ModuleCategoryRail(
-                                categories: _controller.activeCategories,
-                                activeTab: _controller.activeTab,
-                                onSelect: _controller.selectTab,
-                              ),
-                            ),
-                            Divider(height: 1, color: colors.hairline),
-                            Expanded(
-                              flex: 2,
-                              child: _AssetTreeSection(controller: _controller),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Divider(height: 1, color: colors.hairline),
-                      Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: widget.onOpenProviders,
-                                icon: const Icon(Icons.key_outlined, size: 13),
-                                label: const Text('Providers'),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            IconButton(
-                              key: const Key('studio-unregister-project-btn'),
-                              tooltip: 'Remove project from registry',
-                              onPressed: () =>
-                                  unawaited(_confirmUnregister(project)),
-                              icon: Icon(
-                                Icons.delete_outline,
-                                size: 16,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ] else
-                      const Spacer(),
-                  ],
-                ),
-              ),
-            Expanded(
-              child: _StudioStage(
-                controller: _controller,
-                project: project,
-                daemonStatus: widget.daemonController.status,
-                daemonRunning: widget.daemonController.isRunning,
-                daemonError: widget.daemonController.lastError,
-                studioEnabled:
-                    widget.daemonController.statusInfo?.studioEnabled,
-                onStartDaemon: () =>
-                    unawaited(widget.daemonController.startServer()),
-                onNewProject: _openTemplateGallery,
-                onOpenHub: widget.onOpenHub,
-              ),
+        return WorkbenchScaffold(
+          leftOpen: widget.chrome.studioLeftRailOpen,
+          leftWidth: widget.chrome.studioLeftWidth,
+          leftHandleKey: const Key('studio-left-resize-handle'),
+          onLeftWidthChanged: widget.chrome.setStudioLeftWidth,
+          leftPane: StudioLeftRail(
+            controller: _controller,
+            project: project,
+            sidebarHeader: widget.sidebarHeader,
+            ideLauncher: widget.ideLauncher,
+            assetSearchController: _assetSearchCtrl,
+            explorerTab: _explorerTab,
+            onExplorerTabChanged: (next) =>
+                setState(() => _explorerTab = next),
+            threadsForScope: _threadsForScope,
+            activeThreadByScope: _activeThreadByScope,
+            splitDeskEnabled: _splitDeskEnabled,
+            onNewProject: () => unawaited(_openTemplateGallery()),
+            onOpenExistingProject: () => unawaited(_openExistingProject()),
+            onRevealFolder: (path) => unawaited(_revealInFileManager(path)),
+            onRenameProject: (item) => unawaited(_renameProjectDialog(item)),
+            onConfirmRemoveProject: (item) =>
+                unawaited(_confirmUnregister(item)),
+            onCreateSession: (scope) =>
+                unawaited(_createSidebarSession(scope)),
+            onSelectSession: _selectSidebarSession,
+            onDeleteSession: (scope, thread) =>
+                unawaited(_deleteSidebarSession(scope, thread)),
+            onCompactSession: (scope, thread) =>
+                unawaited(_compactSidebarSession(scope, thread)),
+            onOpenProjectSettings: () => unawaited(_openProjectSettings()),
+            onOpenGlobalSettings: widget.onOpenGlobalSettings,
+            categoryIconFor: studioCategoryIcon,
+          ),
+          center: StudioStage(
+            controller: _controller,
+            project: project,
+            daemon: StudioDaemonStatus(
+              status: widget.daemonController.status,
+              running: widget.daemonController.isRunning,
+              error: widget.daemonController.lastError,
+              studioEnabled: widget.daemonController.statusInfo?.studioEnabled,
             ),
-            if (widget.chrome.studioRightRailOpen && project != null)
-              Container(
-                width: widget.chrome.studioRightWidth,
-                decoration: BoxDecoration(
-                  color: colors.card,
-                  border: Border(left: BorderSide(color: colors.hairline)),
-                ),
-                child: _StudioInspectorPane(
+            bridge: widget.bridge,
+            chrome: widget.chrome,
+            pickDirectory: _pickDirectory,
+            pickFile: widget.pickFile,
+            draftStore: widget.draftStore,
+            splitDesk: StudioSplitDeskState(
+              enabled: _splitDeskEnabled,
+              chatOnLeft: _chatOnLeft,
+              chatWidth: _splitChatWidth,
+              narrowShowChat: _narrowShowChat,
+              workersOpen:
+                  widget.chrome.studioRightRailOpen &&
+                  _drawerCtrl.activeTab?.kind == StudioDrawerTab.workers,
+              activeThreadByScope: _activeThreadByScope,
+            ),
+            chatContext: StudioChatContextBridge(
+              pendingPrompt: _pendingContextPrompt,
+              pendingRoleId: _pendingContextRoleId,
+              overrideLabel: _contextOverrideLabel,
+              onAskDirectorWithContext: (contextLabel, {prompt, roleId}) {
+                setState(() {
+                  _splitDeskEnabled = true;
+                  _narrowShowChat = true;
+                  _contextOverrideLabel = contextLabel;
+                  _pendingContextPrompt = prompt;
+                  _pendingContextRoleId = roleId;
+                });
+              },
+              onClearPendingPrompt: () {
+                if (!mounted) return;
+                setState(() {
+                  _pendingContextPrompt = null;
+                  _pendingContextRoleId = null;
+                });
+              },
+              onDismissContext: () {
+                if (!mounted) return;
+                setState(() => _contextOverrideLabel = null);
+              },
+            ),
+            navigation: StudioNavigationCallbacks(
+              onOpenProviders: widget.onOpenProviders,
+              onOpenStudioDefaults: widget.onOpenStudioDefaults,
+              onOpenStudioMcpVault: widget.onOpenStudioMcpVault,
+              onOpenHfModels: widget.onOpenHfModels,
+              onOpenHub: widget.onOpenHub,
+            ),
+            actions: StudioStageActions(
+              onStartDaemon: () =>
+                  unawaited(widget.daemonController.startServer()),
+              onOpenProject: () => unawaited(_openExistingProject()),
+              onNewProject: () => unawaited(_openTemplateGallery()),
+              onOpenFolder: (path) => unawaited(_revealInFileManager(path)),
+              onThreadCreated: (scope, thread) {
+                if (!mounted) return;
+                setState(() {
+                  if (!_projectThreads.any((t) => t.id == thread.id)) {
+                    _projectThreads = [thread, ..._projectThreads];
+                  }
+                  _activeThreadByScope[scope] = thread.id;
+                });
+              },
+              onThreadsChanged: () {
+                final current = _controller.activeProject;
+                if (current != null) {
+                  unawaited(_loadProjectThreads(current));
+                }
+              },
+              onToggleSplitDesk: () =>
+                  setState(() => _splitDeskEnabled = !_splitDeskEnabled),
+              onToggleChatSide: () =>
+                  setState(() => _chatOnLeft = !_chatOnLeft),
+              onSplitChatWidthChanged: (w) =>
+                  setState(() => _splitChatWidth = w),
+              onToggleWorkers: _toggleWorkersDrawer,
+              onSetNarrowShowChat: (showChat) =>
+                  setState(() => _narrowShowChat = showChat),
+              onOpenFile: _handleTranscriptFileTap,
+            ),
+          ),
+          rightOpen: widget.chrome.studioRightRailOpen && project != null,
+          rightWidth: widget.chrome.studioRightWidth,
+          rightHandleKey: const Key('studio-right-resize-handle'),
+          onRightWidthChanged: widget.chrome.setStudioRightWidth,
+          onDismissRightOverlay: () =>
+              widget.chrome.toggleStudioRightRail(open: false),
+          rightPane: project != null
+              ? StudioDrawerPanel(
+                  client: _controller.client,
+                  bridge: widget.bridge,
                   project: project,
                   manifest: _controller.activeManifest,
+                  tabs: drawerTabs,
+                  activeTabId: _drawerCtrl.activeTabId,
+                  onSelectTab: (id) {
+                    _drawerCtrl.selectTab(id);
+                    if (mounted) setState(() {});
+                  },
+                  onCloseTab: _closeDrawerTab,
+                  onNewLauncherTab: () {
+                    _drawerCtrl.openLauncher();
+                    widget.chrome.toggleStudioRightRail(open: true);
+                    if (mounted) setState(() {});
+                  },
+                  onOpenKind: _openDrawerTab,
+                  onNewTerminal: () => _openDrawerTab(
+                    StudioDrawerTab.terminal,
+                    allowDuplicate: true,
+                  ),
+                  fileOpenRequest: _drawerCtrl.fileOpenRequest,
+                  onOpenChanges: () => _controller.selectTab('changes'),
+                  ideLauncher: widget.ideLauncher,
+                  refreshRevision: _controller.needsReviewRevision,
+                  onNeedsReviewCountChanged: (count) =>
+                      widget.chrome.updateStudioRuntimeState(
+                        needsReviewCount: count,
+                      ),
                   onToggleModule: (moduleId) =>
                       unawaited(_controller.toggleModule(moduleId)),
-                ),
-              ),
-          ],
+                  onSaveDefaults: ({provider, model, effort}) =>
+                      _controller.updateProjectDefaults(
+                        provider: provider,
+                        model: model,
+                        effort: effort,
+                      ),
+                  onOpenStudioDefaults: widget.onOpenStudioDefaults,
+                  onOpenProviders: widget.onOpenProviders,
+                  onOpenMcpVault: widget.onOpenStudioMcpVault,
+                  onOpenProjectSettings: () =>
+                      unawaited(_openProjectSettings()),
+                  onClose: () =>
+                      widget.chrome.toggleStudioRightRail(open: false),
+                  terminalKeys: _drawerCtrl.terminalKeys,
+                )
+              : null,
         );
       },
-    );
-  }
-}
-
-class _ProjectRow extends StatelessWidget {
-  const _ProjectRow({
-    required this.project,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final StudioProjectInfo project;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return InkWell(
-      key: Key('studio-project-${project.id}'),
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(6),
-      child: Container(
-        height: 36,
-        margin: const EdgeInsets.only(bottom: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: selected ? colors.tintFill(colors.primary) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: selected ? colors.primary.withValues(alpha: 0.4) : Colors.transparent,
-          ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                project.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: colors.foregroundStrong,
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            StatusBadge(label: studioModuleLabel(project.studioKind)),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModuleCategoryRail extends StatelessWidget {
-  const _ModuleCategoryRail({
-    required this.categories,
-    required this.activeTab,
-    required this.onSelect,
-  });
-
-  final List<StudioNavCategory> categories;
-  final String activeTab;
-  final ValueChanged<String> onSelect;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final sections = <String, List<StudioNavCategory>>{};
-    for (final cat in categories) {
-      sections.putIfAbsent(cat.section, () => []).add(cat);
-    }
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      children: [
-        for (final entry in sections.entries) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
-            child: Text(
-              entry.key.toUpperCase(),
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.7,
-                color: colors.mutedForeground,
-              ),
-            ),
-          ),
-          for (final cat in entry.value)
-            InkWell(
-              key: Key('studio-rail-${cat.id}'),
-              onTap: () => onSelect(cat.id),
-              borderRadius: BorderRadius.circular(6),
-              child: Container(
-                height: 30,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: activeTab == cat.id
-                      ? colors.accent
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        cat.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: activeTab == cat.id
-                              ? colors.foregroundStrong
-                              : colors.foreground,
-                        ),
-                      ),
-                    ),
-                    if (cat.phaseLabel != null)
-                      Text(
-                        cat.phaseLabel!,
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-        ],
-      ],
-    );
-  }
-}
-
-class _StudioStage extends StatelessWidget {
-  const _StudioStage({
-    required this.controller,
-    required this.project,
-    required this.daemonStatus,
-    required this.daemonRunning,
-    required this.daemonError,
-    required this.studioEnabled,
-    required this.onStartDaemon,
-    required this.onNewProject,
-    this.onOpenHub,
-  });
-
-  final StudioController controller;
-  final StudioProjectInfo? project;
-  final DaemonStatus daemonStatus;
-  final bool daemonRunning;
-  final String? daemonError;
-  final bool? studioEnabled;
-  final VoidCallback onStartDaemon;
-  final VoidCallback onNewProject;
-  final VoidCallback? onOpenHub;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final studioDisabled = daemonRunning && studioEnabled == false;
-    final daemonStarting = daemonStatus == DaemonStatus.starting;
-    final daemonStoppedOrError =
-        !daemonRunning && daemonStatus != DaemonStatus.starting;
-    if (project == null) {
-      return Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.auto_awesome_mosaic_outlined,
-                  size: 36,
-                  color: colors.mutedForeground,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Create games, video, audio, design & AI',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w600,
-                    color: colors.foregroundStrong,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Start a single-discipline project or combine modules in one isolated Studio workspace.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
-                ),
-                if (daemonStarting) ...[
-                  const SizedBox(height: 14),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Starting local daemon…',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
-                  ),
-                ] else if (daemonStoppedOrError) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    daemonError ?? 'Local daemon is not running.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: daemonStatus == DaemonStatus.error
-                          ? colors.destructive
-                          : colors.mutedForeground,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    key: const Key('studio-start-daemon-btn'),
-                    onPressed: onStartDaemon,
-                    icon: const Icon(Icons.play_arrow, size: 15),
-                    label: const Text('Start Daemon'),
-                  ),
-                ] else if (studioDisabled) ...[
-                  const SizedBox(height: 12),
-                  Text(
-                    'Studio mode is disabled on this daemon.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: colors.warning,
-                    ),
-                  ),
-                ] else if (controller.error != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    controller.error!,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11.5, color: colors.destructive),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    key: const Key('studio-retry-btn'),
-                    onPressed: controller.client == null
-                        ? null
-                        : () => unawaited(controller.refresh()),
-                    icon: const Icon(Icons.refresh, size: 14),
-                    label: const Text('Retry'),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  key: const Key('studio-empty-new-project'),
-                  onPressed:
-                      controller.client == null ||
-                          !daemonRunning ||
-                          studioDisabled
-                      ? null
-                      : onNewProject,
-                  icon: const Icon(Icons.add, size: 15),
-                  label: const Text('New Studio Project'),
-                ),
-                if (onOpenHub != null) ...[
-                  const SizedBox(height: 12),
-                  TextButton(
-                    key: const Key('studio-crosslink-hub'),
-                    onPressed: onOpenHub,
-                    child: const Text(
-                      'Need recurring background runs? Open Hub.',
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    final current = project!;
-    final activeCategory = controller.activeTab == 'asset_preview'
-        ? const StudioNavCategory(
-            id: 'asset_preview',
-            label: 'Asset Preview',
-            section: 'Assets',
-          )
-        : controller.activeCategories.firstWhere(
-            (c) => c.id == controller.activeTab,
-            orElse: () => controller.activeCategories.first,
-          );
-
-    return Padding(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      current.name,
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: colors.foregroundStrong,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      current.rootPath,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              StatusBadge(label: studioModuleLabel(current.studioKind)),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Divider(height: 1, color: colors.hairline),
-          const SizedBox(height: 16),
-          Expanded(
-            child: switch (activeCategory.id) {
-              'overview' => WorkerJobsView(
-                client: controller.client,
-                project: current,
-              ),
-              'constitution' => ConstitutionView(
-                client: controller.client,
-                projectId: current.id,
-                manifest: controller.activeManifest,
-              ),
-              'asset_preview' => AssetPreviewTabs(
-                client: controller.client,
-                projectId: current.id,
-                tabs: controller.openTabs,
-                activeAssetId: controller.activeAssetId,
-                onSelect: (assetId) {
-                  for (final t in controller.openTabs) {
-                    if (t.asset.id == assetId) {
-                      controller.openAsset(t.asset);
-                      break;
-                    }
-                  }
-                },
-                onPin: controller.pinTab,
-                onClose: controller.closeTab,
-              ),
-              'game_2d' => SpriteWorkshopView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'ai_prompt_arena' => PromptArenaView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'ai_eval_matrix' => EvalMatrixView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'ai_agent_flows' => AgentFlowView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'ai_traces' => AgentTraceView(
-                client: controller.client,
-                projectId: current.id,
-                assets: controller.assets,
-              ),
-              'ai_mcp_lab' => McpLabView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'design_canvas' => DesignCanvasView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'design_tokens' => DesignTokensView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'game_screens' => ScreenDesignerView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'audio_daw' => AudioDawView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'audio_sfx' => AudioPreviewView(
-                client: controller.client,
-                projectId: current.id,
-                assets: controller.assets,
-              ),
-              'video_timeline' || 'video_captions' => VideoNleView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'motion_graphics' => MotionEditorView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'game_3d' => Model3DViewport(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'spatial_staging' => Model3DViewport(
-                client: controller.client,
-                projectId: current.id,
-                spatialMode: true,
-              ),
-              'game_spine' => SpineEditorView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'game_physics' => PhysicsSandboxView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'game_vfx' => const SimpleGameToolView(
-                title: 'GFX / VFX & Shaders',
-                subtitle: 'Validates .vfx.json emitters, .wgsl/.glsl shaders, and *.tsl.ts schemas.',
-                badge: 'VFX / TSL',
-              ),
-              'game_maps' => const SimpleGameToolView(
-                title: 'Maps & Levels',
-                subtitle: 'Inspects .map3d.json modular placements, Gaussian splats, and .map2d.json/.tmj/.ldtk tilemaps.',
-                badge: 'Maps 2D/3D',
-              ),
-              'game_narrative' => const SimpleGameToolView(
-                title: 'Narrative & Dialogue Graph',
-                subtitle: 'Simulates branching choices and audits dead-end nodes and missing locale keys.',
-                badge: 'Narrative',
-              ),
-              'review' => ReviewDiffView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'links' => ProjectLinksView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              'comic_pages' => ComicLayoutView(projectId: current.id),
-              'course_builder' => CourseStudioView(projectId: current.id),
-              'exports' => CodeWiringView(
-                client: controller.client,
-                projectId: current.id,
-              ),
-              _ => Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    activeCategory.label,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: colors.foregroundStrong,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    activeCategory.phaseLabel == null
-                        ? 'Active modules: ${current.modules.map(studioModuleLabel).join(', ')}.'
-                        : 'Scheduled for ${activeCategory.phaseLabel}. Project manifest and isolated Studio profile are ready.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                ],
-              ),
-            },
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StudioInspectorPane extends StatelessWidget {
-  const _StudioInspectorPane({
-    required this.project,
-    required this.manifest,
-    required this.onToggleModule,
-  });
-
-  final StudioProjectInfo project;
-  final StudioManifestDoc? manifest;
-  final ValueChanged<String> onToggleModule;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return ListView(
-      padding: const EdgeInsets.all(12),
-      children: [
-        Text(
-          'INSPECTOR',
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.7,
-            color: colors.mutedForeground,
-          ),
-        ),
-        const SizedBox(height: 10),
-        _MetaRow(label: 'Profile', value: 'Studio (isolated DB & vault)'),
-        _MetaRow(label: 'Kind', value: studioModuleLabel(project.studioKind)),
-        if (project.targetRuntime != null)
-          _MetaRow(label: 'Target', value: project.targetRuntime!),
-        if (manifest != null)
-          _MetaRow(
-            label: 'Manifest SHA',
-            value: manifest!.sha256.substring(
-              0,
-              manifest!.sha256.length.clamp(0, 12),
-            ),
-          ),
-        const SizedBox(height: 12),
-        Text(
-          'MODULES',
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.7,
-            color: colors.mutedForeground,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            for (final moduleId in allStudioModules)
-              FilterChip(
-                label: Text(studioModuleLabel(moduleId)),
-                selected: project.modules.contains(moduleId),
-                onSelected: (_) => onToggleModule(moduleId),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _AssetTreeSection extends StatelessWidget {
-  const _AssetTreeSection({required this.controller});
-
-  final StudioController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final items = controller.filteredAssets;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(10, 6, 6, 4),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'ASSETS (${items.length})',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.7,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-              ),
-              IconButton(
-                key: const Key('studio-reindex-assets-btn'),
-                tooltip: 'Reindex project assets',
-                iconSize: 14,
-                visualDensity: VisualDensity.compact,
-                onPressed: controller.reindexing
-                    ? null
-                    : () => unawaited(controller.reindexActiveProject()),
-                icon: const Icon(Icons.refresh),
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-          child: SizedBox(
-            height: 28,
-            child: TextField(
-              key: const Key('studio-asset-search'),
-              onChanged: controller.setAssetFilter,
-              style: const TextStyle(fontSize: 11.5),
-              decoration: const InputDecoration(
-                hintText: 'Filter assets...',
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 6,
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: items.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.all(10),
-                  child: Text(
-                    'No indexed assets yet.',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  itemCount: items.length,
-                  itemBuilder: (context, idx) {
-                    final asset = items[idx];
-                    final active =
-                        controller.activeTab == 'asset_preview' &&
-                        controller.activeAssetId == asset.id;
-                    return GestureDetector(
-                      key: Key('studio-asset-row-${asset.id}'),
-                      onTap: () => controller.openAsset(asset, pin: false),
-                      onDoubleTap: () => controller.openAsset(asset, pin: true),
-                      child: Container(
-                        height: 26,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
-                        decoration: BoxDecoration(
-                          color: active ? colors.accent : Colors.transparent,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                asset.fileName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: active
-                                      ? colors.foregroundStrong
-                                      : colors.foreground,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              asset.kind,
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-}
-
-class _MetaRow extends StatelessWidget {
-  const _MetaRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 84,
-            child: Text(
-              label,
-              style: TextStyle(fontSize: 11, color: colors.mutedForeground),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: TextStyle(fontSize: 11.5, color: colors.foreground),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

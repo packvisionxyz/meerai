@@ -19,48 +19,33 @@ class SettingsPageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 28),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: AppTypography.pageTitle(colors.foreground),
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 4),
                 Text(
-                  title,
-                  style: TextStyle(
-                    fontFamilyFallback: AppTypography.sansFallback,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                    height: 1.25,
-                    letterSpacing: -0.3,
-                    color: colors.foreground,
-                  ),
+                  subtitle!,
+                  style: AppTypography.bodySecondary(colors.mutedForeground),
                 ),
-                if (subtitle != null && subtitle!.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle!,
-                    style: TextStyle(
-                      fontFamilyFallback: AppTypography.sansFallback,
-                      fontSize: 12.5,
-                      height: 1.42,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                ],
               ],
-            ),
+            ],
           ),
-          if (trailing != null) ...[
-            const SizedBox(width: AppSpacing.md),
-            trailing!,
-          ],
+        ),
+        if (trailing != null) ...[
+          const SizedBox(width: AppSpacing.md),
+          trailing!,
         ],
-      ),
+      ],
     );
   }
 }
@@ -69,18 +54,20 @@ class SettingsGroup extends StatelessWidget {
   const SettingsGroup({
     super.key,
     this.title,
+    this.subtitle,
     this.trailing,
     required this.children,
   });
 
   final String? title;
+  final String? subtitle;
   final Widget? trailing;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final hasHeader = title != null || trailing != null;
+    final hasHeader = title != null || subtitle != null || trailing != null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -88,17 +75,27 @@ class SettingsGroup extends StatelessWidget {
         if (hasHeader) ...[
           Row(
             children: [
-              if (title != null)
+              if (title != null || (subtitle != null && subtitle!.isNotEmpty))
                 Expanded(
-                  child: Text(
-                    title!,
-                    style: TextStyle(
-                      fontFamilyFallback: AppTypography.sansFallback,
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.1,
-                      color: colors.foreground,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (title != null)
+                        Text(
+                          title!,
+                          style: AppTypography.settingsHeadingStyle(
+                            colors.foreground,
+                          ),
+                        ),
+                      if (subtitle != null && subtitle!.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle!,
+                          style: AppTypography.caption(colors.mutedForeground),
+                        ),
+                      ],
+                    ],
                   ),
                 )
               else
@@ -138,7 +135,7 @@ class SettingsRow extends StatelessWidget {
     this.subtitle,
     required this.trailing,
     this.onTap,
-    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+    this.padding = AppInsets.settingsRow,
   });
 
   final String title;
@@ -162,21 +159,13 @@ class SettingsRow extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: colors.foreground,
-                  ),
+                  style: AppTypography.rowTitle(colors.foreground),
                 ),
                 if (subtitle != null && subtitle!.isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(
                     subtitle!,
-                    style: TextStyle(
-                      fontSize: 12.0,
-                      height: 1.38,
-                      color: colors.mutedForeground,
-                    ),
+                    style: AppTypography.caption(colors.mutedForeground),
                   ),
                 ],
               ],
@@ -193,6 +182,117 @@ class SettingsRow extends StatelessWidget {
       semanticHint: subtitle,
       onTap: onTap,
       child: row,
+    );
+  }
+}
+
+class SettingsFooterBar extends StatelessWidget {
+  const SettingsFooterBar({
+    super.key,
+    this.leading,
+    this.statusText,
+    this.statusTone,
+    this.actions = const <Widget>[],
+    this.decorated = true,
+  });
+
+  final Widget? leading;
+  final String? statusText;
+  final AppTone? statusTone;
+  final List<Widget> actions;
+  final bool decorated;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final statusColor = statusTone != null
+        ? colors.toneTextColor(statusTone!)
+        : colors.mutedForeground;
+    final statusWeight =
+        statusTone == AppTone.destructive || statusTone == AppTone.success
+        ? FontWeight.w500
+        : FontWeight.w400;
+
+    final row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppControlSize.toolbar),
+      child: Row(
+        children: [
+          Expanded(
+            child:
+                leading ??
+                (statusText != null
+                    ? Text(
+                        statusText!,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.controlLabel(
+                          statusColor,
+                          fontWeight: statusWeight,
+                        ),
+                      )
+                    : const SizedBox.shrink()),
+          ),
+          if (actions.isNotEmpty) ...[
+            const SizedBox(width: AppSpacing.md),
+            Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              children: actions,
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (!decorated) return row;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const AppDivider(),
+        Container(
+          color: colors.bandFooter,
+          padding: AppInsets.dialogFooter,
+          child: row,
+        ),
+      ],
+    );
+  }
+}
+
+class SettingsOfflineState extends StatelessWidget {
+  const SettingsOfflineState({
+    super.key,
+    required this.message,
+    this.icon = Icons.cloud_off_outlined,
+  });
+
+  final String message;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.xxl),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 28, color: colors.mutedForeground),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: AppTypography.bodySecondary(colors.mutedForeground),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

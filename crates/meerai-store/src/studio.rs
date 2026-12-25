@@ -1,16 +1,17 @@
 use anyhow::{Context, Result, bail};
 use meerai_core::env::now_millis;
+use meerai_core::network::{NetworkAccessMode, NetworkPolicy};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use crate::Store;
 
 macro_rules! studio_enum {
-    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+    ($name:ident { $($(#[$meta:meta])* $variant:ident => $text:literal $(| $alias:literal)*),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum $name {
-            $($variant),+
+            $($(#[$meta])* $variant),+
         }
 
         impl $name {
@@ -22,7 +23,7 @@ macro_rules! studio_enum {
 
             pub fn parse(raw: &str) -> Result<Self> {
                 match raw.trim().to_ascii_lowercase().as_str() {
-                    $($text => Ok(Self::$variant),)+
+                    $($text $(| $alias)* => Ok(Self::$variant),)+
                     other => bail!("invalid {}: {other}", stringify!($name)),
                 }
             }
@@ -35,7 +36,8 @@ studio_enum!(StudioKind {
     Video => "video",
     Audio => "audio",
     Design => "design",
-    AiDev => "ai_dev",
+    #[serde(alias = "ai_dev")]
+    Dev => "dev" | "ai_dev",
     Motion => "motion",
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
@@ -48,7 +50,8 @@ studio_enum!(StudioModule {
     Video => "video",
     Audio => "audio",
     Design => "design",
-    AiDev => "ai_dev",
+    #[serde(alias = "ai_dev")]
+    Dev => "dev" | "ai_dev",
     Motion => "motion",
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
@@ -161,39 +164,6 @@ studio_enum!(StudioSnapshotSource {
     Capture => "capture",
 });
 
-studio_enum!(StudioReviewStatus {
-    Open => "open",
-    ChangesRequested => "changes_requested",
-    Approved => "approved",
-    Resolved => "resolved",
-});
-
-studio_enum!(StudioReviewSeverity {
-    Note => "note",
-    Minor => "minor",
-    Major => "major",
-    Blocker => "blocker",
-});
-
-studio_enum!(StudioAnchorKind {
-    Image2d => "image_2d",
-    SpriteFrame => "sprite_frame",
-    SpinePose => "spine_pose",
-    ScreenNode => "screen_node",
-    Camera3d => "camera_3d",
-    MapCoord => "map_coord",
-    PhysicsBody => "physics_body",
-    VideoFrame => "video_frame",
-    AudioRegion => "audio_region",
-    DesignNode => "design_node",
-    EvalCase => "eval_case",
-});
-
-studio_enum!(StudioAuthorKind {
-    Operator => "operator",
-    Agent => "agent",
-});
-
 studio_enum!(StudioPlaytestState {
     Running => "running",
     Exited => "exited",
@@ -213,7 +183,107 @@ studio_enum!(StudioToolProfile {
     Full => "full",
 });
 
+studio_enum!(StudioThreadKind {
+    Director => "director",
+    DirectWorker => "direct_worker",
+    ChangeRequest => "change_request",
+});
+
+studio_enum!(StudioThreadStatus {
+    Idle => "idle",
+    Running => "running",
+    WaitingApproval => "waiting_approval",
+    WaitingQuestion => "waiting_question",
+    Archived => "archived",
+});
+
+studio_enum!(StudioPermissionKind {
+    Network => "network",
+    Binary => "binary",
+    Mcp => "mcp",
+});
+
+studio_enum!(StudioPermissionStatus {
+    Pending => "pending",
+    Approved => "approved",
+    Denied => "denied",
+});
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioNetworkPolicy {
+    #[serde(default)]
+    pub mode: NetworkAccessMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowlist: Vec<String>,
+}
+
+impl StudioNetworkPolicy {
+    pub fn deny() -> Self {
+        Self {
+            mode: NetworkAccessMode::Deny,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allow_all() -> Self {
+        Self {
+            mode: NetworkAccessMode::AllowAll,
+            allowlist: Vec::new(),
+        }
+    }
+
+    pub fn allowlist(patterns: Vec<String>) -> Self {
+        Self {
+            mode: NetworkAccessMode::Allowlist,
+            allowlist: patterns,
+        }
+    }
+
+    pub fn to_network_policy(&self) -> NetworkPolicy {
+        NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
+    }
+
+    pub fn add_host_pattern(&mut self, pattern: String) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.mode == NetworkAccessMode::Deny {
+            self.mode = NetworkAccessMode::Allowlist;
+        }
+        if !self.allowlist.iter().any(|existing| existing == trimmed) {
+            self.allowlist.push(trimmed.to_string());
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioPermissionRequest {
+    pub id: String,
+    pub project_id: String,
+    pub thread_id: Option<String>,
+    pub role_id: String,
+    pub kind: StudioPermissionKind,
+    pub target: String,
+    pub reason: String,
+    pub status: StudioPermissionStatus,
+    pub decision_note: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioPermissionRequest {
+    pub id: String,
+    pub project_id: String,
+    pub thread_id: Option<String>,
+    pub role_id: String,
+    pub kind: StudioPermissionKind,
+    pub target: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioProject {
     pub id: String,
     pub root_path: String,
@@ -222,9 +292,25 @@ pub struct StudioProject {
     pub modules: Vec<StudioModule>,
     pub target_runtime: Option<String>,
     pub manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub project_max_cost_usd: Option<f64>,
+    #[serde(default = "default_empty_json_obj")]
+    pub role_tier_models_json: String,
+    #[serde(default = "default_constitution_version")]
+    pub constitution_version: i64,
+    #[serde(default)]
+    pub network_policy: Option<StudioNetworkPolicy>,
     pub last_indexed_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+}
+
+fn default_empty_json_obj() -> String {
+    "{}".to_string()
+}
+
+fn default_constitution_version() -> i64 {
+    1
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -245,6 +331,7 @@ pub struct StudioProjectPatch {
     pub modules: Option<Vec<StudioModule>>,
     pub target_runtime: Option<Option<String>>,
     pub manifest_sha256: Option<Option<String>>,
+    pub network_policy: Option<Option<StudioNetworkPolicy>>,
     pub last_indexed_at_ms: Option<Option<i64>>,
 }
 
@@ -344,6 +431,7 @@ pub struct NewStudioGenerationJob {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StudioGenerationJobPatch {
     pub status: Option<StudioJobStatus>,
+    pub params_json: Option<String>,
     pub output_asset_id: Option<Option<String>>,
     pub cost_usd: Option<Option<f64>>,
     pub error_message: Option<Option<String>>,
@@ -382,6 +470,10 @@ impl StudioRepo<'_> {
             modules: input.modules,
             target_runtime: input.target_runtime,
             manifest_sha256: input.manifest_sha256,
+            project_max_cost_usd: None,
+            role_tier_models_json: "{}".to_string(),
+            constitution_version: 1,
+            network_policy: None,
             last_indexed_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -390,8 +482,10 @@ impl StudioRepo<'_> {
             tx.execute(
                 "INSERT INTO studio_projects (
                     id, root_path, name, studio_kind, modules_json, target_runtime,
-                    manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9)",
+                    manifest_sha256, project_max_cost_usd, role_tier_models_json,
+                    constitution_version, network_policy_json, last_indexed_at_ms,
+                    created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', 1, NULL, NULL, ?8, ?9)",
                 params![
                     project.id,
                     project.root_path,
@@ -413,7 +507,9 @@ impl StudioRepo<'_> {
         self.store.read(|conn| {
             conn.query_row(
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
-                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms
+                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
+                        project_max_cost_usd, role_tier_models_json, constitution_version,
+                        network_policy_json
                  FROM studio_projects WHERE id = ?1",
                 params![id],
                 row_to_project,
@@ -427,7 +523,9 @@ impl StudioRepo<'_> {
         self.store.read(|conn| {
             conn.query_row(
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
-                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms
+                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
+                        project_max_cost_usd, role_tier_models_json, constitution_version,
+                        network_policy_json
                  FROM studio_projects WHERE root_path = ?1",
                 params![root_path],
                 row_to_project,
@@ -441,7 +539,9 @@ impl StudioRepo<'_> {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
-                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms
+                        manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
+                        project_max_cost_usd, role_tier_models_json, constitution_version,
+                        network_policy_json
                  FROM studio_projects
                  ORDER BY updated_at_ms DESC, name ASC, id ASC",
             )?;
@@ -461,7 +561,9 @@ impl StudioRepo<'_> {
             let existing = tx
                 .query_row(
                     "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
-                            manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms
+                            manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
+                            project_max_cost_usd, role_tier_models_json, constitution_version,
+                            network_policy_json
                      FROM studio_projects WHERE id = ?1",
                     params![id],
                     row_to_project,
@@ -486,23 +588,34 @@ impl StudioRepo<'_> {
             if let Some(manifest_sha256) = patch.manifest_sha256 {
                 project.manifest_sha256 = manifest_sha256;
             }
+            if let Some(network_policy) = patch.network_policy {
+                project.network_policy = network_policy;
+            }
             if let Some(last_indexed_at_ms) = patch.last_indexed_at_ms {
                 project.last_indexed_at_ms = last_indexed_at_ms;
             }
             project.updated_at_ms = now;
             let modules_json = serde_json::to_string(&project.modules)
                 .context("serialize studio project modules")?;
+            let network_policy_json = project
+                .network_policy
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .context("serialize studio network policy")?;
             tx.execute(
                 "UPDATE studio_projects
                  SET name = ?1, studio_kind = ?2, modules_json = ?3, target_runtime = ?4,
-                     manifest_sha256 = ?5, last_indexed_at_ms = ?6, updated_at_ms = ?7
-                 WHERE id = ?8",
+                     manifest_sha256 = ?5, network_policy_json = ?6, last_indexed_at_ms = ?7,
+                     updated_at_ms = ?8
+                 WHERE id = ?9",
                 params![
                     project.name,
                     project.studio_kind.as_str(),
                     modules_json,
                     project.target_runtime,
                     project.manifest_sha256,
+                    network_policy_json,
                     project.last_indexed_at_ms,
                     project.updated_at_ms,
                     project.id,
@@ -830,6 +943,9 @@ impl StudioRepo<'_> {
             if let Some(status) = patch.status {
                 job.status = status;
             }
+            if let Some(params_json) = patch.params_json {
+                job.params_json = params_json;
+            }
             if let Some(output_asset_id) = patch.output_asset_id {
                 job.output_asset_id = output_asset_id;
             }
@@ -844,11 +960,12 @@ impl StudioRepo<'_> {
             }
             tx.execute(
                 "UPDATE studio_generation_jobs
-                 SET status = ?1, output_asset_id = ?2, cost_usd = ?3,
-                     error_message = ?4, completed_at_ms = ?5
-                 WHERE id = ?6",
+                 SET status = ?1, params_json = ?2, output_asset_id = ?3, cost_usd = ?4,
+                     error_message = ?5, completed_at_ms = ?6
+                 WHERE id = ?7",
                 params![
                     job.status.as_str(),
+                    job.params_json,
                     job.output_asset_id,
                     job.cost_usd,
                     job.error_message,
@@ -1120,30 +1237,41 @@ impl StudioRepo<'_> {
             .context("insert studio_snapshots row")?;
             Ok(())
         })?;
-        self.store
-            .read(|conn| {
-                conn.query_row(
-                    "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
-                            width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
+                            width_px, height_px, camera_json, anim_state_json, content_sha256,
+                            created_at_ms, checkpoint_id
                      FROM studio_snapshots WHERE id = ?1",
-                    params![id],
-                    row_to_snapshot,
-                )
-                .map_err(Into::into)
-            })
+                params![id],
+                row_to_snapshot,
+            )
+            .map_err(Into::into)
+        })
     }
 
     pub fn get_snapshot(&self, id: &str) -> Result<Option<StudioSnapshotRecord>> {
         self.store.read(|conn| {
             conn.query_row(
                 "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
-                        width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                        width_px, height_px, camera_json, anim_state_json, content_sha256,
+                        created_at_ms, checkpoint_id
                  FROM studio_snapshots WHERE id = ?1",
                 params![id],
                 row_to_snapshot,
             )
             .optional()
             .map_err(Into::into)
+        })
+    }
+
+    pub fn set_snapshot_checkpoint(&self, id: &str, checkpoint_id: Option<&str>) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let changed = tx.execute(
+                "UPDATE studio_snapshots SET checkpoint_id = ?1 WHERE id = ?2",
+                params![checkpoint_id, id],
+            )?;
+            Ok(changed > 0)
         })
     }
 
@@ -1156,14 +1284,16 @@ impl StudioRepo<'_> {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
-                        width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                        width_px, height_px, camera_json, anim_state_json, content_sha256,
+                        created_at_ms, checkpoint_id
                  FROM studio_snapshots
                  WHERE project_id = ?1
                  ORDER BY created_at_ms DESC, rowid DESC
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![project_id, cap], row_to_snapshot)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
         })
     }
 
@@ -1310,134 +1440,389 @@ impl StudioRepo<'_> {
         })
     }
 
-    pub fn create_review(&self, input: NewStudioReview) -> Result<StudioReview> {
+    pub fn increment_constitution_version(&self, project_id: &str) -> Result<i64> {
         let now = now_millis() as i64;
-        let id = input.id.clone();
         self.store.immediate(|tx| {
             tx.execute(
-                "INSERT INTO studio_reviews (
-                    id, project_id, asset_id, snapshot_id, title, status,
-                    severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, NULL, ?9, ?9)",
-                params![
-                    input.id,
-                    input.project_id,
-                    input.asset_id,
-                    input.snapshot_id,
-                    input.title,
-                    input.severity.as_str(),
-                    input.anchor_kind.as_str(),
-                    input.anchor_json,
-                    now,
-                ],
-            )
-            .context("insert studio_reviews row")?;
-            Ok(())
-        })?;
-        self.get_review(&id)?.context("review missing after insert")
+                "UPDATE studio_projects
+                 SET constitution_version = constitution_version + 1, updated_at_ms = ?1
+                 WHERE id = ?2",
+                params![now, project_id],
+            )?;
+            let version: i64 = tx.query_row(
+                "SELECT constitution_version FROM studio_projects WHERE id = ?1",
+                params![project_id],
+                |row| row.get(0),
+            )?;
+            Ok(version)
+        })
     }
 
-    pub fn get_review(&self, id: &str) -> Result<Option<StudioReview>> {
+    pub fn update_project_governance(
+        &self,
+        project_id: &str,
+        project_max_cost_usd: Option<Option<f64>>,
+        role_tier_models_json: Option<String>,
+    ) -> Result<Option<StudioProject>> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
+                            manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
+                            project_max_cost_usd, role_tier_models_json, constitution_version,
+                            network_policy_json
+                     FROM studio_projects WHERE id = ?1",
+                    params![project_id],
+                    row_to_project,
+                )
+                .optional()?;
+            let Some(mut project) = existing else {
+                return Ok(None);
+            };
+            if let Some(cap) = project_max_cost_usd {
+                project.project_max_cost_usd = cap;
+            }
+            if let Some(tiers) = role_tier_models_json {
+                project.role_tier_models_json = tiers;
+            }
+            project.updated_at_ms = now;
+            tx.execute(
+                "UPDATE studio_projects
+                 SET project_max_cost_usd = ?1, role_tier_models_json = ?2, updated_at_ms = ?3
+                 WHERE id = ?4",
+                params![
+                    project.project_max_cost_usd,
+                    project.role_tier_models_json,
+                    project.updated_at_ms,
+                    project_id,
+                ],
+            )?;
+            Ok(Some(project))
+        })
+    }
+
+    pub fn set_project_network_policy(
+        &self,
+        project_id: &str,
+        policy: &StudioNetworkPolicy,
+    ) -> Result<Option<StudioProject>> {
+        self.update_project(
+            project_id,
+            StudioProjectPatch {
+                network_policy: Some(Some(policy.clone())),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn create_permission_request(
+        &self,
+        input: NewStudioPermissionRequest,
+    ) -> Result<StudioPermissionRequest> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, thread_id, role_id, kind, target, reason,
+                            status, decision_note, created_at_ms, updated_at_ms
+                     FROM studio_permission_requests
+                     WHERE project_id = ?1 AND kind = ?2 AND target = ?3 AND status = 'pending'
+                     LIMIT 1",
+                    params![input.project_id, input.kind.as_str(), input.target],
+                    row_to_permission_request,
+                )
+                .optional()?;
+            if let Some(mut req) = existing {
+                if !input.reason.trim().is_empty() {
+                    req.reason = input.reason;
+                }
+                req.role_id = input.role_id;
+                if input.thread_id.is_some() {
+                    req.thread_id = input.thread_id;
+                }
+                req.updated_at_ms = now;
+                tx.execute(
+                    "UPDATE studio_permission_requests
+                     SET role_id = ?1, thread_id = ?2, reason = ?3, updated_at_ms = ?4
+                     WHERE id = ?5",
+                    params![
+                        req.role_id,
+                        req.thread_id,
+                        req.reason,
+                        req.updated_at_ms,
+                        req.id
+                    ],
+                )?;
+                return Ok(req);
+            }
+            let req = StudioPermissionRequest {
+                id: input.id,
+                project_id: input.project_id,
+                thread_id: input.thread_id,
+                role_id: input.role_id,
+                kind: input.kind,
+                target: input.target,
+                reason: input.reason,
+                status: StudioPermissionStatus::Pending,
+                decision_note: None,
+                created_at_ms: now,
+                updated_at_ms: now,
+            };
+            tx.execute(
+                "INSERT INTO studio_permission_requests (
+                    id, project_id, thread_id, role_id, kind, target, reason,
+                    status, decision_note, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', NULL, ?8, ?9)",
+                params![
+                    req.id,
+                    req.project_id,
+                    req.thread_id,
+                    req.role_id,
+                    req.kind.as_str(),
+                    req.target,
+                    req.reason,
+                    req.created_at_ms,
+                    req.updated_at_ms,
+                ],
+            )?;
+            Ok(req)
+        })
+    }
+
+    pub fn list_permission_requests(
+        &self,
+        project_id: &str,
+        status: Option<StudioPermissionStatus>,
+    ) -> Result<Vec<StudioPermissionRequest>> {
+        self.store.read(|conn| {
+            if let Some(status) = status {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, thread_id, role_id, kind, target, reason,
+                            status, decision_note, created_at_ms, updated_at_ms
+                     FROM studio_permission_requests
+                     WHERE project_id = ?1 AND status = ?2
+                     ORDER BY created_at_ms DESC, id ASC",
+                )?;
+                let rows = stmt.query_map(
+                    params![project_id, status.as_str()],
+                    row_to_permission_request,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(Into::into)
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, thread_id, role_id, kind, target, reason,
+                            status, decision_note, created_at_ms, updated_at_ms
+                     FROM studio_permission_requests
+                     WHERE project_id = ?1
+                     ORDER BY created_at_ms DESC, id ASC",
+                )?;
+                let rows = stmt.query_map(params![project_id], row_to_permission_request)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .map_err(Into::into)
+            }
+        })
+    }
+
+    pub fn get_permission_request(&self, id: &str) -> Result<Option<StudioPermissionRequest>> {
         self.store.read(|conn| {
             conn.query_row(
-                "SELECT id, project_id, asset_id, snapshot_id, title, status,
-                        severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
-                 FROM studio_reviews WHERE id = ?1",
+                "SELECT id, project_id, thread_id, role_id, kind, target, reason,
+                        status, decision_note, created_at_ms, updated_at_ms
+                 FROM studio_permission_requests WHERE id = ?1",
                 params![id],
-                row_to_review,
+                row_to_permission_request,
             )
             .optional()
             .map_err(Into::into)
         })
     }
 
-    pub fn list_reviews(
+    pub fn decide_permission_request(
         &self,
-        project_id: &str,
-        status: Option<StudioReviewStatus>,
-    ) -> Result<Vec<StudioReview>> {
-        self.store.read(|conn| {
-            if let Some(st) = status {
-                let mut stmt = conn.prepare(
-                    "SELECT id, project_id, asset_id, snapshot_id, title, status,
-                            severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
-                     FROM studio_reviews
-                     WHERE project_id = ?1 AND status = ?2
-                     ORDER BY updated_at_ms DESC",
-                )?;
-                let rows = stmt.query_map(params![project_id, st.as_str()], row_to_review)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT id, project_id, asset_id, snapshot_id, title, status,
-                            severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
-                     FROM studio_reviews
-                     WHERE project_id = ?1
-                     ORDER BY updated_at_ms DESC",
-                )?;
-                let rows = stmt.query_map(params![project_id], row_to_review)?;
-                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
-            }
+        id: &str,
+        status: StudioPermissionStatus,
+        decision_note: Option<&str>,
+    ) -> Result<Option<StudioPermissionRequest>> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, thread_id, role_id, kind, target, reason,
+                            status, decision_note, created_at_ms, updated_at_ms
+                     FROM studio_permission_requests WHERE id = ?1",
+                    params![id],
+                    row_to_permission_request,
+                )
+                .optional()?;
+            let Some(mut req) = existing else {
+                return Ok(None);
+            };
+            req.status = status;
+            req.decision_note = decision_note
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            req.updated_at_ms = now;
+            tx.execute(
+                "UPDATE studio_permission_requests
+                 SET status = ?1, decision_note = ?2, updated_at_ms = ?3
+                 WHERE id = ?4",
+                params![
+                    req.status.as_str(),
+                    req.decision_note,
+                    req.updated_at_ms,
+                    req.id
+                ],
+            )?;
+            Ok(Some(req))
         })
     }
 
-    pub fn update_review_status(
-        &self,
-        id: &str,
-        status: StudioReviewStatus,
-    ) -> Result<Option<StudioReview>> {
+    pub fn create_thread(&self, input: NewStudioThread) -> Result<StudioThread> {
         let now = now_millis() as i64;
+        let thread = StudioThread {
+            id: input.id,
+            project_id: input.project_id,
+            kind: input.kind,
+            role_id: input.role_id,
+            change_request_id: input.change_request_id,
+            session_id: input.session_id,
+            title: input.title,
+            status: input.status,
+            worktree_path: input.worktree_path,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
         self.store.immediate(|tx| {
             tx.execute(
-                "UPDATE studio_reviews SET status = ?2, updated_at_ms = ?3 WHERE id = ?1",
-                params![id, status.as_str(), now],
-            )
-            .context("update studio_reviews status")?;
-            Ok(())
-        })?;
-        self.get_review(id)
+                "INSERT INTO studio_threads (
+                    id, project_id, kind, role_id, change_request_id, session_id,
+                    title, status, worktree_path, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    thread.id,
+                    thread.project_id,
+                    thread.kind.as_str(),
+                    thread.role_id,
+                    thread.change_request_id,
+                    thread.session_id,
+                    thread.title,
+                    thread.status.as_str(),
+                    thread.worktree_path,
+                    thread.created_at_ms,
+                    thread.updated_at_ms,
+                ],
+            )?;
+            Ok(thread)
+        })
     }
 
-    pub fn add_review_comment(&self, input: NewStudioReviewComment) -> Result<StudioReviewComment> {
-        let now = now_millis() as i64;
-        let id = input.id.clone();
-        self.store.immediate(|tx| {
-            tx.execute(
-                "INSERT INTO studio_review_comments (id, review_id, author_kind, body, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    input.id,
-                    input.review_id,
-                    input.author_kind.as_str(),
-                    input.body,
-                    now,
-                ],
-            )
-            .context("insert studio_review_comments row")?;
-            Ok(())
-        })?;
+    pub fn get_thread(&self, id: &str) -> Result<Option<StudioThread>> {
         self.store.read(|conn| {
             conn.query_row(
-                "SELECT id, review_id, author_kind, body, created_at_ms
-                 FROM studio_review_comments WHERE id = ?1",
+                "SELECT id, project_id, kind, role_id, change_request_id, session_id,
+                        title, status, worktree_path, created_at_ms, updated_at_ms
+                 FROM studio_threads WHERE id = ?1",
                 params![id],
-                row_to_review_comment,
+                row_to_thread,
             )
+            .optional()
             .map_err(Into::into)
         })
     }
 
-    pub fn list_review_comments(&self, review_id: &str) -> Result<Vec<StudioReviewComment>> {
+    pub fn find_thread_by_session(&self, session_id: &str) -> Result<Option<StudioThread>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, kind, role_id, change_request_id, session_id,
+                        title, status, worktree_path, created_at_ms, updated_at_ms
+                 FROM studio_threads WHERE session_id = ?1 LIMIT 1",
+                params![session_id],
+                row_to_thread,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_threads(&self, project_id: &str) -> Result<Vec<StudioThread>> {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, review_id, author_kind, body, created_at_ms
-                 FROM studio_review_comments
-                 WHERE review_id = ?1
-                 ORDER BY created_at_ms ASC",
+                "SELECT id, project_id, kind, role_id, change_request_id, session_id,
+                        title, status, worktree_path, created_at_ms, updated_at_ms
+                 FROM studio_threads
+                 WHERE project_id = ?1
+                 ORDER BY updated_at_ms DESC, id ASC",
             )?;
-            let rows = stmt.query_map(params![review_id], row_to_review_comment)?;
+            let rows = stmt.query_map(params![project_id], row_to_thread)?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(Into::into)
+        })
+    }
+
+    pub fn update_thread(
+        &self,
+        id: &str,
+        patch: StudioThreadPatch,
+    ) -> Result<Option<StudioThread>> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, kind, role_id, change_request_id, session_id,
+                            title, status, worktree_path, created_at_ms, updated_at_ms
+                     FROM studio_threads WHERE id = ?1",
+                    params![id],
+                    row_to_thread,
+                )
+                .optional()?;
+            let Some(mut thread) = existing else {
+                return Ok(None);
+            };
+            if let Some(kind) = patch.kind {
+                thread.kind = kind;
+            }
+            if let Some(role_id) = patch.role_id {
+                thread.role_id = role_id;
+            }
+            if let Some(session_id) = patch.session_id {
+                thread.session_id = session_id;
+            }
+            if let Some(title) = patch.title {
+                thread.title = title;
+            }
+            if let Some(status) = patch.status {
+                thread.status = status;
+            }
+            if let Some(worktree_path) = patch.worktree_path {
+                thread.worktree_path = worktree_path;
+            }
+            thread.updated_at_ms = now;
+            tx.execute(
+                "UPDATE studio_threads
+                 SET kind = ?1, role_id = ?2, session_id = ?3, title = ?4, status = ?5, worktree_path = ?6, updated_at_ms = ?7
+                 WHERE id = ?8",
+                params![
+                    thread.kind.as_str(),
+                    thread.role_id,
+                    thread.session_id,
+                    thread.title,
+                    thread.status.as_str(),
+                    thread.worktree_path,
+                    thread.updated_at_ms,
+                    id,
+                ],
+            )?;
+            Ok(Some(thread))
+        })
+    }
+
+    pub fn delete_thread(&self, id: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let changed = tx.execute("DELETE FROM studio_threads WHERE id = ?1", params![id])?;
+            Ok(changed > 0)
         })
     }
 }
@@ -1459,6 +1844,13 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
     let studio_kind = StudioKind::parse(&kind_raw).map_err(|err| sql_conv_error(3, err))?;
     let modules: Vec<StudioModule> = serde_json::from_str(&modules_raw)
         .map_err(|err| sql_conv_error(4, anyhow::anyhow!("invalid modules_json: {err}")))?;
+    let network_raw: Option<String> = row.get(13)?;
+    let network_policy = match network_raw {
+        Some(raw) if !raw.trim().is_empty() => Some(serde_json::from_str(&raw).map_err(|err| {
+            sql_conv_error(13, anyhow::anyhow!("invalid network_policy_json: {err}"))
+        })?),
+        _ => None,
+    };
     Ok(StudioProject {
         id: row.get(0)?,
         root_path: row.get(1)?,
@@ -1470,6 +1862,31 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         last_indexed_at_ms: row.get(7)?,
         created_at_ms: row.get(8)?,
         updated_at_ms: row.get(9)?,
+        project_max_cost_usd: row.get(10)?,
+        role_tier_models_json: row.get(11)?,
+        constitution_version: row.get(12)?,
+        network_policy,
+    })
+}
+
+fn row_to_permission_request(row: &Row<'_>) -> rusqlite::Result<StudioPermissionRequest> {
+    let kind_raw: String = row.get(4)?;
+    let status_raw: String = row.get(7)?;
+    let kind = StudioPermissionKind::parse(&kind_raw).map_err(|err| sql_conv_error(4, err))?;
+    let status =
+        StudioPermissionStatus::parse(&status_raw).map_err(|err| sql_conv_error(7, err))?;
+    Ok(StudioPermissionRequest {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        thread_id: row.get(2)?,
+        role_id: row.get(3)?,
+        kind,
+        target: row.get(5)?,
+        reason: row.get(6)?,
+        status,
+        decision_note: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
     })
 }
 
@@ -1591,6 +2008,27 @@ fn row_to_snapshot(row: &Row<'_>) -> rusqlite::Result<StudioSnapshotRecord> {
         anim_state_json: row.get(9)?,
         content_sha256: row.get(10)?,
         created_at_ms: row.get(11)?,
+        checkpoint_id: row.get(12)?,
+    })
+}
+
+fn row_to_thread(row: &Row<'_>) -> rusqlite::Result<StudioThread> {
+    let kind_raw: String = row.get(2)?;
+    let status_raw: String = row.get(7)?;
+    let kind = StudioThreadKind::parse(&kind_raw).map_err(|err| sql_conv_error(2, err))?;
+    let status = StudioThreadStatus::parse(&status_raw).map_err(|err| sql_conv_error(7, err))?;
+    Ok(StudioThread {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        kind,
+        role_id: row.get(3)?,
+        change_request_id: row.get(4)?,
+        session_id: row.get(5)?,
+        title: row.get(6)?,
+        status,
+        worktree_path: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
     })
 }
 
@@ -1620,41 +2058,6 @@ fn row_to_project_link(row: &Row<'_>) -> rusqlite::Result<StudioProjectLink> {
         pinned_sha256: row.get(4)?,
         read_only: ro != 0,
         created_at_ms: row.get(6)?,
-    })
-}
-
-fn row_to_review(row: &Row<'_>) -> rusqlite::Result<StudioReview> {
-    let status_raw: String = row.get(5)?;
-    let sev_raw: String = row.get(6)?;
-    let anchor_raw: String = row.get(7)?;
-    let status = StudioReviewStatus::parse(&status_raw).map_err(|err| sql_conv_error(5, err))?;
-    let severity = StudioReviewSeverity::parse(&sev_raw).map_err(|err| sql_conv_error(6, err))?;
-    let anchor_kind = StudioAnchorKind::parse(&anchor_raw).map_err(|err| sql_conv_error(7, err))?;
-    Ok(StudioReview {
-        id: row.get(0)?,
-        project_id: row.get(1)?,
-        asset_id: row.get(2)?,
-        snapshot_id: row.get(3)?,
-        title: row.get(4)?,
-        status,
-        severity,
-        anchor_kind,
-        anchor_json: row.get(8)?,
-        session_id: row.get(9)?,
-        created_at_ms: row.get(10)?,
-        updated_at_ms: row.get(11)?,
-    })
-}
-
-fn row_to_review_comment(row: &Row<'_>) -> rusqlite::Result<StudioReviewComment> {
-    let author_raw: String = row.get(2)?;
-    let author_kind = StudioAuthorKind::parse(&author_raw).map_err(|err| sql_conv_error(2, err))?;
-    Ok(StudioReviewComment {
-        id: row.get(0)?,
-        review_id: row.get(1)?,
-        author_kind,
-        body: row.get(3)?,
-        created_at_ms: row.get(4)?,
     })
 }
 
@@ -1707,6 +2110,46 @@ pub struct StudioSnapshotRecord {
     pub anim_state_json: Option<String>,
     pub content_sha256: String,
     pub created_at_ms: i64,
+    #[serde(default)]
+    pub checkpoint_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioThread {
+    pub id: String,
+    pub project_id: String,
+    pub kind: StudioThreadKind,
+    pub role_id: Option<String>,
+    pub change_request_id: Option<String>,
+    pub session_id: Option<String>,
+    pub title: String,
+    pub status: StudioThreadStatus,
+    pub worktree_path: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioThread {
+    pub id: String,
+    pub project_id: String,
+    pub kind: StudioThreadKind,
+    pub role_id: Option<String>,
+    pub change_request_id: Option<String>,
+    pub session_id: Option<String>,
+    pub title: String,
+    pub status: StudioThreadStatus,
+    pub worktree_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StudioThreadPatch {
+    pub kind: Option<StudioThreadKind>,
+    pub role_id: Option<Option<String>>,
+    pub session_id: Option<Option<String>>,
+    pub title: Option<String>,
+    pub status: Option<StudioThreadStatus>,
+    pub worktree_path: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1763,51 +2206,6 @@ pub struct NewStudioProjectLink {
     pub pinned_sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioReview {
-    pub id: String,
-    pub project_id: String,
-    pub asset_id: String,
-    pub snapshot_id: Option<String>,
-    pub title: String,
-    pub status: StudioReviewStatus,
-    pub severity: StudioReviewSeverity,
-    pub anchor_kind: StudioAnchorKind,
-    pub anchor_json: String,
-    pub session_id: Option<String>,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewStudioReview {
-    pub id: String,
-    pub project_id: String,
-    pub asset_id: String,
-    pub snapshot_id: Option<String>,
-    pub title: String,
-    pub severity: StudioReviewSeverity,
-    pub anchor_kind: StudioAnchorKind,
-    pub anchor_json: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudioReviewComment {
-    pub id: String,
-    pub review_id: String,
-    pub author_kind: StudioAuthorKind,
-    pub body: String,
-    pub created_at_ms: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NewStudioReviewComment {
-    pub id: String,
-    pub review_id: String,
-    pub author_kind: StudioAuthorKind,
-    pub body: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1832,9 +2230,9 @@ mod tests {
             "studio_asset_edges",
             "studio_eval_runs",
             "studio_snapshots",
-            "studio_reviews",
-            "studio_review_comments",
             "studio_playtest_runs",
+            "studio_threads",
+            "studio_permission_requests",
         ];
         for table in expected_tables {
             let exists: i64 = store
@@ -2107,7 +2505,7 @@ mod tests {
     }
 
     #[test]
-    fn links_and_reviews_round_trip_all_anchor_kinds() {
+    fn links_round_trip() {
         let store = Store::open(":memory:").unwrap();
         let repo = store.studio();
         repo.create_project(NewStudioProject {
@@ -2144,74 +2542,135 @@ mod tests {
         assert_eq!(repo.list_project_links("proj-a").unwrap().len(), 1);
         assert!(repo.delete_project_link("proj-a", "brand").unwrap());
         assert!(repo.list_project_links("proj-a").unwrap().is_empty());
+    }
 
-        let asset = repo
-            .upsert_asset(UpsertStudioAsset {
-                id: "asset-r".to_string(),
-                project_id: "proj-a".to_string(),
-                rel_path: "assets/hero.png".to_string(),
-                kind: StudioAssetKind::Concept,
-                content_sha256: "sha-r".to_string(),
-                size_bytes: 64,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: StudioParseState::Ok,
+    #[test]
+    fn schema_v21_threads_and_cascade() {
+        let store = Store::open(":memory:").unwrap();
+        let repo = store.studio();
+        let proj = repo
+            .create_project(NewStudioProject {
+                id: "stu-v21".to_string(),
+                root_path: "/tmp/v21".to_string(),
+                name: "V21 Studio".to_string(),
+                studio_kind: StudioKind::Game,
+                modules: vec![StudioModule::Game],
+                target_runtime: None,
+                manifest_sha256: None,
             })
             .unwrap();
-
-        let kinds = [
-            StudioAnchorKind::Image2d,
-            StudioAnchorKind::SpriteFrame,
-            StudioAnchorKind::SpinePose,
-            StudioAnchorKind::ScreenNode,
-            StudioAnchorKind::Camera3d,
-            StudioAnchorKind::MapCoord,
-            StudioAnchorKind::PhysicsBody,
-            StudioAnchorKind::VideoFrame,
-            StudioAnchorKind::AudioRegion,
-            StudioAnchorKind::DesignNode,
-            StudioAnchorKind::EvalCase,
-        ];
-        for (idx, kind) in kinds.iter().enumerate() {
-            let rev = repo
-                .create_review(NewStudioReview {
-                    id: format!("rev-{idx}"),
-                    project_id: "proj-a".to_string(),
-                    asset_id: asset.id.clone(),
-                    snapshot_id: None,
-                    title: format!("Check {}", kind.as_str()),
-                    severity: StudioReviewSeverity::Minor,
-                    anchor_kind: *kind,
-                    anchor_json: format!(r#"{{"kind":"{}"}}"#, kind.as_str()),
-                })
-                .unwrap();
-            assert_eq!(rev.status, StudioReviewStatus::Open);
-            assert_eq!(rev.anchor_kind, *kind);
-        }
-        assert_eq!(repo.list_reviews("proj-a", None).unwrap().len(), 11);
-
-        let updated = repo
-            .update_review_status("rev-0", StudioReviewStatus::Approved)
+        assert_eq!(proj.constitution_version, 1);
+        assert_eq!(repo.increment_constitution_version(&proj.id).unwrap(), 2);
+        let gov = repo
+            .update_project_governance(
+                &proj.id,
+                Some(Some(5.0)),
+                Some(r#"{"builder":"openai/gpt-5"}"#.to_string()),
+            )
             .unwrap()
             .unwrap();
-        assert_eq!(updated.status, StudioReviewStatus::Approved);
+        assert_eq!(gov.project_max_cost_usd, Some(5.0));
+
+        let thread = repo
+            .create_thread(NewStudioThread {
+                id: "thr-1".to_string(),
+                project_id: proj.id.clone(),
+                kind: StudioThreadKind::Director,
+                role_id: Some("director".to_string()),
+                change_request_id: None,
+                session_id: Some("ses-1".to_string()),
+                title: "Director".to_string(),
+                status: StudioThreadStatus::Idle,
+                worktree_path: None,
+            })
+            .unwrap();
         assert_eq!(
-            repo.list_reviews("proj-a", Some(StudioReviewStatus::Approved))
+            repo.find_thread_by_session("ses-1").unwrap().unwrap().id,
+            thread.id
+        );
+        assert_eq!(repo.list_threads(&proj.id).unwrap().len(), 1);
+
+        assert!(repo.delete_project(&proj.id).unwrap());
+        assert!(repo.list_threads(&proj.id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn studio_network_policy_and_permission_requests_crud() {
+        let store = Store::open(":memory:").unwrap();
+        let repo = store.studio();
+        let proj = repo
+            .create_project(NewStudioProject {
+                id: "stu_net".to_string(),
+                root_path: "/tmp/net-proj".to_string(),
+                name: "Net".to_string(),
+                studio_kind: StudioKind::Game,
+                modules: vec![StudioModule::Game],
+                target_runtime: None,
+                manifest_sha256: None,
+            })
+            .unwrap();
+        assert!(proj.network_policy.is_none());
+
+        let mut policy = StudioNetworkPolicy::deny();
+        policy.add_host_pattern(r"^registry\.npmjs\.org$".to_string());
+        assert_eq!(policy.mode, NetworkAccessMode::Allowlist);
+        policy.add_host_pattern(r"^registry\.npmjs\.org$".to_string());
+        assert_eq!(policy.allowlist.len(), 1);
+
+        let updated = repo
+            .set_project_network_policy(&proj.id, &policy)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.network_policy, Some(policy));
+
+        let req1 = repo
+            .create_permission_request(NewStudioPermissionRequest {
+                id: "perm_1".to_string(),
+                project_id: proj.id.clone(),
+                thread_id: None,
+                role_id: "product-manager".to_string(),
+                kind: StudioPermissionKind::Network,
+                target: "registry.npmjs.org".to_string(),
+                reason: "install deps".to_string(),
+            })
+            .unwrap();
+        let req_dup = repo
+            .create_permission_request(NewStudioPermissionRequest {
+                id: "perm_2".to_string(),
+                project_id: proj.id.clone(),
+                thread_id: None,
+                role_id: "dev".to_string(),
+                kind: StudioPermissionKind::Network,
+                target: "registry.npmjs.org".to_string(),
+                reason: "bun install".to_string(),
+            })
+            .unwrap();
+        assert_eq!(req1.id, req_dup.id);
+        assert_eq!(req_dup.reason, "bun install");
+        assert_eq!(
+            repo.list_permission_requests(&proj.id, Some(StudioPermissionStatus::Pending))
                 .unwrap()
                 .len(),
             1
         );
 
-        let comment = repo
-            .add_review_comment(NewStudioReviewComment {
-                id: "cmt-1".to_string(),
-                review_id: "rev-0".to_string(),
-                author_kind: StudioAuthorKind::Operator,
-                body: "Looks sharp.".to_string(),
-            })
+        let decided = repo
+            .decide_permission_request(
+                &req1.id,
+                StudioPermissionStatus::Approved,
+                Some("approved by user"),
+            )
+            .unwrap()
             .unwrap();
-        assert_eq!(comment.author_kind, StudioAuthorKind::Operator);
-        assert_eq!(repo.list_review_comments("rev-0").unwrap().len(), 1);
+        assert_eq!(decided.status, StudioPermissionStatus::Approved);
+        assert!(
+            repo.list_permission_requests(&proj.id, Some(StudioPermissionStatus::Pending))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            repo.list_permission_requests(&proj.id, None).unwrap().len(),
+            1
+        );
     }
 }

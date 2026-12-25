@@ -236,13 +236,13 @@ fn mark_blocked_network_hosts(run: ToolRun, hosts: &[String]) -> ToolRun {
     let list = hosts.join(", ");
     let first = hosts.first().map(String::as_str).unwrap_or("<host>");
     let hint = format!(
-        "Blocked outbound network egress to: {list}. In Hub, request whitelisting via hub-request_permission (kind=\"network\", target=\"{first}\", level=\"allow\") or hub-request_network, or ask the operator to add the host in Workspace network settings."
+        "Blocked outbound network egress to: {list}. In Studio, request whitelisting via studio_request_permission (kind=\"network\", target=\"{first}\") or ask the operator to update Project Settings -> Network & Binaries. In Hub, use hub-request_permission (kind=\"network\", target=\"{first}\", level=\"allow\") or hub-request_network."
     );
     append_network_hint(run, hint)
 }
 
 fn mark_network_denied(run: ToolRun) -> ToolRun {
-    let hint = "Outbound network egress is disabled by the sandbox network policy. In Hub, request host whitelisting via hub-request_permission (kind=\"network\", target=\"<host>\", level=\"allow\") or hub-request_network so the operator can whitelist the required host(s).".to_string();
+    let hint = "Outbound network egress is disabled by the sandbox network policy. In Studio, call studio_request_permission (kind=\"network\", target=\"<host>\") or ask the operator to update Project Settings -> Network & Binaries. In Hub, use hub-request_permission (kind=\"network\", target=\"<host>\", level=\"allow\") or hub-request_network.".to_string();
     append_network_hint(run, hint)
 }
 

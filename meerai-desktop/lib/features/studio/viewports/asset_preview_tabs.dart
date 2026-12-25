@@ -1,10 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/resizable_pane.dart';
+import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_preview_launcher.dart';
 
 class StudioAssetTab {
   StudioAssetTab({
@@ -27,6 +32,8 @@ class AssetPreviewTabs extends StatefulWidget {
     required this.onPin,
     required this.onClose,
     this.documentLoader,
+    this.projectRootPath,
+    this.onAskDirector,
   });
 
   final StudioApiClient? client;
@@ -37,6 +44,8 @@ class AssetPreviewTabs extends StatefulWidget {
   final ValueChanged<String> onPin;
   final ValueChanged<String> onClose;
   final Future<StudioDocumentData> Function(String assetId)? documentLoader;
+  final String? projectRootPath;
+  final ValueChanged<StudioAssetInfo>? onAskDirector;
 
   @override
   State<AssetPreviewTabs> createState() => _AssetPreviewTabsState();
@@ -44,11 +53,22 @@ class AssetPreviewTabs extends StatefulWidget {
 
 class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
   bool _splitPreview = false;
+  bool _svgPreviewMode = true;
+  double? _sourcePaneWidth;
   final Map<String, TextEditingController> _editors = {};
   final Map<String, String> _baseShas = {};
   final Set<String> _loadingIds = {};
   String? _error;
   String? _savingId;
+
+  @override
+  void initState() {
+    super.initState();
+    final active = _activeTab;
+    if (active != null && _isTextKind(active.asset)) {
+      unawaited(_ensureDocumentLoaded(active.asset.id));
+    }
+  }
 
   @override
   void didUpdateWidget(covariant AssetPreviewTabs oldWidget) {
@@ -89,7 +109,38 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         lower.endsWith('.srt') ||
         lower.endsWith('.vtt') ||
         lower.endsWith('.wgsl') ||
-        lower.endsWith('.glsl');
+        lower.endsWith('.glsl') ||
+        lower.endsWith('.ts') ||
+        lower.endsWith('.tsx') ||
+        lower.endsWith('.js') ||
+        lower.endsWith('.jsx') ||
+        lower.endsWith('.css') ||
+        lower.endsWith('.html') ||
+        lower.endsWith('.svg') ||
+        lower.endsWith('.toml') ||
+        lower.endsWith('.rs') ||
+        lower.endsWith('.py');
+  }
+
+  bool _isRasterImage(StudioAssetInfo asset) {
+    final lower = asset.relPath.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.gif');
+  }
+
+  bool _isSvg(StudioAssetInfo asset) =>
+      asset.relPath.toLowerCase().endsWith('.svg');
+
+  File? _resolveLocalFile(StudioAssetInfo asset) {
+    final root = widget.projectRootPath;
+    if (root == null || root.isEmpty) return null;
+    final sep = root.endsWith(Platform.pathSeparator)
+        ? ''
+        : Platform.pathSeparator;
+    return File('$root$sep${asset.relPath}');
   }
 
   Future<void> _ensureDocumentLoaded(String assetId) async {
@@ -184,6 +235,36 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
                   ],
                 ),
               ),
+              if (_isSvg(active.asset))
+                SegmentedControl<bool>(
+                  key: const Key('studio-asset-svg-mode-toggle'),
+                  value: _svgPreviewMode,
+                  onChanged: (v) => setState(() => _svgPreviewMode = v),
+                  options: const [
+                    SegmentOption(value: true, label: 'Preview'),
+                    SegmentOption(value: false, label: 'Source'),
+                  ],
+                ),
+              if (widget.client != null)
+                TextButton.icon(
+                  key: const Key('studio-asset-open-preview-btn'),
+                  onPressed: () => unawaited(
+                    launchStudioPreview(
+                      widget.client!,
+                      widget.projectId,
+                      assetId: active.asset.id,
+                    ),
+                  ),
+                  icon: const Icon(Icons.open_in_new, size: 14),
+                  label: const Text('Open Preview'),
+                ),
+              if (widget.onAskDirector != null)
+                TextButton.icon(
+                  key: const Key('studio-asset-ask-director-btn'),
+                  onPressed: () => widget.onAskDirector!(active.asset),
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                  label: const Text('Ask Director'),
+                ),
               IconButton(
                 key: const Key('studio-split-preview-toggle'),
                 tooltip: 'Split Preview',
@@ -219,18 +300,40 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         const SizedBox(height: 10),
         Expanded(
           child: _splitPreview
-              ? Row(
-                  children: [
-                    Expanded(
-                      key: const Key('studio-split-source-pane'),
-                      child: _buildSourcePane(active, colors),
-                    ),
-                    VerticalDivider(width: 16, color: colors.hairline),
-                    Expanded(
-                      key: const Key('studio-split-preview-pane'),
-                      child: _buildPreviewPane(active, colors),
-                    ),
-                  ],
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    final defaultSourceWidth = constraints.maxWidth * 0.5;
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ResizablePane(
+                          handleKey: const Key(
+                            'studio-asset-split-resize-handle',
+                          ),
+                          width: _sourcePaneWidth ?? defaultSourceWidth,
+                          minWidth: 200,
+                          maxWidth: (constraints.maxWidth - 200).clamp(
+                            200.0,
+                            constraints.maxWidth,
+                          ),
+                          defaultWidth: defaultSourceWidth,
+                          edge: PaneEdge.left,
+                          showDivider: true,
+                          onWidthChanged: (w) =>
+                              setState(() => _sourcePaneWidth = w),
+                          child: KeyedSubtree(
+                            key: const Key('studio-split-source-pane'),
+                            child: _buildSourcePane(active, colors),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          key: const Key('studio-split-preview-pane'),
+                          child: _buildPreviewPane(active, colors),
+                        ),
+                      ],
+                    );
+                  },
                 )
               : _buildPreviewPane(active, colors),
         ),
@@ -304,16 +407,61 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
           ),
           const SizedBox(height: 12),
           Expanded(
-            child: SingleChildScrollView(
-              child: SelectableText(
-                _isTextKind(tab.asset) && _editors.containsKey(tab.asset.id)
-                    ? _editors[tab.asset.id]!.text
-                    : 'Metadata:\n${tab.asset.metadataJson}\n\nDiagnostics:\n${tab.asset.diagnosticsJson}',
-                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            child: _buildPreviewContent(tab, colors),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreviewContent(StudioAssetTab tab, AppColors colors) {
+    if (_isRasterImage(tab.asset)) {
+      final file = _resolveLocalFile(tab.asset);
+      if (file != null) {
+        return InteractiveViewer(
+          minScale: 0.25,
+          maxScale: 4.0,
+          child: Center(
+            child: Image.file(
+              file,
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => Text(
+                'Image preview unavailable: ${tab.asset.relPath}',
+                style: TextStyle(fontSize: 12, color: colors.mutedForeground),
               ),
             ),
           ),
-        ],
+        );
+      }
+    }
+    if (_isSvg(tab.asset) && _svgPreviewMode) {
+      final loaded = _editors[tab.asset.id]?.text;
+      final file = _resolveLocalFile(tab.asset);
+      if (loaded != null && loaded.trim().isNotEmpty) {
+        return InteractiveViewer(
+          minScale: 0.25,
+          maxScale: 4.0,
+          child: Center(
+            child: SvgPicture.string(loaded, fit: BoxFit.contain),
+          ),
+        );
+      }
+      if (file != null) {
+        return InteractiveViewer(
+          minScale: 0.25,
+          maxScale: 4.0,
+          child: Center(
+            child: SvgPicture.file(file, fit: BoxFit.contain),
+          ),
+        );
+      }
+    }
+    return SingleChildScrollView(
+      child: SelectableText(
+        _isTextKind(tab.asset) && _editors.containsKey(tab.asset.id)
+            ? _editors[tab.asset.id]!.text
+            : 'Metadata:\n${tab.asset.metadataJson}\n\nDiagnostics:\n${tab.asset.diagnosticsJson}',
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
       ),
     );
   }

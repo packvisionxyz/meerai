@@ -55,6 +55,7 @@ struct QueuedRun {
     agent_id: String,
     session_id: SessionId,
     prompt: String,
+    display: Option<String>,
     images: Vec<meerai_agents::PromptImage>,
     origin: HubRunOrigin,
     chain_depth: u32,
@@ -807,7 +808,21 @@ impl HubSupervisor {
         images: Vec<meerai_agents::PromptImage>,
         origin: HubRunOrigin,
     ) -> Result<HubRun, HubError> {
-        self.enqueue_run_full_with_images(agent, session_id, prompt, images, origin, None, None)
+        self.enqueue_run_with_images_and_display(agent, session_id, prompt, None, images, origin)
+    }
+
+    pub fn enqueue_run_with_images_and_display(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        display: Option<String>,
+        images: Vec<meerai_agents::PromptImage>,
+        origin: HubRunOrigin,
+    ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_details_and_display(
+            agent, session_id, prompt, display, images, origin, None, None, None, 0,
+        )
     }
 
     pub fn enqueue_run_with_trigger(
@@ -927,7 +942,14 @@ impl HubSupervisor {
         chain_depth: u32,
         images: Vec<meerai_agents::PromptImage>,
     ) -> Result<(), HubError> {
-        self.push_queued_with_kind(run, agent_id, chain_depth, images, QueuedPromptKind::User)
+        self.push_queued_with_details(
+            run,
+            agent_id,
+            chain_depth,
+            images,
+            None,
+            QueuedPromptKind::User,
+        )
     }
 
     fn push_queued_with_kind(
@@ -936,6 +958,18 @@ impl HubSupervisor {
         agent_id: String,
         chain_depth: u32,
         images: Vec<meerai_agents::PromptImage>,
+        prompt_kind: QueuedPromptKind,
+    ) -> Result<(), HubError> {
+        self.push_queued_with_details(run, agent_id, chain_depth, images, None, prompt_kind)
+    }
+
+    fn push_queued_with_details(
+        &self,
+        run: &HubRun,
+        agent_id: String,
+        chain_depth: u32,
+        images: Vec<meerai_agents::PromptImage>,
+        display: Option<String>,
         prompt_kind: QueuedPromptKind,
     ) -> Result<(), HubError> {
         {
@@ -971,6 +1005,7 @@ impl HubSupervisor {
             agent_id,
             session_id: SessionId::from(run.session_id.as_str()),
             prompt: run.prompt.clone(),
+            display,
             images,
             origin: run.origin,
             chain_depth,
@@ -1040,6 +1075,34 @@ impl HubSupervisor {
         parent_run_id: Option<String>,
         chain_depth: u32,
     ) -> Result<HubRun, HubError> {
+        self.enqueue_run_with_details_and_display(
+            agent,
+            session_id,
+            prompt,
+            None,
+            images,
+            origin,
+            trigger_id,
+            task_id,
+            parent_run_id,
+            chain_depth,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_run_with_details_and_display(
+        &self,
+        agent: &HubAgent,
+        session_id: SessionId,
+        prompt: String,
+        display: Option<String>,
+        images: Vec<meerai_agents::PromptImage>,
+        origin: HubRunOrigin,
+        trigger_id: Option<String>,
+        task_id: Option<String>,
+        parent_run_id: Option<String>,
+        chain_depth: u32,
+    ) -> Result<HubRun, HubError> {
         if agent.state != HubAgentState::Active {
             return Err(HubError::Conflict(format!(
                 "agent '{}' is {}",
@@ -1064,7 +1127,14 @@ impl HubSupervisor {
         self.emit_sse(HubSseEvent::RunUpdated {
             run: queued.clone(),
         });
-        self.push_queued(&queued, agent.id.clone(), chain_depth, images)?;
+        self.push_queued_with_details(
+            &queued,
+            agent.id.clone(),
+            chain_depth,
+            images,
+            display,
+            QueuedPromptKind::User,
+        )?;
         self.dispatch_notify.notify_one();
         Ok(queued)
     }
@@ -1762,7 +1832,7 @@ impl HubSupervisor {
             self.registry.submit_prompt_with_source(
                 &queued.session_id,
                 queued.prompt,
-                None,
+                queued.display,
                 Some(prompt_source),
             )
         } else {

@@ -1,13 +1,13 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../api/protocol_models.dart';
 import '../theme/app_theme.dart';
 import '../ui/widgets/context_ring.dart';
 import '../ui/widgets/copy_button.dart';
-import '../ui/widgets/app_divider.dart';
+import '../ui/widgets/key_value_row.dart';
+import '../ui/widgets/settings_group.dart';
 import '../ui/widgets/shells.dart';
+import 'shell_shortcuts.dart';
 
 class ProviderInfo {
   const ProviderInfo({
@@ -277,232 +277,14 @@ class DiagnoseDialog extends StatelessWidget {
             ),
             const SizedBox(height: 14),
           ],
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) const AppDivider(),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    rows[i].$1,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: Text(
-                      rows[i].$2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.monoStyle(
-                        13.5,
-                        color: colors.foreground,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+          for (var i = 0; i < rows.length; i++)
+            KeyValueRow(
+              label: rows[i].$1,
+              value: rows[i].$2,
+              monospace: true,
+              labelWidth: 140,
+              showDivider: i < rows.length - 1,
             ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class DiagnoseOverlayCard extends StatelessWidget {
-  const DiagnoseOverlayCard({
-    super.key,
-    required this.title,
-    this.subtitle,
-    required this.metrics,
-    required this.contextBreakdown,
-    required this.isRunning,
-    this.extraRows = const [],
-    this.providerInfo,
-    required this.onClose,
-  });
-
-  final String title;
-  final String? subtitle;
-  final AgentTurnMetrics metrics;
-  final Map<String, dynamic>? contextBreakdown;
-  final bool isRunning;
-  final List<(String label, String value)> extraRows;
-  final ProviderInfo? providerInfo;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final stats = ContextStats.fromBreakdown(contextBreakdown);
-    final pct = stats.fraction;
-    final ctxEst = stats.estimatedTokens;
-    final ctxWindow = stats.windowTokens;
-    final barColor = pct == null
-        ? colors.foreground
-        : pct >= 0.9
-        ? colors.destructive
-        : pct >= 0.7
-        ? colors.warning
-        : colors.foreground;
-
-    return Container(
-      key: const Key('diagnose-overlay-card'),
-      width: 320,
-      padding: const EdgeInsets.all(AppSpacing.lg),
-      decoration: BoxDecoration(
-        color: colors.popover,
-        borderRadius: AppRadii.radiusLg,
-        boxShadow: [
-          BoxShadow(
-            blurRadius: 24,
-            offset: const Offset(0, 8),
-            color: colors.ambientShadow,
-          ),
-        ],
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.monitor_heart_outlined,
-                size: 15,
-                color: colors.foreground,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: Theme.of(context).textTheme.titleSmall),
-                    if (subtitle != null && subtitle!.isNotEmpty)
-                      Text(
-                        subtitle!,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                  ],
-                ),
-              ),
-              CopyButton(
-                text: _diagnoseSnapshotText(
-                  title: title,
-                  isRunning: isRunning,
-                  metrics: metrics,
-                  ctxEst: ctxEst,
-                  ctxWindow: ctxWindow,
-                  extraRows: extraRows,
-                  providerInfo: providerInfo,
-                ),
-                tooltip: 'Copy diagnostics',
-                iconSize: 13.5,
-              ),
-              IconButton(
-                tooltip: 'Close',
-                onPressed: onClose,
-                icon: const Icon(Icons.close, size: 15),
-                constraints: const BoxConstraints.tightFor(
-                  width: 24,
-                  height: 24,
-                ),
-                padding: EdgeInsets.zero,
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          if (pct != null) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Context window',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-                Text(
-                  '${(pct * 100).round()}%',
-                  style: AppTypography.monoStyle(
-                    12.5,
-                    color: barColor,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            ClipRRect(
-              borderRadius: AppRadii.radiusFull,
-              child: SizedBox(
-                height: 5,
-                child: LinearProgressIndicator(
-                  value: pct,
-                  backgroundColor: colors.muted,
-                  valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
-          _DiagRow('Status', isRunning ? 'running' : 'idle'),
-          _DiagRow('Turns', '${metrics.turnCount}'),
-          _DiagRow('Tool calls', '${metrics.toolCalls}'),
-          _DiagRow('Prompt tokens', '${metrics.sessionPromptTokens}'),
-          _DiagRow('Completion tokens', '${metrics.sessionCompletionTokens}'),
-          _DiagRow('Total tokens', '${metrics.sessionTotalTokens}'),
-          _DiagRow(
-            'Output speed',
-            metrics.tokensPerSec != null
-                ? '${metrics.tokensPerSec!.toStringAsFixed(1)} tok/s'
-                : '—',
-          ),
-          _DiagRow(
-            'Last turn',
-            metrics.lastTurnMs != null ? '${metrics.lastTurnMs} ms' : '—',
-          ),
-          if (ctxEst != null || ctxWindow != null)
-            _DiagRow('Context est.', '${ctxEst ?? "—"} / ${ctxWindow ?? "—"}'),
-          for (final row in (providerInfo?.rows ?? const <(String, String)>[]))
-            _DiagRow(row.$1, row.$2),
-          for (final row in extraRows) _DiagRow(row.$1, row.$2),
-        ],
-      ),
-    );
-  }
-}
-
-class _DiagRow extends StatelessWidget {
-  const _DiagRow(this.label, this.value);
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
-          ),
-          Flexible(
-            child: Text(
-              value,
-              overflow: TextOverflow.ellipsis,
-              style: AppTypography.monoStyle(12.5, color: colors.foreground),
-            ),
-          ),
         ],
       ),
     );
@@ -512,47 +294,10 @@ class _DiagRow extends StatelessWidget {
 class ShortcutsHelpDialog extends StatelessWidget {
   const ShortcutsHelpDialog({super.key});
 
-  static List<(String group, List<(String keys, String action)>)> _groups() {
-    final isMac = Platform.isMacOS;
-    return [
-      (
-        'NAVIGATION',
-        [
-          (isMac ? 'Cmd+1 / Cmd+2' : 'Alt+1 / Alt+2', 'Switch between Agent and Hub'),
-          (isMac ? 'Cmd+[' : 'Alt+←', 'Go Back'),
-          (isMac ? 'Cmd+]' : 'Alt+→', 'Go Forward'),
-          (isMac ? 'Cmd+B' : 'Ctrl+B', 'Toggle left sidebar'),
-          (isMac ? 'Cmd+Option+G' : 'Alt+G', 'Toggle right inspector / Needs Review'),
-          (isMac ? 'Cmd+,' : 'Ctrl+, / Alt+X', 'Open Settings'),
-        ],
-      ),
-      (
-        'AGENT WORKBENCH',
-        [
-          (isMac ? 'Cmd+K' : 'Ctrl+K', 'Switch task / Command Palette'),
-          (isMac ? 'Cmd+Option+M' : 'Alt+M', 'Open Model & Sampling picker'),
-          (isMac ? 'Cmd+Option+S' : 'Alt+S', 'Cycle approval mode'),
-          (isMac ? 'Cmd+Option+D' : 'Alt+D', 'Open Diff & Terminal pane'),
-          (isMac ? 'Cmd+Option+F' : 'Alt+F', 'Search workspace'),
-        ],
-      ),
-      (
-        'COMPOSER',
-        [
-          (isMac ? 'Cmd+Enter' : 'Ctrl+Enter', 'Send message'),
-          ('Enter', 'Send message'),
-          ('Shift+Enter', 'Insert new line'),
-          ('↑ / ↓ / Tab', 'Navigate & accept autocomplete'),
-          ('Esc', 'Close popup or stop active run'),
-        ],
-      ),
-    ];
-  }
-
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final groups = _groups();
+    final groups = shellShortcutGroups();
     return DialogShell(
       title: 'Keyboard Shortcuts',
       icon: Icons.keyboard_outlined,
@@ -571,36 +316,20 @@ class ShortcutsHelpDialog extends StatelessWidget {
           for (var g = 0; g < groups.length; g++) ...[
             if (g > 0) const SizedBox(height: AppSpacing.md),
             Text(
-              groups[g].$1,
+              groups[g].title.toUpperCase(),
               style: AppTypography.sectionLabelStyle(colors.mutedForeground),
             ),
             const SizedBox(height: 6),
-            for (final item in groups[g].$2)
+            for (final item in groups[g].entries)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.surfaceInput,
-                        borderRadius: AppRadii.radiusSm,
-                      ),
-                      child: Text(
-                        item.$1,
-                        style: AppTypography.monoStyle(
-                          12.5,
-                          color: colors.foreground,
-                        ),
-                      ),
-                    ),
+                    KeycapBadge(keys: item.keys),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        item.$2,
+                        item.action,
                         style: const TextStyle(fontSize: 14),
                       ),
                     ),

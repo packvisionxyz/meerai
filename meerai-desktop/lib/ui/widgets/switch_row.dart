@@ -70,20 +70,14 @@ class _SwitchRowState extends State<SwitchRow> {
                       children: [
                         Text(
                           widget.title,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w500,
-                            color: colors.foreground,
-                          ),
+                          style: AppTypography.rowTitle(colors.foreground),
                         ),
                         if (widget.subtitle != null) ...[
                           const SizedBox(height: 2),
                           Text(
                             widget.subtitle!,
-                            style: TextStyle(
-                              fontSize: 13,
-                              height: 1.4,
-                              color: colors.mutedForeground,
+                            style: AppTypography.caption(
+                              colors.mutedForeground,
                             ),
                           ),
                         ],

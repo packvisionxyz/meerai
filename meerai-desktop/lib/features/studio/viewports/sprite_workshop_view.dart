@@ -1,19 +1,26 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 
 class SpriteWorkshopView extends StatefulWidget {
   const SpriteWorkshopView({
     super.key,
     required this.client,
     required this.projectId,
+    this.assets = const [],
+    this.projectRootPath,
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final List<StudioAssetInfo> assets;
+  final String? projectRootPath;
 
   @override
   State<SpriteWorkshopView> createState() => _SpriteWorkshopViewState();
@@ -27,10 +34,36 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
   final TextEditingController _atlasName = TextEditingController(
     text: 'characters',
   );
+  String? _selectedAssetId;
   int _zoom = 4;
   List<SpriteSliceRectInfo> _slices = const [];
   PackAtlasResult? _packed;
   String? _error;
+
+  List<StudioAssetInfo> get _imageAssets => widget.assets.where((a) {
+    final lower = a.relPath.toLowerCase();
+    return lower.endsWith('.png') ||
+        lower.endsWith('.webp') ||
+        lower.endsWith('.svg');
+  }).toList(growable: false);
+
+  StudioAssetInfo? get _activeImage {
+    final imgs = _imageAssets;
+    if (imgs.isEmpty) return null;
+    for (final img in imgs) {
+      if (img.id == _selectedAssetId) return img;
+    }
+    return imgs.first;
+  }
+
+  File? _resolveFile(String relPath) {
+    final root = widget.projectRootPath;
+    if (root == null || root.isEmpty) return null;
+    final sep = root.endsWith(Platform.pathSeparator)
+        ? ''
+        : Platform.pathSeparator;
+    return File('$root$sep$relPath');
+  }
 
   @override
   void dispose() {
@@ -102,6 +135,13 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
     final sheetH = (int.tryParse(_sheetH.text) ?? 128).clamp(16, 4096);
     final cellW = (int.tryParse(_cellW.text) ?? 32).clamp(4, 1024);
     final cellH = (int.tryParse(_cellH.text) ?? 32).clamp(4, 1024);
+    final images = _imageAssets;
+    final activeImage = _activeImage;
+    final imageFile = activeImage == null
+        ? null
+        : _resolveFile(activeImage.relPath);
+    final canvasW = (sheetW * _zoom).toDouble().clamp(64.0, 2048.0);
+    final canvasH = (sheetH * _zoom).toDouble().clamp(64.0, 2048.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -111,6 +151,22 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            if (images.isNotEmpty)
+              SizedBox(
+                width: 220,
+                child: Select<String>(
+                  dropdownKey: const Key('sprite-asset-select'),
+                  dense: true,
+                  value: activeImage!.id,
+                  options: [
+                    for (final img in images)
+                      SelectOption(value: img.id, label: img.relPath),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedAssetId = v);
+                  },
+                ),
+              ),
             _numField('Sheet W', _sheetW),
             _numField('Sheet H', _sheetH),
             _numField('Cell W', _cellW),
@@ -125,15 +181,23 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                 ),
               ),
             ),
-            DropdownButton<int>(
-              key: const Key('sprite-zoom-dropdown'),
-              value: _zoom,
-              items: const [1, 2, 4, 8, 16]
-                  .map((z) => DropdownMenuItem(value: z, child: Text('${z}x')))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _zoom = v);
-              },
+            SizedBox(
+              width: 84,
+              child: Select<int>(
+                dropdownKey: const Key('sprite-zoom-dropdown'),
+                dense: true,
+                value: _zoom,
+                options: const [
+                  SelectOption(value: 1, label: '1x'),
+                  SelectOption(value: 2, label: '2x'),
+                  SelectOption(value: 4, label: '4x'),
+                  SelectOption(value: 8, label: '8x'),
+                  SelectOption(value: 16, label: '16x'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _zoom = v);
+                },
+              ),
             ),
             FilledButton.tonal(
               key: const Key('sprite-slice-btn'),
@@ -169,19 +233,35 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                   child: InteractiveViewer(
                     constrained: false,
                     boundaryMargin: const EdgeInsets.all(24),
-                    child: CustomPaint(
-                      size: Size(
-                        (sheetW * _zoom).toDouble().clamp(64, 2048),
-                        (sheetH * _zoom).toDouble().clamp(64, 2048),
-                      ),
-                      painter: _PixelGridPainter(
-                        sheetW: sheetW,
-                        sheetH: sheetH,
-                        cellW: cellW,
-                        cellH: cellH,
-                        slices: _slices,
-                        lineColor: colors.hairline,
-                        sliceColor: colors.primary,
+                    child: SizedBox(
+                      width: canvasW,
+                      height: canvasH,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (imageFile != null && activeImage != null)
+                            activeImage.relPath.toLowerCase().endsWith('.svg')
+                                ? SvgPicture.file(imageFile, fit: BoxFit.fill)
+                                : Image.file(
+                                    imageFile,
+                                    fit: BoxFit.fill,
+                                    filterQuality: FilterQuality.none,
+                                    errorBuilder: (_, _, _) =>
+                                        const SizedBox.shrink(),
+                                  ),
+                          CustomPaint(
+                            size: Size(canvasW, canvasH),
+                            painter: _PixelGridPainter(
+                              sheetW: sheetW,
+                              sheetH: sheetH,
+                              cellW: cellW,
+                              cellH: cellH,
+                              slices: _slices,
+                              lineColor: colors.hairline,
+                              sliceColor: colors.primary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),

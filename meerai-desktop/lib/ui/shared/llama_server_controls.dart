@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,30 +13,12 @@ import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
 import 'context_window_parser.dart';
 import 'hf_models_panel.dart';
+import 'local_model_runtime.dart';
 
-String _formatCacheSourceLabel(String? source) {
-  return switch (source) {
-    'override' => 'override',
-    'llama_cache' => 'LLAMA_CACHE',
-    'hf_hub_cache' => 'HF_HUB_CACHE',
-    'hf_home' => 'HF_HOME',
-    _ => 'default',
-  };
-}
+String _formatCacheSourceLabel(String? source) => formatCacheSourceLabel(source);
 
-Future<void> _defaultOpenLocalDirectory(String dirPath) async {
-  final dir = Directory(dirPath);
-  if (!await dir.exists()) {
-    throw FileSystemException('Cache directory does not exist', dirPath);
-  }
-  if (Platform.isMacOS) {
-    await Process.run('open', [dirPath]);
-  } else if (Platform.isWindows) {
-    await Process.run('explorer', [dirPath]);
-  } else {
-    await Process.run('xdg-open', [dirPath]);
-  }
-}
+Future<void> _defaultOpenLocalDirectory(String dirPath) =>
+    openLocalDirectory(dirPath);
 
 class LlamaServerControlsCard extends StatefulWidget {
   const LlamaServerControlsCard({
@@ -630,8 +611,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
   }
 
   Future<void> _browseCacheDir() async {
-    final picker = widget.pickDirectory;
-    if (picker == null) return;
+    final picker = resolvePickDirectory(widget.pickDirectory);
     final current = _cacheCtrl.text.trim();
     final initial = current.isNotEmpty ? current : _status?.cacheDir;
     final picked = await picker(initialDirectory: initial);
@@ -1016,15 +996,13 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                           ),
                                         ),
                                       ),
-                                      if (widget.pickDirectory != null) ...[
-                                        const SizedBox(width: 6),
-                                        OutlinedButton(
-                                          onPressed: _busy
-                                              ? null
-                                              : _browseCacheDir,
-                                          child: const Text('Browse'),
-                                        ),
-                                      ],
+                                      const SizedBox(width: 6),
+                                      OutlinedButton(
+                                        onPressed: _busy
+                                            ? null
+                                            : _browseCacheDir,
+                                        child: const Text('Browse'),
+                                      ),
                                       const SizedBox(width: 6),
                                       OutlinedButton(
                                         key: const Key(

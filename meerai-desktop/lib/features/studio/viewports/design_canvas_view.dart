@@ -4,7 +4,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_ai_edit_dialog.dart';
 
 class DesignCanvasView extends StatefulWidget {
   const DesignCanvasView({
@@ -12,11 +14,14 @@ class DesignCanvasView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialAudit,
+    this.onRequestAiEdit,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final DesignAuditInfo? initialAudit;
+  final void Function(String prompt, {String? roleId, String? contextLabel})?
+  onRequestAiEdit;
 
   @override
   State<DesignCanvasView> createState() => _DesignCanvasViewState();
@@ -96,49 +101,87 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            DropdownButton<int>(
-              key: const Key('design-breakpoint-dropdown'),
-              value: _breakpoint,
-              items: const [390, 768, 1280, 1440, 1920]
-                  .map((w) => DropdownMenuItem(value: w, child: Text('${w}px')))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _breakpoint = v);
-              },
+            SizedBox(
+              width: 100,
+              child: Select<int>(
+                dropdownKey: const Key('design-breakpoint-dropdown'),
+                dense: true,
+                value: _breakpoint,
+                options: const [
+                  SelectOption(value: 390, label: '390px'),
+                  SelectOption(value: 768, label: '768px'),
+                  SelectOption(value: 1280, label: '1280px'),
+                  SelectOption(value: 1440, label: '1440px'),
+                  SelectOption(value: 1920, label: '1920px'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _breakpoint = v);
+                },
+              ),
             ),
-            DropdownButton<String>(
-              value: _wcagTarget,
-              items: const ['aa', 'aaa']
-                  .map(
-                    (t) => DropdownMenuItem(
-                      value: t,
-                      child: Text('WCAG ${t.toUpperCase()}'),
-                    ),
-                  )
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _wcagTarget = v);
-              },
+            SizedBox(
+              width: 120,
+              child: Select<String>(
+                dense: true,
+                value: _wcagTarget,
+                options: const [
+                  SelectOption(value: 'aa', label: 'WCAG AA'),
+                  SelectOption(value: 'aaa', label: 'WCAG AAA'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _wcagTarget = v);
+                },
+              ),
             ),
             FilledButton.tonal(
               key: const Key('design-audit-btn'),
               onPressed: widget.client == null ? null : () => unawaited(_runAudit()),
               child: const Text('Audit'),
             ),
-            DropdownButton<String>(
-              value: _exportTarget,
-              items: const ['flutter', 'tailwind_react', 'swift_ui', 'compose', 'threejs_canvas_ui']
-                  .map((t) => DropdownMenuItem(value: t, child: Text(t)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _exportTarget = v);
-              },
+            SizedBox(
+              width: 165,
+              child: Select<String>(
+                dense: true,
+                value: _exportTarget,
+                options: const [
+                  SelectOption(value: 'flutter', label: 'Flutter'),
+                  SelectOption(value: 'tailwind_react', label: 'Tailwind / React'),
+                  SelectOption(value: 'swift_ui', label: 'SwiftUI'),
+                  SelectOption(value: 'compose', label: 'Compose'),
+                  SelectOption(value: 'threejs_canvas_ui', label: 'Three.js Canvas UI'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _exportTarget = v);
+                },
+              ),
             ),
             FilledButton(
               key: const Key('design-export-btn'),
               onPressed: widget.client == null ? null : () => unawaited(_exportCode()),
               child: const Text('Export Code'),
             ),
+            if (widget.onRequestAiEdit != null)
+              OutlinedButton.icon(
+                key: const Key('design-canvas-ai-edit-btn'),
+                onPressed: () async {
+                  final instruction = await showStudioAiEditDialog(
+                    context,
+                    title: 'Edit Design Canvas with AI',
+                    hintText: 'Describe layout, component, or accessibility changes…',
+                    roleId: 'ui-designer',
+                    targetPath: 'assets/design/',
+                  );
+                  if (instruction != null && mounted) {
+                    widget.onRequestAiEdit!(
+                      instruction,
+                      roleId: 'ui-designer',
+                      contextLabel: 'Design Canvas',
+                    );
+                  }
+                },
+                icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                label: const Text('Edit with AI'),
+              ),
           ],
         ),
         if (_error != null) ...[

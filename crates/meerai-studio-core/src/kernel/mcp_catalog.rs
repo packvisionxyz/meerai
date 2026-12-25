@@ -7,7 +7,8 @@ pub enum StudioMcpCategory {
     Spatial3d,
     VideoStt,
     AudioVoice,
-    AiDevWeb,
+    #[serde(alias = "ai_dev_web")]
+    DevWeb,
     Custom,
 }
 
@@ -18,7 +19,7 @@ impl StudioMcpCategory {
             Self::Spatial3d => "spatial_3d",
             Self::VideoStt => "video_stt",
             Self::AudioVoice => "audio_voice",
-            Self::AiDevWeb => "ai_dev_web",
+            Self::DevWeb => "dev_web",
             Self::Custom => "custom",
         }
     }
@@ -390,7 +391,7 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
         preset(
             "playwright",
             "Playwright",
-            AiDevWeb,
+            DevWeb,
             Editor,
             &[Stdio],
             &[None, Env],
@@ -400,7 +401,7 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
         preset(
             "context7",
             "Context7",
-            AiDevWeb,
+            DevWeb,
             ReadSync,
             &[Http, Stdio],
             &[None, Bearer],

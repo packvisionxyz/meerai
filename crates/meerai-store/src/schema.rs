@@ -4,106 +4,110 @@ use rusqlite::{Connection, TransactionBehavior};
 const VERSION: i64 = 21;
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
-    (1, "initialize SQLite store schema", include_str!("v1.sql")),
+    (
+        1,
+        "initialize SQLite store schema",
+        include_str!("migrations/v1.sql"),
+    ),
     (
         2,
         "migrate SQLite store schema to v2",
-        include_str!("v2.sql"),
+        include_str!("migrations/v2.sql"),
     ),
     (
         3,
         "migrate SQLite store schema to v3",
-        include_str!("v3.sql"),
+        include_str!("migrations/v3.sql"),
     ),
     (
         4,
         "migrate SQLite store schema to v4",
-        include_str!("v4.sql"),
+        include_str!("migrations/v4.sql"),
     ),
     (
         5,
         "migrate SQLite store schema to v5",
-        include_str!("v5.sql"),
+        include_str!("migrations/v5.sql"),
     ),
     (
         6,
         "migrate SQLite store schema to v6",
-        include_str!("v6.sql"),
+        include_str!("migrations/v6.sql"),
     ),
     (
         7,
         "migrate SQLite store schema to v7",
-        include_str!("v7.sql"),
+        include_str!("migrations/v7.sql"),
     ),
     (
         8,
         "migrate SQLite store schema to v8",
-        include_str!("v8.sql"),
+        include_str!("migrations/v8.sql"),
     ),
     (
         9,
         "migrate SQLite store schema to v9",
-        include_str!("v9.sql"),
+        include_str!("migrations/v9.sql"),
     ),
     (
         10,
         "migrate SQLite store schema to v10",
-        include_str!("v10.sql"),
+        include_str!("migrations/v10.sql"),
     ),
     (
         11,
         "migrate SQLite store schema to v11",
-        include_str!("v11.sql"),
+        include_str!("migrations/v11.sql"),
     ),
     (
         12,
         "migrate SQLite store schema to v12",
-        include_str!("v12.sql"),
+        include_str!("migrations/v12.sql"),
     ),
     (
         13,
         "migrate SQLite store schema to v13",
-        include_str!("v13.sql"),
+        include_str!("migrations/v13.sql"),
     ),
     (
         14,
         "migrate SQLite store schema to v14",
-        include_str!("v14.sql"),
+        include_str!("migrations/v14.sql"),
     ),
     (
         15,
         "migrate SQLite store schema to v15",
-        include_str!("v15.sql"),
+        include_str!("migrations/v15.sql"),
     ),
     (
         16,
         "migrate SQLite store schema to v16",
-        include_str!("v16.sql"),
+        include_str!("migrations/v16.sql"),
     ),
     (
         17,
         "migrate SQLite store schema to v17",
-        include_str!("v17.sql"),
+        include_str!("migrations/v17.sql"),
     ),
     (
         18,
         "migrate SQLite store schema to v18",
-        include_str!("v18.sql"),
+        include_str!("migrations/v18.sql"),
     ),
     (
         19,
         "migrate SQLite store schema to v19",
-        include_str!("v19.sql"),
+        include_str!("migrations/v19.sql"),
     ),
     (
         20,
         "migrate SQLite store schema to v20",
-        include_str!("v20.sql"),
+        include_str!("migrations/v20.sql"),
     ),
     (
         21,
         "migrate SQLite store schema to v21",
-        include_str!("v21.sql"),
+        include_str!("migrations/v21.sql"),
     ),
 ];
 

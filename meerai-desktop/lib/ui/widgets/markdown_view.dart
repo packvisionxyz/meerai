@@ -9,6 +9,7 @@ import '../../theme/app_theme.dart';
 import 'confirm_dialog.dart';
 import 'copy_button.dart';
 import 'file_language_icon.dart';
+import 'horizontal_scroll_box.dart';
 import 'app_selection_area.dart';
 
 typedef FileLinkCallback = void Function(String path, int? line);
@@ -27,8 +28,11 @@ final RegExp _proseBareFileWithLinePattern = RegExp(
 );
 
 final RegExp _exactFileRefPattern = RegExp(
-  r'^([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*)(?::(\d+)(?:-(\d+))?)?$',
+  r'^(@?)(\./|/)?([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*/?)(?::(\d+)(?:-(\d+))?)?$',
 );
+
+final RegExp _urlLineFragmentPattern = RegExp(r'^L?(\d+)(?:-L?\d+)?$');
+final RegExp _urlLineSuffixPattern = RegExp(r':(\d+)(?:-\d+)?$');
 
 final RegExp _symbolTypePattern = RegExp(
   r'^(?:[A-Z][a-zA-Z0-9]*)+(?:\s*<[^>]+>)?$',
@@ -44,28 +48,96 @@ final RegExp _symbolConstOrFlagPattern = RegExp(
   r'^(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|--?[a-zA-Z][a-zA-Z0-9_\-]*)$',
 );
 
-({String path, int? line, String? lineSuffix})? _parseExactFileRef(String raw) {
+({String path, int? line, String? lineSuffix, bool isDirectory})?
+_parseExactFileRef(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty || trimmed.contains(' ') || trimmed.contains('://')) {
     return null;
   }
   final match = _exactFileRefPattern.firstMatch(trimmed);
   if (match == null) return null;
-  final path = match.group(1) ?? '';
-  final startStr = match.group(2);
-  final endStr = match.group(3);
-  final slash = path.lastIndexOf('/');
-  final base = slash >= 0 ? path.substring(slash + 1) : path;
+  final prefix = match.group(2) ?? '';
+  final body = match.group(3) ?? '';
+  final startStr = match.group(4);
+  final endStr = match.group(5);
+  final path = prefix == '/' ? '/$body' : '$prefix$body';
+  if (body.endsWith('/')) {
+    if (startStr != null) return null;
+    final dirBody = body.substring(0, body.length - 1);
+    if (dirBody.isEmpty) return null;
+    return (path: path, line: null, lineSuffix: null, isDirectory: true);
+  }
+  final slash = body.lastIndexOf('/');
+  final base = slash >= 0 ? body.substring(slash + 1) : body;
   final dot = base.lastIndexOf('.');
   final hasKnownExt =
-      dot > 0 && dot < base.length - 1 && isKnownFileExtension(base.substring(dot + 1));
+      dot > 0 &&
+      dot < base.length - 1 &&
+      isKnownFileExtension(base.substring(dot + 1));
   final hasKnownName = isKnownBareFileName(base);
   if (!hasKnownExt && !hasKnownName) return null;
   final line = startStr != null ? int.tryParse(startStr) : null;
   final lineSuffix = startStr != null
       ? (endStr != null ? ':$startStr-$endStr' : ':$startStr')
       : null;
-  return (path: path, line: line, lineSuffix: lineSuffix);
+  return (path: path, line: line, lineSuffix: lineSuffix, isDirectory: false);
+}
+
+({String path, int? line})? _parseLocalFileUrl(String url) {
+  final trimmed = url.trim();
+  if (trimmed.isEmpty ||
+      trimmed.startsWith('#') ||
+      trimmed.contains('\x00') ||
+      trimmed.contains(RegExp(r'\s'))) {
+    return null;
+  }
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null) return null;
+  if (uri.hasScheme) {
+    if (uri.scheme.toLowerCase() != 'file') return null;
+    int? line;
+    if (uri.fragment.isNotEmpty) {
+      final fragMatch = _urlLineFragmentPattern.firstMatch(uri.fragment);
+      if (fragMatch != null) {
+        line = int.tryParse(fragMatch.group(1)!);
+      }
+    }
+    String filePath;
+    try {
+      filePath = uri.toFilePath();
+    } catch (_) {
+      filePath = Uri.decodeFull(uri.path);
+    }
+    final colonMatch = _urlLineSuffixPattern.firstMatch(filePath);
+    if (colonMatch != null) {
+      line ??= int.tryParse(colonMatch.group(1)!);
+      filePath = filePath.substring(0, colonMatch.start);
+    }
+    if (filePath.isEmpty) return null;
+    return (path: filePath, line: line);
+  }
+  var rel = trimmed.startsWith('@') ? trimmed.substring(1) : trimmed;
+  if (rel.isEmpty || rel.contains('://')) return null;
+  int? line;
+  final hashIdx = rel.indexOf('#');
+  if (hashIdx >= 0) {
+    final frag = rel.substring(hashIdx + 1);
+    rel = rel.substring(0, hashIdx);
+    final fragMatch = _urlLineFragmentPattern.firstMatch(frag);
+    if (fragMatch != null) {
+      line = int.tryParse(fragMatch.group(1)!);
+    }
+  }
+  final colonMatch = _urlLineSuffixPattern.firstMatch(rel);
+  if (colonMatch != null) {
+    line ??= int.tryParse(colonMatch.group(1)!);
+    rel = rel.substring(0, colonMatch.start);
+  }
+  try {
+    rel = Uri.decodeFull(rel);
+  } catch (_) {}
+  if (rel.isEmpty || rel.contains('\x00')) return null;
+  return (path: rel, line: line);
 }
 
 String? _classifyInlineSymbol(String raw) {
@@ -220,7 +292,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       fg = colors.foregroundStrong;
       borderColor = colors.border;
     }
-    if (text.contains('\n') || text.length > 64) {
+    if (text.contains('\n') || text.length > 36) {
       return TextSpan(
         text: text,
         style: AppTypography.monoStyle(
@@ -230,7 +302,8 @@ class _MarkdownViewState extends State<MarkdownView> {
       );
     }
     return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 1.5),
         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
@@ -253,20 +326,36 @@ class _MarkdownViewState extends State<MarkdownView> {
     );
   }
 
+  TapGestureRecognizer _fileLinkRecognizer(String path, int? line) {
+    final recognizer = TapGestureRecognizer()
+      ..onTap = () {
+        widget.onFileLinkTap?.call(path, line);
+      };
+    _recognizers.add(recognizer);
+    return recognizer;
+  }
+
   WidgetSpan _fileLinkPillSpan(
     BuildContext context, {
     required String path,
     required int? line,
     String? lineSuffix,
     required double codeSize,
+    bool isDirectory = false,
     FileLinkCallback? onTap,
   }) {
     final colors = AppColors.of(context);
-    final slash = path.lastIndexOf('/');
-    final baseName = slash >= 0 ? path.substring(slash + 1) : path;
+    final trimmedPath = isDirectory && path.endsWith('/')
+        ? path.substring(0, path.length - 1)
+        : path;
+    final slash = trimmedPath.lastIndexOf('/');
+    final baseName = slash >= 0 ? trimmedPath.substring(slash + 1) : trimmedPath;
+    final displayBase = isDirectory ? '$baseName/' : baseName;
     final suffix = lineSuffix ?? (line != null ? ':$line' : '');
     final fullPath = '$path$suffix';
-    final accent = fileLanguageAccentColor(path, colors);
+    final accent = isDirectory
+        ? colors.infoText
+        : fileLanguageAccentColor(path, colors);
     final isInteractive = onTap != null;
     final pillBg = colors.tintFill(accent);
     final pillBorder = colors.tintBorder(accent);
@@ -279,48 +368,65 @@ class _MarkdownViewState extends State<MarkdownView> {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           SelectionContainer.disabled(
-            child: FileLanguageIcon(
-              path: path,
-              size: codeSize.clamp(11.0, 12.5),
+            child: IgnoreBaseline(
+              child: isDirectory
+                  ? Icon(
+                      Icons.folder_outlined,
+                      size: codeSize.clamp(11.0, 12.5),
+                      color: accent,
+                    )
+                  : FileLanguageIcon(
+                      path: path,
+                      size: codeSize.clamp(11.0, 12.5),
+                    ),
             ),
           ),
           const SizedBox(width: 4.5),
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: baseName,
-                  style: AppTypography.monoStyle(
-                    codeSize,
-                    color: accent,
-                    height: 1.15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (suffix.isNotEmpty)
+          Flexible(
+            child: Text.rich(
+              TextSpan(
+                children: [
                   TextSpan(
-                    text: suffix,
+                    text: displayBase,
                     style: AppTypography.monoStyle(
                       codeSize,
-                      color: accent.withValues(alpha: 0.78),
+                      color: accent,
                       height: 1.15,
-                      fontWeight: FontWeight.w400,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-              ],
+                  if (suffix.isNotEmpty)
+                    TextSpan(
+                      text: suffix,
+                      style: AppTypography.monoStyle(
+                        codeSize,
+                        color: accent.withValues(alpha: 0.78),
+                        height: 1.15,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textHeightBehavior: _tightPillHeightBehavior,
             ),
-            textHeightBehavior: _tightPillHeightBehavior,
           ),
         ],
       ),
     );
 
     return WidgetSpan(
-      alignment: PlaceholderAlignment.middle,
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 1.5),
         child: Tooltip(
-          message: isInteractive ? '$fullPath — Open in side pane' : fullPath,
+          message: isInteractive
+              ? (isDirectory
+                    ? '$fullPath — Open folder in side pane'
+                    : '$fullPath — Open in side pane')
+              : fullPath,
           child: MouseRegion(
             cursor: isInteractive
                 ? SystemMouseCursors.click
@@ -371,6 +477,7 @@ class _MarkdownViewState extends State<MarkdownView> {
             line: exact.line,
             lineSuffix: exact.lineSuffix,
             codeSize: codeSize,
+            isDirectory: exact.isDirectory,
             onTap: onFileLinkTap,
           ),
         ];
@@ -766,16 +873,22 @@ class _MarkdownViewState extends State<MarkdownView> {
       case 'frontMatter':
         return Container(
           width: double.infinity,
-          padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
             color: colors.card,
             borderRadius: AppRadii.radiusMd,
           ),
-          child: Text(
-            data['text']?.toString() ?? '',
-            style: AppTypography.monoStyle(
-              baseSize - 1.0,
-              color: colors.foreground,
+          clipBehavior: Clip.antiAlias,
+          child: HorizontalScrollBox(
+            scrollViewKey: const Key('markdown-preformatted-scroll'),
+            padding: const EdgeInsets.all(AppSpacing.md),
+            minWidthToParent: true,
+            child: Text(
+              data['text']?.toString() ?? '',
+              softWrap: false,
+              style: AppTypography.monoStyle(
+                baseSize - 1.0,
+                color: colors.foreground,
+              ),
             ),
           ),
         );
@@ -924,6 +1037,20 @@ class _MarkdownViewState extends State<MarkdownView> {
             _ => TextAlign.left,
           },
     ];
+    var colCount = 0;
+    void measureCols(Object? source) {
+      if (source is! List) return;
+      for (final rawRow in source) {
+        if (rawRow is List && rawRow.length > colCount) {
+          colCount = rawRow.length;
+        }
+      }
+    }
+
+    measureCols(head);
+    measureCols(body);
+    if (colCount == 0) return const SizedBox.shrink();
+
     final rows = <TableRow>[];
 
     void addRows(Object? source, {required bool isHeader}) {
@@ -943,27 +1070,30 @@ class _MarkdownViewState extends State<MarkdownView> {
           TableRow(
             decoration: decoration,
             children: [
-              for (var colIndex = 0; colIndex < rawRow.length; colIndex++)
+              for (var colIndex = 0; colIndex < colCount; colIndex++)
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 8,
                   ),
-                  child: Text.rich(
-                    TextSpan(
-                      style: cellStyle,
-                      children: rawRow[colIndex] is List
-                          ? _renderInlines(
-                              context,
-                              rawRow[colIndex] as List,
-                              cellStyle,
-                            )
-                          : const [],
-                    ),
-                    textAlign: colIndex < alignments.length
-                        ? alignments[colIndex]
-                        : TextAlign.left,
-                  ),
+                  child: colIndex < rawRow.length && rawRow[colIndex] is List
+                      ? ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 320),
+                          child: Text.rich(
+                            TextSpan(
+                              style: cellStyle,
+                              children: _renderInlines(
+                                context,
+                                rawRow[colIndex] as List,
+                                cellStyle,
+                              ),
+                            ),
+                            textAlign: colIndex < alignments.length
+                                ? alignments[colIndex]
+                                : TextAlign.left,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
                 ),
             ],
           ),
@@ -981,9 +1111,9 @@ class _MarkdownViewState extends State<MarkdownView> {
         border: Border.all(color: colors.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        primary: false,
-        scrollDirection: Axis.horizontal,
+      child: HorizontalScrollBox(
+        scrollViewKey: const Key('markdown-table-scroll'),
+        minWidthToParent: true,
         child: Table(
           defaultColumnWidth: const IntrinsicColumnWidth(),
           border: TableBorder(
@@ -998,8 +1128,9 @@ class _MarkdownViewState extends State<MarkdownView> {
   List<InlineSpan> _renderInlines(
     BuildContext context,
     List<dynamic> inlines,
-    TextStyle? baseStyle,
-  ) {
+    TextStyle? baseStyle, {
+    GestureRecognizer? linkRecognizer,
+  }) {
     final colors = AppColors.of(context);
     final spans = <InlineSpan>[];
     for (final raw in inlines) {
@@ -1013,25 +1144,66 @@ class _MarkdownViewState extends State<MarkdownView> {
 
       switch (type) {
         case 'text':
-          spans.addAll(
-            _textWithFileLinks(
-              context,
-              data['text']?.toString() ?? '',
-              baseStyle,
-              isInlineCode: false,
-            ),
-          );
+          if (linkRecognizer != null) {
+            spans.add(
+              TextSpan(
+                text: data['text']?.toString() ?? '',
+                recognizer: linkRecognizer,
+                mouseCursor: SystemMouseCursors.click,
+              ),
+            );
+          } else {
+            spans.addAll(
+              _textWithFileLinks(
+                context,
+                data['text']?.toString() ?? '',
+                baseStyle,
+                isInlineCode: false,
+              ),
+            );
+          }
         case 'lineBreak':
           spans.add(const TextSpan(text: '\n'));
         case 'code':
-          spans.addAll(
-            _textWithFileLinks(
-              context,
-              data['text']?.toString() ?? '',
-              baseStyle,
-              isInlineCode: true,
-            ),
-          );
+          final codeText = data['text']?.toString() ?? '';
+          if (linkRecognizer is TapGestureRecognizer) {
+            final codeSize =
+                ((baseStyle?.fontSize ?? 13.5) - 1.5).clamp(11.0, 12.5);
+            final codeSpan = _inlineCodeSpan(context, codeText, codeSize);
+            if (codeSpan is WidgetSpan) {
+              spans.add(
+                WidgetSpan(
+                  alignment: PlaceholderAlignment.baseline,
+                  baseline: TextBaseline.alphabetic,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: linkRecognizer.onTap,
+                      child: codeSpan.child,
+                    ),
+                  ),
+                ),
+              );
+            } else {
+              spans.add(
+                TextSpan(
+                  text: codeText,
+                  style: baseStyle,
+                  recognizer: linkRecognizer,
+                  mouseCursor: SystemMouseCursors.click,
+                ),
+              );
+            }
+          } else {
+            spans.addAll(
+              _textWithFileLinks(
+                context,
+                codeText,
+                baseStyle,
+                isInlineCode: true,
+              ),
+            );
+          }
         case 'strong':
           final nested = data['inlines'];
           final style = baseStyle?.copyWith(
@@ -1042,7 +1214,12 @@ class _MarkdownViewState extends State<MarkdownView> {
             TextSpan(
               style: style,
               children: nested is List
-                  ? _renderInlines(context, nested, style)
+                  ? _renderInlines(
+                      context,
+                      nested,
+                      style,
+                      linkRecognizer: linkRecognizer,
+                    )
                   : const [],
             ),
           );
@@ -1053,7 +1230,12 @@ class _MarkdownViewState extends State<MarkdownView> {
             TextSpan(
               style: style,
               children: nested is List
-                  ? _renderInlines(context, nested, style)
+                  ? _renderInlines(
+                      context,
+                      nested,
+                      style,
+                      linkRecognizer: linkRecognizer,
+                    )
                   : const [],
             ),
           );
@@ -1066,17 +1248,30 @@ class _MarkdownViewState extends State<MarkdownView> {
             TextSpan(
               style: style,
               children: nested is List
-                  ? _renderInlines(context, nested, style)
+                  ? _renderInlines(
+                      context,
+                      nested,
+                      style,
+                      linkRecognizer: linkRecognizer,
+                    )
                   : const [],
             ),
           );
         case 'link':
           final nested = data['inlines'];
           final url = data['url']?.toString() ?? '';
+          final localRaw = data['localPath']?.toString() ?? '';
           final uri = Uri.tryParse(url);
           final canLaunch = _isAllowedScheme(uri);
-          final recognizer = canLaunch ? _linkRecognizer(url) : null;
-          final style = canLaunch
+          final localFile = (!canLaunch && widget.onFileLinkTap != null)
+              ? _parseLocalFileUrl(localRaw.isNotEmpty ? localRaw : url)
+              : null;
+          final recognizer = canLaunch
+              ? _linkRecognizer(url)
+              : (localFile != null
+                    ? _fileLinkRecognizer(localFile.path, localFile.line)
+                    : null);
+          final style = (canLaunch || localFile != null)
               ? baseStyle?.copyWith(
                   color: colors.infoText,
                   decoration: TextDecoration.underline,
@@ -1088,7 +1283,12 @@ class _MarkdownViewState extends State<MarkdownView> {
               style: style,
               recognizer: recognizer,
               children: nested is List
-                  ? _renderInlines(context, nested, style)
+                  ? _renderInlines(
+                      context,
+                      nested,
+                      style,
+                      linkRecognizer: recognizer,
+                    )
                   : [TextSpan(text: url, recognizer: recognizer)],
             ),
           );
@@ -1161,7 +1361,7 @@ class _MarkdownViewState extends State<MarkdownView> {
   }
 }
 
-class _CodeBlockView extends StatefulWidget {
+class _CodeBlockView extends StatelessWidget {
   const _CodeBlockView({
     required this.lang,
     required this.code,
@@ -1174,27 +1374,14 @@ class _CodeBlockView extends StatefulWidget {
   final Object? tokens;
   final double fontSize;
 
-  @override
-  State<_CodeBlockView> createState() => _CodeBlockViewState();
-}
-
-class _CodeBlockViewState extends State<_CodeBlockView> {
-  final ScrollController _horizontalController = ScrollController();
-
-  @override
-  void dispose() {
-    _horizontalController.dispose();
-    super.dispose();
-  }
-
   Color _tokenColor(String kind) => AppSyntaxColors.forKind(kind, dark: true);
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final spans = <TextSpan>[];
-    if (widget.tokens is List && (widget.tokens as List).isNotEmpty) {
-      for (final raw in widget.tokens as List) {
+    if (tokens is List && (tokens as List).isNotEmpty) {
+      for (final raw in tokens as List) {
         if (raw is! Map) continue;
         final kind = raw['kind']?.toString() ?? 'plain';
         final text = raw['text']?.toString() ?? '';
@@ -1206,7 +1393,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
         );
       }
     } else {
-      spans.add(TextSpan(text: widget.code));
+      spans.add(TextSpan(text: code));
     }
 
     return Container(
@@ -1228,7 +1415,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
               child: Row(
                 children: [
                   Text(
-                    widget.lang.isEmpty ? 'code' : widget.lang,
+                    lang.isEmpty ? 'code' : lang,
                     style: AppTypography.monoStyle(
                       12.5,
                       color: colors.codeStageMuted,
@@ -1236,7 +1423,7 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
                   ),
                   const Spacer(),
                   CopyButton(
-                    text: widget.code,
+                    text: code,
                     compactLabel: 'Copy',
                     iconSize: 12,
                     color: colors.codeStageIcon,
@@ -1246,22 +1433,16 @@ class _CodeBlockViewState extends State<_CodeBlockView> {
               ),
             ),
           ),
-          Scrollbar(
-            controller: _horizontalController,
-            child: SingleChildScrollView(
-              controller: _horizontalController,
-              primary: false,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.all(14),
-              child: Text.rich(
-                TextSpan(
-                  style: AppTypography.monoStyle(
-                    widget.fontSize,
-                    color: colors.codeStageForeground,
-                    height: 1.55,
-                  ),
-                  children: spans,
+          HorizontalScrollBox(
+            padding: const EdgeInsets.all(14),
+            child: Text.rich(
+              TextSpan(
+                style: AppTypography.monoStyle(
+                  fontSize,
+                  color: colors.codeStageForeground,
+                  height: 1.55,
                 ),
+                children: spans,
               ),
             ),
           ),

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'app_divider.dart';
 import 'page_body.dart';
+import 'search_field.dart';
 import 'section_header.dart';
 import 'tap_surface.dart';
 
@@ -42,72 +43,6 @@ class PageScaffold extends StatelessWidget {
         ...children,
       ],
     );
-  }
-}
-
-class RailShell extends StatelessWidget {
-  const RailShell({
-    super.key,
-    required this.header,
-    required this.primaryAction,
-    this.subHeader,
-    this.filter,
-    required this.sectionLabel,
-    required this.body,
-    this.footer,
-    this.width,
-  });
-
-  final Widget header;
-  final Widget primaryAction;
-  final Widget? subHeader;
-  final Widget? filter;
-  final String sectionLabel;
-  final Widget body;
-  final Widget? footer;
-  final double? width;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final content = Container(
-      color: colors.sidebar,
-      padding: const EdgeInsets.all(AppSpacing.sm),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          header,
-          if (subHeader != null) ...[
-            const SizedBox(height: 6),
-            subHeader!,
-          ],
-          const SizedBox(height: AppSpacing.sm),
-          primaryAction,
-          if (filter != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            filter!,
-          ],
-          const SizedBox(height: AppSpacing.md),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Text(
-              sectionLabel,
-              style: AppTypography.sectionLabelStyle(colors.mutedForeground),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Expanded(child: body),
-          if (footer != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            footer!,
-          ],
-        ],
-      ),
-    );
-    if (width != null) {
-      return SizedBox(width: width, child: content);
-    }
-    return content;
   }
 }
 
@@ -373,11 +308,11 @@ class SplitModalShell extends StatelessWidget {
     this.sidebarHeader,
     required this.sidebar,
     required this.body,
-    this.sidebarWidth = 228,
+    this.sidebarWidth = AppLayout.settingsSidebarWidth,
     this.sidebarFooter,
     this.footer,
-    this.maxWidth = 940,
-    this.maxHeight = 660,
+    this.maxWidth = AppLayout.settingsModalMaxWidth,
+    this.maxHeight = AppLayout.settingsModalMaxHeight,
     this.closeButtonKey,
     this.onClose,
   });
@@ -433,14 +368,14 @@ class SplitModalShell extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (sidebarHeader != null)
+                      if (sidebarTitle.isNotEmpty)
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 14, 12, 8),
-                          child: sidebarHeader!,
-                        )
-                      else if (sidebarTitle.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 16, 14, 10),
+                          padding: EdgeInsets.fromLTRB(
+                            16,
+                            16,
+                            14,
+                            sidebarHeader != null ? 8 : 10,
+                          ),
                           child: Text(
                             sidebarTitle,
                             maxLines: 1,
@@ -452,6 +387,16 @@ class SplitModalShell extends StatelessWidget {
                               color: colors.foreground,
                             ),
                           ),
+                        ),
+                      if (sidebarHeader != null)
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            12,
+                            sidebarTitle.isNotEmpty ? 0 : 14,
+                            12,
+                            8,
+                          ),
+                          child: sidebarHeader!,
                         ),
                       Expanded(
                         child: Padding(
@@ -598,6 +543,151 @@ class ModalNavGroupLabel extends StatelessWidget {
         label,
         style: AppTypography.sectionLabelStyle(colors.mutedForeground),
       ),
+    );
+  }
+}
+
+class ModalNavEntry<T> {
+  const ModalNavEntry({
+    required this.value,
+    required this.label,
+    required this.icon,
+    this.selectedIcon,
+    this.itemKey,
+    this.keywords = const [],
+    this.badgeColor,
+  });
+
+  final T value;
+  final String label;
+  final IconData icon;
+  final IconData? selectedIcon;
+  final Key? itemKey;
+  final List<String> keywords;
+  final Color? badgeColor;
+
+  bool matches(String query) {
+    if (query.isEmpty) return true;
+    final lower = query.toLowerCase();
+    if (label.toLowerCase().contains(lower)) return true;
+    for (final kw in keywords) {
+      if (kw.toLowerCase().contains(lower)) return true;
+    }
+    return false;
+  }
+}
+
+class ModalNavGroup<T> {
+  const ModalNavGroup({required this.label, required this.items});
+
+  final String label;
+  final List<ModalNavEntry<T>> items;
+}
+
+class SearchableSettingsModalShell<T> extends StatefulWidget {
+  const SearchableSettingsModalShell({
+    super.key,
+    required this.sidebarTitle,
+    required this.groups,
+    required this.selected,
+    required this.onSelect,
+    required this.body,
+    this.searchKey,
+    this.searchHint = 'Search settings…',
+    this.sidebarFooter,
+    this.footer,
+    this.closeButtonKey,
+    this.onClose,
+    this.maxWidth = AppLayout.settingsModalMaxWidth,
+    this.maxHeight = AppLayout.settingsModalMaxHeight,
+  });
+
+  final String sidebarTitle;
+  final List<ModalNavGroup<T>> groups;
+  final T selected;
+  final ValueChanged<T> onSelect;
+  final Widget body;
+  final Key? searchKey;
+  final String searchHint;
+  final Widget? sidebarFooter;
+  final Widget? footer;
+  final Key? closeButtonKey;
+  final VoidCallback? onClose;
+  final double maxWidth;
+  final double maxHeight;
+
+  @override
+  State<SearchableSettingsModalShell<T>> createState() =>
+      _SearchableSettingsModalShellState<T>();
+}
+
+class _SearchableSettingsModalShellState<T>
+    extends State<SearchableSettingsModalShell<T>> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final query = _searchCtrl.text.trim();
+    final filteredGroups = <ModalNavGroup<T>>[];
+    for (final group in widget.groups) {
+      final matches = group.items
+          .where((item) => item.matches(query))
+          .toList(growable: false);
+      if (matches.isNotEmpty) {
+        filteredGroups.add(ModalNavGroup<T>(label: group.label, items: matches));
+      }
+    }
+
+    return SplitModalShell(
+      sidebarTitle: widget.sidebarTitle,
+      sidebarHeader: SearchField(
+        fieldKey: widget.searchKey,
+        controller: _searchCtrl,
+        hintText: widget.searchHint,
+        compact: true,
+        onChanged: (_) => setState(() {}),
+      ),
+      sidebar: filteredGroups.isEmpty
+          ? Center(
+              child: Text(
+                'No matching sections',
+                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+              ),
+            )
+          : ListView(
+              children: [
+                for (var g = 0; g < filteredGroups.length; g++) ...[
+                  ModalNavGroupLabel(
+                    label: filteredGroups[g].label,
+                    first: g == 0,
+                  ),
+                  for (final item in filteredGroups[g].items)
+                    ModalNavItem(
+                      itemKey: item.itemKey,
+                      icon: item.icon,
+                      selectedIcon: item.selectedIcon,
+                      label: item.label,
+                      selected: item.value == widget.selected,
+                      badgeColor: item.badgeColor,
+                      onTap: () => widget.onSelect(item.value),
+                    ),
+                ],
+              ],
+            ),
+      sidebarFooter: widget.sidebarFooter,
+      footer: widget.footer,
+      maxWidth: widget.maxWidth,
+      maxHeight: widget.maxHeight,
+      closeButtonKey: widget.closeButtonKey,
+      onClose: widget.onClose,
+      body: widget.body,
     );
   }
 }

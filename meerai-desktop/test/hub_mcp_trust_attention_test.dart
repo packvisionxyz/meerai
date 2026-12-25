@@ -4,6 +4,7 @@ import 'package:meerai_desktop/api/protocol_models.dart';
 import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/api/sse_client.dart';
 import 'package:meerai_desktop/features/hub/hub_controller.dart';
+import 'package:meerai_desktop/features/hub/hub_dialogs.dart';
 import 'package:meerai_desktop/features/hub/hub_inline_cards.dart';
 import 'package:meerai_desktop/features/hub/hub_settings_sections.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_settings_dialog.dart';
@@ -451,6 +452,45 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
       await tester.pumpAndSettle();
       expect(find.text('Complete OAuth sign-in'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'CreateWorkspaceWizardDialog always shows Browse and auto-fills name from picked folder',
+    (tester) async {
+      final (_, controller) = await bootController();
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CreateWorkspaceWizardDialog(
+              controller: controller,
+              pickDirectory: ({initialDirectory}) async => '/tmp/my-team',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('create-workspace-browse')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('create-workspace-browse')));
+      await tester.pumpAndSettle();
+
+      final nameField = tester.widget<TextField>(
+        find.byKey(const Key('create-workspace-name')),
+      );
+      final pathField = tester.widget<TextField>(
+        find.byKey(const Key('create-workspace-path')),
+      );
+      expect(pathField.controller?.text, '/tmp/my-team');
+      expect(nameField.controller?.text, 'my-team');
+      expect(find.byKey(const Key('create-workspace-git-name')), findsOneWidget);
+      expect(
+        find.byKey(const Key('create-workspace-git-email')),
+        findsOneWidget,
+      );
     },
   );
 }

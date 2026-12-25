@@ -56,8 +56,8 @@ use crate::dto::{
     ConnectorActionResponse, ContinueRunRequest, CreateAgentRequest, CreateTriggerRequest,
     DecideApprovalRequest, DecidePermissionRequest, DeleteWorkspaceConnectorRequest,
     DeleteWorkspaceLinkRequest, HubActivityKind, HubAgentActivityDto, HubMessageDirection,
-    HubNotificationDto, HubRuntimeConfig, HubSseEvent, InboxActionResponse, InboxItemDto,
-    InboxItemKind, InstallWorkspaceConnectorPackRequest, PermissionDecisionAction,
+    HubNotificationDto, HubRuntimeConfig, HubSseEvent, HubWorkspaceSkillDto, InboxActionResponse,
+    InboxItemDto, InboxItemKind, InstallWorkspaceConnectorPackRequest, PermissionDecisionAction,
     RegisterWorkspaceRequest, SaveWorkspaceConnectorRequest, SendWorkspaceConnectorMessageRequest,
     SendWorkspaceConnectorMessageResponse, SessionEventsResponse, TestWorkspaceConnectorRequest,
     TestWorkspaceConnectorResponse, TriggerCreatedResponse, TrustTargetKind,
@@ -3602,6 +3602,329 @@ impl HubRunner {
         Ok(agent)
     }
 
+    fn require_registered_workspace(&self, workspace: &str) -> Result<String, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        let registered = hub.get_workspace_by_path(&canonical)?.is_some()
+            || hub.list_workspaces()?.iter().any(|w| w == &canonical);
+        if !registered {
+            return Err(HubError::NotFound(format!(
+                "workspace '{canonical}' is not registered"
+            )));
+        }
+        Ok(canonical)
+    }
+
+    fn active_workspace_workers(&self, canonical: &str) -> Result<Vec<String>, HubError> {
+        let runs = self.store.hub().list_runs_by_states(&[
+            HubRunState::Running,
+            HubRunState::Queued,
+            HubRunState::Parked,
+        ])?;
+        let workspace_agents: std::collections::HashSet<String> = self
+            .store
+            .hub()
+            .list_agents(Some(canonical))?
+            .into_iter()
+            .map(|a| a.id)
+            .collect();
+        Ok(runs
+            .into_iter()
+            .filter(|r| workspace_agents.contains(&r.agent_id))
+            .map(|r| format!("{} ({}: {})", r.agent_id, r.id, r.state.as_str()))
+            .collect())
+    }
+
+    fn active_agent_runs(&self, agent_id: &str) -> Result<Vec<String>, HubError> {
+        let runs = self.store.hub().list_runs_by_states(&[
+            HubRunState::Running,
+            HubRunState::Queued,
+            HubRunState::Parked,
+        ])?;
+        Ok(runs
+            .into_iter()
+            .filter(|r| r.agent_id == agent_id)
+            .map(|r| format!("{} ({})", r.id, r.state.as_str()))
+            .collect())
+    }
+
+    pub fn list_workspace_checkpoints(
+        &self,
+        workspace: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::checkpoints::CheckpointSummary>, HubError> {
+        let canonical = self.require_registered_workspace(workspace)?;
+        crate::checkpoints::list_checkpoints(Path::new(&canonical), self.data_dir(), limit)
+    }
+
+    pub fn create_workspace_checkpoint(
+        &self,
+        workspace: &str,
+        label: String,
+        reason: Option<String>,
+        snapshot_id: Option<String>,
+        tags: Vec<String>,
+    ) -> Result<crate::checkpoints::CheckpointSummary, HubError> {
+        let canonical = self.require_registered_workspace(workspace)?;
+        crate::checkpoints::create_checkpoint(
+            Path::new(&canonical),
+            self.data_dir(),
+            crate::checkpoints::CheckpointCreateRequest {
+                label,
+                created_by: "operator".to_string(),
+                reason,
+                snapshot_id,
+                tags,
+            },
+        )
+    }
+
+    pub fn diff_workspace_checkpoint(
+        &self,
+        workspace: &str,
+        from_ref: &str,
+        to_ref: Option<&str>,
+        include_patch: bool,
+    ) -> Result<crate::checkpoints::CheckpointDiff, HubError> {
+        let canonical = self.require_registered_workspace(workspace)?;
+        crate::checkpoints::diff_checkpoint(
+            Path::new(&canonical),
+            self.data_dir(),
+            from_ref,
+            to_ref,
+            include_patch,
+        )
+    }
+
+    pub fn restore_workspace_checkpoint(
+        &self,
+        workspace: &str,
+        checkpoint_id: &str,
+        paths: Option<Vec<String>>,
+        reason: Option<String>,
+        force: bool,
+    ) -> Result<crate::checkpoints::CheckpointRestoreReport, HubError> {
+        let canonical = self.require_registered_workspace(workspace)?;
+        if !force {
+            let active = self.active_workspace_workers(&canonical)?;
+            if !active.is_empty() {
+                return Err(HubError::Conflict(format!(
+                    "cannot restore checkpoint while runs are active: {}. Stop them first or force restore.",
+                    active.join(", ")
+                )));
+            }
+        }
+        crate::checkpoints::restore_checkpoint(
+            Path::new(&canonical),
+            self.data_dir(),
+            checkpoint_id,
+            paths.as_deref(),
+            "operator",
+            reason.as_deref(),
+        )
+    }
+
+    pub fn list_workspace_worktrees(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<(HubAgent, crate::worktree::WorktreeStatus)>, HubError> {
+        let canonical = self.require_registered_workspace(workspace)?;
+        let Some(data_dir) = self.data_dir() else {
+            return Ok(Vec::new());
+        };
+        let agents = self.store.hub().list_agents(Some(&canonical))?;
+        let mut out = Vec::new();
+        for agent in agents {
+            if agent.workspace_isolation != HubWorkspaceIsolation::GitWorktree {
+                continue;
+            }
+            let status = crate::worktree::inspect_worktree(data_dir, &agent.id);
+            out.push((agent, status));
+        }
+        Ok(out)
+    }
+
+    pub fn diff_agent_worktree(
+        &self,
+        agent_id: &str,
+        include_patch: bool,
+    ) -> Result<crate::worktree::WorktreeDiff, HubError> {
+        let agent = self
+            .store
+            .hub()
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent '{agent_id}' not found")))?;
+        if agent.workspace_isolation != HubWorkspaceIsolation::GitWorktree {
+            return Err(HubError::BadRequest(format!(
+                "agent '{agent_id}' does not use git_worktree isolation"
+            )));
+        }
+        let data_dir = self
+            .data_dir()
+            .ok_or_else(|| HubError::Conflict("hub data_dir is not configured".to_string()))?;
+        crate::worktree::diff_worktree(data_dir, &agent.id, include_patch)
+    }
+
+    pub fn apply_agent_worktree(
+        &self,
+        agent_id: &str,
+        remove_after: bool,
+    ) -> Result<crate::worktree::WorktreeApplyReport, HubError> {
+        let agent = self
+            .store
+            .hub()
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent '{agent_id}' not found")))?;
+        if agent.workspace_isolation != HubWorkspaceIsolation::GitWorktree {
+            return Err(HubError::BadRequest(format!(
+                "agent '{agent_id}' does not use git_worktree isolation"
+            )));
+        }
+        let active = self.active_agent_runs(&agent.id)?;
+        if !active.is_empty() {
+            return Err(HubError::Conflict(format!(
+                "cannot apply worktree while agent '{agent_id}' has active runs: {}",
+                active.join(", ")
+            )));
+        }
+        let data_dir = self
+            .data_dir()
+            .ok_or_else(|| HubError::Conflict("hub data_dir is not configured".to_string()))?;
+        crate::worktree::apply_worktree_to_workspace(
+            data_dir,
+            Path::new(&agent.workspace),
+            &agent.id,
+            "operator",
+            remove_after,
+        )
+    }
+
+    pub fn discard_agent_worktree(&self, agent_id: &str) -> Result<(), HubError> {
+        let agent = self
+            .store
+            .hub()
+            .get_agent(agent_id)?
+            .ok_or_else(|| HubError::NotFound(format!("agent '{agent_id}' not found")))?;
+        let active = self.active_agent_runs(&agent.id)?;
+        if !active.is_empty() {
+            return Err(HubError::Conflict(format!(
+                "cannot discard worktree while agent '{agent_id}' has active runs: {}",
+                active.join(", ")
+            )));
+        }
+        let data_dir = self
+            .data_dir()
+            .ok_or_else(|| HubError::Conflict("hub data_dir is not configured".to_string()))?;
+        crate::worktree::remove_agent_worktree(data_dir, Path::new(&agent.workspace), &agent.id);
+        Ok(())
+    }
+
+    pub fn list_workspace_git_changes(
+        &self,
+        workspace: &str,
+    ) -> Result<meerai_host::WorkspaceGitChangesReport, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        Ok(meerai_host::list_workspace_git_changes(Path::new(
+            &canonical,
+        )))
+    }
+
+    pub fn diff_workspace_git_file(
+        &self,
+        workspace: &str,
+        rel_path: &str,
+        status: Option<&str>,
+    ) -> Result<meerai_host::FileDiffView, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        meerai_host::diff_workspace_git_file(Path::new(&canonical), rel_path, status)
+            .map_err(Into::into)
+    }
+
+    pub fn stage_workspace_git_file(
+        &self,
+        workspace: &str,
+        rel_path: &str,
+        staged: bool,
+    ) -> Result<(), HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let _ = meerai_host::stage_workspace_git_file(Path::new(&canonical), rel_path, staged)?;
+        Ok(())
+    }
+
+    fn hub_instructions_rel_path(agent_id: Option<&str>) -> Result<String, HubError> {
+        match agent_id.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(".meerai/hub/instructions.md".to_string()),
+            Some(id) => {
+                if !id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                {
+                    return Err(HubError::BadRequest(
+                        "agent_id must contain only alphanumeric, '-', or '_'".to_string(),
+                    ));
+                }
+                Ok(format!(".meerai/hub/agents/{id}.md"))
+            }
+        }
+    }
+
+    pub fn propose_workspace_instructions_update(
+        &self,
+        workspace: &str,
+        agent_id: Option<&str>,
+        prompt: &str,
+        generated_content: Option<String>,
+    ) -> Result<meerai_host::WorkspaceDocProposal, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let rel_path = Self::hub_instructions_rel_path(agent_id)?;
+        let full = Path::new(&canonical).join(&rel_path);
+        let current = if full.is_file() {
+            std::fs::read_to_string(&full).map_err(|err| HubError::Internal(err.into()))?
+        } else {
+            String::new()
+        };
+        meerai_host::propose_document_update(
+            &rel_path,
+            &current,
+            prompt,
+            "Instructions Update",
+            generated_content,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn apply_workspace_instructions_update(
+        &self,
+        workspace: &str,
+        agent_id: Option<&str>,
+        content: &str,
+        base_sha256: Option<&str>,
+    ) -> Result<meerai_host::WorkspaceDocApplyReport, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let rel_path = Self::hub_instructions_rel_path(agent_id)?;
+        let label = match agent_id.filter(|s| !s.trim().is_empty()) {
+            Some(id) => format!("Pre-instructions ({id})"),
+            None => "Pre-instructions (workspace)".to_string(),
+        };
+        meerai_host::apply_document_update_with_checkpoint(
+            Path::new(&canonical),
+            self.data_dir(),
+            &rel_path,
+            content,
+            base_sha256,
+            label,
+            "operator",
+            vec!["instructions".to_string()],
+        )
+        .map_err(Into::into)
+    }
+
     pub fn save_worker_type_prompt(
         &self,
         req: crate::dto::SaveWorkerTypePromptRequest,
@@ -4837,7 +5160,9 @@ impl HubRunner {
         if prompt.trim().is_empty() && normalized.is_empty() {
             return Err(HubError::BadRequest("prompt is empty".to_string()));
         }
-        let _ = display;
+        let display = display
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let images = meerai_host::attachment_images(&normalized);
         let prompt = meerai_host::format_prompt_with_attachments(&prompt, &normalized);
         let hub = self.store.hub();
@@ -4866,13 +5191,14 @@ impl HubRunner {
             self.sync_live_agent(&agent, false);
         }
         if hub.thread_title(session_id)?.is_none() {
-            let title = title_from_prompt(&prompt);
+            let title = title_from_prompt(display.as_deref().unwrap_or(&prompt));
             let _ = hub.set_thread_title_if_empty(session_id, &title);
         }
-        let run = self.supervisor.enqueue_run_with_images(
+        let run = self.supervisor.enqueue_run_with_images_and_display(
             &agent,
             sid,
             prompt,
+            display,
             images,
             HubRunOrigin::Manual,
         )?;
@@ -4883,6 +5209,106 @@ impl HubRunner {
                 .detail(format!("{} via {}", agent.name, run.origin.as_str())),
         );
         Ok(run)
+    }
+
+    pub fn list_workspace_skills(
+        &self,
+        workspace: &str,
+    ) -> Result<Vec<HubWorkspaceSkillDto>, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let root = Path::new(&canonical);
+        let defs = load_workspace_only_definitions(root);
+        Ok(defs
+            .skills
+            .into_iter()
+            .map(|skill| {
+                let rel_path = skill
+                    .path
+                    .strip_prefix(root)
+                    .unwrap_or(&skill.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                HubWorkspaceSkillDto {
+                    id: skill.id,
+                    source: skill.source.label(),
+                    description: skill.description.unwrap_or_default(),
+                    rel_path,
+                    model_invocable: skill.model_invocable,
+                }
+            })
+            .collect())
+    }
+
+    pub async fn apply_session_skill(
+        &self,
+        session_id: &str,
+        skill_name: &str,
+    ) -> Result<HubWorkspaceSkillDto, HubError> {
+        let trimmed = skill_name.trim();
+        if trimmed.is_empty() {
+            return Err(HubError::BadRequest(
+                "skill name must not be empty".to_string(),
+            ));
+        }
+        let hub = self.store.hub();
+        let owner = hub
+            .session_owner(session_id)?
+            .ok_or_else(|| HubError::NotFound(format!("hub thread {session_id} not found")))?;
+        let agent = hub
+            .get_agent(&owner)?
+            .ok_or_else(|| HubError::NotFound(format!("agent {owner} not found")))?;
+        if agent.state != HubAgentState::Active {
+            return Err(HubError::Conflict(format!(
+                "agent '{}' is {}",
+                agent.name,
+                agent.state.as_str()
+            )));
+        }
+        let root = Path::new(&agent.workspace);
+        let defs = load_workspace_only_definitions(root);
+        let skill = defs
+            .skills
+            .into_iter()
+            .find(|s| s.id == trimmed)
+            .ok_or_else(|| HubError::NotFound(format!("unknown skill '{trimmed}'")))?;
+        let sid = SessionId::from(session_id);
+        if !self.registry.has_session(&sid) {
+            let opened = self
+                .opener
+                .open_hub_session(&sid, &agent.id, DEFAULT_RUN_MAX_TURN_SECS)
+                .await?;
+            self.registry.register_opened(opened);
+        } else {
+            self.sync_live_agent(&agent, false);
+        }
+        let rel_path = skill
+            .path
+            .strip_prefix(root)
+            .unwrap_or(&skill.path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let dto = HubWorkspaceSkillDto {
+            id: skill.id.clone(),
+            source: skill.source.label(),
+            description: skill.description.clone().unwrap_or_default(),
+            rel_path,
+            model_invocable: skill.model_invocable,
+        };
+        self.registry
+            .apply_skill(
+                &sid,
+                meerai_host::ResolvedSkillApplication {
+                    name: skill.id,
+                    instructions: skill.body,
+                },
+            )
+            .map_err(|err| match err {
+                meerai_host::HostError::Busy => HubError::Conflict(err.to_string()),
+                meerai_host::HostError::UnsupportedBackend(msg) => HubError::BadRequest(msg),
+                other => HubError::Internal(other.into()),
+            })?;
+        Ok(dto)
     }
 
     pub async fn list_inbox(

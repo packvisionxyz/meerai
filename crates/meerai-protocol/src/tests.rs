@@ -650,3 +650,44 @@ fn daemon_and_auth_dtos_round_trip() {
         auth_status
     );
 }
+
+#[test]
+fn workspace_checkpoint_and_worktree_dtos_round_trip() {
+    let summary = WorkspaceCheckpointSummaryDto {
+        id: "chk-100-0001".to_string(),
+        label: "before edit".to_string(),
+        commit_oid: "aaa".to_string(),
+        tree_oid: "bbb".to_string(),
+        parent_id: None,
+        created_at_ms: 1_700_000_000_000,
+        created_by: "operator".to_string(),
+        reason: Some("safety".to_string()),
+        snapshot_id: Some("ssnap_1234".to_string()),
+        tags: vec!["milestone".to_string()],
+        files_tracked: 12,
+        files_changed: 3,
+    };
+    let val = serde_json::to_value(&summary).unwrap();
+    assert_eq!(val["snapshotId"], "ssnap_1234");
+    assert_eq!(val["filesTracked"], 12);
+    assert_eq!(
+        serde_json::from_value::<WorkspaceCheckpointSummaryDto>(val).unwrap(),
+        summary
+    );
+
+    let wt = WorkspaceWorktreeItemDto {
+        id: "worker-1".to_string(),
+        label: "Dev Worker".to_string(),
+        role: "worker".to_string(),
+        path: "/tmp/wt/worker-1".to_string(),
+        exists: true,
+        dirty: true,
+        changed_files: vec!["src/lib.rs".to_string()],
+    };
+    let wt_val = serde_json::to_value(&wt).unwrap();
+    assert_eq!(wt_val["changedFiles"][0], "src/lib.rs");
+    assert_eq!(
+        serde_json::from_value::<WorkspaceWorktreeItemDto>(wt_val).unwrap(),
+        wt
+    );
+}

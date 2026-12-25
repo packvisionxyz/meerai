@@ -155,6 +155,9 @@ windows-sys = "0.101"
 # Compression
 zstd = "0.14"
 
+# Shader validation
+naga = { version = "31", default-features = false, features = ["wgsl-in", "glsl-in"] }
+
 # Proc macros
 convert_case = "0.12"
 darling = "0.24"

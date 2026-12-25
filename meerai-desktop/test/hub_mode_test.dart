@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,6 +21,8 @@ import 'package:meerai_desktop/features/hub/hub_settings_sections.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_rail.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_settings_dialog.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
+import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
+import 'package:meerai_desktop/ui/widgets/copy_button.dart';
 
 import 'daemon_controller_test.dart';
 
@@ -740,12 +743,24 @@ void main() {
     await tester.tap(find.byKey(const Key('hub-workspace-settings-button')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('ws-settings-search')), findsOneWidget);
+    expect(find.text('Hub Workspace'), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-general')), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-team')), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-tasks')), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-knowledge')), findsOneWidget);
     expect(find.byKey(const Key('ws-nav-safety')), findsOneWidget);
+
+    await tester.enterText(
+      find.byKey(const Key('ws-settings-search')),
+      'automations',
+    );
+    await tester.pump();
+    expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
+    expect(find.byKey(const Key('ws-nav-team')), findsNothing);
+    await tester.enterText(find.byKey(const Key('ws-settings-search')), '');
+    await tester.pump();
 
     await tester.tap(find.byKey(const Key('ws-nav-team')));
     await tester.pump();
@@ -1136,6 +1151,8 @@ void main() {
     await tester.tap(find.byKey(const Key('hub-inspector-tab-behaviors')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('hub-drawer-tab-bar')), findsOneWidget);
+    expect(find.byKey(const Key('hub-drawer-new-tab')), findsOneWidget);
     expect(find.byKey(const Key('hub-agent-inspector')), findsOneWidget);
 
     await tester.enterText(
@@ -1151,6 +1168,9 @@ void main() {
       'Focus on auth files.',
     );
 
+    await tester.tap(find.byKey(const Key('hub-drawer-more-tools')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     await tester.tap(find.text('Memory').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
@@ -1242,6 +1262,19 @@ void main() {
 
     expect(find.byKey(const Key('thread-loading-hub-run-1')), findsOneWidget);
     expect(find.byKey(const Key('thread-loading-hub-idle-2')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('thread-menu-hub-run-1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('View summary…'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('session-summary-dialog')), findsOneWidget);
+    expect(find.text('Hub session'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('session-summary-close-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('session-summary-dialog')), findsNothing);
 
     await tester.tap(find.byKey(const Key('hub-workspaces-manage-button')));
     await tester.pump();
@@ -1403,6 +1436,541 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(api.answers.last, isNull);
+    },
+  );
+
+  testWidgets('Hub Files button opens WorkspaceFilesPanel in drawer', (tester) async {
+    final wsDir = Directory.systemTemp.createTempSync('meerai_hub_files_');
+    addTearDown(() => wsDir.deleteSync(recursive: true));
+    File('${wsDir.path}/README.md').writeAsStringSync('# Hub Workspace\n');
+
+    late DaemonController daemonController;
+    await tester.runAsync(() async {
+      final paths = MeeraiPaths(
+        configDir: '${wsDir.path}/config/meerai',
+        dataDir: '${wsDir.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28862,
+          exposure: 'local_only',
+          hubEnabled: true,
+        );
+      daemonController = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: FakeDaemonLockReader()
+          ..nextLock = const DaemonLockInfo(
+            pid: 5558,
+            port: 28862,
+            startedAtMs: 1000,
+          ),
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await daemonController.initialize();
+    });
+    addTearDown(daemonController.dispose);
+
+    final fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28862));
+    fakeHub.workspaces.add(
+      HubWorkspace(
+        workspace: wsDir.path,
+        name: 'Hub Repo',
+      ),
+    );
+    fakeHub.agents.add(
+      HubAgent(
+        id: 'orch-1',
+        name: 'Assistant',
+        role: 'orchestrator',
+        workspace: wsDir.path,
+        state: 'idle',
+        toolProfile: 'full',
+        approvalMode: 'auto',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: HubModeView(
+            daemonController: daemonController,
+            bridge: MeeraiRustBridge.open(),
+            clientFactory: (_) => fakeHub,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byKey(const Key('hub-open-files-button')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('hub-open-files-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byKey(const Key('workspace-files-panel')), findsOneWidget);
+  });
+
+  testWidgets('HubModeView renders queued runs in Composer queue panel', (
+    tester,
+  ) async {
+    final wsDir = Directory.systemTemp.createTempSync('meerai_hub_queue_');
+    addTearDown(() => wsDir.deleteSync(recursive: true));
+
+    late DaemonController daemonController;
+    await tester.runAsync(() async {
+      final paths = MeeraiPaths(
+        configDir: '${wsDir.path}/config/meerai',
+        dataDir: '${wsDir.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28865,
+          exposure: 'local_only',
+          hubEnabled: true,
+        );
+      daemonController = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: FakeDaemonLockReader()
+          ..nextLock = const DaemonLockInfo(
+            pid: 5560,
+            port: 28865,
+            startedAtMs: 1000,
+          ),
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await daemonController.initialize();
+    });
+    addTearDown(daemonController.dispose);
+
+    final fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28865));
+    fakeHub.workspaces.add(
+      HubWorkspace(workspace: wsDir.path, name: 'Queue WS'),
+    );
+    fakeHub.agents.add(
+      HubAgent(
+        id: 'orch-q',
+        name: 'Assistant',
+        role: 'orchestrator',
+        workspace: wsDir.path,
+        state: 'idle',
+        toolProfile: 'full',
+        approvalMode: 'auto',
+      ),
+    );
+    fakeHub.runs.addAll([
+      const HubRun(
+        id: 'run-active',
+        agentId: 'orch-q',
+        sessionId: 'sess-q',
+        prompt: 'first task',
+        state: 'running',
+        startedAtMs: 100,
+      ),
+      const HubRun(
+        id: 'run-queued',
+        agentId: 'orch-q',
+        sessionId: 'sess-q',
+        prompt: 'second queued task',
+        state: 'queued',
+        startedAtMs: 200,
+      ),
+    ]);
+    fakeHub.threads.add(
+      const HubThreadSummary(
+        sessionId: 'sess-q',
+        agentId: 'orch-q',
+        title: 'Queue Thread',
+        updatedAtMs: 200,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: HubModeView(
+            daemonController: daemonController,
+            clientFactory: (_) => fakeHub,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(find.byKey(const Key('composer-queued-panel')), findsOneWidget);
+    expect(find.text('second queued task'), findsOneWidget);
+  });
+
+  testWidgets(
+    'HubModeView preserves drafts and attachments across threads and workspaces',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final draftStore = ComposerDraftStore();
+      final wsDir = Directory.systemTemp.createTempSync('meerai_hub_draft_');
+      addTearDown(() => wsDir.deleteSync(recursive: true));
+
+      late DaemonController daemonController;
+      await tester.runAsync(() async {
+        final paths = MeeraiPaths(
+          configDir: '${wsDir.path}/config/meerai',
+          dataDir: '${wsDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28866,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 5561,
+              port: 28866,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
+      });
+      addTearDown(daemonController.dispose);
+
+      final fakeHub = FakeHubApiClient(
+        target: ServerTarget.local(port: 28866),
+      );
+      fakeHub.workspaces.addAll(const [
+        HubWorkspace(
+          workspace: '/repo/ws1',
+          name: 'WS One',
+          state: 'active',
+        ),
+        HubWorkspace(
+          workspace: '/repo/ws2',
+          name: 'WS Two',
+          state: 'active',
+        ),
+      ]);
+      fakeHub.agents.addAll(const [
+        HubAgent(
+          id: 'orch-1',
+          name: 'Assistant 1',
+          workspace: '/repo/ws1',
+          role: 'orchestrator',
+          state: 'active',
+          lifecycle: 'persistent',
+        ),
+        HubAgent(
+          id: 'orch-2',
+          name: 'Assistant 2',
+          workspace: '/repo/ws2',
+          role: 'orchestrator',
+          state: 'active',
+          lifecycle: 'persistent',
+        ),
+      ]);
+      fakeHub.threads.addAll(const [
+        HubThreadSummary(
+          sessionId: 'ws1-t1',
+          agentId: 'orch-1',
+          title: 'Thread One',
+          updatedAtMs: 300,
+        ),
+        HubThreadSummary(
+          sessionId: 'ws1-t2',
+          agentId: 'orch-1',
+          title: 'Thread Two',
+          updatedAtMs: 200,
+        ),
+        HubThreadSummary(
+          sessionId: 'ws2-t1',
+          agentId: 'orch-2',
+          title: 'WS2 Thread',
+          updatedAtMs: 300,
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: HubModeView(
+              daemonController: daemonController,
+              draftStore: draftStore,
+              pickDirectory: ({initialDirectory}) async => '/repo/ws1/docs',
+              clientFactory: (_) => fakeHub,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      await tester.enterText(
+        find.byKey(const Key('hub-composer-input')),
+        'ws1 t1 draft',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('composer-attach-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('composer-attach-folder')));
+      await tester.pumpAndSettle();
+      expect(find.text('docs'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('thread-row-ws1-t2')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('hub-composer-input')))
+            .controller
+            ?.text,
+        '',
+      );
+      expect(find.text('docs'), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('hub-composer-input')),
+        'ws1 t2 draft',
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('thread-row-ws1-t1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('hub-composer-input')))
+            .controller
+            ?.text,
+        'ws1 t1 draft',
+      );
+      expect(find.text('docs'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('hub-workspace-group-WS Two')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const Key('thread-row-ws2-t1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('hub-composer-input')))
+            .controller
+            ?.text,
+        '',
+      );
+      await tester.enterText(
+        find.byKey(const Key('hub-composer-input')),
+        'ws2 draft',
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('thread-row-ws1-t1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('hub-composer-input')))
+            .controller
+            ?.text,
+        'ws1 t1 draft',
+      );
+      expect(find.text('docs'), findsOneWidget);
+      expect(draftStore.valueFor('hub:session:/repo/ws2:ws2-t1').text, 'ws2 draft');
+    },
+  );
+
+  testWidgets(
+    'HubWorkspaceRail uses Agent-style session display for titles, time, actions, and attention',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 760));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final threeHoursAgo = DateTime.now()
+          .subtract(const Duration(hours: 3))
+          .millisecondsSinceEpoch;
+      final twoHoursAgo = DateTime.now()
+          .subtract(const Duration(hours: 2))
+          .millisecondsSinceEpoch;
+
+      final fakeHub = FakeHubApiClient(
+        target: ServerTarget(baseUri: Uri.parse('http://127.0.0.1:28860')),
+      )
+        ..workspaces.add(
+          const HubWorkspace(workspace: '/repo/one', name: 'One'),
+        )
+        ..agents.add(
+          const HubAgent(
+            id: 'orch-1',
+            name: 'Assistant',
+            workspace: '/repo/one',
+            role: 'orchestrator',
+            state: 'active',
+          ),
+        )
+        ..threads.addAll([
+          HubThreadSummary(
+            sessionId: 'hub-sel',
+            agentId: 'orch-1',
+            title: 'Selected chat',
+            updatedAtMs: twoHoursAgo,
+          ),
+          HubThreadSummary(
+            sessionId: 'hub-untitled',
+            agentId: 'orch-1',
+            title: '   ',
+            updatedAtMs: threeHoursAgo,
+          ),
+          HubThreadSummary(
+            sessionId: 'hub-attn',
+            agentId: 'orch-1',
+            title: 'Needs approval',
+            updatedAtMs: threeHoursAgo,
+          ),
+        ])
+        ..inboxItems.add(
+          const HubInboxItem(
+            kind: 'approval',
+            sessionId: 'hub-attn',
+            requestId: 'req-attn',
+            agentId: 'orch-1',
+            agentName: 'Assistant',
+            workspace: '/repo/one',
+            title: 'Run shell',
+          ),
+        );
+
+      final controller = HubController(client: fakeHub);
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 260,
+              height: 600,
+              child: HubWorkspaceRail(
+                controller: controller,
+                onOpenSettings: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('New chat'), findsAtLeastNWidgets(2));
+      expect(find.text('Chat 2'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('thread-row-hub-sel')),
+          matching: find.byIcon(Icons.more_horiz),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('thread-row-hub-sel')),
+          matching: find.byIcon(Icons.delete_outline),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('thread-row-hub-untitled')),
+          matching: find.text('3h'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('thread-row-hub-attn')),
+          matching: find.byType(PulsingDot),
+        ),
+        findsOneWidget,
+      );
+
+      final groupHeader = find.byKey(const Key('hub-workspace-group-One'));
+      final groupAdd = find.byKey(const Key('hub-new-chat-in-One'));
+      final groupMenu = find.byKey(const Key('workspace-menu-One'));
+      expect(
+        find.descendant(of: groupHeader, matching: find.byType(PulsingDot)),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(
+                of: groupAdd,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity,
+        0.0,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(
+                of: groupMenu,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity,
+        0.0,
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await mouse.moveTo(tester.getCenter(groupHeader));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(
+                of: groupAdd,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity,
+        1.0,
+      );
+      expect(
+        tester
+            .widget<AnimatedOpacity>(
+              find.ancestor(
+                of: groupMenu,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity,
+        1.0,
+      );
     },
   );
 }

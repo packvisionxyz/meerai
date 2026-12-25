@@ -32,7 +32,7 @@ class PluginsTab extends StatelessWidget {
 
     if (manager == null) {
       return const PageBody(
-        maxWidth: 880,
+        maxWidth: AppLayout.settingsContentMaxWidth,
         children: [
           SettingsPageHeader(
             title: 'Plugins',
@@ -44,7 +44,7 @@ class PluginsTab extends StatelessWidget {
     }
 
     return PageBody(
-      maxWidth: 880,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'Plugins',
@@ -52,15 +52,15 @@ class PluginsTab extends StatelessWidget {
               'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
         ),
         if (manager.lastError != null) ...[
-          const SizedBox(height: AppSpacing.lg),
+          const SizedBox(height: AppSpacing.xl),
           AppBanner(
             tone: AppTone.destructive,
             message: manager.lastError!,
           ),
         ],
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.xl),
         for (var i = 0; i < manager.plugins.length; i++) ...[
-          if (i > 0) const SizedBox(height: AppSpacing.lg),
+          if (i > 0) const SizedBox(height: AppSpacing.xl),
           AppCard(
             title: manager.plugins[i].displayName,
             subtitle: manager.plugins[i].summary,

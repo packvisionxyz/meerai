@@ -454,6 +454,27 @@ pub struct WorkspaceEnvEntryDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceSkillDto {
+    pub id: String,
+    pub source: String,
+    #[serde(default)]
+    pub description: String,
+    pub rel_path: String,
+    #[serde(default = "default_true_skill")]
+    pub model_invocable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceSkillsResponse {
+    #[serde(default)]
+    pub skills: Vec<HubWorkspaceSkillDto>,
+}
+
+fn default_true_skill() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetWorkspaceEnvRequest {
     pub workspace: String,
     pub key: String,
@@ -1159,6 +1180,8 @@ pub struct HubWorkspaceDto {
     pub updated_at_ms: u64,
 }
 
+pub use crate::GitDefaultsResponse as HubGitDefaultsResponse;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreateWorkspaceRequest {
     pub name: String,
@@ -1171,6 +1194,10 @@ pub struct CreateWorkspaceRequest {
     pub dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub orchestrator_instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_user_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_user_email: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

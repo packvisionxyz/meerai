@@ -183,7 +183,18 @@ class ProviderVaultAdapter {
       },
       cancelChatGptLogin: client.cancelChatGptLogin,
       copyFromAgent: client.copyProvidersFromAgent,
+      resetVault: client.resetVault,
       probeProviderModels: client.probeProviderModels,
+      loadLlamaServerStatus: client.fetchLlamaServerStatus,
+      startLlamaServer: client.startLlamaServer,
+      stopLlamaServer: client.stopLlamaServer,
+      loadLlamaServerConfig: client.fetchLlamaServerConfig,
+      saveLlamaServerConfig: client.saveLlamaServerConfig,
+      upsertLlamaServerModel: client.upsertLlamaServerModel,
+      removeLlamaServerModel: client.removeLlamaServerModel,
+      setLlamaServerCacheDir: client.setLlamaServerCacheDir,
+      cleanLlamaServerCache: client.cleanLlamaServerCache,
+      loadHfModels: client.fetchHfModels,
     );
   }
 
@@ -928,14 +939,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
         : null;
 
     if (!widget.daemonRunning) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          child: Text(
-            'Start the local daemon to view or update provider credentials.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
+      return const SettingsOfflineState(
+        message: 'Start the local daemon to view or update provider credentials.',
       );
     }
 
@@ -943,12 +948,11 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       children: [
         if (widget.showHeader) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(28, 12, 28, 14),
+            padding: const EdgeInsets.fromLTRB(32, 8, 32, 16),
             child: SettingsPageHeader(
               title: '${widget.adapter.profileLabel} Providers',
               subtitle: widget.adapter.subtitle,
               trailing: OutlinedButton.icon(
-                style: AppButtonStyles.compactOutlined(context),
                 onPressed: _loading || _busy ? null : _load,
                 icon: const Icon(Icons.refresh, size: 14),
                 label: const Text('Refresh'),
@@ -1182,37 +1186,30 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                 ),
         ),
         if (widget.adapter.copyFromAgent != null ||
-            widget.adapter.resetVault != null) ...[
-          const AppDivider(),
-          Container(
-            height: 50,
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-            color: colors.bandFooter,
-            child: Row(
+            widget.adapter.resetVault != null)
+          SettingsFooterBar(
+            leading: Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
               children: [
-                if (widget.adapter.copyFromAgent != null) ...[
+                if (widget.adapter.copyFromAgent != null)
                   OutlinedButton.icon(
                     key: const Key('hub-copy-from-agent-button'),
-                    style: AppButtonStyles.compactOutlined(context),
                     onPressed: _busy ? null : _copyFromAgent,
                     icon: const Icon(Icons.copy_outlined, size: 14),
                     label: const Text('Copy from Agent vault'),
                   ),
-                  const SizedBox(width: AppSpacing.sm),
-                ],
                 if (widget.adapter.resetVault != null)
                   OutlinedButton.icon(
                     key: const Key('hub-reset-vault-button'),
-                    style: AppButtonStyles.compactDestructive(context),
+                    style: AppButtonStyles.toolbarDestructive(context),
                     onPressed: _busy ? null : _resetVault,
                     icon: const Icon(Icons.warning_amber_outlined, size: 14),
                     label: Text('Reset ${widget.adapter.profileLabel} vault'),
                   ),
-                const Spacer(),
               ],
             ),
           ),
-        ],
       ],
     );
   }
@@ -1518,6 +1515,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                       const SizedBox(width: AppSpacing.sm),
                       FilledButton(
                         key: const Key('provider-save-key-button'),
+                        style: AppButtonStyles.fieldFilled(context),
                         onPressed: _busy ? null : _saveApiKey,
                         child: const Text('Save'),
                       ),
@@ -1564,6 +1562,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                       const SizedBox(width: AppSpacing.sm),
                       OutlinedButton(
                         key: const Key('provider-save-url-button'),
+                        style: AppButtonStyles.fieldOutlined(context),
                         onPressed: _busy ? null : _saveBaseUrl,
                         child: const Text('Save URL'),
                       ),
@@ -1575,85 +1574,87 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           ],
         ),
         if (supportsOAuth) ...[
-          const SizedBox(height: AppSpacing.lg),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: colors.card,
-              borderRadius: AppRadii.radiusLg,
-              border: Border.all(color: colors.border),
+          const SizedBox(height: AppSpacing.xl),
+          SettingsGroup(
+            title: 'ChatGPT OAuth Login',
+            trailing: FilledButton(
+              style: AppButtonStyles.compactFilled(context),
+              onPressed: _busy ? null : _startOAuth,
+              child: const Text('Start OAuth'),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Text(
-                      'ChatGPT OAuth Login',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const Spacer(),
-                    FilledButton(
-                      style: AppButtonStyles.compactFilled(context),
-                      onPressed: _busy ? null : _startOAuth,
-                      child: const Text('Start OAuth'),
-                    ),
-                  ],
-                ),
-                if (_oauthAttempt != null &&
-                    _oauthAttempt!.providerId == selected.id) ...[
-                  const SizedBox(height: AppSpacing.sm),
-                  TextButton.icon(
-                    onPressed: () {
-                      final uri = Uri.tryParse(_oauthAttempt!.url);
-                      if (uri != null) {
-                        unawaited(
-                          launchUrl(uri, mode: LaunchMode.externalApplication),
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.open_in_new, size: 14),
-                    label: const Text('Open authorization link'),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
+            children: [
+              if (_oauthAttempt != null &&
+                  _oauthAttempt!.providerId == selected.id)
+                Padding(
+                  padding: AppInsets.card,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _oauthPasteCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'Paste redirect URL or code…',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: _busy ? null : _completeOAuth,
-                        child: const Text('Complete'),
-                      ),
-                      const SizedBox(width: 6),
-                      TextButton(
+                      TextButton.icon(
                         onPressed: () {
-                          final attempt = _oauthAttempt!;
-                          _stopOAuthPollTimer();
-                          unawaited(
-                            widget.adapter.cancelChatGptLogin(
-                              attempt.providerId,
-                              attempt.attemptId,
-                            ),
-                          );
-                          setState(() => _oauthAttempt = null);
+                          final uri = Uri.tryParse(_oauthAttempt!.url);
+                          if (uri != null) {
+                            unawaited(
+                              launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              ),
+                            );
+                          }
                         },
-                        child: const Text('Cancel'),
+                        icon: const Icon(Icons.open_in_new, size: 14),
+                        label: const Text('Open authorization link'),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _oauthPasteCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'Paste redirect URL or code…',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            style: AppButtonStyles.fieldFilled(context),
+                            onPressed: _busy ? null : _completeOAuth,
+                            child: const Text('Complete'),
+                          ),
+                          const SizedBox(width: 6),
+                          TextButton(
+                            onPressed: () {
+                              final attempt = _oauthAttempt!;
+                              _stopOAuthPollTimer();
+                              unawaited(
+                                widget.adapter.cancelChatGptLogin(
+                                  attempt.providerId,
+                                  attempt.attemptId,
+                                ),
+                              );
+                              setState(() => _oauthAttempt = null);
+                            },
+                            child: const Text('Cancel'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
-              ],
-            ),
+                )
+              else
+                SettingsRow(
+                  title: 'Browser sign-in',
+                  subtitle:
+                      'Authenticate with ChatGPT using the OAuth flow.',
+                  trailing: StatusBadge(
+                    label: selected.configured ? 'connected' : 'not connected',
+                    tone: selected.configured
+                        ? AppTone.success
+                        : AppTone.neutral,
+                  ),
+                ),
+            ],
           ),
         ],
       ],

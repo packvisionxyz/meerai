@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -23,7 +24,9 @@ import 'package:meerai_desktop/ui/widgets/app_card.dart';
 import 'package:meerai_desktop/ui/widgets/app_icons.dart';
 import 'package:meerai_desktop/ui/widgets/chat_scroll.dart';
 import 'package:meerai_desktop/ui/widgets/code_box.dart';
+import 'package:meerai_desktop/ui/widgets/resizable_pane.dart';
 import 'package:meerai_desktop/ui/widgets/composer.dart';
+import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
 import 'package:meerai_desktop/ui/widgets/composer_model_indicator.dart';
 import 'package:meerai_desktop/ui/widgets/context_ring.dart';
 import 'package:meerai_desktop/ui/widgets/copy_button.dart';
@@ -597,12 +600,12 @@ void main() {
         .fontSize!;
 
     expect(labelSize, 13.5);
-    expect(titleSize, 14.0);
+    expect(titleSize, 13.5);
     expect(inputSize, 13.0);
     expect(hintSize, 13.0);
     expect(inputSize, lessThan(labelSize));
     expect(hintSize, lessThan(labelSize));
-    expect(labelSize, lessThan(titleSize));
+    expect(titleSize, labelSize);
     expect(tester.getSize(find.byKey(const Key('hierarchy-field'))).height, 36.0);
   });
 
@@ -1128,6 +1131,61 @@ void main() {
     expect(controller.positions.length, 1);
     expect(controller.offset, closeTo(120, 1.0));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'ChatScrollView converges to true bottom on unopened variable-height sessions and preserves visited offsets',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    final restoreKey = ValueNotifier<String>('var-fresh-a');
+    addTearDown(restoreKey.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            height: 360,
+            child: ValueListenableBuilder<String>(
+              valueListenable: restoreKey,
+              builder: (context, key, _) => ChatScrollView(
+                scrollController: controller,
+                restoreKey: key,
+                itemCount: 60,
+                itemBuilder: (context, index) => SizedBox(
+                  height: index < 30 ? 40 : 260,
+                  child: Text('$key row $index'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent, 1.0),
+    );
+
+    controller.jumpTo(200);
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(200, 1.0));
+
+    restoreKey.value = 'var-fresh-b';
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(
+      controller.offset,
+      closeTo(controller.position.maxScrollExtent, 1.0),
+    );
+
+    restoreKey.value = 'var-fresh-a';
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(200, 1.0));
   });
 
   test('parseUserMessageAttachments extracts image, file, dir, and Hub @image lines', () {
@@ -1728,6 +1786,175 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'ChatScrollView kept-alive MarkdownView with inline code does not trigger debugNeedsLayout across tab switches and off-screen updates',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(600, 360));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final tab = ValueNotifier<int>(0);
+      final extra = ValueNotifier<String>('v1');
+      final ctrl = ScrollController();
+      addTearDown(tab.dispose);
+      addTearDown(extra.dispose);
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ValueListenableBuilder<int>(
+              valueListenable: tab,
+              builder: (context, idx, _) => IndexedStack(
+                index: idx,
+                children: [
+                  TickerMode(
+                    enabled: idx == 0,
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: extra,
+                      builder: (context, version, _) => ChatScrollView(
+                        scrollController: ctrl,
+                        restoreKey: 'keepalive-md-sel',
+                        itemCount: 40,
+                        itemBuilder: (_, index) => SizedBox(
+                          height: 90,
+                          child: MarkdownView(
+                            source:
+                                'Item $index with `code_a` and `code_b` $version',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  TickerMode(
+                    enabled: idx == 1,
+                    child: const Center(child: Text('Other tab')),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      ctrl.jumpTo(ctrl.position.maxScrollExtent);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      extra.value = 'v2 updated offscreen';
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      tab.value = 1;
+      await tester.pump();
+      tab.value = 0;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull);
+
+      ctrl.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Item 0 with'), findsOneWidget);
+      expect(find.byType(SelectionArea), findsAtLeastNWidgets(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'AppSelectionArea disables selection inside Offstage without TickerMode and reenables when visible',
+    (tester) async {
+      final hidden = ValueNotifier<bool>(true);
+      final text = ValueNotifier<String>('Initial `inline` text');
+      SelectionRegistrar? capturedRegistrar;
+      addTearDown(hidden.dispose);
+      addTearDown(text.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: hidden,
+              builder: (context, isHidden, _) => Offstage(
+                offstage: isHidden,
+                child: ValueListenableBuilder<String>(
+                  valueListenable: text,
+                  builder: (context, value, _) => AppSelectionArea(
+                    child: Builder(
+                      builder: (ctx) {
+                        capturedRegistrar = SelectionContainer.maybeOf(ctx);
+                        return MarkdownView(source: value);
+                      },
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(capturedRegistrar, isNull);
+
+      text.value = 'Updated `inline` `second` text';
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(capturedRegistrar, isNull);
+
+      hidden.value = false;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(capturedRegistrar, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'AppSelectionArea toggles TickerMode and swaps rich text children without registrar removal assertions',
+    (tester) async {
+      final enabled = ValueNotifier<bool>(true);
+      final showRich = ValueNotifier<bool>(true);
+      addTearDown(enabled.dispose);
+      addTearDown(showRich.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: enabled,
+              builder: (context, isEnabled, _) => TickerMode(
+                enabled: isEnabled,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: showRich,
+                  builder: (context, rich, _) => AppSelectionArea(
+                    child: rich
+                        ? const MarkdownView(
+                            source: 'Hello `one` and `two` **world**',
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      enabled.value = false;
+      showRich.value = false;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      enabled.value = true;
+      showRich.value = true;
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   test('DesktopConfig round-trips hiddenWorkspaces through YAML', () {
     const original = DesktopConfig(
       hiddenWorkspaces: <String>['/repo/alpha', '/repo/beta'],
@@ -1924,7 +2151,7 @@ void main() {
   testWidgets('Composer renders 32px send and far-right stop buttons while running', (
     tester,
   ) async {
-    final controller = TextEditingController(text: 'hello');
+    final controller = TextEditingController();
     addTearDown(controller.dispose);
     final theme = buildAppTheme(Brightness.dark);
     final colors = theme.extension<AppColors>()!;
@@ -1946,6 +2173,15 @@ void main() {
         ),
       ),
     );
+    await tester.pump();
+
+    expect(find.byKey(const Key('test-send-circle')), findsNothing);
+    final stopRectHidden = tester.getRect(
+      find.byKey(const Key('test-stop-circle')),
+    );
+    expect(stopRectHidden.size, const Size(32, 32));
+
+    controller.text = 'Follow up';
     await tester.pump();
 
     final sendRect = tester.getRect(find.byKey(const Key('test-send-circle')));
@@ -2203,9 +2439,9 @@ void main() {
       );
       expect(customReady.origin, ComposerModelOrigin.customProvider);
       expect(customReady.health, ComposerModelHealth.ready);
-      expect(customReady.statusLabel, 'custom');
+      expect(customReady.statusLabel, isNull);
       expect(customReady.showLeading, isTrue);
-      expect(customReady.showStatusPill, isTrue);
+      expect(customReady.showStatusPill, isFalse);
       expect(customReady.tooltip, contains('openai'));
       expect(customReady.tooltip, contains('https://llm.example.com/v1'));
 
@@ -2218,7 +2454,7 @@ void main() {
       expect(customUnset.health, ComposerModelHealth.unconfigured);
       expect(customUnset.statusLabel, 'unset');
       expect(customUnset.showLeading, isTrue);
-      expect(customUnset.showStatusPill, isTrue);
+      expect(customUnset.showStatusPill, isFalse);
 
       final customModel = resolveComposerModelVisual(
         catalog: catalog,
@@ -2227,9 +2463,9 @@ void main() {
       );
       expect(customModel.origin, ComposerModelOrigin.customModel);
       expect(customModel.health, ComposerModelHealth.ready);
-      expect(customModel.statusLabel, 'custom');
+      expect(customModel.statusLabel, isNull);
       expect(customModel.showLeading, isTrue);
-      expect(customModel.showStatusPill, isTrue);
+      expect(customModel.showStatusPill, isFalse);
 
       final localLoaded = resolveComposerModelVisual(
         catalog: catalog,
@@ -2240,7 +2476,7 @@ void main() {
       expect(localLoaded.health, ComposerModelHealth.loaded);
       expect(localLoaded.statusLabel, 'loaded');
       expect(localLoaded.showLeading, isTrue);
-      expect(localLoaded.showStatusPill, isTrue);
+      expect(localLoaded.showStatusPill, isFalse);
 
       final localLoading = resolveComposerModelVisual(
         catalog: catalog,
@@ -2251,10 +2487,70 @@ void main() {
       expect(localLoading.health, ComposerModelHealth.loading);
       expect(localLoading.statusLabel, 'loading');
       expect(localLoading.showLeading, isTrue);
-      expect(localLoading.showStatusPill, isTrue);
+      expect(localLoading.showStatusPill, isFalse);
     });
 
-    testWidgets('ComposerChip renders custom badge, status dot, pill, and keeps label', (tester) async {
+    testWidgets(
+      'ComposerModelChip hides chevron and unloaded pill, shows hollow ring dot and muted tone',
+      (tester) async {
+        const catalog = ProvidersCatalog(
+          providers: [
+            ProviderSummary(
+              id: 'llama-cpp',
+              displayName: 'llama.cpp',
+              adapter: 'openai',
+              configured: true,
+            ),
+          ],
+          models: [
+            ModelItem(
+              id: 'qwen-unloaded',
+              provider: 'llama-cpp',
+              loadState: 'unloaded',
+            ),
+          ],
+        );
+        final theme = buildAppTheme(Brightness.dark);
+        final colors = theme.extension<AppColors>()!;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: Center(
+                child: ComposerModelChip(
+                  key: const Key('stopped-model-chip'),
+                  label: 'qwen-unloaded',
+                  catalog: catalog,
+                  providerId: 'llama-cpp',
+                  modelId: 'qwen-unloaded',
+                  onTap: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('unloaded'), findsNothing);
+        expect(find.byKey(const Key('composer-model-status-pill')), findsNothing);
+        expect(find.byIcon(Icons.keyboard_arrow_down), findsNothing);
+        expect(find.byIcon(Icons.expand_more), findsNothing);
+
+        final chip = tester.widget<ComposerChip>(find.byType(ComposerChip));
+        expect(chip.showChevron, isFalse);
+        expect(chip.tone, ComposerChipTone.muted);
+
+        final dot = tester.widget<Container>(
+          find.byKey(const Key('composer-model-status-dot')),
+        );
+        final dec = dot.decoration! as BoxDecoration;
+        expect(dec.color, colors.surfaceInput);
+        expect((dec.border! as Border).top.color, colors.destructive);
+      },
+    );
+
+    testWidgets('ComposerChip renders custom badge and status dot without custom pill', (tester) async {
       const catalog = ProvidersCatalog(
         providers: [
           ProviderSummary(
@@ -2305,9 +2601,9 @@ void main() {
 
       expect(find.byKey(const Key('composer-model-custom-badge')), findsOneWidget);
       expect(find.byKey(const Key('composer-model-status-dot')), findsOneWidget);
-      expect(find.byKey(const Key('composer-model-status-pill')), findsOneWidget);
+      expect(find.byKey(const Key('composer-model-status-pill')), findsNothing);
       expect(find.text('MG'), findsOneWidget);
-      expect(find.text('custom'), findsOneWidget);
+      expect(find.text('custom'), findsNothing);
       expect(
         find.descendant(
           of: find.byKey(const Key('agent-composer-model-button')),
@@ -2443,6 +2739,308 @@ void main() {
     await tester.pumpWidget(buildPair(380));
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SplitModalShell renders both sidebarTitle and sidebarHeader', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(1200, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final searchCtrl = TextEditingController();
+    addTearDown(searchCtrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SplitModalShell(
+            sidebarTitle: 'Workspace Alpha',
+            sidebarHeader: SearchField(
+              fieldKey: const Key('test-sidebar-search'),
+              controller: searchCtrl,
+              compact: true,
+              pill: true,
+              hintText: 'Search',
+            ),
+            sidebar: const SizedBox.shrink(),
+            body: const SizedBox.shrink(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('Workspace Alpha'), findsOneWidget);
+    expect(find.byKey(const Key('test-sidebar-search')), findsOneWidget);
+    final titleRect = tester.getRect(find.text('Workspace Alpha'));
+    final searchRect = tester.getRect(
+      find.byKey(const Key('test-sidebar-search')),
+    );
+    expect(titleRect.bottom, lessThanOrEqualTo(searchRect.top));
+  });
+
+  testWidgets('SettingsFooterBar renders status and actions consistently', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SettingsFooterBar(
+            statusText: 'All changes saved',
+            statusTone: AppTone.success,
+            actions: [
+              TextButton(onPressed: () {}, child: const Text('Revert')),
+              FilledButton(onPressed: () {}, child: const Text('Save')),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('All changes saved'), findsOneWidget);
+    expect(find.text('Revert'), findsOneWidget);
+    expect(find.text('Save'), findsOneWidget);
+  });
+
+  testWidgets('SwitchRow and SettingsRow match title and subtitle font sizes', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: Column(
+            children: [
+              SettingsRow(
+                title: 'Row Title',
+                subtitle: 'Row Subtitle',
+                trailing: const SizedBox.shrink(),
+              ),
+              SwitchRow(
+                title: 'Switch Title',
+                subtitle: 'Switch Subtitle',
+                value: true,
+                onChanged: (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final rowTitleStyle = tester.widget<Text>(find.text('Row Title')).style!;
+    final switchTitleStyle = tester
+        .widget<Text>(find.text('Switch Title'))
+        .style!;
+    final rowSubStyle = tester.widget<Text>(find.text('Row Subtitle')).style!;
+    final switchSubStyle = tester
+        .widget<Text>(find.text('Switch Subtitle'))
+        .style!;
+
+    expect(switchTitleStyle.fontSize, rowTitleStyle.fontSize);
+    expect(switchTitleStyle.fontWeight, rowTitleStyle.fontWeight);
+    expect(switchSubStyle.fontSize, rowSubStyle.fontSize);
+  });
+
+  testWidgets('PopupMenu with subtitle and null menuWidth opens without layout error', (tester) async {
+    String? chosen;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: Center(
+            child: PopupMenu<String>(
+              key: const Key('subtitle-popup'),
+              items: const [
+                MenuItem(
+                  value: 'director',
+                  label: 'Director',
+                  subtitle: 'Plans work and coordinates specialists.',
+                  selected: true,
+                ),
+                MenuItem(
+                  value: 'dev',
+                  label: 'Dev',
+                  subtitle: 'Implements fullstack code and tests.',
+                ),
+              ],
+              onSelected: (v) => chosen = v,
+              child: const Text('Director'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('subtitle-popup')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Implements fullstack code and tests.'), findsOneWidget);
+
+    await tester.tap(find.text('Dev'));
+    await tester.pumpAndSettle();
+    expect(chosen, 'dev');
+  });
+
+  testWidgets('AdaptiveWorkbench clamps docked panes, resizes overlay pane, and resets on double tap', (tester) async {
+    double leftWidth = 240;
+    double rightWidth = 640;
+
+    Widget buildWorkbench() => MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => AdaptiveWorkbench(
+                leftOpen: true,
+                rightOpen: true,
+                leftPane: ResizablePane(
+                  key: const Key('test-left-pane'),
+                  handleKey: const Key('test-left-handle'),
+                  width: leftWidth,
+                  minWidth: 200,
+                  maxWidth: 420,
+                  defaultWidth: 240,
+                  edge: PaneEdge.left,
+                  onWidthChanged: (w) => setState(() => leftWidth = w),
+                  child: const SizedBox.expand(),
+                ),
+                center: const SizedBox.expand(),
+                rightPane: ResizablePane(
+                  key: const Key('test-right-pane'),
+                  handleKey: const Key('test-right-handle'),
+                  width: rightWidth,
+                  minWidth: 320,
+                  maxWidth: 1400,
+                  defaultWidth: 520,
+                  edge: PaneEdge.right,
+                  onWidthChanged: (w) => setState(() => rightWidth = w),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        );
+
+    await tester.binding.setSurfaceSize(const Size(1100, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(buildWorkbench());
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    final dockedLeftWidth = tester
+        .getSize(find.byKey(const Key('test-left-pane')))
+        .width;
+    final dockedRightWidth = tester
+        .getSize(find.byKey(const Key('test-right-pane')))
+        .width;
+    expect(dockedLeftWidth, 200);
+    expect(dockedRightWidth, 580);
+
+    await tester.drag(
+      find.byKey(const Key('test-left-handle')),
+      const Offset(200, 0),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final centerWidth = tester
+        .getSize(find.byKey(const Key('workbench-chat-surface')))
+        .width;
+    expect(centerWidth, greaterThanOrEqualTo(320));
+
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    await tester.pumpAndSettle();
+    final overlayBefore = tester
+        .getSize(find.byKey(const Key('test-right-pane')))
+        .width;
+    await tester.drag(
+      find.byKey(const Key('test-right-handle')),
+      const Offset(80, 0),
+    );
+    await tester.pump();
+    final overlayAfter = tester
+        .getSize(find.byKey(const Key('test-right-pane')))
+        .width;
+    expect(overlayAfter, lessThan(overlayBefore));
+
+    await tester.tap(find.byKey(const Key('test-right-handle')));
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.tap(find.byKey(const Key('test-right-handle')));
+    await tester.pumpAndSettle();
+    expect(rightWidth, 520);
+  });
+
+  testWidgets('Composer avoids macOS cursor offset over text and uses zero letterSpacing', (
+    tester,
+  ) async {
+    final controller = TextEditingController(text: 'constitution');
+    addTearDown(controller.dispose);
+
+    final baseTheme = buildAppTheme(Brightness.dark);
+    final macTheme = baseTheme.copyWith(platform: TargetPlatform.macOS);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: macTheme,
+        home: Scaffold(
+          body: Composer(
+            controller: controller,
+            inputKey: const Key('mac-cursor-check-input'),
+            hintText: 'Ask anything',
+            onSend: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TextField>(
+      find.byKey(const Key('mac-cursor-check-input')),
+    );
+    expect(field.cursorWidth, 1.25);
+    expect(field.cursorRadius, const Radius.circular(0.75));
+    expect(field.cursorOpacityAnimates, isTrue);
+    expect(field.style?.letterSpacing, 0.0);
+
+    final editable = tester.widget<EditableText>(
+      find.descendant(
+        of: find.byKey(const Key('mac-cursor-check-input')),
+        matching: find.byType(EditableText),
+      ),
+    );
+    expect(editable.paintCursorAboveText, isFalse);
+    expect(editable.cursorOffset == null || editable.cursorOffset == Offset.zero, isTrue);
+  });
+
+  test('ComposerDraftStore isolates drafts and queues across keys', () {
+    final store = ComposerDraftStore();
+    store.saveValue(
+      'studio:p1:chat:t1',
+      const TextEditingValue(
+        text: 'hello draft',
+        selection: TextSelection.collapsed(offset: 5),
+      ),
+    );
+    store.saveAttachments('hub:ws1:s1', ['/tmp/a.png']);
+    store.enqueue('studio:p1:chat:t1', 'queued 1');
+    store.enqueue('studio:p1:chat:t1', 'queued 2');
+
+    expect(store.valueFor('studio:p1:chat:t1').text, 'hello draft');
+    expect(store.valueFor('studio:p1:chat:t1').selection.baseOffset, 5);
+    expect(store.valueFor('studio:p1:chat:t2').text, isEmpty);
+    expect(store.attachmentsFor('hub:ws1:s1'), ['/tmp/a.png']);
+    expect(store.queueFor('studio:p1:chat:t1'), ['queued 1', 'queued 2']);
+    expect(store.popNextQueued('studio:p1:chat:t1'), 'queued 1');
+    expect(store.queueFor('studio:p1:chat:t1'), ['queued 2']);
+    expect(store.removeQueuedAt('studio:p1:chat:t1', 0), 'queued 2');
+    expect(store.queueFor('studio:p1:chat:t1'), isEmpty);
+
+    store.clear('studio:p1:chat:t1');
+    expect(store.valueFor('studio:p1:chat:t1').text, isEmpty);
+    store.clearAll();
+    expect(store.attachmentsFor('hub:ws1:s1'), isEmpty);
   });
 }
 

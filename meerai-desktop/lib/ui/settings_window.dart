@@ -16,12 +16,12 @@ import 'general_tab.dart';
 import 'plugins_tab.dart';
 import 'status_logs_tab.dart';
 import 'widgets/brand_mark.dart';
+import 'pick_directory.dart' show PickDirectoryCallback;
+import 'widgets/settings_group.dart';
 import 'widgets/shells.dart';
 import 'widgets/status_badge.dart';
 
-typedef PickDirectoryCallback = Future<String?> Function({
-  String? initialDirectory,
-});
+export 'pick_directory.dart' show PickDirectoryCallback;
 
 class MeeraiDesktopApp extends StatefulWidget {
   const MeeraiDesktopApp({
@@ -496,68 +496,48 @@ class _SettingsWindowState extends State<SettingsWindow> {
             ),
           ),
           if (_selectedTab < 2)
-            Container(
-              height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-              decoration: BoxDecoration(
-                color: colors.background,
-                border: Border(top: BorderSide(color: colors.hairline)),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: _statusMessage != null
-                        ? Text(
-                            _statusMessage!,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: _statusIsError
-                                  ? colors.destructive
-                                  : colors.success,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          )
-                        : Text(
-                            _dirty
-                                ? 'Unsaved changes.'
-                                : 'Saved in ${controller.paths.serverConfigPath}',
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: colors.mutedForeground,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
+            SettingsFooterBar(
+              statusText: _statusMessage ??
+                  (_dirty
+                      ? 'Unsaved changes.'
+                      : 'Saved in ${controller.paths.serverConfigPath}'),
+              statusTone: _statusMessage != null
+                  ? (_statusIsError ? AppTone.destructive : AppTone.success)
+                  : null,
+              actions: [
+                if (_dirty)
+                  TextButton(
+                    onPressed: _saving
+                        ? null
+                        : () {
+                            setState(() {
+                              _draft = controller.config;
+                              _dirty = false;
+                              _statusMessage = null;
+                            });
+                          },
+                    child: const Text('Revert'),
                   ),
-                  const SizedBox(width: AppSpacing.md),
-                  if (_dirty) ...[
-                    TextButton(
-                      onPressed: _saving
-                          ? null
-                          : () {
-                              setState(() {
-                                _draft = controller.config;
-                                _dirty = false;
-                                _statusMessage = null;
-                              });
-                            },
-                      child: const Text('Revert'),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                  ],
+                if (controller.isRunning) ...[
                   OutlinedButton(
                     onPressed: _saving ? null : () => _save(restart: false),
                     child: const Text('Save'),
                   ),
-                  const SizedBox(width: AppSpacing.sm),
                   FilledButton(
-                    onPressed: (_saving || !controller.isRunning)
-                        ? null
-                        : () => _save(restart: true),
+                    onPressed: _saving ? null : () => _save(restart: true),
                     child: const Text('Save & Restart'),
                   ),
+                ] else ...[
+                  FilledButton(
+                    onPressed: _saving ? null : () => _save(restart: false),
+                    child: const Text('Save'),
+                  ),
+                  const OutlinedButton(
+                    onPressed: null,
+                    child: Text('Save & Restart'),
+                  ),
                 ],
-              ),
+              ],
             ),
         ],
       ),

@@ -23,6 +23,7 @@ import 'package:meerai_desktop/features/agent/agent_mode_view.dart';
 import 'package:meerai_desktop/features/agent/agent_session_rail.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/shared/model_picker_dialog.dart';
+import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
 
 import 'daemon_controller_test.dart';
 
@@ -266,6 +267,8 @@ class FakeAgentApiClient extends AgentApiClient {
 }
 
 void main() {
+  setUp(() => ComposerDraftStore.instance.clearAll());
+
   testWidgets(
       'AC-9: Agent mode supports / and @ autocomplete, TUI-parity approvals, diff staging, and confirmed rewind',
       (tester) async {
@@ -1640,11 +1643,17 @@ void _registerEmptyAgentTests() {
       final groupHeader = find.byKey(const Key('agent-project-group-agent-demo'));
       expect(groupHeader, findsOneWidget);
       final addButton = find.byKey(const Key('agent-new-session-in-agent-demo'));
+      final menuButton = find.byKey(const Key('project-menu-agent-demo'));
       expect(addButton, findsOneWidget);
+      expect(menuButton, findsOneWidget);
       final opacityBefore = tester.widget<AnimatedOpacity>(
         find.ancestor(of: addButton, matching: find.byType(AnimatedOpacity)),
       );
+      final menuOpacityBefore = tester.widget<AnimatedOpacity>(
+        find.ancestor(of: menuButton, matching: find.byType(AnimatedOpacity)),
+      );
       expect(opacityBefore.opacity, 0.0);
+      expect(menuOpacityBefore.opacity, 0.0);
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await mouse.addPointer(location: Offset.zero);
@@ -1656,7 +1665,11 @@ void _registerEmptyAgentTests() {
       final opacityAfter = tester.widget<AnimatedOpacity>(
         find.ancestor(of: addButton, matching: find.byType(AnimatedOpacity)),
       );
+      final menuOpacityAfter = tester.widget<AnimatedOpacity>(
+        find.ancestor(of: menuButton, matching: find.byType(AnimatedOpacity)),
+      );
       expect(opacityAfter.opacity, 1.0);
+      expect(menuOpacityAfter.opacity, 1.0);
       expect(tester.takeException(), isNull);
     },
   );
@@ -1691,6 +1704,19 @@ void _registerEmptyAgentTests() {
 
       expect(find.byKey(const Key('session-loading-ses-run')), findsOneWidget);
       expect(find.byKey(const Key('session-loading-ses-idle')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('session-menu-ses-run')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('View summary…'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('session-summary-dialog')), findsOneWidget);
+      expect(find.text('Agent session'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('session-summary-close-btn')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byKey(const Key('session-summary-dialog')), findsNothing);
 
       await tester.tap(find.byKey(const Key('agent-projects-manage-button')));
       await tester.pump();
@@ -1912,6 +1938,263 @@ void _registerEmptyAgentTests() {
       expect(field.controller?.text, 'Follow up after this turn');
     },
   );
+
+  testWidgets(
+    'AgentModeView preserves drafts and attachments across sessions, workspace switches, and auto-created sessions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final draftStore = ComposerDraftStore();
+      final bridge = MeeraiRustBridge.instance;
+      late Directory tempDir;
+      late DaemonController controller;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('meerai_agent_draft_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28862,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        controller = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 6668,
+              port: 28862,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await controller.initialize();
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          controller.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      late _MultiSessionDraftAgentClient fakeAgent;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: AgentModeView(
+              daemonController: controller,
+              bridge: bridge,
+              draftStore: draftStore,
+              pickFile: ({
+                String? initialDirectory,
+                List<String> allowedExtensions = const [],
+              }) async => '/repo/alpha/spec.md',
+              clientFactory: (target) {
+                fakeAgent = _MultiSessionDraftAgentClient(target: target);
+                return fakeAgent;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        'draft for session 1',
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('composer-attach-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('composer-attach-file')));
+      await tester.pumpAndSettle();
+      expect(find.text('spec.md'), findsOneWidget);
+      expect(draftStore.valueFor('agent:session:ses-1').text, 'draft for session 1');
+      expect(draftStore.attachmentsFor('agent:session:ses-1'), ['/repo/alpha/spec.md']);
+
+      await tester.tap(find.byKey(const Key('session-row-ses-2')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('agent-composer-input')))
+            .controller
+            ?.text,
+        '',
+      );
+      expect(find.text('spec.md'), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        'draft for session 2',
+      );
+      await tester.pump();
+
+      await tester.tap(find.byKey(const Key('session-row-ses-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('agent-composer-input')))
+            .controller
+            ?.text,
+        'draft for session 1',
+      );
+      expect(find.text('spec.md'), findsOneWidget);
+
+      await fakeAgent.switchWorkspace('ses-1', '/repo/beta');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: AgentModeView(
+              key: const Key('agent-empty-migration'),
+              daemonController: controller,
+              bridge: bridge,
+              draftStore: draftStore,
+              clientFactory: (target) =>
+                  _EmptyAutoCreateAgentClient(target: target),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        'draft before auto session',
+      );
+      await tester.pump();
+      expect(
+        draftStore.valueFor('agent:new:/repo/empty').text,
+        'draft before auto session',
+      );
+
+      await tester.tap(find.byKey(const Key('agent-approval-mode-menu')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(
+        draftStore.valueFor('agent:session:ses-created').text,
+        'draft before auto session',
+      );
+      expect(draftStore.valueFor('agent:new:/repo/empty').text, isEmpty);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('agent-composer-input')))
+            .controller
+            ?.text,
+        'draft before auto session',
+      );
+    },
+  );
+}
+
+class _MultiSessionDraftAgentClient extends FakeAgentApiClient {
+  _MultiSessionDraftAgentClient({required super.target});
+
+  String _activeId = 'ses-1';
+  final Map<String, AgentSessionSummary> _sessions = {
+    'ses-1': const AgentSessionSummary(
+      id: 'ses-1',
+      title: 'Session One',
+      cwd: '/repo/alpha',
+      status: 'idle',
+      updatedAtMs: 5000,
+    ),
+    'ses-2': const AgentSessionSummary(
+      id: 'ses-2',
+      title: 'Session Two',
+      cwd: '/repo/alpha',
+      status: 'idle',
+      updatedAtMs: 4000,
+    ),
+  };
+
+  @override
+  Future<AgentSnapshot> fetchSnapshot() async => AgentSnapshot(
+    eventId: 1,
+    activeSessionId: _activeId,
+    sessions: _sessions.values.toList(growable: false),
+    activeSession: AgentSessionDetail(summary: _sessions[_activeId]!),
+    hostInfo: AgentHostInfo(
+      workspaceRoot: _sessions[_activeId]!.cwd ?? '/repo/alpha',
+      gitBranch: 'main',
+    ),
+  );
+
+  @override
+  Future<AgentSessionSummary> activateSession(String sessionId) async {
+    _activeId = sessionId;
+    return _sessions[sessionId]!;
+  }
+
+  @override
+  Future<AgentSessionDetail> fetchSessionDetail(String sessionId) async =>
+      AgentSessionDetail(summary: _sessions[sessionId]!);
+
+  @override
+  Future<AgentSessionSummary> switchWorkspace(
+    String sessionId,
+    String path,
+  ) async {
+    final prev = _sessions[sessionId]!;
+    final updated = prev.copyWith(cwd: path);
+    _sessions[sessionId] = updated;
+    return updated;
+  }
+}
+
+class _EmptyAutoCreateAgentClient extends FakeAgentApiClient {
+  _EmptyAutoCreateAgentClient({required super.target});
+
+  AgentSessionSummary? _created;
+
+  @override
+  Future<AgentSnapshot> fetchSnapshot() async => AgentSnapshot(
+    eventId: 1,
+    activeSessionId: _created?.id,
+    sessions: _created == null ? const [] : [_created!],
+    activeSession: _created == null ? null : AgentSessionDetail(summary: _created!),
+    hostInfo: const AgentHostInfo(
+      workspaceRoot: '/repo/empty',
+      gitBranch: 'main',
+    ),
+  );
+
+  @override
+  Future<AgentSessionSummary> createSession({String? cwd}) async {
+    _created = const AgentSessionSummary(
+      id: 'ses-created',
+      title: 'New task',
+      cwd: '/repo/empty',
+      status: 'idle',
+      approvalMode: 'ask',
+    );
+    return _created!;
+  }
+
+  @override
+  Future<AgentSessionDetail> fetchSessionDetail(String sessionId) async =>
+      AgentSessionDetail(summary: _created!);
+
+  @override
+  Future<void> setMode(String sessionId, String mode) async {
+    _created = _created!.copyWith(approvalMode: mode);
+  }
 }
 
 class _DefaultModelEmptyAgentClient extends _EmptyAgentApiClient {

@@ -23,10 +23,11 @@ use meerai_host::{
     HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
     HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
     HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
-    HostModelItem, HostPalette, HostProviderItem, HostProviderProbe, HostProvidersSnapshot,
-    HostReloadOutcome, HostReloadPayload, HostSettingsUpdate, HostSettingsView,
-    HostShadowedDefinition, HostSkillInfo, OpenedSession, ResolvedAgentApplication,
-    ResolvedModelSelection, ResolvedSkillApplication, SessionOpener, current_branch,
+    HostModelItem, HostPalette, HostPromptCompletion, HostProviderItem, HostProviderProbe,
+    HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload, HostSettingsUpdate,
+    HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
+    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
+    StudioSessionPolicy, StudioSessionToolProfile, current_branch,
 };
 use meerai_policy::{ApprovalMode, parse_approval_mode, rules_from_yaml};
 use meerai_providers::secrets::open_vault_for_store_with_env;
@@ -42,7 +43,24 @@ use crate::mcp_auth::{
 };
 use crate::toolsets::{EngineAcpSpawner, build_workspace_toolsets, load_definitions_for_paths};
 
-use super::{SessionHost, open_browser};
+use super::{EngineStudioPolicy, EngineStudioToolProfile, SessionHost, open_browser};
+
+fn convert_studio_policy(policy: StudioSessionPolicy) -> EngineStudioPolicy {
+    EngineStudioPolicy {
+        project_id: policy.project_id,
+        role_id: policy.role_id,
+        tool_profile: match policy.tool_profile {
+            StudioSessionToolProfile::Readonly => EngineStudioToolProfile::Readonly,
+            StudioSessionToolProfile::Creative => EngineStudioToolProfile::Creative,
+            StudioSessionToolProfile::Full => EngineStudioToolProfile::Full,
+        },
+        approval_mode: policy.approval_mode,
+        mcp_servers: policy.mcp_servers,
+        ask_mcp_servers: policy.ask_mcp_servers,
+        max_cost_usd: policy.max_cost_usd,
+        allow_custom_workspace_tools: policy.allow_custom_workspace_tools,
+    }
+}
 
 struct HostLoginInteraction {
     url_tx: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<String>>>,
@@ -240,6 +258,29 @@ impl SessionHost {
         agent_id: Option<String>,
         max_turn_secs_override: Option<u64>,
     ) -> Result<OpenedSession> {
+        self.build_opened_session_with_studio_policy(
+            session,
+            provider,
+            model,
+            transient,
+            agent_id,
+            max_turn_secs_override,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_opened_session_with_studio_policy(
+        &self,
+        session: Session,
+        provider: String,
+        model: String,
+        transient: bool,
+        agent_id: Option<String>,
+        max_turn_secs_override: Option<u64>,
+        studio_policy: Option<StudioSessionPolicy>,
+    ) -> Result<OpenedSession> {
         let meta = session.meta();
         if let Some(preset) = meta.harness.as_deref().and_then(preset_for_harness) {
             let start = meta
@@ -295,7 +336,7 @@ impl SessionHost {
             .await
         };
         let mut agent = self
-            .build_agent_with_options(
+            .build_agent_with_studio_policy(
                 session,
                 &provider,
                 &model,
@@ -304,6 +345,7 @@ impl SessionHost {
                 approval_mode,
                 agent_id,
                 max_turn_secs_override,
+                studio_policy.map(convert_studio_policy),
             )
             .await?;
         let approval_mode = if let Some(harness) = agent.harness().filter(|_| is_hub) {
@@ -784,6 +826,64 @@ impl SessionOpener for SessionHost {
             false,
             Some(agent_id.to_string()),
             Some(max_turn_secs),
+        )
+        .await
+    }
+
+    async fn create_studio_session(
+        &self,
+        cwd: &Path,
+        policy: StudioSessionPolicy,
+    ) -> Result<OpenedSession> {
+        let target = cwd
+            .canonicalize()
+            .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
+        let session =
+            Session::open_or_create(&self.session_config, SessionId::new(), target).await?;
+        let (provider, model) = self.resolve_session_provider_model(None, None);
+        session.set_provider(&provider).await?;
+        if !model.trim().is_empty() {
+            session.set_model(&model).await?;
+        }
+        self.build_opened_session_with_studio_policy(
+            session,
+            provider,
+            model,
+            false,
+            None,
+            None,
+            Some(policy),
+        )
+        .await
+    }
+
+    async fn open_studio_session(
+        &self,
+        id: &SessionId,
+        cwd: &Path,
+        policy: StudioSessionPolicy,
+    ) -> Result<OpenedSession> {
+        let target = cwd
+            .canonicalize()
+            .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
+        let session = Session::open(&self.session_config, id.clone(), target).await?;
+        let meta = session.meta();
+        let (provider, model) =
+            self.resolve_session_provider_model(meta.provider.as_deref(), meta.model.as_deref());
+        if meta.provider.as_deref() != Some(provider.as_str()) {
+            session.set_provider(&provider).await?;
+        }
+        if !model.trim().is_empty() && meta.model.as_deref() != Some(model.as_str()) {
+            session.set_model(&model).await?;
+        }
+        self.build_opened_session_with_studio_policy(
+            session,
+            provider,
+            model,
+            false,
+            None,
+            None,
+            Some(policy),
         )
         .await
     }
@@ -2367,6 +2467,76 @@ impl SessionOpener for SessionHost {
         meerai_session::read_session_blob(&self.session_config, id, blob_key)
             .await?
             .with_context(|| format!("no spilled blob {blob_key} for session {id}"))
+    }
+
+    async fn complete_prompt(
+        &self,
+        provider: &str,
+        model: &str,
+        system: &str,
+        user: &str,
+    ) -> Result<HostPromptCompletion> {
+        use futures::StreamExt;
+        use meerai_core::genai::chat::{ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent};
+
+        let mut messages = Vec::new();
+        if !system.trim().is_empty() {
+            messages.push(ChatMessage::system(system));
+        }
+        messages.push(ChatMessage::user(user));
+        let request = ChatRequest::new(messages);
+        let options = ChatOptions::default();
+        let start = std::time::Instant::now();
+        let mut stream = self
+            .streamer
+            .stream_chat(Some(provider), model, request, &options)
+            .await?;
+
+        let mut text = String::new();
+        let mut ttft_ms: Option<u64> = None;
+        let mut input_tokens = 0u64;
+        let mut output_tokens = 0u64;
+        let mut cache_read_tokens = 0u64;
+
+        while let Some(item) = stream.next().await {
+            match item? {
+                ChatStreamEvent::Chunk(chunk) => {
+                    if ttft_ms.is_none() && !chunk.content.is_empty() {
+                        ttft_ms = Some(start.elapsed().as_millis() as u64);
+                    }
+                    text.push_str(&chunk.content);
+                }
+                ChatStreamEvent::End(end) => {
+                    if let Some(usage) = end.captured_usage {
+                        input_tokens = usage.prompt_tokens.unwrap_or(0).max(0) as u64;
+                        output_tokens = usage.completion_tokens.unwrap_or(0).max(0) as u64;
+                        if let Some(details) = usage.prompt_tokens_details {
+                            cache_read_tokens = details.cached_tokens.unwrap_or(0).max(0) as u64;
+                        }
+                    }
+                    if text.is_empty()
+                        && let Some(content) = end.captured_content
+                    {
+                        for part in content.into_parts() {
+                            if let Some(t) = part.as_text() {
+                                text.push_str(t);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let latency_ms = start.elapsed().as_millis() as u64;
+        Ok(HostPromptCompletion {
+            text,
+            ttft_ms: ttft_ms.unwrap_or(latency_ms),
+            latency_ms,
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cost_usd: 0.0,
+        })
     }
 }
 

@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../../api/api_errors.dart';
 import '../../api/hub_api_client.dart';
 import '../../api/protocol_models.dart';
+import '../../core/context_handoff.dart';
 import '../../api/sse_client.dart';
 
 enum _HubRefreshTopic {
@@ -55,6 +55,7 @@ class HubController extends ChangeNotifier {
   List<HubNotification> _notifications = const [];
   List<HubThreadSummary> _threads = const [];
   String? _activeSessionId;
+  String? _lastCreatedSessionId;
   HubSessionEvents? _activeEvents;
   List<HubInboxItem> _allInboxItems = const [];
   List<HubPermissionRequest> _allPermissionRequests = const [];
@@ -63,6 +64,8 @@ class HubController extends ChangeNotifier {
   List<HubMemory> _memories = const [];
   List<WorkspaceEnvEntry> _workspaceEnv = const [];
   List<HubWorkspaceLink> _workspaceLinks = const [];
+  List<HubWorkspaceSkill> _workspaceSkills = const [];
+  List<String> _workspaceFiles = const [];
   List<HubAgentActivity> _activity = const [];
   HubWorkspaceCatalog? _catalog;
   ProvidersCatalog? _providersCatalog;
@@ -150,6 +153,9 @@ class HubController extends ChangeNotifier {
   List<HubAgent> get workers =>
       _agents.where((a) => !a.isOrchestrator).toList(growable: false);
 
+  List<HubWorkspaceSkill> get workspaceSkills => _workspaceSkills;
+  List<String> get workspaceFiles => _workspaceFiles;
+
   List<WorkerTypeSummary> get workerTypes => _workerTypes;
   List<HubRun> get runs => _runs;
   List<HubTask> get tasks => _tasks;
@@ -167,6 +173,7 @@ class HubController extends ChangeNotifier {
 
   List<HubThreadSummary> get threads => _threads;
   String? get activeSessionId => _activeSessionId;
+  String? get lastCreatedSessionId => _lastCreatedSessionId;
   HubSessionEvents? get activeEvents => _activeEvents;
 
   List<HubInboxItem> get allInboxItems => _allInboxItems;
@@ -248,6 +255,8 @@ class HubController extends ChangeNotifier {
     _activeMemoryScope = 'workspace';
     _agentThreads.clear();
     _workspaceEnv = const [];
+    _workspaceSkills = const [];
+    _workspaceFiles = const [];
     _activity = const [];
     _catalog = null;
     _workerTranscripts.clear();
@@ -265,6 +274,7 @@ class HubController extends ChangeNotifier {
     final agentEpoch = ++_agentEpoch;
     _selectedAgentId = agentId;
     _activeSessionId = null;
+    _lastCreatedSessionId = null;
     _activeEvents = null;
     _userStartedDraft = false;
     _threads = _agentThreads[agentId] ?? const [];
@@ -363,6 +373,20 @@ class HubController extends ChangeNotifier {
     final events = _activeEvents;
     return events != null &&
         (events.status == 'running' || events.streamingText.isNotEmpty);
+  }
+
+  List<HubRun> get activeQueuedRuns {
+    final sid = _activeSessionId;
+    final agentId = activeChatAgent?.id;
+    final queued = _runs
+        .where((r) {
+          if (r.state != 'queued') return false;
+          if (sid != null) return r.sessionId == sid;
+          return agentId != null && r.agentId == agentId;
+        })
+        .toList(growable: false);
+    queued.sort((a, b) => a.startedAtMs.compareTo(b.startedAtMs));
+    return queued;
   }
 
   bool isSessionRunning(String sessionId) {
@@ -655,6 +679,7 @@ class HubController extends ChangeNotifier {
     _selectedWorkspace = workspace;
     _selectedAgentId = null;
     _activeSessionId = null;
+    _lastCreatedSessionId = null;
     _activeEvents = null;
     _threads = _workspaceThreads[workspace] ?? const [];
     _clearWorkspaceScopedState();
@@ -681,6 +706,11 @@ class HubController extends ChangeNotifier {
         _activeEvents = null;
       }
       _activeSessionId = sessionId;
+      _lastCreatedSessionId = null;
+      if (_activeEvents?.sessionId != sessionId) {
+        _activeEvents = null;
+        _loadingEvents = true;
+      }
       _userStartedDraft = false;
       _sessionSeenWorkerIds.clear();
       _notify();
@@ -716,6 +746,7 @@ class HubController extends ChangeNotifier {
     _selectedWorkspace = workspace;
     _selectedAgentId = isTargetOrch ? null : agentId;
     _activeSessionId = sessionId;
+    _lastCreatedSessionId = null;
     _userStartedDraft = false;
     _activeEvents = null;
     _threads = isTargetOrch ? (_workspaceThreads[workspace] ?? const []) : const [];
@@ -779,6 +810,11 @@ class HubController extends ChangeNotifier {
         _memoriesByScope[memScope] ?? const <HubMemory>[],
       ),
       _safeFetch(() => client.listWorkspaceEnv(ws), _workspaceEnv),
+      _safeFetch(() => client.listWorkspaceSkills(ws), _workspaceSkills),
+      _safeFetch(
+        () => client.listWorkspaceFiles(workspace: ws, limit: 200),
+        _workspaceFiles,
+      ),
     ]);
     if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
       return;
@@ -805,6 +841,8 @@ class HubController extends ChangeNotifier {
       _memories = scopedMemories;
     }
     _workspaceEnv = results[11] as List<WorkspaceEnvEntry>;
+    _workspaceSkills = results[12] as List<HubWorkspaceSkill>;
+    _workspaceFiles = results[13] as List<String>;
     if (!isBackground) {
       _error = errors.isEmpty ? null : errors.first;
     } else if (errors.isNotEmpty) {
@@ -1052,6 +1090,11 @@ class HubController extends ChangeNotifier {
 
   Future<void> selectThread(String sessionId) async {
     _activeSessionId = sessionId;
+    _lastCreatedSessionId = null;
+    if (_activeEvents?.sessionId != sessionId) {
+      _activeEvents = null;
+      _loadingEvents = true;
+    }
     _userStartedDraft = false;
     _sessionSeenWorkerIds.clear();
     _notify();
@@ -1142,6 +1185,7 @@ class HubController extends ChangeNotifier {
       }
       _threads = nextThreads;
       _activeSessionId = created.sessionId;
+      _lastCreatedSessionId = created.sessionId;
       _activeEvents = HubSessionEvents(
         sessionId: created.sessionId,
         provider: created.provider ?? target.provider,
@@ -1301,6 +1345,31 @@ class HubController extends ChangeNotifier {
     } catch (err) {
       _error = formatApiError(err);
       _notify();
+      return false;
+    }
+  }
+
+  Future<bool> applySkillToActiveSession(String skillName) async {
+    final trimmed = skillName.trim();
+    if (trimmed.isEmpty) {
+      showError('Skill name is required.');
+      return false;
+    }
+    var sid = _activeSessionId;
+    if (sid == null) {
+      final created = await createNewChat(
+        agentId: activeChatAgent?.isTerminated == true ? null : selectedAgentId,
+      );
+      if (created == null) return false;
+      sid = created.sessionId;
+    }
+    try {
+      await client.applySessionSkill(sid, trimmed);
+      await _loadActiveSessionEvents(sid, isBackground: true);
+      showNotice('Loaded skill @$trimmed');
+      return true;
+    } catch (err) {
+      showError(formatApiError(err));
       return false;
     }
   }
@@ -1784,102 +1853,17 @@ class HubController extends ChangeNotifier {
     required String sourceId,
     required String sourceTitle,
   }) {
-    final userRequests = <String>[];
-    final assistantNotes = <String>[];
-    final modifiedFiles = <String>{};
-
-    for (final entry in events.entries) {
-      if (entry.type == 'user') {
-        final text = entry.text.trim();
-        if (text.isNotEmpty) {
-          userRequests.add(_truncateHubText(text, 300));
-        }
-      } else if (entry.type == 'assistant') {
-        final text = entry.text.trim();
-        if (text.isNotEmpty) {
-          assistantNotes.add(_truncateHubText(text, 600));
-        }
-      } else if (entry.type == 'toolCall' || entry.type == 'tool') {
-        final lowerName = (entry.name ?? '').toLowerCase();
-        if (lowerName.contains('edit') ||
-            lowerName.contains('write') ||
-            lowerName.contains('patch') ||
-            lowerName.contains('create') ||
-            lowerName.contains('replace') ||
-            lowerName.contains('delete')) {
-          final extracted = _extractHubToolPath(entry.args);
-          if (extracted != null) modifiedFiles.add(extracted);
-        }
-      }
-    }
-
-    final recentUsers = userRequests.length <= 5
-        ? userRequests
-        : userRequests.sublist(userRequests.length - 5);
-    final recentAssistant = assistantNotes.length <= 3
-        ? assistantNotes
-        : assistantNotes.sublist(assistantNotes.length - 3);
-
-    final buf = StringBuffer()
-      ..writeln('Context merged from chat "$sourceTitle" ($sourceId):');
-    if (recentUsers.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Recent user requests:');
-      for (final req in recentUsers) {
-        buf.writeln('- $req');
-      }
-    }
-    if (recentAssistant.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Assistant conclusions:');
-      for (final note in recentAssistant) {
-        buf.writeln('- $note');
-      }
-    }
-    if (modifiedFiles.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Modified files:');
-      for (final file in modifiedFiles.take(30)) {
-        buf.writeln('- $file');
-      }
-    }
-    if (recentUsers.isEmpty && recentAssistant.isEmpty && modifiedFiles.isEmpty) {
-      buf
-        ..writeln()
-        ..writeln('No transcript entries recorded yet.');
-    }
-    return _truncateHubText(buf.toString().trimRight(), 4000);
-  }
-
-  String _truncateHubText(String text, int maxChars) {
-    if (text.length <= maxChars) return text;
-    const suffix = '…[truncated]';
-    if (maxChars <= suffix.length) return text.substring(0, maxChars);
-    return '${text.substring(0, maxChars - suffix.length)}$suffix';
-  }
-
-  String? _extractHubToolPath(String rawArgs) {
-    final trimmed = rawArgs.trim();
-    if (trimmed.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(trimmed);
-      if (decoded is Map) {
-        for (final key in const [
-          'path',
-          'file_path',
-          'filePath',
-          'target_file',
-          'filename',
-        ]) {
-          final value = decoded[key]?.toString().trim();
-          if (value != null && value.isNotEmpty) return value;
-        }
-      }
-    } catch (_) {}
-    return null;
+    return buildContextHandoff(
+      header: 'Context merged from chat "$sourceTitle" ($sourceId):',
+      entries: events.entries.map(
+        (entry) => ContextHandoffEntry(
+          type: entry.type == 'toolCall' ? 'tool' : entry.type,
+          text: entry.text,
+          name: entry.name,
+          args: entry.args,
+        ),
+      ),
+    );
   }
 
   Future<String?> rewindActiveSession(
@@ -1907,6 +1891,14 @@ class HubController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<WorkspaceGitDefaults> fetchGitDefaults() async {
+    try {
+      return await client.getGitDefaults();
+    } catch (_) {
+      return const WorkspaceGitDefaults();
+    }
+  }
+
   Future<void> createWorkspace({
     required String name,
     required String path,
@@ -1914,6 +1906,8 @@ class HubController extends ChangeNotifier {
     String? model,
     List<Map<String, String>> dirs = const [],
     String? orchestratorInstructions,
+    String? gitUserName,
+    String? gitUserEmail,
   }) async {
     try {
       final created = await client.createWorkspace(
@@ -1923,6 +1917,8 @@ class HubController extends ChangeNotifier {
         model: model,
         dirs: dirs,
         orchestratorInstructions: orchestratorInstructions,
+        gitUserName: gitUserName,
+        gitUserEmail: gitUserEmail,
       );
       await refreshWorkspaces();
       await selectWorkspace(created.workspace);

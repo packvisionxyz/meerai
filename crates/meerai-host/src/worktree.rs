@@ -1,0 +1,765 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use git2::{
+    BranchType, Delta, DiffFormat, DiffOptions, Repository, Status, StatusOptions,
+    WorktreeAddOptions, WorktreePruneOptions,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::checkpoints::{
+    self, CheckpointCreateRequest, CheckpointDiffEntry, CheckpointDiffKind, CheckpointSummary,
+    VcsResult, WorkspaceVcsError, ensure_no_symlink_ancestors, ensure_safe_rel_path,
+    prune_empty_parents, truncate_patch,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorktreeStatus {
+    pub id: String,
+    pub path: String,
+    pub exists: bool,
+    pub dirty: bool,
+    pub changed_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorktreeDiff {
+    pub id: String,
+    pub path: String,
+    pub files_changed: usize,
+    pub files: Vec<CheckpointDiffEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    pub patch_truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorktreeApplyReport {
+    pub id: String,
+    pub safety_checkpoint: CheckpointSummary,
+    pub applied_checkpoint: CheckpointSummary,
+    pub files_applied: usize,
+    pub files_deleted: usize,
+    pub changed_paths: Vec<String>,
+    pub worktree_removed: bool,
+}
+
+fn worktree_lock(target: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let table = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = table
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        guard
+            .entry(target.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn worktree_name(agent_id: &str) -> String {
+    let clean = !agent_id.is_empty()
+        && agent_id != "."
+        && agent_id != ".."
+        && agent_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+    if clean {
+        agent_id.to_string()
+    } else {
+        let safe_prefix: String = agent_id
+            .chars()
+            .map(|ch| {
+                if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                    ch
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let digest = Sha256::digest(agent_id.as_bytes());
+        let mut suffix = String::with_capacity(12);
+        for byte in &digest[..6] {
+            use std::fmt::Write;
+            let _ = write!(suffix, "{byte:02x}");
+        }
+        format!("{safe_prefix}_{suffix}")
+    }
+}
+
+fn temp_worktree_branch_name(wt_name: &str) -> String {
+    format!("meerai-wt-{wt_name}")
+}
+
+pub fn worktree_path(data_dir: &Path, agent_id: &str) -> PathBuf {
+    data_dir.join("worktrees").join(worktree_name(agent_id))
+}
+
+fn prune_worktree_entry(repo: &Repository, wt_name: &str, temp_branch: &str) {
+    if let Ok(wt) = repo.find_worktree(wt_name) {
+        let mut prune_opts = WorktreePruneOptions::new();
+        prune_opts.valid(true).working_tree(true).locked(true);
+        let _ = wt.prune(Some(&mut prune_opts));
+    }
+    if let Ok(mut branch) = repo.find_branch(temp_branch, BranchType::Local) {
+        let _ = branch.delete();
+    }
+}
+
+pub fn ensure_agent_worktree(
+    data_dir: &Path,
+    workspace: &Path,
+    agent_id: &str,
+) -> VcsResult<PathBuf> {
+    let repo = Repository::discover(workspace).map_err(|_| {
+        WorkspaceVcsError::BadRequest(format!(
+            "git_worktree isolation requires {} to be inside a git repository",
+            workspace.display()
+        ))
+    })?;
+    if repo.is_bare() {
+        return Err(WorkspaceVcsError::BadRequest(format!(
+            "git_worktree isolation requires {} to be inside a git repository",
+            workspace.display()
+        )));
+    }
+
+    let wt_name = worktree_name(agent_id);
+    let temp_branch = temp_worktree_branch_name(&wt_name);
+    let target = data_dir.join("worktrees").join(&wt_name);
+    let lock = worktree_lock(&target);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    if target.join(".git").exists() {
+        return Ok(target);
+    }
+    if target.exists() {
+        fs::remove_dir_all(&target).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    }
+
+    prune_worktree_entry(&repo, &wt_name, &temp_branch);
+
+    let head_commit = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let head_oid = head_commit.id();
+    let branch = repo
+        .branch(&temp_branch, &head_commit, true)
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let mut opts = WorktreeAddOptions::new();
+    opts.reference(Some(branch.get()));
+    let add_res = repo.worktree(&wt_name, &target, Some(&opts));
+    drop(opts);
+    drop(branch);
+    if let Err(err) = add_res {
+        prune_worktree_entry(&repo, &wt_name, &temp_branch);
+        return Err(WorkspaceVcsError::Internal(anyhow::anyhow!(
+            "failed to create git worktree at {}: {err}",
+            target.display()
+        )));
+    }
+    let wt_repo = Repository::open(&target).map_err(|err| {
+        prune_worktree_entry(&repo, &wt_name, &temp_branch);
+        WorkspaceVcsError::Internal(err.into())
+    })?;
+    wt_repo.set_head_detached(head_oid).map_err(|err| {
+        prune_worktree_entry(&repo, &wt_name, &temp_branch);
+        WorkspaceVcsError::Internal(err.into())
+    })?;
+    drop(wt_repo);
+    if let Ok(mut temp) = repo.find_branch(&temp_branch, BranchType::Local) {
+        let _ = temp.delete();
+    }
+    Ok(target)
+}
+
+pub fn is_worktree_dirty(data_dir: &Path, agent_id: &str) -> bool {
+    let target = worktree_path(data_dir, agent_id);
+    if !target.exists() {
+        return false;
+    }
+    match parse_porcelain_changes(&target) {
+        Ok(items) => !items.is_empty(),
+        Err(_) => true,
+    }
+}
+
+pub fn remove_agent_worktree(data_dir: &Path, workspace: &Path, agent_id: &str) {
+    let wt_name = worktree_name(agent_id);
+    let temp_branch = temp_worktree_branch_name(&wt_name);
+    let target = data_dir.join("worktrees").join(&wt_name);
+    let lock = worktree_lock(&target);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !target.exists() {
+        if let Ok(repo) = Repository::discover(workspace) {
+            prune_worktree_entry(&repo, &wt_name, &temp_branch);
+        }
+        return;
+    }
+    if let Ok(repo) = Repository::discover(workspace) {
+        prune_worktree_entry(&repo, &wt_name, &temp_branch);
+    }
+    if target.exists() {
+        let _ = fs::remove_dir_all(&target);
+    }
+}
+
+pub fn inspect_worktree(data_dir: &Path, worktree_id: &str) -> WorktreeStatus {
+    let target = worktree_path(data_dir, worktree_id);
+    let path_str = target.to_string_lossy().to_string();
+    if !target.exists() {
+        return WorktreeStatus {
+            id: worktree_id.to_string(),
+            path: path_str,
+            exists: false,
+            dirty: false,
+            changed_files: Vec::new(),
+        };
+    }
+    match parse_porcelain_changes(&target) {
+        Ok(items) => {
+            let changed_files: Vec<String> = items.into_iter().map(|(p, _)| p).collect();
+            let dirty = !changed_files.is_empty();
+            WorktreeStatus {
+                id: worktree_id.to_string(),
+                path: path_str,
+                exists: true,
+                dirty,
+                changed_files,
+            }
+        }
+        Err(_) => WorktreeStatus {
+            id: worktree_id.to_string(),
+            path: path_str,
+            exists: true,
+            dirty: true,
+            changed_files: Vec::new(),
+        },
+    }
+}
+
+pub fn diff_worktree(
+    data_dir: &Path,
+    worktree_id: &str,
+    include_patch: bool,
+) -> VcsResult<WorktreeDiff> {
+    let target = worktree_path(data_dir, worktree_id);
+    if !target.exists() {
+        return Err(WorkspaceVcsError::NotFound(format!(
+            "worktree '{worktree_id}' does not exist"
+        )));
+    }
+    let lock = worktree_lock(&target);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let changes = parse_porcelain_changes(&target)?;
+    let numstats = worktree_numstat(&target)?;
+
+    let files: Vec<CheckpointDiffEntry> = changes
+        .iter()
+        .map(|(rel, kind)| {
+            let counts = numstats.get(rel).copied().or_else(|| {
+                if *kind == CheckpointDiffKind::Added {
+                    count_text_lines(&target.join(rel)).map(|lines| (lines, 0))
+                } else {
+                    None
+                }
+            });
+            CheckpointDiffEntry {
+                path: rel.clone(),
+                kind: *kind,
+                added_lines: counts.map(|(a, _)| a),
+                deleted_lines: counts.map(|(_, d)| d),
+            }
+        })
+        .collect();
+
+    let (patch, patch_truncated) = if include_patch && !changes.is_empty() {
+        let mut combined = String::new();
+        if let Ok(tracked) = render_tracked_diff_patch(&target) {
+            combined.push_str(&tracked);
+        }
+        for (rel, kind) in &changes {
+            if *kind != CheckpointDiffKind::Added {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(target.join(rel)) {
+                if !combined.is_empty() && !combined.ends_with('\n') {
+                    combined.push('\n');
+                }
+                combined.push_str(&format!(
+                    "diff --git a/{rel} b/{rel}\nnew file mode 100644\n--- /dev/null\n+++ b/{rel}\n"
+                ));
+                let lines: Vec<&str> = text.lines().collect();
+                if !lines.is_empty() {
+                    combined.push_str(&format!("@@ -0,0 +1,{} @@\n", lines.len()));
+                    for line in lines {
+                        combined.push('+');
+                        combined.push_str(line);
+                        combined.push('\n');
+                    }
+                }
+            }
+        }
+        let (text, truncated) = truncate_patch(&combined);
+        (Some(text), truncated)
+    } else {
+        (None, false)
+    };
+
+    Ok(WorktreeDiff {
+        id: worktree_id.to_string(),
+        path: target.to_string_lossy().to_string(),
+        files_changed: files.len(),
+        files,
+        patch,
+        patch_truncated,
+    })
+}
+
+pub fn apply_worktree_to_workspace(
+    data_dir: &Path,
+    workspace: &Path,
+    worktree_id: &str,
+    actor: &str,
+    remove_after: bool,
+) -> VcsResult<WorktreeApplyReport> {
+    let target = worktree_path(data_dir, worktree_id);
+    if !target.exists() {
+        return Err(WorkspaceVcsError::NotFound(format!(
+            "worktree '{worktree_id}' does not exist"
+        )));
+    }
+    let ws_canon = fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    if !ws_canon.is_dir() {
+        return Err(WorkspaceVcsError::BadRequest(format!(
+            "workspace directory '{}' does not exist",
+            workspace.display()
+        )));
+    }
+
+    let lock = worktree_lock(&target);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let changes = parse_porcelain_changes(&target)?;
+    if changes.is_empty() {
+        return Err(WorkspaceVcsError::BadRequest(format!(
+            "worktree '{worktree_id}' has no changes to apply"
+        )));
+    }
+    for (rel, _) in &changes {
+        ensure_safe_rel_path(rel)?;
+    }
+
+    let ws_dirty: HashSet<String> = parse_porcelain_changes(&ws_canon)?
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+    let overlapping: Vec<String> = changes
+        .iter()
+        .map(|(p, _)| p)
+        .filter(|p| ws_dirty.contains(*p))
+        .cloned()
+        .collect();
+    if !overlapping.is_empty() {
+        return Err(WorkspaceVcsError::Conflict(format!(
+            "workspace has uncommitted changes overlapping worktree '{worktree_id}': {}",
+            overlapping.join(", ")
+        )));
+    }
+
+    let safety_checkpoint = checkpoints::create_checkpoint(
+        &ws_canon,
+        Some(data_dir),
+        CheckpointCreateRequest {
+            label: format!("auto-pre-apply-worktree ({worktree_id})"),
+            created_by: actor.to_string(),
+            reason: Some(format!(
+                "auto safety checkpoint before applying worktree '{worktree_id}'"
+            )),
+            snapshot_id: None,
+            tags: vec!["pre-apply".to_string(), "worktree".to_string()],
+        },
+    )?;
+
+    let mut files_applied = 0usize;
+    let mut files_deleted = 0usize;
+    let mut changed_paths = Vec::with_capacity(changes.len());
+    for (rel, kind) in &changes {
+        ensure_no_symlink_ancestors(&ws_canon, rel)?;
+        let dst = ws_canon.join(rel);
+        changed_paths.push(rel.clone());
+        if *kind == CheckpointDiffKind::Deleted {
+            match fs::symlink_metadata(&dst) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        fs::remove_file(&dst)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                    } else {
+                        fs::remove_dir_all(&dst)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                    }
+                    prune_empty_parents(&ws_canon, dst.parent());
+                    files_deleted += 1;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(WorkspaceVcsError::Internal(err.into())),
+            }
+        } else {
+            let src = target.join(rel);
+            let meta = fs::symlink_metadata(&src)
+                .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+            }
+            if meta.file_type().is_symlink() {
+                #[cfg(unix)]
+                {
+                    if dst.exists() || fs::symlink_metadata(&dst).is_ok() {
+                        let _ = fs::remove_file(&dst);
+                    }
+                    let link_target = fs::read_link(&src)
+                        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                    std::os::unix::fs::symlink(link_target, &dst)
+                        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    fs::copy(&src, &dst).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                }
+            } else {
+                fs::copy(&src, &dst).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+            }
+            files_applied += 1;
+        }
+    }
+
+    let applied_checkpoint = checkpoints::create_checkpoint(
+        &ws_canon,
+        Some(data_dir),
+        CheckpointCreateRequest {
+            label: format!("applied worktree ({worktree_id})"),
+            created_by: actor.to_string(),
+            reason: Some(format!(
+                "applied {} change(s) from worktree '{worktree_id}'",
+                changed_paths.len()
+            )),
+            snapshot_id: None,
+            tags: vec!["worktree-apply".to_string()],
+        },
+    )?;
+
+    drop(_guard);
+
+    if remove_after {
+        remove_agent_worktree(data_dir, &ws_canon, worktree_id);
+    }
+
+    Ok(WorktreeApplyReport {
+        id: worktree_id.to_string(),
+        safety_checkpoint,
+        applied_checkpoint,
+        files_applied,
+        files_deleted,
+        changed_paths,
+        worktree_removed: remove_after,
+    })
+}
+
+fn open_repo(repo_path: &Path) -> VcsResult<Repository> {
+    Repository::open(repo_path)
+        .or_else(|_| Repository::discover(repo_path))
+        .map_err(|err| {
+            WorkspaceVcsError::Internal(anyhow::anyhow!(
+                "failed to open git repository at {}: {err}",
+                repo_path.display()
+            ))
+        })
+}
+
+fn parse_porcelain_changes(repo_path: &Path) -> VcsResult<Vec<(String, CheckpointDiffKind)>> {
+    let repo = open_repo(repo_path)?;
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false)
+        .exclude_submodules(true)
+        .renames_head_to_index(false)
+        .renames_index_to_workdir(false);
+    let statuses = repo.statuses(Some(&mut opts)).map_err(|err| {
+        WorkspaceVcsError::Internal(anyhow::anyhow!(
+            "git2 status failed in {}: {err}",
+            repo_path.display()
+        ))
+    })?;
+    let mut entries = Vec::new();
+    for entry in statuses.iter() {
+        let status = entry.status();
+        let Ok(rel) = entry.path().map(ToOwned::to_owned) else {
+            continue;
+        };
+        if rel.is_empty() || status == Status::CURRENT || status.contains(Status::IGNORED) {
+            continue;
+        }
+        let kind = if status.intersects(Status::INDEX_DELETED | Status::WT_DELETED) {
+            CheckpointDiffKind::Deleted
+        } else if status.intersects(Status::INDEX_TYPECHANGE | Status::WT_TYPECHANGE) {
+            CheckpointDiffKind::TypeChanged
+        } else if status.intersects(Status::INDEX_NEW | Status::WT_NEW) {
+            CheckpointDiffKind::Added
+        } else {
+            CheckpointDiffKind::Modified
+        };
+        entries.push((rel, kind));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
+    Ok(entries)
+}
+
+fn head_tree_diff<'a>(repo: &'a Repository) -> VcsResult<git2::Diff<'a>> {
+    let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let mut opts = DiffOptions::new();
+    opts.include_untracked(false).ignore_submodules(true);
+    repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))
+}
+
+fn worktree_numstat(repo_path: &Path) -> VcsResult<HashMap<String, (u64, u64)>> {
+    let repo = open_repo(repo_path)?;
+    let diff = head_tree_diff(&repo)?;
+    let mut stats: HashMap<String, (u64, u64)> = HashMap::new();
+    for delta in diff.deltas() {
+        if let Some(p) = delta.new_file().path().or_else(|| delta.old_file().path()) {
+            stats
+                .entry(p.to_string_lossy().into_owned())
+                .or_insert((0, 0));
+        }
+    }
+    let _ = diff.foreach(
+        &mut |_, _| true,
+        None,
+        None,
+        Some(&mut |delta, _, line| {
+            let Some(p) = delta.new_file().path().or_else(|| delta.old_file().path()) else {
+                return true;
+            };
+            let entry = stats
+                .entry(p.to_string_lossy().into_owned())
+                .or_insert((0, 0));
+            match line.origin() {
+                '+' => entry.0 += 1,
+                '-' => entry.1 += 1,
+                _ => {}
+            }
+            true
+        }),
+    );
+    Ok(stats)
+}
+
+fn render_tracked_diff_patch(repo_path: &Path) -> VcsResult<String> {
+    let repo = open_repo(repo_path)?;
+    let diff = head_tree_diff(&repo)?;
+    let mut out = String::new();
+    let _ = diff.print(DiffFormat::Patch, |delta, _, line| {
+        if matches!(delta.status(), Delta::Untracked | Delta::Ignored) {
+            return true;
+        }
+        let origin = line.origin();
+        if matches!(origin, '+' | '-' | ' ') {
+            out.push(origin);
+        }
+        out.push_str(&String::from_utf8_lossy(line.content()));
+        true
+    });
+    Ok(out)
+}
+
+fn count_text_lines(path: &Path) -> Option<u64> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).lines().count() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn init_git_repo(dir: &Path) {
+        let ok = |args: &[&str]| {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        ok(&["init"]);
+        fs::write(dir.join("README.md"), "hello\n").unwrap();
+        fs::write(dir.join("remove_me.txt"), "bye\n").unwrap();
+        ok(&["add", "README.md", "remove_me.txt"]);
+        ok(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "init",
+        ]);
+    }
+
+    #[test]
+    fn creates_reuses_and_removes_agent_worktree() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("hub-data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let wt1 = ensure_agent_worktree(&data_dir, &ws, "worker-1").unwrap();
+        assert!(wt1.join(".git").exists());
+        assert!(wt1.join("README.md").exists());
+        assert_ne!(wt1.canonicalize().unwrap(), ws.canonicalize().unwrap());
+
+        let wt2 = ensure_agent_worktree(&data_dir, &ws, "worker-1").unwrap();
+        assert_eq!(wt1, wt2);
+
+        remove_agent_worktree(&data_dir, &ws, "worker-1");
+        assert!(!wt1.exists());
+    }
+
+    #[test]
+    fn non_git_workspace_rejects_git_worktree_isolation() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("plain-dir");
+        let data_dir = dir.path().join("hub-data");
+        fs::create_dir_all(&ws).unwrap();
+
+        let err = ensure_agent_worktree(&data_dir, &ws, "worker-2").unwrap_err();
+        assert!(matches!(err, WorkspaceVcsError::BadRequest(_)));
+    }
+
+    #[test]
+    fn worktree_path_avoids_collisions_and_concurrent_ensure_is_safe() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("hub-data");
+        assert_ne!(
+            worktree_path(&data_dir, "a/b"),
+            worktree_path(&data_dir, "a:b")
+        );
+        assert_ne!(
+            worktree_path(&data_dir, ".."),
+            data_dir.join("worktrees").join("..")
+        );
+
+        let ws = dir.path().join("repo");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let d = data_dir.clone();
+                let w = ws.clone();
+                std::thread::spawn(move || ensure_agent_worktree(&d, &w, "worker-race").unwrap())
+            })
+            .collect();
+        let paths: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for p in &paths {
+            assert_eq!(p, &paths[0]);
+            assert!(p.join(".git").exists());
+        }
+    }
+
+    #[test]
+    fn inspect_diff_and_apply_worktree_with_safety_checkpoint() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-apply").unwrap();
+        fs::write(wt.join("README.md"), "updated from wt\n").unwrap();
+        fs::write(wt.join("new_file.txt"), "brand new\n").unwrap();
+        fs::remove_file(wt.join("remove_me.txt")).unwrap();
+
+        let status = inspect_worktree(&data_dir, "worker-apply");
+        assert!(status.exists);
+        assert!(status.dirty);
+        assert_eq!(
+            status.changed_files,
+            vec!["README.md", "new_file.txt", "remove_me.txt"]
+        );
+
+        let diff = diff_worktree(&data_dir, "worker-apply", true).unwrap();
+        assert_eq!(diff.files_changed, 3);
+        let patch = diff.patch.unwrap();
+        assert!(patch.contains("+updated from wt"));
+        assert!(patch.contains("+brand new"));
+
+        let report =
+            apply_worktree_to_workspace(&data_dir, &ws, "worker-apply", "operator", true).unwrap();
+        assert_eq!(report.files_applied, 2);
+        assert_eq!(report.files_deleted, 1);
+        assert!(report.worktree_removed);
+        assert!(!wt.exists());
+        assert_eq!(
+            fs::read_to_string(ws.join("README.md")).unwrap(),
+            "updated from wt\n"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("new_file.txt")).unwrap(),
+            "brand new\n"
+        );
+        assert!(!ws.join("remove_me.txt").exists());
+        assert!(
+            report
+                .safety_checkpoint
+                .tags
+                .contains(&"pre-apply".to_string())
+        );
+        assert!(
+            report
+                .applied_checkpoint
+                .tags
+                .contains(&"worktree-apply".to_string())
+        );
+    }
+
+    #[test]
+    fn apply_worktree_conflicts_on_overlapping_workspace_edits() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-conflict").unwrap();
+        fs::write(wt.join("README.md"), "wt edit\n").unwrap();
+        fs::write(ws.join("README.md"), "ws edit\n").unwrap();
+
+        let err = apply_worktree_to_workspace(&data_dir, &ws, "worker-conflict", "operator", false)
+            .unwrap_err();
+        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
+        assert_eq!(
+            fs::read_to_string(ws.join("README.md")).unwrap(),
+            "ws edit\n"
+        );
+    }
+}

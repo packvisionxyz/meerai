@@ -47,6 +47,8 @@ async fn orchestrator_checkpoint_tools_enforce_role_and_running_worker_guard() {
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: Some("Manage workspace cleanly.".into()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 

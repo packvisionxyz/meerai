@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import 'composer.dart';
+import 'copy_button.dart';
 
 enum ComposerModelOrigin {
   bundled,
@@ -37,15 +39,14 @@ class ComposerModelVisual {
 
   bool get showLeading =>
       origin != ComposerModelOrigin.bundled ||
-      health == ComposerModelHealth.unconfigured;
+      health == ComposerModelHealth.unconfigured ||
+      health == ComposerModelHealth.stopped ||
+      health == ComposerModelHealth.loading;
 
   bool get showStatusPill =>
+      origin == ComposerModelOrigin.acp &&
       statusLabel != null &&
-      statusLabel!.isNotEmpty &&
-      (origin != ComposerModelOrigin.bundled ||
-          health == ComposerModelHealth.unconfigured ||
-          health == ComposerModelHealth.loaded ||
-          health == ComposerModelHealth.loading);
+      statusLabel!.isNotEmpty;
 }
 
 ComposerModelVisual resolveComposerModelVisual({
@@ -132,7 +133,7 @@ ComposerModelVisual resolveComposerModelVisual({
     statusLabel = switch (origin) {
       ComposerModelOrigin.customProvider ||
       ComposerModelOrigin.customModel =>
-        'custom',
+        null,
       ComposerModelOrigin.localServer =>
         provider.statusBadge.isNotEmpty ? provider.statusBadge : 'local',
       ComposerModelOrigin.acp => 'ACP',
@@ -143,7 +144,7 @@ ComposerModelVisual resolveComposerModelVisual({
     statusLabel = switch (origin) {
       ComposerModelOrigin.customProvider ||
       ComposerModelOrigin.customModel =>
-        'custom',
+        null,
       ComposerModelOrigin.acp => 'ACP',
       ComposerModelOrigin.localServer => 'local',
       ComposerModelOrigin.bundled => null,
@@ -244,6 +245,26 @@ class ComposerModelLeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     if (visual.origin == ComposerModelOrigin.bundled) {
+      if (visual.health == ComposerModelHealth.loading) {
+        return PulsingDot(
+          key: const Key('composer-model-status-dot'),
+          color: colors.warning,
+          size: 7,
+          pulse: true,
+        );
+      }
+      if (visual.health == ComposerModelHealth.stopped) {
+        return Container(
+          key: const Key('composer-model-status-dot'),
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(
+            color: colors.surfaceInput,
+            shape: BoxShape.circle,
+            border: Border.all(color: colors.destructive, width: 1.5),
+          ),
+        );
+      }
       if (visual.health == ComposerModelHealth.unconfigured) {
         return Container(
           key: const Key('composer-model-status-dot'),
@@ -348,26 +369,49 @@ class ComposerModelLeading extends StatelessWidget {
         return const SizedBox.shrink();
     }
 
+    final isDimmed =
+        visual.health == ComposerModelHealth.stopped ||
+        visual.health == ComposerModelHealth.unconfigured;
+    final Widget statusIndicator = switch (visual.health) {
+      ComposerModelHealth.loading => PulsingDot(
+        key: const Key('composer-model-status-dot'),
+        color: colors.warning,
+        size: 6,
+        pulse: true,
+      ),
+      ComposerModelHealth.stopped => Container(
+        key: const Key('composer-model-status-dot'),
+        width: 7,
+        height: 7,
+        decoration: BoxDecoration(
+          color: colors.surfaceInput,
+          shape: BoxShape.circle,
+          border: Border.all(color: colors.destructive, width: 1.5),
+        ),
+      ),
+      _ => Container(
+        key: const Key('composer-model-status-dot'),
+        width: 6,
+        height: 6,
+        decoration: BoxDecoration(
+          color: dotColor,
+          shape: BoxShape.circle,
+          border: Border.all(color: colors.surfaceInput, width: 1),
+        ),
+      ),
+    };
+
     return SizedBox(
       width: 18,
       height: 18,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
-          badge,
+          isDimmed ? Opacity(opacity: 0.65, child: badge) : badge,
           Positioned(
             right: -1,
             bottom: -1,
-            child: Container(
-              key: const Key('composer-model-status-dot'),
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color: dotColor,
-                shape: BoxShape.circle,
-                border: Border.all(color: colors.surfaceInput, width: 1),
-              ),
-            ),
+            child: statusIndicator,
           ),
         ],
       ),
@@ -404,12 +448,6 @@ class ComposerModelStatusPill extends StatelessWidget {
           colors.secondary,
           colors.mutedForeground,
         ),
-      _ when (visual.origin == ComposerModelOrigin.customProvider ||
-                  visual.origin == ComposerModelOrigin.customModel) &&
-              label == 'custom' => (
-          colors.activeAccent.withValues(alpha: 0.12),
-          colors.activeAccent,
-        ),
       _ => (colors.secondary, colors.mutedForeground),
     };
 
@@ -429,6 +467,59 @@ class ComposerModelStatusPill extends StatelessWidget {
           height: 1.2,
         ),
       ),
+    );
+  }
+}
+
+class ComposerModelChip extends StatelessWidget {
+  const ComposerModelChip({
+    super.key,
+    required this.label,
+    this.catalog,
+    this.providerId,
+    this.modelId,
+    this.backendType,
+    this.acpPreset,
+    this.fallbackTooltip,
+    this.maxWidth = 220,
+    this.showChevron = false,
+    this.onTap,
+  });
+
+  final String label;
+  final ProvidersCatalog? catalog;
+  final String? providerId;
+  final String? modelId;
+  final String? backendType;
+  final String? acpPreset;
+  final String? fallbackTooltip;
+  final double maxWidth;
+  final bool showChevron;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final visual = resolveComposerModelVisual(
+      catalog: catalog,
+      providerId: providerId,
+      modelId: modelId,
+      backendType: backendType,
+      acpPreset: acpPreset,
+    );
+    return ComposerChip(
+      leading: visual.showLeading ? ComposerModelLeading(visual: visual) : null,
+      label: label,
+      trailing:
+          visual.showStatusPill ? ComposerModelStatusPill(visual: visual) : null,
+      tooltip: visual.tooltip ?? fallbackTooltip,
+      tone:
+          (visual.health == ComposerModelHealth.stopped ||
+              visual.health == ComposerModelHealth.unconfigured)
+          ? ComposerChipTone.muted
+          : ComposerChipTone.prominent,
+      maxWidth: maxWidth,
+      showChevron: showChevron,
+      onTap: onTap,
     );
   }
 }

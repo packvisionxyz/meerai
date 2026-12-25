@@ -8,53 +8,210 @@ pub struct GeneratedModuleFile {
     pub content: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioAssetManifestEntry {
+    pub rel_path: String,
+    pub kind: String,
+    pub sha256: String,
+}
+
 pub fn generate_threejs_modules(project_name: &str) -> Vec<GeneratedModuleFile> {
+    generate_threejs_modules_from_assets(project_name, &[])
+}
+
+fn asset_key(rel_path: &str) -> String {
+    let trimmed = rel_path.trim_start_matches("assets/");
+    let without_ext = trimmed
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(trimmed);
+    let mut out = String::new();
+    for ch in without_ext.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
+fn render_map_entries(entries: &[&StudioAssetManifestEntry]) -> String {
+    if entries.is_empty() {
+        return "{}".to_string();
+    }
+    let mut map = serde_json::Map::new();
+    for entry in entries {
+        let key = asset_key(&entry.rel_path);
+        if key.is_empty() {
+            continue;
+        }
+        map.insert(
+            key,
+            serde_json::json!({
+                "path": format!("./{}", entry.rel_path),
+                "kind": entry.kind,
+                "sha256": entry.sha256,
+            }),
+        );
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_else(|_| "{}".into())
+}
+
+pub fn generate_threejs_modules_from_assets(
+    project_name: &str,
+    assets: &[StudioAssetManifestEntry],
+) -> Vec<GeneratedModuleFile> {
     let safe_name = serde_json::to_string(project_name).unwrap_or_else(|_| "\"Game\"".to_string());
+    let mut sorted: Vec<&StudioAssetManifestEntry> = assets.iter().collect();
+    sorted.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+
+    let models: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "model_3d"
+                || a.kind == "gaussian_splat"
+                || a.rel_path.ends_with(".glb")
+                || a.rel_path.ends_with(".gltf")
+                || a.rel_path.ends_with(".obj")
+                || a.rel_path.ends_with(".spz")
+        })
+        .collect();
+    let textures_2d: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "texture"
+                || a.kind == "sprite"
+                || a.kind == "concept"
+                || a.rel_path.ends_with(".png")
+                || a.rel_path.ends_with(".svg")
+                || a.rel_path.ends_with(".webp")
+                || a.rel_path.ends_with(".jpg")
+        })
+        .collect();
+    let anims: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "anim_sm"
+                || a.kind == "spine"
+                || a.rel_path.ends_with(".spine.json")
+                || a.rel_path.ends_with(".anim-sm.json")
+        })
+        .collect();
+    let vfx: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "vfx"
+                || a.kind == "shader"
+                || a.rel_path.ends_with(".wgsl")
+                || a.rel_path.ends_with(".glsl")
+                || a.rel_path.ends_with(".vfx.json")
+        })
+        .collect();
+    let audio: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "audio"
+                || a.kind == "sfx_bank"
+                || a.rel_path.ends_with(".wav")
+                || a.rel_path.ends_with(".ogg")
+                || a.rel_path.ends_with(".mp3")
+                || a.rel_path.ends_with(".sfx.json")
+        })
+        .collect();
+    let maps: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| {
+            a.kind == "map_2d"
+                || a.kind == "map_3d"
+                || a.rel_path.ends_with(".map3d.json")
+                || a.rel_path.ends_with(".map2d.json")
+        })
+        .collect();
+    let narrative: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| a.kind == "dialogue" || a.rel_path.ends_with(".dialogue.json"))
+        .collect();
+    let screens: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| a.kind == "screen" || a.rel_path.ends_with(".screen.json"))
+        .collect();
+    let physics: Vec<&StudioAssetManifestEntry> = sorted
+        .iter()
+        .copied()
+        .filter(|a| a.kind == "physics" || a.rel_path.ends_with(".physics.json"))
+        .collect();
+
     vec![
         GeneratedModuleFile {
             rel_path: "src/generated/assets.ts".to_string(),
             content: format!(
-                "// {HEADER}\nexport class GaussianSplatLoader {{ load(_url: string): Promise<void> {{ return Promise.resolve(); }} }}\nexport const STUDIO_PROJECT_NAME = {safe_name};\n"
+                "// {HEADER}\nexport class GaussianSplatLoader {{ load(_url: string): Promise<void> {{ return Promise.resolve(); }} }}\nexport const STUDIO_PROJECT_NAME = {safe_name};\nexport const STUDIO_MODELS_3D = {} as const;\nexport const STUDIO_ASSETS_2D = {} as const;\nexport type StudioModelKey = keyof typeof STUDIO_MODELS_3D;\nexport type StudioAsset2dKey = keyof typeof STUDIO_ASSETS_2D;\n",
+                render_map_entries(&models),
+                render_map_entries(&textures_2d),
             ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/animations.ts".to_string(),
             content: format!(
-                "// {HEADER}\nexport const STUDIO_ANIMATION_GRAPHS = {{}} as const;\n"
+                "// {HEADER}\nexport const STUDIO_ANIMATION_GRAPHS = {} as const;\n",
+                render_map_entries(&anims),
             ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/vfx.ts".to_string(),
-            content: format!("// {HEADER}\nexport const STUDIO_VFX_PRESETS = {{}} as const;\n"),
+            content: format!(
+                "// {HEADER}\nexport const STUDIO_VFX_PRESETS = {} as const;\n",
+                render_map_entries(&vfx),
+            ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/audio.ts".to_string(),
-            content: format!("// {HEADER}\nexport const STUDIO_AUDIO_BANK = {{}} as const;\n"),
+            content: format!(
+                "// {HEADER}\nexport const STUDIO_AUDIO_BANK = {} as const;\n",
+                render_map_entries(&audio),
+            ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/maps.ts".to_string(),
-            content: format!("// {HEADER}\nexport const STUDIO_MAPS = {{}} as const;\n"),
+            content: format!(
+                "// {HEADER}\nexport const STUDIO_MAPS = {} as const;\n",
+                render_map_entries(&maps),
+            ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/narrative.ts".to_string(),
-            content: format!("// {HEADER}\nexport const STUDIO_NARRATIVE = {{}} as const;\n"),
+            content: format!(
+                "// {HEADER}\nexport const STUDIO_NARRATIVE = {} as const;\n",
+                render_map_entries(&narrative),
+            ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/screens.ts".to_string(),
             content: format!(
-                "// {HEADER}\n// Zero HTML/DOM/CSS — MSDF Canvas UI only.\nexport const STUDIO_SCREENS = {{}} as const;\n"
+                "// {HEADER}\n// Zero HTML/DOM/CSS — MSDF Canvas UI only.\nexport const STUDIO_SCREENS = {} as const;\n",
+                render_map_entries(&screens),
             ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/physics.ts".to_string(),
             content: format!(
-                "// {HEADER}\n// Matches @dimforge/rapier*-compat resting poses.\nexport const STUDIO_PHYSICS_WORLDS = {{}} as const;\n"
+                "// {HEADER}\n// Matches @dimforge/rapier*-compat resting poses.\nexport const STUDIO_PHYSICS_WORLDS = {} as const;\n",
+                render_map_entries(&physics),
             ),
         },
         GeneratedModuleFile {
             rel_path: "src/generated/world-bootstrap.ts".to_string(),
             content: format!(
-                "// {HEADER}\nimport {{ STUDIO_PROJECT_NAME }} from './assets';\nexport function bootstrapWorld() {{ return {{ project: STUDIO_PROJECT_NAME }}; }}\n"
+                "// {HEADER}\nimport {{ STUDIO_ASSETS_2D, STUDIO_MODELS_3D, STUDIO_PROJECT_NAME }} from './assets';\nimport {{ STUDIO_AUDIO_BANK }} from './audio';\nimport {{ STUDIO_MAPS }} from './maps';\nimport {{ STUDIO_PHYSICS_WORLDS }} from './physics';\nimport {{ STUDIO_SCREENS }} from './screens';\nexport function bootstrapWorld() {{\n  return {{\n    project: STUDIO_PROJECT_NAME,\n    models3d: STUDIO_MODELS_3D,\n    assets2d: STUDIO_ASSETS_2D,\n    maps: STUDIO_MAPS,\n    physics: STUDIO_PHYSICS_WORLDS,\n    screens: STUDIO_SCREENS,\n    audio: STUDIO_AUDIO_BANK,\n  }};\n}}\n"
             ),
         },
     ]
@@ -86,5 +243,42 @@ mod tests {
         for file in &a {
             assert!(file.content.contains(HEADER));
         }
+    }
+
+    #[test]
+    fn generates_threejs_modules_from_real_assets() {
+        let assets = vec![
+            StudioAssetManifestEntry {
+                rel_path: "assets/models/hero.glb".to_string(),
+                kind: "model_3d".to_string(),
+                sha256: "111111111111".to_string(),
+            },
+            StudioAssetManifestEntry {
+                rel_path: "assets/sprites/badge.svg".to_string(),
+                kind: "image_2d".to_string(),
+                sha256: "222222222222".to_string(),
+            },
+            StudioAssetManifestEntry {
+                rel_path: "assets/textures/floor.png".to_string(),
+                kind: "texture".to_string(),
+                sha256: "333333333333".to_string(),
+            },
+            StudioAssetManifestEntry {
+                rel_path: "assets/audio/hit.wav".to_string(),
+                kind: "audio".to_string(),
+                sha256: "444444444444".to_string(),
+            },
+        ];
+        let files = generate_threejs_modules_from_assets("Nebula", &assets);
+        assert_eq!(files.len(), 9);
+        let assets_ts = &files[0].content;
+        assert!(assets_ts.contains("assets/models/hero.glb"));
+        assert!(assets_ts.contains("assets/sprites/badge.svg"));
+        assert!(assets_ts.contains("assets/textures/floor.png"));
+        let audio_ts = files
+            .iter()
+            .find(|f| f.rel_path.ends_with("audio.ts"))
+            .unwrap();
+        assert!(audio_ts.content.contains("assets/audio/hit.wav"));
     }
 }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_ai_edit_dialog.dart';
 
 class ScreenDesignerView extends StatefulWidget {
   const ScreenDesignerView({
@@ -12,11 +13,14 @@ class ScreenDesignerView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialLayout,
+    this.onRequestAiEdit,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final ScreenLayoutInfo? initialLayout;
+  final void Function(String prompt, {String? roleId, String? contextLabel})?
+  onRequestAiEdit;
 
   @override
   State<ScreenDesignerView> createState() => _ScreenDesignerViewState();
@@ -128,6 +132,28 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
               onPressed: widget.client == null ? null : () => unawaited(_recompute()),
               child: const Text('Compute Layout'),
             ),
+            if (widget.onRequestAiEdit != null)
+              OutlinedButton.icon(
+                key: const Key('screen-designer-ai-edit-btn'),
+                onPressed: () async {
+                  final instruction = await showStudioAiEditDialog(
+                    context,
+                    title: 'Edit HUD / Screen with AI',
+                    hintText: 'Describe HUD widgets, safe areas, or responsive layout…',
+                    roleId: 'ui-designer',
+                    targetPath: 'assets/screens/',
+                  );
+                  if (instruction != null && mounted) {
+                    widget.onRequestAiEdit!(
+                      instruction,
+                      roleId: 'ui-designer',
+                      contextLabel: 'Screen Designer',
+                    );
+                  }
+                },
+                icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                label: const Text('Edit with AI'),
+              ),
           ],
         ),
         if (_error != null)

@@ -27,6 +27,8 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       file_drop_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      file_ops_channel_;
   HWND drop_hwnd_ = nullptr;
   IDropTarget* drop_target_ = nullptr;
 };

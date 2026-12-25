@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../api/protocol_models.dart';
+import '../../api/studio_api_client.dart';
 
 class TimelineRawEntry {
   const TimelineRawEntry({
@@ -99,6 +100,34 @@ class TimelineRawEntry {
       questions: entry.questions,
       answers: entry.answers,
       resolved: entry.resolved,
+    );
+  }
+
+  factory TimelineRawEntry.fromStudio(StudioChatEntryInfo entry) {
+    if (entry.kind == 'tool') {
+      return TimelineRawEntry(
+        type: 'toolCall',
+        id: entry.id,
+        name: entry.toolName,
+        args: entry.args ?? (entry.output == null ? entry.text : ''),
+        status: entry.status,
+        output: entry.output ?? (entry.args != null ? entry.text : null),
+        editDiff: entry.editDiff,
+        atMs: entry.atMs,
+      );
+    }
+    return TimelineRawEntry(
+      type: switch (entry.kind) {
+        'user' => 'user',
+        'assistant' => 'assistant',
+        'error' => 'error',
+        _ => 'system',
+      },
+      id: entry.id,
+      text: entry.text,
+      reasoning: entry.reasoning ?? '',
+      status: entry.status,
+      atMs: entry.atMs,
     );
   }
 }
@@ -669,24 +698,39 @@ String timelineCommandStatusLabel(String? status) {
   return 'UNKNOWN';
 }
 
+enum ToolRunStatus { running, failed, passed, unknown }
+
+ToolRunStatus classifyToolStatus(String? rawStatus, {bool hasError = false}) {
+  if (hasError) return ToolRunStatus.failed;
+  final s = (rawStatus ?? '').trim().toLowerCase();
+  if (s.contains('running') || s.contains('pending') || s.contains('stream')) {
+    return ToolRunStatus.running;
+  }
+  if (s.contains('fail') ||
+      s.contains('error') ||
+      s.contains('cancel') ||
+      s.contains('denied') ||
+      s.contains('declin') ||
+      s.contains('timeout') ||
+      RegExp(r'exit\s+[1-9]').hasMatch(s)) {
+    return ToolRunStatus.failed;
+  }
+  if (s == 'done' ||
+      s == 'completed' ||
+      s == 'ok' ||
+      s == 'passed' ||
+      s == 'success' ||
+      s == 'succeeded') {
+    return ToolRunStatus.passed;
+  }
+  return ToolRunStatus.unknown;
+}
+
 String? _extractDurationLabel(TimelineRawEntry entry) {
-  if (entry.durationMs != null && entry.durationMs! > 0) {
-    final ms = entry.durationMs!;
-    if (ms >= 1000) return '${(ms / 1000).toStringAsFixed(1)}s';
-    return '${ms}ms';
-  }
-  final map = _tryDecodeMap(entry.args);
-  final msVal = map?['duration_ms'] ?? map?['durationMs'];
-  if (msVal is num && msVal > 0) {
-    return msVal >= 1000
-        ? '${(msVal / 1000).toStringAsFixed(1)}s'
-        : '${msVal.round()}ms';
-  }
-  final statusMatch = _durationRegex.firstMatch(entry.status ?? '');
-  if (statusMatch != null) {
-    return '${statusMatch.group(1)}${statusMatch.group(2)}';
-  }
-  return null;
+  final ms = _entryDurationMs(entry);
+  if (ms == null || ms <= 0) return null;
+  if (ms >= 1000) return '${(ms / 1000).toStringAsFixed(1)}s';
+  return '${ms}ms';
 }
 
 List<TimelineItem> groupTimelineEntries(List<TimelineRawEntry> entries) {

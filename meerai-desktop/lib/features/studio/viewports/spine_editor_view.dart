@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_preview_launcher.dart';
 
 class SpineEditorView extends StatefulWidget {
   const SpineEditorView({
@@ -80,6 +81,19 @@ class _SpineEditorViewState extends State<SpineEditorView> {
               onPressed: widget.client == null ? null : () => unawaited(_eval()),
               child: const Text('Evaluate Pose'),
             ),
+            if (widget.client != null)
+              OutlinedButton.icon(
+                key: const Key('spine-open-preview-btn'),
+                onPressed: () => unawaited(
+                  launchStudioPreview(
+                    widget.client!,
+                    widget.projectId,
+                    kind: 'model2d',
+                  ),
+                ),
+                icon: const Icon(Icons.open_in_new, size: 14),
+                label: const Text('Open Preview'),
+              ),
           ],
         ),
         const SizedBox(height: 6),

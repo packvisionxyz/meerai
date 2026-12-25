@@ -1,17 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_errors.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/pick_directory.dart';
 import '../../ui/shared/env_vault_panel.dart';
+import '../../ui/shared/oauth_completion_card.dart';
+import '../../ui/shared/prompt_diff_apply_dialog.dart';
+import '../../ui/shared/workspace_changes_panel.dart';
+import '../../ui/shared/workspace_checkpoints_panel.dart';
 import '../../ui/widgets/app_divider.dart';
 import '../../ui/widgets/app_switch.dart';
 import '../../ui/widgets/confirm_dialog.dart';
+import '../../ui/widgets/copy_button.dart';
+import '../../ui/widgets/field.dart';
+import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/page_body.dart';
+import '../../ui/widgets/segmented_control.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/shells.dart';
@@ -27,6 +35,7 @@ enum HubWorkspaceSection {
   general,
   team,
   tasks,
+  checkpoints,
   automations,
   knowledge,
   safety,
@@ -49,8 +58,77 @@ class HubWorkspaceSettingsDialog extends StatefulWidget {
 
 class _HubWorkspaceSettingsDialogState
     extends State<HubWorkspaceSettingsDialog> {
+  static const List<ModalNavGroup<HubWorkspaceSection>> _navGroups = [
+    ModalNavGroup(
+      label: 'WORKSPACE',
+      items: [
+        ModalNavEntry(
+          itemKey: Key('ws-nav-general'),
+          icon: Icons.tune_outlined,
+          label: 'General',
+          keywords: [
+            'status', 'model', 'budget', 'spend', 'folders',
+            'instructions', 'blueprint', 'danger', 'delete', 'reset',
+          ],
+          value: HubWorkspaceSection.general,
+        ),
+        ModalNavEntry(
+          itemKey: Key('ws-nav-team'),
+          icon: Icons.group_outlined,
+          label: 'Team & Helpers',
+          keywords: ['team', 'assistant', 'helpers', 'roles', 'subagents', 'workers'],
+          value: HubWorkspaceSection.team,
+        ),
+        ModalNavEntry(
+          itemKey: Key('ws-nav-tasks'),
+          icon: Icons.task_alt_outlined,
+          label: 'Tasks & Activity',
+          keywords: ['tasks', 'activity', 'runs', 'audit', 'cleanup', 'history'],
+          value: HubWorkspaceSection.tasks,
+        ),
+        ModalNavEntry(
+          itemKey: Key('ws-nav-checkpoints'),
+          icon: Icons.history_outlined,
+          label: 'Checkpoints',
+          keywords: ['checkpoints', 'snapshots', 'git', 'changes', 'worktree', 'diff'],
+          value: HubWorkspaceSection.checkpoints,
+        ),
+      ],
+    ),
+    ModalNavGroup(
+      label: 'CONFIGURATION',
+      items: [
+        ModalNavEntry(
+          itemKey: Key('ws-nav-automations'),
+          icon: Icons.schedule_outlined,
+          label: 'Automations',
+          keywords: ['automations', 'schedules', 'cron', 'webhook', 'triggers'],
+          value: HubWorkspaceSection.automations,
+        ),
+        ModalNavEntry(
+          itemKey: Key('ws-nav-knowledge'),
+          icon: Icons.psychology_outlined,
+          label: 'Knowledge',
+          keywords: ['knowledge', 'memory', 'notes', 'facts', 'brain'],
+          value: HubWorkspaceSection.knowledge,
+        ),
+        ModalNavEntry(
+          itemKey: Key('ws-nav-safety'),
+          icon: Icons.verified_user_outlined,
+          label: 'Safety & Integrations',
+          keywords: [
+            'safety', 'trust', 'approval', 'internet', 'network',
+            'secrets', 'env', 'mcp', 'tools', 'connectors', 'links',
+          ],
+          value: HubWorkspaceSection.safety,
+        ),
+      ],
+    ),
+  ];
+
   late HubWorkspaceSection _section;
   String _knowledgeScope = 'workspace';
+  int _checkpointsTab = 0;
   bool _loading = true;
   String? _loadError;
 
@@ -82,69 +160,74 @@ class _HubWorkspaceSettingsDialogState
 
   @override
   Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
     final wsName = widget.controller.currentWorkspace?.name ?? 'Workspace';
-
-    return SplitModalShell(
+    return SearchableSettingsModalShell<HubWorkspaceSection>(
       sidebarTitle: wsName,
-      sidebarWidth: 236,
-      maxWidth: 1120,
-      maxHeight: 760,
+      groups: _navGroups,
+      selected: _section,
+      searchKey: const Key('ws-settings-search'),
+      searchHint: 'Search workspace settings',
       closeButtonKey: const Key('close-workspace-settings-button'),
-      sidebar: ListView(
-        children: [
-          const ModalNavGroupLabel(label: 'WORKSPACE', first: true),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-general'),
-            icon: Icons.tune_outlined,
-            label: 'General',
-            selected: _section == HubWorkspaceSection.general,
-            onTap: () =>
-                setState(() => _section = HubWorkspaceSection.general),
-          ),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-team'),
-            icon: Icons.group_outlined,
-            label: 'Team & Helpers',
-            selected: _section == HubWorkspaceSection.team,
-            onTap: () => setState(() => _section = HubWorkspaceSection.team),
-          ),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-tasks'),
-            icon: Icons.task_alt_outlined,
-            label: 'Tasks & Activity',
-            selected: _section == HubWorkspaceSection.tasks,
-            onTap: () => setState(() => _section = HubWorkspaceSection.tasks),
-          ),
-          const ModalNavGroupLabel(label: 'CONFIGURATION'),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-automations'),
-            icon: Icons.schedule_outlined,
-            label: 'Automations',
-            selected: _section == HubWorkspaceSection.automations,
-            onTap: () =>
-                setState(() => _section = HubWorkspaceSection.automations),
-          ),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-knowledge'),
-            icon: Icons.psychology_outlined,
-            label: 'Knowledge',
-            selected: _section == HubWorkspaceSection.knowledge,
-            onTap: () {
-              setState(() {
-                _knowledgeScope = 'workspace';
-                _section = HubWorkspaceSection.knowledge;
-              });
-              widget.controller.loadMemories(scope: 'workspace');
-            },
-          ),
-          ModalNavItem(
-            itemKey: const Key('ws-nav-safety'),
-            icon: Icons.verified_user_outlined,
-            label: 'Safety & Integrations',
-            selected: _section == HubWorkspaceSection.safety,
-            onTap: () => setState(() => _section = HubWorkspaceSection.safety),
-          ),
-        ],
+      onSelect: (next) {
+        setState(() {
+          if (next == HubWorkspaceSection.knowledge) {
+            _knowledgeScope = 'workspace';
+          }
+          _section = next;
+        });
+        if (next == HubWorkspaceSection.knowledge) {
+          widget.controller.loadMemories(scope: 'workspace');
+        }
+      },
+      sidebarFooter: ListenableBuilder(
+        listenable: widget.controller,
+        builder: (context, _) {
+          final isActive = widget.controller.orchestrator?.state == 'active';
+          final held = widget.controller.catalog?.dispatchHeld == true;
+          final (dotColor, statusText) = !isActive
+              ? (colors.mutedForeground, 'Paused')
+              : held
+              ? (colors.warning, 'Dispatch held')
+              : (colors.success, 'Active');
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              children: [
+                PulsingDot(color: dotColor, size: 6, pulse: false),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Hub Workspace',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: colors.foreground,
+                        ),
+                      ),
+                      Text(
+                        statusText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.monoStyle(
+                          11.5,
+                          color: colors.mutedForeground,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -215,27 +298,79 @@ class _HubWorkspaceSettingsDialogState
                     controller: widget.controller,
                     embedded: true,
                   ),
+                  HubWorkspaceSection.checkpoints => PageBody(
+                    maxWidth: AppLayout.settingsContentMaxWidth,
+                    children: [
+                      const SettingsPageHeader(
+                        title: 'Checkpoints',
+                        subtitle:
+                            'Inspect shadow-git snapshots and working tree changes.',
+                      ),
+                      const SizedBox(height: AppSpacing.xl),
+                      if (widget.controller.currentWorkspace == null)
+                        const Center(child: Text('No workspace selected.'))
+                      else ...[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SegmentedControl<int>(
+                            value: _checkpointsTab,
+                            onChanged: (next) =>
+                                setState(() => _checkpointsTab = next),
+                            options: const [
+                              SegmentOption(
+                                value: 0,
+                                label: 'Checkpoints',
+                                optionKey: Key('hub-checkpoints-tab-history'),
+                              ),
+                              SegmentOption(
+                                value: 1,
+                                label: 'Working Changes',
+                                optionKey: Key('hub-checkpoints-tab-changes'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.lg),
+                        if (_checkpointsTab == 0)
+                          WorkspaceCheckpointsPanel(
+                            adapter: WorkspaceCheckpointsAdapter.hub(
+                              widget.controller.client,
+                              widget.controller.currentWorkspace!.workspace,
+                            ),
+                            embedded: true,
+                          )
+                        else
+                          WorkspaceChangesPanel(
+                            adapter: widget.controller.client.toChangesAdapter(
+                              widget.controller.currentWorkspace!.workspace,
+                            ),
+                            keyPrefix: 'hub',
+                            embedded: true,
+                          ),
+                      ],
+                    ],
+                  ),
                   HubWorkspaceSection.automations => PageBody(
-                    maxWidth: 880,
+                    maxWidth: AppLayout.settingsContentMaxWidth,
                     children: [
                       const SettingsPageHeader(
                         title: 'Automations',
                         subtitle:
                             'Run recurring tasks automatically on a schedule.',
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: AppSpacing.xl),
                       HubSchedulesSection(controller: widget.controller),
                     ],
                   ),
                   HubWorkspaceSection.knowledge => PageBody(
-                    maxWidth: 880,
+                    maxWidth: AppLayout.settingsContentMaxWidth,
                     children: [
                       const SettingsPageHeader(
                         title: 'Knowledge',
                         subtitle:
                             'Notes and facts remembered for this workspace.',
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: AppSpacing.xl),
                       HubBrainSection(
                         controller: widget.controller,
                         initialScope: _knowledgeScope,
@@ -291,23 +426,20 @@ class _GeneralSection extends StatelessWidget {
     final held = controller.catalog?.dispatchHeld == true;
 
     return PageBody(
-      maxWidth: 880,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'General',
           subtitle:
               'Manage workspace status, default model, and spending limits.',
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Status',
           children: [
             if (ws != null)
               SwitchRow(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 13,
-                ),
+                padding: AppInsets.settingsRow,
                 title: 'Workspace active',
                 subtitle: isActive
                     ? 'Ready to accept messages and run tasks.'
@@ -331,7 +463,7 @@ class _GeneralSection extends StatelessWidget {
                 },
               ),
             SwitchRow(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              padding: AppInsets.settingsRow,
               title: 'Accepting new tasks',
               subtitle: held
                   ? 'Dispatch is paused. Queued work waits until resumed.'
@@ -341,22 +473,22 @@ class _GeneralSection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Default Model',
           children: [
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: AppInsets.card,
               child: HubModelDefaultsSection(controller: controller),
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Spending Limit',
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+              padding: AppInsets.settingsRow,
               child: HubBudgetHoldSection(
                 controller: controller,
                 showHoldToggle: false,
@@ -364,13 +496,11 @@ class _GeneralSection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         _WorkspaceDirsSection(controller: controller),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         _InstructionsAndBlueprintSection(controller: controller),
-        const SizedBox(height: 18),
-        const AppDivider(),
-        const SizedBox(height: 14),
+        const SizedBox(height: AppSpacing.xl),
         HubDangerZoneSection(
           controller: controller,
           onWorkspaceDeleted: onWorkspaceDeleted,
@@ -429,6 +559,24 @@ class _WorkspaceDirsSectionState extends State<_WorkspaceDirsSection> {
                 ),
               ),
               const SizedBox(width: 8),
+              OutlinedButton.icon(
+                key: const Key('hub-working-folder-browse'),
+                style: AppButtonStyles.fieldOutlined(context),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        final current = _pathCtrl.text.trim();
+                        final picked = await defaultPickDirectory(
+                          initialDirectory: current.isEmpty ? null : current,
+                        );
+                        if (picked != null && picked.isNotEmpty && mounted) {
+                          setState(() => _pathCtrl.text = picked);
+                        }
+                      },
+                icon: const Icon(Icons.folder_open_outlined, size: 15),
+                label: const Text('Browse'),
+              ),
+              const SizedBox(width: 8),
               SizedBox(
                 width: 96,
                 child: Select<String>(
@@ -443,8 +591,8 @@ class _WorkspaceDirsSectionState extends State<_WorkspaceDirsSection> {
                 ),
               ),
               const SizedBox(width: 8),
-              OutlinedButton(
-                style: AppButtonStyles.fieldOutlined(context),
+              FilledButton(
+                style: AppButtonStyles.fieldFilled(context),
                 onPressed: _busy
                     ? null
                     : () async {
@@ -518,14 +666,20 @@ class _InstructionsAndBlueprintSectionState
     final promptCtrl = TextEditingController();
     final run = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Generate instructions'),
-        content: TextField(
-          controller: promptCtrl,
-          minLines: 3,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            hintText: 'Optional focus or constraints for AGENTS.md…',
+      builder: (dialogCtx) => FormDialog(
+        title: 'Generate instructions',
+        icon: Icons.auto_fix_high_outlined,
+        maxWidth: 460,
+        body: Field(
+          label: 'Focus or constraints (optional)',
+          child: TextField(
+            controller: promptCtrl,
+            autofocus: true,
+            minLines: 3,
+            maxLines: 6,
+            decoration: const InputDecoration(
+              hintText: 'Optional focus or constraints for AGENTS.md…',
+            ),
           ),
         ),
         actions: [
@@ -585,6 +739,30 @@ class _InstructionsAndBlueprintSectionState
     }
   }
 
+  Future<void> _proposeInstructions() async {
+    final workspace = widget.controller.currentWorkspace?.workspace;
+    if (_busy || workspace == null) return;
+    final saved = await PromptDiffApplyDialog.show(
+      context,
+      adapter: widget.controller.client.toDocProposalAdapter(workspace),
+      title: 'Update Workspace Instructions',
+      inputLabel: 'Rule or instruction to add',
+      inputHint: 'Describe the change to apply to AGENTS.md…',
+      keyPrefix: 'hub-instructions',
+    );
+    if (saved != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved.checkpointId == null
+                ? 'Workspace instructions updated.'
+                : 'Workspace instructions updated (checkpoint ${saved.checkpointId}).',
+          ),
+        ),
+      );
+    }
+  }
+
   Future<void> _importBlueprint() async {
     if (_busy) return;
     final ok = await showConfirmDialog(
@@ -613,6 +791,13 @@ class _InstructionsAndBlueprintSectionState
             spacing: 8,
             runSpacing: 8,
             children: [
+              OutlinedButton.icon(
+                key: const Key('hub-instructions-propose-btn'),
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: _busy ? null : _proposeInstructions,
+                icon: const Icon(Icons.difference_outlined, size: 15),
+                label: const Text('Update with Prompt'),
+              ),
               OutlinedButton.icon(
                 style: AppButtonStyles.compactOutlined(context),
                 onPressed: _busy ? null : _generateInstructions,
@@ -659,25 +844,42 @@ class _IntegrationsTrustTab extends StatelessWidget {
     );
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(existing == null ? 'Add custom tool' : 'Edit custom tool'),
-        content: Column(
+      builder: (dialogCtx) => FormDialog(
+        title: existing == null ? 'Add custom tool' : 'Edit custom tool',
+        icon: Icons.build_outlined,
+        maxWidth: 440,
+        body: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: idCtrl,
-              readOnly: existing != null,
-              decoration: const InputDecoration(labelText: 'Tool ID'),
+            Field(
+              label: 'Tool ID',
+              child: TextField(
+                controller: idCtrl,
+                readOnly: existing != null,
+                decoration: const InputDecoration(hintText: 'e.g. lint-docs'),
+              ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: descCtrl,
-              decoration: const InputDecoration(labelText: 'Description'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Description',
+              child: TextField(
+                controller: descCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'What does this tool do?',
+                ),
+              ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: cmdCtrl,
-              decoration: const InputDecoration(labelText: 'Command'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Command',
+              child: TextField(
+                controller: cmdCtrl,
+                style: AppTypography.monoStyle(12.5),
+                decoration: const InputDecoration(
+                  hintText: 'e.g. ./scripts/lint.sh',
+                ),
+              ),
             ),
           ],
         ),
@@ -718,10 +920,12 @@ class _IntegrationsTrustTab extends StatelessWidget {
     );
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text('Configure $id'),
-        content: SizedBox(
-          width: 460,
+      builder: (dialogCtx) => FormDialog(
+        title: 'Configure $id',
+        icon: Icons.cable_outlined,
+        maxWidth: 500,
+        body: Field(
+          label: 'Connector JSON',
           child: TextField(
             controller: jsonCtrl,
             minLines: 10,
@@ -776,17 +980,22 @@ class _IntegrationsTrustTab extends StatelessWidget {
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Link workspace'),
-          content: Select<String>(
-            value: target,
-            options: [
-              for (final w in candidates)
-                SelectOption(value: w.workspace, label: w.name),
-            ],
-            onChanged: (v) {
-              if (v != null) setLocal(() => target = v);
-            },
+        builder: (ctx, setLocal) => FormDialog(
+          title: 'Link workspace',
+          icon: Icons.add_link_outlined,
+          maxWidth: 420,
+          body: Field(
+            label: 'Target workspace',
+            child: Select<String>(
+              value: target,
+              options: [
+                for (final w in candidates)
+                  SelectOption(value: w.workspace, label: w.name),
+              ],
+              onChanged: (v) {
+                if (v != null) setLocal(() => target = v);
+              },
+            ),
           ),
           actions: [
             TextButton(
@@ -831,14 +1040,14 @@ class _IntegrationsTrustTab extends StatelessWidget {
     final links = controller.workspaceLinks;
 
     return PageBody(
-      maxWidth: 880,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'Safety & Integrations',
           subtitle:
               'Review safety approvals, internet access, secrets, and connected tools.',
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Safety Approvals',
           children: [
@@ -848,22 +1057,22 @@ class _IntegrationsTrustTab extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Internet Access',
           children: [
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: AppInsets.card,
               child: HubNetworkPolicySection(controller: controller),
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Secrets & Variables',
           children: [
             Padding(
-              padding: const EdgeInsets.all(16),
+              padding: AppInsets.card,
               child: EnvVaultPanel(
                 showHeader: false,
                 entries: controller.workspaceEnv,
@@ -883,32 +1092,26 @@ class _IntegrationsTrustTab extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Connected Tools / MCP (${rawMcps.length})',
           children: [
             HubMcpSection(controller: controller),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Custom Tools (${customTools.length})',
+          trailing: FilledButton.icon(
+            style: AppButtonStyles.compactFilled(context),
+            onPressed: () => _openToolDialog(context),
+            icon: const Icon(Icons.add, size: 14),
+            label: const Text('Add custom tool'),
+          ),
           children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => _openToolDialog(context),
-                  icon: const Icon(Icons.add, size: 14),
-                  label: const Text('Add custom tool'),
-                ),
-              ),
-            ),
             if (customTools.isEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                padding: AppInsets.card,
                 child: Text(
                   'No custom tools configured.',
                   style: Theme.of(context).textTheme.bodySmall,
@@ -1090,25 +1293,19 @@ class _IntegrationsTrustTab extends StatelessWidget {
                 ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Workspace Links (${links.length})',
+          trailing: OutlinedButton.icon(
+            style: AppButtonStyles.compactOutlined(context),
+            onPressed: () => _openAddLinkDialog(context),
+            icon: const Icon(Icons.add_link, size: 15),
+            label: const Text('Link workspace'),
+          ),
           children: [
-            Padding(
-              padding: const EdgeInsets.all(12),
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => _openAddLinkDialog(context),
-                  icon: const Icon(Icons.add_link, size: 15),
-                  label: const Text('Link workspace'),
-                ),
-              ),
-            ),
             if (links.isEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                padding: AppInsets.card,
                 child: Text(
                   'No cross-workspace links configured.',
                   style: Theme.of(context).textTheme.bodySmall,
@@ -1170,7 +1367,6 @@ class _HubMcpSectionState extends State<HubMcpSection> {
   final Set<String> _expandedServers = {};
   final Map<String, String> _toolFilters = {};
   final Map<String, _PendingMcpOAuth> _pendingOAuth = {};
-  final Map<String, TextEditingController> _oauthCallbackCtrls = {};
   final Set<String> _reconnectingServers = {};
   final Set<String> _busyOAuth = {};
   Timer? _oauthPollTimer;
@@ -1198,9 +1394,6 @@ class _HubMcpSectionState extends State<HubMcpSection> {
   void dispose() {
     widget.controller.removeListener(_syncPendingOAuth);
     _oauthPollTimer?.cancel();
-    for (final ctrl in _oauthCallbackCtrls.values) {
-      ctrl.dispose();
-    }
     super.dispose();
   }
 
@@ -1268,7 +1461,6 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     if (resolved.isEmpty) return;
     for (final name in resolved) {
       _pendingOAuth.remove(name);
-      _oauthCallbackCtrls[name]?.clear();
     }
     _stopOAuthPollTimerIfIdle();
     if (mounted) setState(() {});
@@ -1276,13 +1468,8 @@ class _HubMcpSectionState extends State<HubMcpSection> {
 
   void _dismissPendingOAuth(String name) {
     _pendingOAuth.remove(name);
-    _oauthCallbackCtrls[name]?.clear();
     _stopOAuthPollTimerIfIdle();
     if (mounted) setState(() {});
-  }
-
-  TextEditingController _callbackCtrlFor(String name) {
-    return _oauthCallbackCtrls.putIfAbsent(name, TextEditingController.new);
   }
 
   Future<void> _approveMcpTrust() async {
@@ -1345,8 +1532,8 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     }
   }
 
-  Future<void> _completeOAuth(String name) async {
-    final input = _callbackCtrlFor(name).text.trim();
+  Future<void> _completeOAuth(String name, String rawInput) async {
+    final input = rawInput.trim();
     if (input.isEmpty || _busyOAuth.contains(name)) return;
     setState(() => _busyOAuth.add(name));
     try {
@@ -1398,100 +1585,123 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     final saved = await showDialog<bool>(
       context: context,
       builder: (dialogCtx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text(existing == null ? 'Add MCP server' : 'Edit MCP server'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: nameCtrl,
-                    readOnly: existing != null,
-                    decoration: const InputDecoration(labelText: 'Name'),
-                  ),
-                  const SizedBox(height: 8),
-                  Select<String>(
-                    value: transport,
-                    options: const [
-                      SelectOption(value: 'http', label: 'HTTP / SSE'),
-                      SelectOption(value: 'stdio', label: 'Stdio command'),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setLocal(() => transport = v);
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  if (transport == 'http')
-                    TextField(
-                      controller: urlCtrl,
-                      decoration: const InputDecoration(labelText: 'Server URL'),
-                    )
-                  else ...[
-                    TextField(
-                      controller: cmdCtrl,
-                      decoration: const InputDecoration(labelText: 'Command'),
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: argsCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Arguments (space-separated)',
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 12),
-                  Select<String>(
-                    value: authKind,
-                    options: const [
-                      SelectOption(value: 'none', label: 'Auth: None'),
-                      SelectOption(value: 'bearer', label: 'Auth: Bearer token'),
-                      SelectOption(value: 'env', label: 'Auth: Environment vars'),
-                      SelectOption(value: 'oauth', label: 'Auth: OAuth'),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setLocal(() => authKind = v);
-                    },
-                  ),
-                  if (authKind == 'bearer') ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: authHeaderCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Auth header (optional)',
-                        hintText: 'Authorization',
-                      ),
-                    ),
-                  ],
-                  if (authKind == 'env') ...[
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: authEnvKeysCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Auth env keys (comma-separated)',
-                        hintText: 'API_KEY, API_SECRET',
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: timeoutCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Timeout (ms)',
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SwitchRow(
-                    title: 'Read-only server',
-                    value: readOnly,
-                    onChanged: (v) => setLocal(() => readOnly = v),
-                  ),
-                ],
+        builder: (ctx, setLocal) => FormDialog(
+          title: existing == null ? 'Add MCP server' : 'Edit MCP server',
+          icon: Icons.electrical_services_outlined,
+          maxWidth: 460,
+          body: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Field(
+                label: 'Name',
+                child: TextField(
+                  controller: nameCtrl,
+                  readOnly: existing != null,
+                  decoration: const InputDecoration(hintText: 'e.g. linear'),
+                ),
               ),
-            ),
+              const SizedBox(height: AppSpacing.md),
+              Field(
+                label: 'Transport',
+                child: Select<String>(
+                  value: transport,
+                  options: const [
+                    SelectOption(value: 'http', label: 'HTTP / SSE'),
+                    SelectOption(value: 'stdio', label: 'Stdio command'),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setLocal(() => transport = v);
+                  },
+                ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              if (transport == 'http')
+                Field(
+                  label: 'Server URL',
+                  child: TextField(
+                    controller: urlCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'https://example.com/mcp',
+                    ),
+                  ),
+                )
+              else ...[
+                Field(
+                  label: 'Command',
+                  child: TextField(
+                    controller: cmdCtrl,
+                    decoration: const InputDecoration(hintText: 'npx'),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Arguments (space-separated)',
+                  child: TextField(
+                    controller: argsCtrl,
+                    decoration: const InputDecoration(
+                      hintText: '-y @modelcontextprotocol/server-filesystem .',
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.md),
+              Field(
+                label: 'Authentication',
+                child: Select<String>(
+                  value: authKind,
+                  options: const [
+                    SelectOption(value: 'none', label: 'None'),
+                    SelectOption(value: 'bearer', label: 'Bearer token'),
+                    SelectOption(value: 'env', label: 'Environment vars'),
+                    SelectOption(value: 'oauth', label: 'OAuth'),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setLocal(() => authKind = v);
+                  },
+                ),
+              ),
+              if (authKind == 'bearer') ...[
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Auth header (optional)',
+                  child: TextField(
+                    controller: authHeaderCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'Authorization',
+                    ),
+                  ),
+                ),
+              ],
+              if (authKind == 'env') ...[
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Auth env keys (comma-separated)',
+                  child: TextField(
+                    controller: authEnvKeysCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'API_KEY, API_SECRET',
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.md),
+              Field(
+                label: 'Timeout (ms)',
+                child: TextField(
+                  controller: timeoutCtrl,
+                  keyboardType: TextInputType.number,
+                  style: AppTypography.monoStyle(12.5),
+                  decoration: const InputDecoration(hintText: '30000'),
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              SwitchRow(
+                title: 'Read-only server',
+                value: readOnly,
+                onChanged: (v) => setLocal(() => readOnly = v),
+              ),
+            ],
           ),
           actions: [
             TextButton(
@@ -1578,33 +1788,36 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     );
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text('Credentials for $name'),
-        content: SizedBox(
-          width: 420,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
+      builder: (dialogCtx) => FormDialog(
+        title: 'Credentials for $name',
+        icon: Icons.key_outlined,
+        maxWidth: 440,
+        body: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Field(
+              label: 'Bearer token (optional)',
+              child: TextField(
                 controller: bearerCtrl,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: 'Bearer token (optional)',
+                  hintText: 'Paste bearer token',
                 ),
               ),
-              const SizedBox(height: 12),
-              TextField(
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Environment variables (KEY=VALUE per line)',
+              child: TextField(
                 controller: envLinesCtrl,
                 minLines: 3,
                 maxLines: 6,
                 style: AppTypography.monoStyle(12),
-                decoration: const InputDecoration(
-                  labelText: 'Environment variables (KEY=VALUE per line)',
-                ),
+                decoration: const InputDecoration(hintText: 'API_KEY=value'),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -1727,8 +1940,8 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                 label: const Text('Reconnect all'),
               ),
               const SizedBox(width: 8),
-              OutlinedButton.icon(
-                style: AppButtonStyles.compactOutlined(context),
+              FilledButton.icon(
+                style: AppButtonStyles.compactFilled(context),
                 onPressed: () => _openMcpDialog(context),
                 icon: const Icon(Icons.add, size: 14),
                 label: const Text('Add MCP server'),
@@ -1963,82 +2176,19 @@ class _HubMcpSectionState extends State<HubMcpSection> {
           ),
           if (pendingOAuth != null) ...[
             const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.muted.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: colors.hairline),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Complete OAuth sign-in',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () {
-                          final url =
-                              pendingOAuth.data['authorize_url']?.toString() ??
-                              '';
-                          if (url.isNotEmpty) {
-                            Clipboard.setData(ClipboardData(text: url));
-                          }
-                        },
-                        icon: const Icon(Icons.copy, size: 13),
-                        label: const Text('Copy URL'),
-                      ),
-                      TextButton(
-                        key: Key('hub-mcp-oauth-cancel-$name'),
-                        onPressed: () => _dismissPendingOAuth(name),
-                        child: const Text('Cancel'),
-                      ),
-                    ],
-                  ),
-                  SelectableText(
-                    pendingOAuth.data['authorize_url']?.toString() ?? '',
-                    style: AppTypography.monoStyle(11),
-                  ),
-                  if ((pendingOAuth.data['callback_url']?.toString() ?? '')
-                      .isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      'Callback URL: ${pendingOAuth.data['callback_url']}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: Key('hub-mcp-oauth-input-$name'),
-                          controller: _callbackCtrlFor(name),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            hintText: 'Paste callback URL or authorization code',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        key: Key('hub-mcp-oauth-complete-$name'),
-                        style: AppButtonStyles.compactFilled(context),
-                        onPressed: oauthBusy ? null : () => _completeOAuth(name),
-                        child: const Text('Complete sign-in'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+            OAuthCompletionCard(
+              authorizeUrl: pendingOAuth.data['authorize_url']?.toString() ?? '',
+              callbackUrl: pendingOAuth.data['callback_url']?.toString(),
+              title: 'Complete OAuth sign-in',
+              hintText: 'Paste callback URL or authorization code',
+              submitLabel: 'Complete sign-in',
+              cancelLabel: 'Cancel',
+              busy: oauthBusy,
+              inputKey: Key('hub-mcp-oauth-input-$name'),
+              submitKey: Key('hub-mcp-oauth-complete-$name'),
+              cancelKey: Key('hub-mcp-oauth-cancel-$name'),
+              onComplete: (val) => _completeOAuth(name, val),
+              onCancel: () => _dismissPendingOAuth(name),
             ),
           ],
           if (expanded) ...[

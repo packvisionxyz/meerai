@@ -1,52 +1,83 @@
 use meerai_protocol::studio::{
-    AddStudioReviewCommentRequest, AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto,
-    ArenaModelOutputDto, AtlasPageDto, AtlasPlacementDto, AudioBounceRequest, AudioBounceResponse,
-    AudioWaveformResponse, AuditDesignRequest, AuditDesignResponse, CodegenFileDto,
-    CodegenPreviewRequest, CodegenPreviewResponse, ComputedRectDto, ConvertSubtitlesRequest,
-    ConvertSubtitlesResponse, CopyStudioProvidersResponse, CreateStudioProjectLinkRequest,
-    CreateStudioProjectRequest, CreateStudioReviewRequest, DesignAuditIssueDto,
-    DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
-    ExportDesignCodeRequest, ExportDesignCodeResponse, ExportDesignTokensRequest,
-    ExportDesignTokensResponse, InspectOtelTraceResponse, LayoutScreenRequest,
-    LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse, McpLabToolBudgetDto,
-    MotionReframeRequest, MotionReframeResponse, OtelSpanDto, PackAtlasRequest, PackAtlasResponse,
-    PhysicsBodyStateDto, PhysicsSimulateRequest, PhysicsSimulateResponse, PixelDiffBoxDto,
-    ReframedElementDto, RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse,
-    SliceSpritesheetRequest, SliceSpritesheetResponse, SnapshotDiffRequest, SnapshotDiffResponse,
-    SpineEvalRequest, SpineEvalResponse, SpriteSliceRectDto, StartPlaytestRequest,
+    AddStudioReviewCommentRequest, AiSdkCodegenRequest, AiSdkCodegenResponse,
+    AnswerStudioQuestionRequest, ApplyStudioChatSkillRequest, ApproveStudioChatRequest,
+    ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto, AtlasPlacementDto, AudioBounceRequest,
+    AudioBounceResponse, AudioWaveformResponse, AuditDesignRequest, AuditDesignResponse,
+    CodegenFileDto, CodegenPreviewRequest, CodegenPreviewResponse,
+    CompactReplaceStudioThreadRequest, CompactReplaceStudioThreadResponse, ComputedRectDto,
+    ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
+    CopyStudioProvidersResponse, CreateStudioChangeRequestRequest, CreateStudioCrFromReviewRequest,
+    CreateStudioMilestoneRequest, CreateStudioProjectLinkRequest, CreateStudioProjectRequest,
+    CreateStudioReviewRequest, CreateStudioThreadRequest, DecideStudioPermissionRequest,
+    DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
+    ExecuteStudioCrRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
+    ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
+    LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
+    McpLabToolBudgetDto, MotionReframeRequest, MotionReframeResponse, OpenStudioProjectRequest,
+    OpenStudioProjectResponse, OpenStudioProjectStatus, OtelSpanDto, PackAtlasRequest,
+    PackAtlasResponse, PhysicsBodyStateDto, PhysicsSimulateRequest, PhysicsSimulateResponse,
+    PixelDiffBoxDto, ProposeStudioConstitutionRequest, ProposeStudioConstitutionResponse,
+    ReframedElementDto, RenameStudioProjectRequest, ReorderStudioChangeRequestsRequest,
+    RequestStudioCrChangesRequest, ResetStudioChatRequest, RetryStudioCrSubtaskRequest,
+    RetryStudioCrSubtaskResponse, RevertStudioCrRequest, RunEvalSuiteRequest,
+    RunPromptArenaRequest, RunPromptArenaResponse, SaveStudioMediaProviderRequest,
+    SendStudioChatPromptRequest, SliceSpritesheetRequest, SliceSpritesheetResponse,
+    SnapshotDiffRequest, SnapshotDiffResponse, SpineEvalRequest, SpineEvalResponse,
+    SpriteSliceRectDto, StartPlaytestRequest, SteerStudioCrRequest, SteerStudioCrResponse,
     StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto, StudioAssetEdgeDto,
-    StudioAssetsResponse, StudioConstitutionResponse, StudioDocumentResponse, StudioEvalRunDto,
-    StudioEvalRunsResponse, StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto,
-    StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
-    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
-    StudioMcpProjectRequest, StudioPlaytestRunDto, StudioProjectDto, StudioProjectLinkDto,
-    StudioProjectLinksResponse, StudioProjectsResponse, StudioReviewCommentDto,
-    StudioReviewCommentsResponse, StudioReviewDto, StudioReviewsResponse, StudioSnapshotDto,
-    StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto,
-    StudioWorkersResponse, TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
-    TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
-    TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioConstitutionRequest,
-    UpdateStudioDocumentRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
-    UpdateStudioModulesRequest, UpdateStudioReviewStatusRequest, UpdateStudioWorkerRequest,
+    StudioAssetsResponse, StudioBinariesResponse, StudioBinaryStatusDto,
+    StudioChangeRequestDetailResponse, StudioChangeRequestDto, StudioChangeRequestsResponse,
+    StudioChatApprovalDto, StudioChatEntryDto, StudioChatQuestionDto, StudioChatQuestionOptionDto,
+    StudioChatQuestionPromptDto, StudioChatStateResponse, StudioConstitutionResponse,
+    StudioCrDiffResponse, StudioCrLogEntryDto, StudioCrSubtaskDto, StudioCustomRoleRequest,
+    StudioCustomToolDto, StudioCustomToolsResponse, StudioDocumentResponse, StudioEvalRunDto,
+    StudioEvalRunsResponse, StudioFileEntryDto, StudioFileReadResponse, StudioGitChangesResponse,
+    StudioGitDefaultsResponse, StudioGitStageRequest, StudioGraphResponse, StudioIndexSummaryDto,
+    StudioJobDto, StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto,
+    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
+    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
+    StudioMediaProvidersResponse, StudioMilestoneDto, StudioMilestonesResponse,
+    StudioNeedsReviewApprovalDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
+    StudioNetworkPolicyDto, StudioPermissionRequestDto, StudioPermissionRequestsResponse,
+    StudioPlaytestLogsResponse, StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
+    StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
+    StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
+    StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
+    StudioSnapshotDto, StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto,
+    StudioThreadsResponse, StudioWorkerDto, StudioWorkersResponse, TimelineOtioRequest,
+    TimelineOtioResponse, TimelineRenderPlanRequest, TimelineRenderPlanResponse,
+    TranscriptCutRequest, TranscriptCutResponse, TurntableCaptureRequest, TurntableCaptureResponse,
+    UpdateStudioChangeRequestRequest, UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest,
+    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest,
+    UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
+    UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
+    UpdateStudioRoleInstructionsRequest, UpdateStudioThreadRequest, UpdateStudioWorkerRequest,
     UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
-    StudioAnchorKind, StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord,
-    StudioAuthorKind, StudioEvalRun, StudioGenerationJob, StudioJobKind, StudioKind, StudioModule,
-    StudioPlaytestRun, StudioProject, StudioProjectLink, StudioReview, StudioReviewComment,
-    StudioReviewSeverity, StudioReviewStatus, StudioSnapshotRecord, StudioSnapshotSource,
-    StudioToolProfile,
+    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEdgeRelation,
+    StudioEvalRun, StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioPlaytestRun,
+    StudioProject, StudioProjectLink, StudioSnapshotRecord, StudioSnapshotSource, StudioThread,
+    StudioThreadKind, StudioToolProfile,
 };
 use meerai_studio::{
     AiSdkTarget, ArenaModelTarget, ArenaRunInput, AtlasPackRequest, AtlasSpriteInput,
     CreateStudioProjectInput, DesignCodegenTarget, DiffLineKind, DispatchWorkerInput, EvalRunInput,
-    McpLabProbeInput, McpToolSpec, PLAYTEST_NON_SANDBOXED_DISCLOSURE, Scene3dNode, Scene3dSpec,
-    StudioError, StudioEvent, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
-    UpdateStudioWorkerInput, WcagTarget,
+    McpLabProbeInput, McpToolSpec, OpenStudioProjectOutcome, PLAYTEST_NON_SANDBOXED_DISCLOSURE,
+    SaveStudioMediaProviderInput, Scene3dNode, Scene3dSpec, StudioAnchorKind, StudioAuthorKind,
+    StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
+    StudioCrSubtaskPatch, StudioError, StudioEvent, StudioExecutionMode, StudioGitAuthor,
+    StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus, StudioReview,
+    StudioReviewComment, StudioReviewSeverity, StudioReviewStatus, StudioSubtaskStatus,
+    StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
+    WcagTarget, detect_default_git_author,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
 use super::*;
+
+const STUDIO_PREVIEW_HTML: &str = include_str!("studio_preview.html");
+const STUDIO_PREVIEW_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-src http://127.0.0.1:* http://localhost:*";
 
 pub(super) async fn dispatch_studio_api(
     state: &Arc<AppState>,
@@ -111,9 +142,39 @@ async fn dispatch_get(
             Err(err) => studio_err_response(err),
         },
         "/api/studio/providers" => providers::handle_get_providers_with(&mount.opener).await,
+        "/api/studio/providers/llama-cpp/server" => {
+            providers::handle_get_llama_server_status_with(&mount.opener).await
+        }
+        "/api/studio/providers/llama-cpp/config" => {
+            providers::handle_get_llama_server_config_with(&mount.opener).await
+        }
+        "/api/studio/providers/llama-cpp/hf-download" | "/api/studio/hf/download" => {
+            providers::handle_get_hf_download_status_with(&mount.opener).await
+        }
+        "/api/studio/hf/models" => providers::handle_get_hf_models_with(&mount.opener).await,
+        "/api/studio/media-providers" => match mount.engine.list_media_providers() {
+            Ok(list) => json_response(
+                StatusCode::OK,
+                &StudioMediaProvidersResponse {
+                    providers: list
+                        .into_iter()
+                        .map(|p| StudioMediaProviderDto {
+                            id: p.id,
+                            name: p.name,
+                            modality: p.modality,
+                            base_url: p.base_url,
+                            default_model: p.default_model,
+                            has_api_key: p.has_api_key,
+                        })
+                        .collect(),
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        },
         "/api/studio/mcp/catalog" => {
             let project_id = query.get("projectId").map(String::as_str);
-            match mount.engine.list_mcp_catalog(project_id).await {
+            let scope = query.get("scope").map(String::as_str);
+            match mount.engine.list_mcp_catalog(project_id, scope).await {
                 Ok(entries) => json_response(
                     StatusCode::OK,
                     &StudioMcpCatalogResponse {
@@ -154,6 +215,19 @@ async fn dispatch_get(
             }
         }
         "/api/studio/events" => handle_events(state, mount),
+        "/api/studio/browser/status" => {
+            json_response(StatusCode::OK, &mount.engine.browser_status())
+        }
+        "/api/studio/git/defaults" => {
+            let defaults = detect_default_git_author();
+            json_response(
+                StatusCode::OK,
+                &StudioGitDefaultsResponse {
+                    user_name: defaults.name,
+                    user_email: defaults.email,
+                },
+            )
+        }
         _ => {
             if let Some((project_id, run_id)) = extract_project_pair(path, "/ai-dev/evals/", "") {
                 return match mount.engine.get_eval_run(project_id, run_id) {
@@ -230,6 +304,18 @@ async fn dispatch_get(
             }
             if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/file") {
                 return handle_get_asset_file(state, mount, project_id, asset_id);
+            }
+            if let Some((project_id, asset_id)) =
+                extract_project_pair(path, "/shaders/", "/validate")
+            {
+                let stage = query.get("stage").map(String::as_str);
+                return match mount
+                    .engine
+                    .validate_shader_asset(project_id, asset_id, stage)
+                {
+                    Ok(report) => json_response(StatusCode::OK, &report),
+                    Err(err) => studio_err_response(err),
+                };
             }
             if let Some((project_id, asset_id)) =
                 extract_project_pair(path, "/assets/", "/document")
@@ -333,21 +419,167 @@ async fn dispatch_get(
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/manifest") {
                 return match mount.engine.read_manifest(id) {
+                    Ok(doc) => json_response(StatusCode::OK, &map_manifest(doc)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/chat") {
+                return match mount.engine.get_chat_state(id) {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/threads") {
+                return match mount.engine.list_threads(id) {
+                    Ok(threads) => json_response(
+                        StatusCode::OK,
+                        &StudioThreadsResponse {
+                            threads: threads.into_iter().map(map_thread).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) = extract_project_pair(path, "/threads/", "") {
+                return match mount.engine.get_thread_state(project_id, thread_id).await {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/network") {
+                return match mount.engine.get_project_network_policy(id) {
+                    Ok(policy) => json_response(
+                        StatusCode::OK,
+                        &StudioNetworkPolicyDto {
+                            mode: policy.mode.as_str().to_string(),
+                            allowlist: policy.allowlist,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/binaries") {
+                return match mount.engine.list_project_binaries(id) {
+                    Ok(binaries) => json_response(
+                        StatusCode::OK,
+                        &StudioBinariesResponse {
+                            binaries: binaries.into_iter().map(map_binary_status).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/permissions") {
+                let pending_only = parse_query_params(req.uri().query())
+                    .get("pending")
+                    .is_some_and(|v| v == "true" || v == "1");
+                return match mount.engine.list_permission_requests(id, pending_only) {
+                    Ok(requests) => json_response(
+                        StatusCode::OK,
+                        &StudioPermissionRequestsResponse {
+                            requests: requests.into_iter().map(map_permission_request).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/needs-review") {
+                return match mount.engine.list_needs_review(id) {
+                    Ok(nr) => json_response(
+                        StatusCode::OK,
+                        &StudioNeedsReviewResponse {
+                            approvals: nr
+                                .approvals
+                                .into_iter()
+                                .map(|a| StudioNeedsReviewApprovalDto {
+                                    project_id: a.project_id,
+                                    thread_id: a.thread_id,
+                                    job_id: a.job_id,
+                                    session_id: a.session_id,
+                                    role_id: a.role_id,
+                                    request_id: a.request_id,
+                                    tool_name: a.tool_name,
+                                    summary: a.summary,
+                                    effect: a.effect,
+                                })
+                                .collect(),
+                            questions: nr
+                                .questions
+                                .into_iter()
+                                .map(|q| StudioNeedsReviewQuestionDto {
+                                    project_id: q.project_id,
+                                    thread_id: q.thread_id,
+                                    job_id: q.job_id,
+                                    session_id: q.session_id,
+                                    role_id: q.role_id,
+                                    request_id: q.request_id,
+                                    questions: map_question_prompt_dtos(q.questions),
+                                })
+                                .collect(),
+                            change_requests_in_review: nr.change_requests_in_review,
+                            permission_requests: nr
+                                .permission_requests
+                                .into_iter()
+                                .map(map_permission_request)
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, role_id)) =
+                extract_project_pair(path, "/workers/", "/instructions")
+            {
+                return match mount.engine.read_role_instructions(project_id, role_id) {
                     Ok(doc) => json_response(
                         StatusCode::OK,
-                        &StudioManifestResponse {
+                        &StudioRoleInstructionsResponse {
                             project_id: doc.project_id,
+                            role_id: doc.role_id,
                             rel_path: doc.rel_path,
                             content: doc.content,
-                            sha256: doc.sha256,
-                            studio_kind: doc.manifest.studio_kind.as_str().to_string(),
-                            modules: doc
-                                .manifest
-                                .modules
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/tools") {
+                return match mount.engine.list_project_custom_tools(id) {
+                    Ok(tools) => json_response(
+                        StatusCode::OK,
+                        &StudioCustomToolsResponse {
+                            tools: tools
                                 .into_iter()
-                                .map(|m| m.as_str().to_string())
+                                .map(|t| StudioCustomToolDto {
+                                    id: t.id,
+                                    description: t.description,
+                                    command: t.command,
+                                    args: t.args,
+                                    enabled: t.enabled,
+                                    effect: format!("{:?}", t.effect).to_ascii_lowercase(),
+                                    timeout_ms: t.timeout_ms,
+                                })
                                 .collect(),
-                            target_runtime: doc.manifest.target_runtime,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/skills") {
+                return match mount.engine.list_project_skills(id) {
+                    Ok(skills) => json_response(
+                        StatusCode::OK,
+                        &StudioSkillsResponse {
+                            skills: skills
+                                .into_iter()
+                                .map(|s| StudioSkillDto {
+                                    id: s.id,
+                                    source: s.source,
+                                    description: s.description,
+                                    rel_path: s.rel_path,
+                                    model_invocable: s.model_invocable,
+                                })
+                                .collect(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -362,6 +594,55 @@ async fn dispatch_get(
                         },
                     ),
                     Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, checkpoint_id)) =
+                extract_project_pair(path, "/checkpoints/", "/diff")
+            {
+                let to_ref = query
+                    .get("to")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let include_patch =
+                    matches!(query.get("patch").map(String::as_str), Some("true" | "1"));
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let cid = checkpoint_id.to_string();
+                return match tokio::task::spawn_blocking(move || {
+                    engine.diff_checkpoint(&pid, &cid, to_ref.as_deref(), include_patch)
+                })
+                .await
+                {
+                    Ok(Ok(diff)) => {
+                        json_response(StatusCode::OK, &checkpoints::map_checkpoint_diff(diff))
+                    }
+                    Ok(Err(err)) => studio_err_response(err),
+                    Err(err) => studio_err_response(StudioError::Internal(err.to_string())),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/checkpoints") {
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(50);
+                let engine = mount.engine.clone();
+                let pid = id.to_string();
+                return match tokio::task::spawn_blocking(move || {
+                    engine.list_checkpoints(&pid, limit)
+                })
+                .await
+                {
+                    Ok(Ok(list)) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::WorkspaceCheckpointsResponse {
+                            checkpoints: list
+                                .into_iter()
+                                .map(checkpoints::map_checkpoint_summary)
+                                .collect(),
+                        },
+                    ),
+                    Ok(Err(err)) => studio_err_response(err),
+                    Err(err) => studio_err_response(StudioError::Internal(err.to_string())),
                 };
             }
             if let Some((project_id, review_id)) =
@@ -401,6 +682,212 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files/read") {
+                let rel_path = query.get("path").map(String::as_str).unwrap_or("");
+                return match mount.engine.read_project_text_file(id, rel_path) {
+                    Ok(file) => json_response(
+                        StatusCode::OK,
+                        &StudioFileReadResponse {
+                            project_id: file.project_id,
+                            rel_path: file.rel_path,
+                            content: file.content,
+                            truncated: file.truncated,
+                            size_bytes: file.size_bytes,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files") {
+                let rel_dir = query.get("path").map(String::as_str).unwrap_or("");
+                let show_hidden =
+                    matches!(query.get("hidden").map(String::as_str), Some("true" | "1"));
+                return match mount.engine.list_project_dir(id, rel_dir, show_hidden) {
+                    Ok(listing) => json_response(
+                        StatusCode::OK,
+                        &StudioProjectFilesResponse {
+                            project_id: listing.project_id,
+                            root_path: listing.root_path,
+                            rel_path: listing.rel_path,
+                            parent_rel_path: listing.parent_rel_path,
+                            entries: listing
+                                .entries
+                                .into_iter()
+                                .map(|e| StudioFileEntryDto {
+                                    name: e.name,
+                                    rel_path: e.rel_path,
+                                    is_dir: e.is_dir,
+                                    size_bytes: e.size_bytes,
+                                    modified_ms: e.modified_ms,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/milestones") {
+                return match mount.engine.list_milestones(id) {
+                    Ok(items) => json_response(
+                        StatusCode::OK,
+                        &StudioMilestonesResponse {
+                            milestones: items.into_iter().map(map_milestone).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/diff")
+            {
+                let include_patch = matches!(
+                    query.get("includePatch").map(String::as_str),
+                    Some("true" | "1")
+                );
+                return match mount
+                    .engine
+                    .diff_change_request(project_id, cr_id, include_patch)
+                {
+                    Ok(diff) => json_response(
+                        StatusCode::OK,
+                        &StudioCrDiffResponse {
+                            change_request_id: diff.change_request_id,
+                            execution_mode: diff.execution_mode,
+                            worktree_path: diff.worktree_path,
+                            files_changed: diff.files_changed,
+                            files: diff
+                                .files
+                                .into_iter()
+                                .map(checkpoints::map_checkpoint_diff_entry)
+                                .collect(),
+                            patch: diff.patch,
+                            patch_truncated: diff.patch_truncated,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) = extract_project_pair(path, "/change-requests/", "") {
+                return match mount.engine.get_change_request_detail(project_id, cr_id) {
+                    Ok((cr, subtasks)) => {
+                        let jobs = mount
+                            .engine
+                            .list_cr_jobs(project_id, cr_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(map_job)
+                            .collect();
+                        let logs = mount
+                            .engine
+                            .list_cr_logs(project_id, cr_id)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|entry| StudioCrLogEntryDto {
+                                timestamp_ms: entry.timestamp_ms,
+                                level: entry.level,
+                                source: entry.source,
+                                message: entry.message,
+                            })
+                            .collect();
+                        json_response(
+                            StatusCode::OK,
+                            &StudioChangeRequestDetailResponse {
+                                change_request: map_change_request_with_subtasks(
+                                    cr,
+                                    subtasks.clone(),
+                                ),
+                                subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
+                                jobs,
+                                logs,
+                            },
+                        )
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/change-requests") {
+                let milestone_id = query.get("milestoneId").map(String::as_str);
+                let status = match query.get("status").map(String::as_str) {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match StudioChangeRequestStatus::parse(raw) {
+                            Ok(s) => Some(s),
+                            Err(err) => {
+                                return json_error(
+                                    StatusCode::BAD_REQUEST,
+                                    ApiErrorCode::BadRequest,
+                                    &err.to_string(),
+                                );
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                return match mount.engine.list_change_requests(id, milestone_id, status) {
+                    Ok(items) => json_response(
+                        StatusCode::OK,
+                        &StudioChangeRequestsResponse {
+                            change_requests: items
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, run_id)) = extract_project_pair(path, "/playtest/", "/logs") {
+                return match mount.engine.get_playtest_logs(project_id, run_id) {
+                    Ok(lines) => json_response(
+                        StatusCode::OK,
+                        &StudioPlaytestLogsResponse {
+                            run_id: run_id.to_string(),
+                            lines,
+                            disclosure: PLAYTEST_NON_SANDBOXED_DISCLOSURE.to_string(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes/diff") {
+                let rel_path = query.get("path").map(String::as_str).unwrap_or("");
+                let status = query.get("status").map(String::as_str);
+                return match mount.engine.diff_project_git_file(id, rel_path, status) {
+                    Ok(view) => {
+                        json_response(StatusCode::OK, &checkpoints::map_git_file_diff(view))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes") {
+                return match mount.engine.list_project_git_changes(id) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &StudioGitChangesResponse {
+                            project_id: report.project_id,
+                            is_git_repo: report.is_git_repo,
+                            entries: report
+                                .entries
+                                .into_iter()
+                                .map(checkpoints::map_git_change_entry)
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/preview") {
+                return match mount.engine.get_project(id) {
+                    Ok(_) => Response::builder()
+                        .status(StatusCode::OK)
+                        .header(http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                        .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                        .header(http::header::CACHE_CONTROL, "no-store")
+                        .header(http::header::CONTENT_SECURITY_POLICY, STUDIO_PREVIEW_CSP)
+                        .body(Full::new(Bytes::from_static(STUDIO_PREVIEW_HTML.as_bytes())).boxed())
+                        .unwrap_or_else(|_| internal_error("failed to build preview response")),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_single_id(path, "/api/studio/projects/") {
                 return match mount.engine.get_project(id) {
                     Ok(project) => json_response(StatusCode::OK, &map_project(project)),
@@ -419,6 +906,60 @@ async fn dispatch_post(
     path: &str,
 ) -> Response<RespBody> {
     match path {
+        "/api/studio/projects/open" => {
+            let body: OpenStudioProjectRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            match mount.engine.open_project(Path::new(&body.root_path)) {
+                Ok(OpenStudioProjectOutcome::AlreadyRegistered(project)) => {
+                    let _ = mount.engine.start_project_watcher(&project.id, None);
+                    json_response(
+                        StatusCode::OK,
+                        &OpenStudioProjectResponse {
+                            status: OpenStudioProjectStatus::AlreadyRegistered,
+                            root_path: project.root_path.clone(),
+                            suggested_name: project.name.clone(),
+                            has_manifest: true,
+                            project: Some(map_project(project)),
+                        },
+                    )
+                }
+                Ok(OpenStudioProjectOutcome::Opened(project)) => {
+                    let _ = mount.engine.start_project_watcher(&project.id, None);
+                    json_response(
+                        StatusCode::OK,
+                        &OpenStudioProjectResponse {
+                            status: OpenStudioProjectStatus::Opened,
+                            root_path: project.root_path.clone(),
+                            suggested_name: project.name.clone(),
+                            has_manifest: true,
+                            project: Some(map_project(project)),
+                        },
+                    )
+                }
+                Ok(OpenStudioProjectOutcome::NeedsSetup {
+                    root_path,
+                    suggested_name,
+                }) => json_response(
+                    StatusCode::OK,
+                    &OpenStudioProjectResponse {
+                        status: OpenStudioProjectStatus::NeedsSetup,
+                        root_path,
+                        suggested_name,
+                        has_manifest: false,
+                        project: None,
+                    },
+                ),
+                Err(err) => studio_err_response(err),
+            }
+        }
+        "/api/studio/browser/install" => {
+            match mount.engine.install_managed_headless_shell().await {
+                Ok(status) => json_response(StatusCode::OK, &status),
+                Err(err) => studio_err_response(err),
+            }
+        }
         "/api/studio/projects" => {
             let body: CreateStudioProjectRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -446,16 +987,26 @@ async fn dispatch_post(
                 },
                 None => None,
             };
-            match mount.engine.create_project(CreateStudioProjectInput {
-                name: body.name,
-                root_path: PathBuf::from(body.root_path),
-                template_id: body.template_id,
-                studio_kind,
-                modules,
-                target_runtime: body.target_runtime,
-                scaffold: body.scaffold,
-            }) {
-                Ok(project) => json_response(StatusCode::CREATED, &map_project(project)),
+            let git_author = StudioGitAuthor {
+                name: body.git_user_name,
+                email: body.git_user_email,
+            };
+            match mount.engine.create_project_with_git_author(
+                CreateStudioProjectInput {
+                    name: body.name,
+                    root_path: PathBuf::from(body.root_path),
+                    template_id: body.template_id,
+                    studio_kind,
+                    modules,
+                    target_runtime: body.target_runtime,
+                    scaffold: body.scaffold,
+                },
+                Some(&git_author),
+            ) {
+                Ok(project) => {
+                    let _ = mount.engine.start_project_watcher(&project.id, None);
+                    json_response(StatusCode::CREATED, &map_project(project))
+                }
                 Err(err) => studio_err_response(err),
             }
         }
@@ -482,6 +1033,76 @@ async fn dispatch_post(
         "/api/studio/providers/reset-vault" => {
             super::drain_body(req.into_body()).await;
             providers::handle_reset_vault_with(&mount.opener, &mount.registry).await
+        }
+        "/api/studio/providers/llama-cpp/config/model" => {
+            providers::handle_upsert_llama_server_model_with(&mount.opener, &mount.registry, req)
+                .await
+        }
+        "/api/studio/providers/llama-cpp/config/model/remove" => {
+            providers::handle_remove_llama_server_model_with(&mount.opener, &mount.registry, req)
+                .await
+        }
+        "/api/studio/providers/llama-cpp/config" => {
+            providers::handle_save_llama_server_config_with(&mount.opener, &mount.registry, req)
+                .await
+        }
+        "/api/studio/providers/llama-cpp/server/start" => {
+            super::drain_body(req.into_body()).await;
+            providers::handle_start_llama_server_with(&mount.opener, &mount.registry).await
+        }
+        "/api/studio/providers/llama-cpp/server/stop" => {
+            super::drain_body(req.into_body()).await;
+            providers::handle_stop_llama_server_with(&mount.opener, &mount.registry).await
+        }
+        "/api/studio/providers/llama-cpp/cache" => {
+            providers::handle_set_llama_server_cache_dir_with(&mount.opener, &mount.registry, req)
+                .await
+        }
+        "/api/studio/providers/llama-cpp/cache/clean" => {
+            super::drain_body(req.into_body()).await;
+            providers::handle_clean_llama_server_cache_with(&mount.opener, &mount.registry).await
+        }
+        "/api/studio/providers/llama-cpp/hf-download" | "/api/studio/hf/download" => {
+            providers::handle_start_hf_download_with(&mount.opener, &mount.registry, req).await
+        }
+        "/api/studio/providers/llama-cpp/hf-download/cancel" | "/api/studio/hf/download/cancel" => {
+            super::drain_body(req.into_body()).await;
+            providers::handle_cancel_hf_download_with(&mount.opener, &mount.registry).await
+        }
+        "/api/studio/hf/config" => {
+            providers::handle_set_hf_download_dir_with(&mount.opener, &mount.registry, req).await
+        }
+        "/api/studio/hf/models/delete" => {
+            providers::handle_delete_hf_model_with(&mount.opener, &mount.registry, req).await
+        }
+        "/api/studio/media-providers" => {
+            let body: SaveStudioMediaProviderRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            match mount
+                .engine
+                .save_media_provider(SaveStudioMediaProviderInput {
+                    id: body.id,
+                    name: body.name,
+                    modality: body.modality,
+                    base_url: body.base_url,
+                    default_model: body.default_model,
+                    api_key: body.api_key,
+                }) {
+                Ok(p) => json_response(
+                    StatusCode::OK,
+                    &StudioMediaProviderDto {
+                        id: p.id,
+                        name: p.name,
+                        modality: p.modality,
+                        base_url: p.base_url,
+                        default_model: p.default_model,
+                        has_api_key: p.has_api_key,
+                    },
+                ),
+                Err(err) => studio_err_response(err),
+            }
         }
         _ => {
             if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/probe") {
@@ -518,25 +1139,29 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.run_prompt_arena(
-                    project_id,
-                    ArenaRunInput {
-                        asset_id: body.asset_id,
-                        raw_prompt_yaml: body.raw_prompt_yaml,
-                        variables: body.variables,
-                        models: body
-                            .models
-                            .into_iter()
-                            .map(|m| ArenaModelTarget {
-                                provider: m.provider,
-                                model: m.model,
-                                estimated_cost_usd: m.estimated_cost_usd,
-                                mock_output: m.mock_output,
-                            })
-                            .collect(),
-                        max_eval_cost_usd: body.max_eval_cost_usd,
-                    },
-                ) {
+                return match mount
+                    .engine
+                    .run_prompt_arena(
+                        project_id,
+                        ArenaRunInput {
+                            asset_id: body.asset_id,
+                            raw_prompt_yaml: body.raw_prompt_yaml,
+                            variables: body.variables,
+                            models: body
+                                .models
+                                .into_iter()
+                                .map(|m| ArenaModelTarget {
+                                    provider: m.provider,
+                                    model: m.model,
+                                    estimated_cost_usd: m.estimated_cost_usd,
+                                    mock_output: m.mock_output,
+                                })
+                                .collect(),
+                            max_eval_cost_usd: body.max_eval_cost_usd,
+                        },
+                    )
+                    .await
+                {
                     Ok(res) => json_response(
                         StatusCode::OK,
                         &RunPromptArenaResponse {
@@ -587,26 +1212,30 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.run_eval_suite(
-                    project_id,
-                    EvalRunInput {
-                        suite_asset_id: body.suite_asset_id,
-                        raw_suite: body.raw_suite,
-                        git_ref: body.git_ref,
-                        models: body
-                            .models
-                            .into_iter()
-                            .map(|m| ArenaModelTarget {
-                                provider: m.provider,
-                                model: m.model,
-                                estimated_cost_usd: m.estimated_cost_usd,
-                                mock_output: m.mock_output,
-                            })
-                            .collect(),
-                        max_eval_cost_usd: body.max_eval_cost_usd,
-                        mock_outputs: body.mock_outputs,
-                    },
-                ) {
+                return match mount
+                    .engine
+                    .run_eval_suite(
+                        project_id,
+                        EvalRunInput {
+                            suite_asset_id: body.suite_asset_id,
+                            raw_suite: body.raw_suite,
+                            git_ref: body.git_ref,
+                            models: body
+                                .models
+                                .into_iter()
+                                .map(|m| ArenaModelTarget {
+                                    provider: m.provider,
+                                    model: m.model,
+                                    estimated_cost_usd: m.estimated_cost_usd,
+                                    mock_output: m.mock_output,
+                                })
+                                .collect(),
+                            max_eval_cost_usd: body.max_eval_cost_usd,
+                            mock_outputs: body.mock_outputs,
+                        },
+                    )
+                    .await
+                {
                     Ok(run) => json_response(StatusCode::CREATED, &map_eval_run(run)),
                     Err(err) => studio_err_response(err),
                 };
@@ -1069,6 +1698,61 @@ async fn dispatch_post(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some((project_id, checkpoint_id)) =
+                extract_project_pair(path, "/checkpoints/", "/restore")
+            {
+                let body: meerai_protocol::RestoreWorkspaceCheckpointRequest =
+                    match parse_optional_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                let cid = if !checkpoint_id.trim().is_empty() {
+                    checkpoint_id.to_string()
+                } else {
+                    body.checkpoint_id
+                };
+                return match tokio::task::spawn_blocking(move || {
+                    engine.restore_checkpoint(&pid, &cid, body.paths, body.reason, body.force)
+                })
+                .await
+                {
+                    Ok(Ok(report)) => {
+                        json_response(StatusCode::OK, &checkpoints::map_checkpoint_restore(report))
+                    }
+                    Ok(Err(err)) => studio_err_response(err),
+                    Err(err) => studio_err_response(StudioError::Internal(err.to_string())),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/checkpoints")
+            {
+                let body: meerai_protocol::CreateWorkspaceCheckpointRequest =
+                    match parse_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                let engine = mount.engine.clone();
+                let pid = project_id.to_string();
+                return match tokio::task::spawn_blocking(move || {
+                    engine.create_checkpoint(
+                        &pid,
+                        body.label,
+                        body.reason,
+                        body.snapshot_id,
+                        body.tags,
+                    )
+                })
+                .await
+                {
+                    Ok(Ok(summary)) => json_response(
+                        StatusCode::CREATED,
+                        &checkpoints::map_checkpoint_summary(summary),
+                    ),
+                    Ok(Err(err)) => studio_err_response(err),
+                    Err(err) => studio_err_response(StudioError::Internal(err.to_string())),
+                };
+            }
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/snapshots/turntable")
             {
@@ -1236,6 +1920,18 @@ async fn dispatch_post(
                                 .collect(),
                         },
                     ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/browser/probe")
+            {
+                let body: meerai_studio::StudioBrowserProbeRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.probe_browser_url(project_id, body).await {
+                    Ok(report) => json_response(StatusCode::OK, &report),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -1408,7 +2104,502 @@ async fn dispatch_post(
                         approved_by_operator: body.approved_by_operator,
                     },
                 ) {
-                    Ok(job) => json_response(StatusCode::CREATED, &map_job(job)),
+                    Ok(job) => {
+                        mount
+                            .engine
+                            .spawn_job_execution(project_id.to_string(), job.id.clone());
+                        json_response(StatusCode::CREATED, &map_job(job))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/chat/prompt")
+            {
+                let body: SendStudioChatPromptRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let root = mount
+                    .engine
+                    .get_project(project_id)
+                    .ok()
+                    .map(|p| std::path::PathBuf::from(p.root_path));
+                let (attachments, _) =
+                    prompts::map_prompt_attachments(body.attachments, root.as_deref());
+                return match mount
+                    .engine
+                    .send_chat_prompt(
+                        project_id,
+                        body.role_id.as_deref(),
+                        &body.prompt,
+                        body.display.as_deref(),
+                        body.provider.as_deref(),
+                        body.model.as_deref(),
+                        body.effort.as_deref(),
+                        attachments,
+                    )
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/chat/apply-skill")
+            {
+                let body: ApplyStudioChatSkillRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .apply_chat_skill(project_id, body.role_id.as_deref(), body.name.trim())
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/chat/model")
+            {
+                let query = parse_query_params(req.uri().query());
+                let role_id = query
+                    .get("roleId")
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty());
+                let body: SetModelRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .set_chat_model(project_id, role_id, &body.provider, &body.model)
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/chat/sampling")
+            {
+                let query = parse_query_params(req.uri().query());
+                let role_id = query
+                    .get("roleId")
+                    .map(String::as_str)
+                    .filter(|s| !s.trim().is_empty());
+                let body: SetSamplingRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let temperature = body
+                    .temperature
+                    .filter(|value| value.is_finite())
+                    .map(meerai_common::settings::Temperature::new);
+                return match mount
+                    .engine
+                    .set_chat_sampling(
+                        project_id,
+                        role_id,
+                        body.effort.map(mapper::unmap_effort),
+                        temperature,
+                        body.clear_temperature,
+                    )
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/threads") {
+                let body: CreateStudioThreadRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let kind = body
+                    .kind
+                    .as_deref()
+                    .and_then(|raw| meerai_store::StudioThreadKind::parse(raw).ok())
+                    .unwrap_or(meerai_store::StudioThreadKind::DirectWorker);
+                return match mount.engine.create_thread(
+                    project_id,
+                    kind,
+                    body.role_id.as_deref(),
+                    body.change_request_id.as_deref(),
+                    body.title.as_deref(),
+                ) {
+                    Ok(thread) => json_response(StatusCode::CREATED, &map_thread(thread)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/prompt")
+            {
+                let body: SendStudioChatPromptRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let root = mount
+                    .engine
+                    .get_project(project_id)
+                    .ok()
+                    .map(|p| std::path::PathBuf::from(p.root_path));
+                let (attachments, _) =
+                    prompts::map_prompt_attachments(body.attachments, root.as_deref());
+                return match mount
+                    .engine
+                    .send_thread_prompt(
+                        project_id,
+                        thread_id,
+                        &body.prompt,
+                        body.display.as_deref(),
+                        body.provider.as_deref(),
+                        body.model.as_deref(),
+                        body.effort.as_deref(),
+                        attachments,
+                    )
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/apply-skill")
+            {
+                let body: ApplyDefinitionRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .apply_thread_skill(project_id, thread_id, body.name.trim())
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) = extract_project_pair(path, "/threads/", "/model")
+            {
+                let body: SetModelRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .set_thread_model(project_id, thread_id, &body.provider, &body.model)
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/sampling")
+            {
+                let body: SetSamplingRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let temperature = body
+                    .temperature
+                    .filter(|value| value.is_finite())
+                    .map(meerai_common::settings::Temperature::new);
+                return match mount
+                    .engine
+                    .set_thread_sampling(
+                        project_id,
+                        thread_id,
+                        body.effort.map(mapper::unmap_effort),
+                        temperature,
+                        body.clear_temperature,
+                    )
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/cancel")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.cancel_thread(project_id, thread_id) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/approve")
+            {
+                let body: ApproveStudioChatRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.approve_thread(
+                    project_id,
+                    thread_id,
+                    &body.request_id,
+                    &body.decision,
+                    body.scope.as_deref(),
+                    body.reason.as_deref(),
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/answer")
+            {
+                let body: AnswerStudioQuestionRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let answers = body
+                    .answers
+                    .into_iter()
+                    .map(|a| meerai_session::QuestionAnswer {
+                        header: a.header,
+                        selected: a.selected,
+                    })
+                    .collect();
+                return match mount.engine.answer_thread_question(
+                    project_id,
+                    thread_id,
+                    &body.request_id,
+                    answers,
+                    body.cancel,
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, binary_id)) =
+                extract_project_pair(path, "/binaries/", "/install")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount
+                    .engine
+                    .install_project_binary(project_id, binary_id)
+                    .await
+                {
+                    Ok(status) => json_response(StatusCode::OK, &map_binary_status(status)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, req_id)) =
+                extract_project_pair(path, "/permissions/", "/decide")
+            {
+                let body: DecideStudioPermissionRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .decide_permission_request(
+                        project_id,
+                        req_id,
+                        body.approve,
+                        body.note.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(decided) => json_response(StatusCode::OK, &map_permission_request(decided)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, thread_id)) =
+                extract_project_pair(path, "/threads/", "/compact-replace")
+            {
+                let body: CompactReplaceStudioThreadRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .compact_and_replace_thread(project_id, thread_id, body.focus.as_deref())
+                    .await
+                {
+                    Ok(result) => json_response(
+                        StatusCode::CREATED,
+                        &CompactReplaceStudioThreadResponse {
+                            thread: map_thread(result.thread),
+                            memory_summary: result.memory_summary,
+                            memory_saved: result.memory_saved,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, session_id)) =
+                extract_project_pair(path, "/sessions/", "/approve")
+            {
+                let body: ApproveStudioChatRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.approve_session(
+                    project_id,
+                    session_id,
+                    &body.request_id,
+                    &body.decision,
+                    body.scope.as_deref(),
+                    body.reason.as_deref(),
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, session_id)) =
+                extract_project_pair(path, "/sessions/", "/answer")
+            {
+                let body: AnswerStudioQuestionRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let answers = body
+                    .answers
+                    .into_iter()
+                    .map(|a| meerai_session::QuestionAnswer {
+                        header: a.header,
+                        selected: a.selected,
+                    })
+                    .collect();
+                return match mount.engine.answer_session_question(
+                    project_id,
+                    session_id,
+                    &body.request_id,
+                    answers,
+                    body.cancel,
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/constitution/propose")
+            {
+                let body: ProposeStudioConstitutionRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .propose_constitution_update_with_llm(project_id, &body.prompt)
+                    .await
+                {
+                    Ok(prop) => json_response(
+                        StatusCode::OK,
+                        &ProposeStudioConstitutionResponse {
+                            base_sha256: prop.base_sha256,
+                            current_version: prop.current_version,
+                            proposed_content: prop.proposed_content,
+                            diff_lines: prop
+                                .diff_lines
+                                .into_iter()
+                                .map(mapper::map_unified_line)
+                                .collect(),
+                            generated_by: prop.generated_by,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/roles") {
+                let body: StudioCustomRoleRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.upsert_custom_role(
+                    project_id,
+                    meerai_studio::StudioCustomRoleSpec {
+                        role_id: body.role_id,
+                        label: body.label,
+                        discipline_group: body.discipline_group,
+                        summary: body.summary,
+                        instructions: body.instructions,
+                        tool_profile: body.tool_profile,
+                        approval_mode: body.approval_mode,
+                        mcp_servers: body.mcp_servers,
+                        max_cost_usd: body.max_cost_usd,
+                    },
+                ) {
+                    Ok(role) => json_response(StatusCode::OK, &role),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/tools") {
+                let body: StudioCustomToolDto = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.save_project_custom_tool(
+                    project_id,
+                    meerai_common::workspace_tools::CustomWorkspaceTool {
+                        id: body.id,
+                        description: body.description,
+                        command: body.command,
+                        args: body.args,
+                        enabled: body.enabled,
+                        effect: meerai_studio::parse_custom_tool_effect(&body.effect),
+                        timeout_ms: body.timeout_ms,
+                        parameters: None,
+                    },
+                ) {
+                    Ok(tool) => json_response(
+                        StatusCode::OK,
+                        &StudioCustomToolDto {
+                            id: tool.id,
+                            description: tool.description,
+                            command: tool.command,
+                            args: tool.args,
+                            enabled: tool.enabled,
+                            effect: format!("{:?}", tool.effect).to_ascii_lowercase(),
+                            timeout_ms: tool.timeout_ms,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/chat/cancel")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.cancel_chat(project_id) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/chat/approve")
+            {
+                let body: ApproveStudioChatRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.approve_chat(
+                    project_id,
+                    &body.request_id,
+                    &body.decision,
+                    body.scope.as_deref(),
+                    body.reason.as_deref(),
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/chat/reset")
+            {
+                let body: ResetStudioChatRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .reset_chat(project_id, body.role_id.as_deref())
+                    .await
+                {
+                    Ok(chat) => json_response(StatusCode::OK, &map_chat_state(chat)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -1459,6 +2650,287 @@ async fn dispatch_post(
                     &body.body,
                 ) {
                     Ok(comment) => json_response(StatusCode::CREATED, &map_review_comment(comment)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/milestones")
+            {
+                let body: CreateStudioMilestoneRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.create_milestone(
+                    project_id,
+                    &body.title,
+                    &body.description,
+                    body.sort_order,
+                    body.target_date,
+                ) {
+                    Ok(ms) => json_response(StatusCode::CREATED, &map_milestone(ms)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/retry")
+            {
+                let body: RetryStudioCrSubtaskRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.retry_cr_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    body.prompt.as_deref(),
+                    body.fresh_session,
+                ) {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, review_id)) =
+                extract_project_pair(path, "/change-requests/from-review/", "")
+            {
+                let body: CreateStudioCrFromReviewRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.create_change_request_from_review(
+                    project_id,
+                    review_id,
+                    body.milestone_id,
+                ) {
+                    Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/execute")
+            {
+                let body: ExecuteStudioCrRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let mode = match body.execution_mode.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => match StudioExecutionMode::parse(raw) {
+                        Ok(m) => Some(m),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    _ => None,
+                };
+                if let Some(raw_schedule) =
+                    body.schedule.as_deref().filter(|s| !s.trim().is_empty())
+                {
+                    let schedule = match meerai_studio::StudioCrScheduleMode::parse(raw_schedule) {
+                        Ok(s) => s,
+                        Err(err) => return studio_err_response(err),
+                    };
+                    return match mount
+                        .engine
+                        .schedule_change_request(
+                            project_id,
+                            cr_id,
+                            mode,
+                            schedule,
+                            body.advisor_role.as_deref(),
+                        )
+                        .await
+                    {
+                        Ok(outcome) => json_response(
+                            StatusCode::OK,
+                            &map_change_request_for_mount(mount, outcome.change_request),
+                        ),
+                        Err(err) => studio_err_response(err),
+                    };
+                }
+                return match mount.engine.execute_change_request(project_id, cr_id, mode) {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/change-requests/reorder")
+            {
+                let body: ReorderStudioChangeRequestsRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .reorder_change_requests(project_id, body.ordered_ids)
+                {
+                    Ok(items) => json_response(
+                        StatusCode::OK,
+                        &StudioChangeRequestsResponse {
+                            change_requests: items
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/stop")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.stop_change_request(project_id, cr_id) {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/continue")
+            {
+                let body: ContinueStudioCrRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let schedule = match body.schedule.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match meerai_studio::StudioCrScheduleMode::parse(raw) {
+                            Ok(s) => s,
+                            Err(err) => return studio_err_response(err),
+                        }
+                    }
+                    _ => meerai_studio::StudioCrScheduleMode::Parallel,
+                };
+                return match mount
+                    .engine
+                    .continue_change_request(project_id, cr_id, body.prompt.as_deref(), schedule)
+                    .await
+                {
+                    Ok(outcome) => json_response(
+                        StatusCode::OK,
+                        &map_change_request_for_mount(mount, outcome.change_request),
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/steer")
+            {
+                let body: SteerStudioCrRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .steer_change_request(project_id, cr_id, &body.prompt)
+                {
+                    Ok(steered) => {
+                        json_response(StatusCode::OK, &SteerStudioCrResponse { steered })
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/revert")
+            {
+                let body: RevertStudioCrRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .revert_change_request(project_id, cr_id, body.force)
+                {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/apply")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.apply_change_request(project_id, cr_id) {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/request-changes")
+            {
+                let body: RequestStudioCrChangesRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .request_changes_on_cr(project_id, cr_id, &body.feedback)
+                {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/change-requests")
+            {
+                let body: CreateStudioChangeRequestRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let mode = match body.execution_mode.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => match StudioExecutionMode::parse(raw) {
+                        Ok(m) => Some(m),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    _ => None,
+                };
+                return match mount.engine.create_change_request(
+                    project_id,
+                    body.milestone_id,
+                    &body.title,
+                    &body.brief,
+                    body.acceptance_criteria,
+                    mode,
+                ) {
+                    Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/changes/stage")
+            {
+                let body: StudioGitStageRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.stage_project_git_file(
+                    project_id,
+                    &body.path,
+                    body.staged,
+                ) {
+                    Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -1571,12 +3043,12 @@ async fn dispatch_post(
                 let res = if let Some(token) = body.bearer_token.as_deref() {
                     mount
                         .engine
-                        .store_mcp_bearer(&body.project_id, server, token)
+                        .store_mcp_bearer(body.project_id.as_deref(), server, token)
                         .await
                 } else {
                     mount
                         .engine
-                        .store_mcp_env(&body.project_id, server, body.env)
+                        .store_mcp_env(body.project_id.as_deref(), server, body.env)
                         .await
                 };
                 return match res {
@@ -1593,11 +3065,15 @@ async fn dispatch_post(
                 };
             }
             if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/oauth/start") {
-                let body: StudioMcpProjectRequest = match parse_json(req).await {
+                let body: StudioMcpProjectRequest = match parse_optional_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.start_mcp_oauth(&body.project_id, server).await {
+                return match mount
+                    .engine
+                    .start_mcp_oauth(body.project_id.as_deref(), server)
+                    .await
+                {
                     Ok(started) => json_response(
                         StatusCode::OK,
                         &StudioMcpOAuthStartDto {
@@ -1615,7 +3091,7 @@ async fn dispatch_post(
                 };
                 return match mount
                     .engine
-                    .complete_mcp_oauth(&body.project_id, server, &body.callback_input)
+                    .complete_mcp_oauth(body.project_id.as_deref(), server, &body.callback_input)
                     .await
                 {
                     Ok(status) => json_response(
@@ -1631,11 +3107,40 @@ async fn dispatch_post(
                 };
             }
             if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/test") {
-                let body: StudioMcpProjectRequest = match parse_json(req).await {
+                let body: StudioMcpProjectRequest = match parse_optional_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.test_mcp_server(&body.project_id, server).await {
+                return match mount
+                    .engine
+                    .test_mcp_server(body.project_id.as_deref(), server)
+                    .await
+                {
+                    Ok(statuses) => json_response(
+                        StatusCode::OK,
+                        &statuses
+                            .into_iter()
+                            .map(|status| StudioMcpAuthStatusDto {
+                                server: status.server,
+                                has_credential: status.has_token || !status.env_keys.is_empty(),
+                                status: format!("{:?}", status.status).to_ascii_lowercase(),
+                                detail: status.detail,
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/reconnect") {
+                let body: StudioMcpProjectRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .reconnect_mcp_server(body.project_id.as_deref(), server)
+                    .await
+                {
                     Ok(statuses) => json_response(
                         StatusCode::OK,
                         &statuses
@@ -1661,6 +3166,84 @@ async fn dispatch_put(
     req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if path == "/api/studio/defaults/model" {
+        return providers::handle_set_default_model_with(&mount.opener, &mount.registry, req).await;
+    }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/defaults") {
+        let body: UpdateStudioProjectDefaultsRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.update_project_defaults(
+            id,
+            body.default_provider,
+            body.default_model,
+            body.default_effort,
+        ) {
+            Ok(doc) => json_response(StatusCode::OK, &map_manifest(doc)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/network") {
+        let body: UpdateStudioNetworkPolicyRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let mode = match meerai_store::NetworkAccessMode::parse(&body.mode) {
+            Ok(m) => m,
+            Err(err) => {
+                return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest, &err);
+            }
+        };
+        return match mount
+            .engine
+            .update_project_network_policy(id, mode, body.allowlist)
+        {
+            Ok(policy) => json_response(
+                StatusCode::OK,
+                &StudioNetworkPolicyDto {
+                    mode: policy.mode.as_str().to_string(),
+                    allowlist: policy.allowlist,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/governance") {
+        let body: StudioProjectGovernanceRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.update_project_governance(
+            id,
+            body.project_max_cost_usd,
+            body.role_tier_models,
+        ) {
+            Ok(project) => json_response(StatusCode::OK, &map_project(project)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, role_id)) = extract_project_pair(path, "/workers/", "/instructions") {
+        let body: UpdateStudioRoleInstructionsRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount
+            .engine
+            .write_role_instructions(project_id, role_id, &body.content)
+        {
+            Ok(doc) => json_response(
+                StatusCode::OK,
+                &StudioRoleInstructionsResponse {
+                    project_id: doc.project_id,
+                    role_id: doc.role_id,
+                    rel_path: doc.rel_path,
+                    content: doc.content,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/document") {
         let body: UpdateStudioDocumentRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -1749,6 +3332,12 @@ async fn dispatch_put(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, binary_id)) = extract_project_pair(path, "/binaries/", "") {
+        return match mount.engine.remove_project_binary(project_id, binary_id) {
+            Ok(status) => json_response(StatusCode::OK, &map_binary_status(status)),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/config") {
         let body: UpdateStudioMcpConfigRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -1783,23 +3372,7 @@ async fn dispatch_put(
             .engine
             .update_manifest(id, &body.content, body.base_sha256.as_deref())
         {
-            Ok(doc) => json_response(
-                StatusCode::OK,
-                &StudioManifestResponse {
-                    project_id: doc.project_id,
-                    rel_path: doc.rel_path,
-                    content: doc.content,
-                    sha256: doc.sha256,
-                    studio_kind: doc.manifest.studio_kind.as_str().to_string(),
-                    modules: doc
-                        .manifest
-                        .modules
-                        .into_iter()
-                        .map(|m| m.as_str().to_string())
-                        .collect(),
-                    target_runtime: doc.manifest.target_runtime,
-                },
-            ),
+            Ok(doc) => json_response(StatusCode::OK, &map_manifest(doc)),
             Err(err) => studio_err_response(err),
         };
     }
@@ -1857,15 +3430,35 @@ async fn dispatch_delete(
     req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if let Some((project_id, binary_id)) = extract_project_pair(path, "/binaries/", "") {
+        return match mount.engine.remove_project_binary(project_id, binary_id) {
+            Ok(status) => json_response(StatusCode::OK, &map_binary_status(status)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/config") {
+        let query = parse_query_params(req.uri().query());
+        let project_id = query
+            .get("projectId")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty());
+        return match mount
+            .engine
+            .delete_mcp_server_config(project_id, server)
+            .await
+        {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/credentials") {
         let query = parse_query_params(req.uri().query());
-        let Some(project_id) = query.get("projectId").map(String::as_str) else {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                ApiErrorCode::BadRequest,
-                "missing projectId query parameter",
-            );
-        };
+        let project_id = query
+            .get("projectId")
+            .map(String::as_str)
+            .filter(|s| !s.trim().is_empty());
         return match mount.engine.clear_mcp_credentials(project_id, server).await {
             Ok(status) => json_response(
                 StatusCode::OK,
@@ -1876,6 +3469,54 @@ async fn dispatch_delete(
                     detail: status.detail,
                 },
             ),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(id) = extract_single_id(path, "/api/studio/media-providers/") {
+        return match mount.engine.delete_media_provider(id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, thread_id)) = extract_project_pair(path, "/threads/", "") {
+        return match mount.engine.delete_thread(project_id, thread_id).await {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, role_id)) = extract_project_pair(path, "/roles/", "") {
+        return match mount.engine.delete_custom_role(project_id, role_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, tool_id)) = extract_project_pair(path, "/tools/", "") {
+        return match mount.engine.delete_project_custom_tool(project_id, tool_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
+        return match mount.engine.delete_milestone(project_id, milestone_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, cr_id)) = extract_project_pair(path, "/change-requests/", "") {
+        return match mount.engine.delete_change_request(project_id, cr_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
             Err(err) => studio_err_response(err),
         };
     }
@@ -1919,6 +3560,118 @@ async fn dispatch_patch(
     req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if let Some(project_id) = extract_single_id(path, "/api/studio/projects/") {
+        let body: RenameStudioProjectRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.rename_project(project_id, &body.name) {
+            Ok(project) => json_response(StatusCode::OK, &map_project(project)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
+        let body: UpdateStudioMilestoneRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let status = match body.status.as_deref() {
+            Some(raw) => match StudioMilestoneStatus::parse(raw) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            None => None,
+        };
+        return match mount.engine.update_milestone(
+            project_id,
+            milestone_id,
+            StudioMilestonePatch {
+                title: body.title,
+                description: body.description,
+                status,
+                sort_order: body.sort_order,
+                target_date: body.target_date.map(Some),
+            },
+        ) {
+            Ok(ms) => json_response(StatusCode::OK, &map_milestone(ms)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, cr_id)) = extract_project_pair(path, "/change-requests/", "") {
+        let body: UpdateStudioChangeRequestRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let status = match body.status.as_deref() {
+            Some(raw) => match StudioChangeRequestStatus::parse(raw) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            None => None,
+        };
+        let execution_mode = match body.execution_mode.as_deref() {
+            Some(raw) => match StudioExecutionMode::parse(raw) {
+                Ok(m) => Some(m),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            None => None,
+        };
+        return match mount.engine.update_change_request(
+            project_id,
+            cr_id,
+            StudioChangeRequestPatch {
+                milestone_id: body.milestone_id.map(Some),
+                title: body.title,
+                brief: body.brief,
+                acceptance_criteria: body.acceptance_criteria,
+                status,
+                execution_mode,
+                sort_order: body.sort_order,
+                ..Default::default()
+            },
+        ) {
+            Ok(cr) => json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, thread_id)) = extract_project_pair(path, "/threads/", "") {
+        let body: UpdateStudioThreadRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let Some(role_id) = body.role_id.as_deref() else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                "roleId is required",
+            );
+        };
+        return match mount
+            .engine
+            .update_thread_role(project_id, thread_id, role_id)
+        {
+            Ok(thread) => json_response(StatusCode::OK, &map_thread(thread)),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, review_id)) = extract_project_pair(path, "/reviews/", "") {
         let body: UpdateStudioReviewStatusRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -1947,6 +3700,10 @@ async fn dispatch_patch(
 
 fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<RespBody> {
     let mut studio_rx = mount.engine.subscribe();
+    let mut registry_rx = match mount.registry.subscribe(None) {
+        meerai_host::SubscribeResult::Replay { rx, .. }
+        | meerai_host::SubscribeResult::ResyncRequired { rx, .. } => rx,
+    };
     let mut stop_rx: watch::Receiver<bool> = state.shutdown_rx.clone();
     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, Infallible>>(SSE_CHANNEL_CAPACITY);
     let mut seq = 0u64;
@@ -1960,6 +3717,18 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                 _ = keepalive.tick() => {
                     if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive\n\n")))).await.is_err() {
                         break;
+                    }
+                }
+                reg_ev = registry_rx.recv() => {
+                    if let Ok(ev) = reg_ev
+                        && matches!(ev.kind, meerai_host::RegistryEventKind::ProvidersUpdated)
+                        && let Ok(json) = serde_json::to_string(&StudioSseEvent::ProvidersUpdated)
+                    {
+                        seq += 1;
+                        let frame = format!("id: {seq}\ndata: {json}\n\n");
+                        if tx.send(Ok(Frame::data(Bytes::from(frame)))).await.is_err() {
+                            break;
+                        }
                     }
                 }
                 ev = studio_rx.recv() => {
@@ -2014,6 +3783,134 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     review_id,
                                     status,
                                 },
+                                StudioEvent::CheckpointCreated {
+                                    project_id,
+                                    checkpoint_id,
+                                } => StudioSseEvent::CheckpointCreated {
+                                    project_id,
+                                    checkpoint_id,
+                                },
+                                StudioEvent::ThreadUpdated {
+                                    project_id,
+                                    thread_id,
+                                    status,
+                                    title,
+                                } => StudioSseEvent::ThreadUpdated {
+                                    project_id,
+                                    thread_id,
+                                    status,
+                                    title,
+                                },
+                                StudioEvent::ChatDelta {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    kind,
+                                    text,
+                                } => StudioSseEvent::ChatDelta {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    kind,
+                                    text,
+                                },
+                                StudioEvent::ChatToolCall {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    tool_name,
+                                    status,
+                                } => StudioSseEvent::ChatToolCall {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    tool_name,
+                                    status,
+                                },
+                                StudioEvent::ApprovalRequested {
+                                    project_id,
+                                    thread_id,
+                                    job_id,
+                                    session_id,
+                                    request_id,
+                                    tool_name,
+                                    summary,
+                                    effect,
+                                } => StudioSseEvent::ApprovalRequested {
+                                    project_id,
+                                    thread_id,
+                                    job_id,
+                                    session_id,
+                                    request_id,
+                                    tool_name,
+                                    summary,
+                                    effect,
+                                },
+                                StudioEvent::QuestionRequested {
+                                    project_id,
+                                    thread_id,
+                                    job_id,
+                                    session_id,
+                                    request_id,
+                                } => StudioSseEvent::QuestionRequested {
+                                    project_id,
+                                    thread_id,
+                                    job_id,
+                                    session_id,
+                                    request_id,
+                                },
+                                StudioEvent::ConstitutionUpdated {
+                                    project_id,
+                                    version,
+                                } => StudioSseEvent::ConstitutionUpdated {
+                                    project_id,
+                                    version,
+                                },
+                                StudioEvent::ChangeRequestUpdated {
+                                    project_id,
+                                    change_request_id,
+                                    status,
+                                } => StudioSseEvent::ChangeRequestUpdated {
+                                    project_id,
+                                    change_request_id,
+                                    status,
+                                },
+                                StudioEvent::MilestoneUpdated {
+                                    project_id,
+                                    milestone_id,
+                                    status,
+                                } => StudioSseEvent::MilestoneUpdated {
+                                    project_id,
+                                    milestone_id,
+                                    status,
+                                },
+                                StudioEvent::WorkspaceChanged { project_id, paths } => {
+                                    StudioSseEvent::WorkspaceChanged { project_id, paths }
+                                }
+                                StudioEvent::PermissionRequested {
+                                    project_id,
+                                    request_id,
+                                    role_id,
+                                    kind,
+                                    target,
+                                    reason,
+                                } => StudioSseEvent::PermissionRequested {
+                                    project_id,
+                                    request_id,
+                                    role_id,
+                                    kind,
+                                    target,
+                                    reason,
+                                },
+                                StudioEvent::PermissionUpdated {
+                                    project_id,
+                                    request_id,
+                                    status,
+                                } => StudioSseEvent::PermissionUpdated {
+                                    project_id,
+                                    request_id,
+                                    status,
+                                },
                                 StudioEvent::WorkerConfigUpdated {
                                     project_id,
                                     role_id,
@@ -2033,6 +3930,7 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     job_id,
                                     status,
                                 },
+                                StudioEvent::ProvidersUpdated => StudioSseEvent::ProvidersUpdated,
                             };
                             let Ok(json) = serde_json::to_string(&dto) else {
                                 continue;
@@ -2063,6 +3961,80 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
         .unwrap_or_else(|_| internal_error("failed to build studio SSE stream"))
 }
 
+fn map_milestone(ms: StudioMilestone) -> StudioMilestoneDto {
+    StudioMilestoneDto {
+        id: ms.id,
+        project_id: ms.project_id,
+        title: ms.title,
+        description: ms.description,
+        status: ms.status.as_str().to_string(),
+        sort_order: ms.sort_order,
+        target_date: ms.target_date,
+        created_at_ms: ms.created_at_ms,
+        updated_at_ms: ms.updated_at_ms,
+    }
+}
+
+fn map_change_request(cr: StudioChangeRequest) -> StudioChangeRequestDto {
+    map_change_request_with_subtasks(cr, Vec::new())
+}
+
+fn map_change_request_for_mount(
+    mount: &StudioMount,
+    cr: StudioChangeRequest,
+) -> StudioChangeRequestDto {
+    let subtasks = mount
+        .engine
+        .list_cr_subtasks(&cr.project_id, &cr.id)
+        .unwrap_or_default();
+    map_change_request_with_subtasks(cr, subtasks)
+}
+
+fn map_change_request_with_subtasks(
+    cr: StudioChangeRequest,
+    subtasks: Vec<StudioCrSubtask>,
+) -> StudioChangeRequestDto {
+    StudioChangeRequestDto {
+        id: cr.id,
+        project_id: cr.project_id,
+        milestone_id: cr.milestone_id,
+        title: cr.title,
+        brief: cr.brief,
+        acceptance_criteria: cr.acceptance_criteria,
+        status: cr.status.as_str().to_string(),
+        execution_mode: cr.execution_mode.as_str().to_string(),
+        worktree_path: cr.worktree_path,
+        base_checkpoint_id: cr.base_checkpoint_id,
+        head_checkpoint_id: cr.head_checkpoint_id,
+        thread_id: cr.thread_id,
+        sort_order: cr.sort_order,
+        subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
+        total_cost_usd: cr.total_cost_usd,
+        created_at_ms: cr.created_at_ms,
+        updated_at_ms: cr.updated_at_ms,
+    }
+}
+
+fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
+    StudioCrSubtaskDto {
+        id: st.id,
+        change_request_id: st.change_request_id,
+        project_id: st.project_id,
+        role_id: st.role_id,
+        title: st.title,
+        prompt_text: st.prompt_text,
+        depends_on: st.depends_on,
+        status: st.status.as_str().to_string(),
+        job_id: st.job_id,
+        thread_id: st.thread_id,
+        output_paths: st.output_paths,
+        handoff_note: st.handoff_note,
+        cost_usd: st.cost_usd,
+        created_at_ms: st.created_at_ms,
+        completed_at_ms: st.completed_at_ms,
+    }
+}
+
 fn map_project(project: StudioProject) -> StudioProjectDto {
     StudioProjectDto {
         id: project.id,
@@ -2089,12 +4061,169 @@ fn parse_modules(raw_list: &[String]) -> Result<Vec<StudioModule>, String> {
         .collect()
 }
 
+fn map_manifest(doc: meerai_studio::StudioManifestDocument) -> StudioManifestResponse {
+    StudioManifestResponse {
+        project_id: doc.project_id,
+        rel_path: doc.rel_path,
+        content: doc.content,
+        sha256: doc.sha256,
+        studio_kind: doc.manifest.studio_kind.as_str().to_string(),
+        modules: doc
+            .manifest
+            .modules
+            .into_iter()
+            .map(|m| m.as_str().to_string())
+            .collect(),
+        target_runtime: doc.manifest.target_runtime,
+        default_provider: doc.manifest.default_provider,
+        default_model: doc.manifest.default_model,
+        default_effort: doc.manifest.default_effort,
+    }
+}
+
+fn map_chat_state(chat: meerai_studio::StudioChatState) -> StudioChatStateResponse {
+    StudioChatStateResponse {
+        project_id: chat.project_id,
+        thread_id: chat.thread_id,
+        session_id: chat.session_id,
+        role_id: chat.role_id,
+        role_label: chat.role_label,
+        provider: chat.provider,
+        model: chat.model,
+        effort: chat.effort,
+        temperature: chat.temperature,
+        approval_mode: chat.approval_mode,
+        status: chat.status,
+        active_tool: chat.active_tool,
+        streaming_text: chat.streaming_text,
+        streaming_reasoning: chat.streaming_reasoning,
+        entries: chat
+            .entries
+            .into_iter()
+            .map(|e| StudioChatEntryDto {
+                id: e.id,
+                kind: e.kind,
+                role: e.role,
+                text: e.text,
+                reasoning: e.reasoning,
+                tool_name: e.tool_name,
+                args: e.args,
+                output: e.output,
+                edit_diff: e
+                    .edit_diff
+                    .into_iter()
+                    .map(mapper::map_unified_line)
+                    .collect(),
+                status: e.status,
+                at_ms: e.at_ms,
+            })
+            .collect(),
+        pending_approvals: chat
+            .pending_approvals
+            .into_iter()
+            .map(|a| StudioChatApprovalDto {
+                request_id: a.request_id,
+                tool_name: a.tool_name,
+                summary: a.summary,
+                effect: a.effect,
+            })
+            .collect(),
+        pending_questions: chat
+            .pending_questions
+            .into_iter()
+            .map(|q| StudioChatQuestionDto {
+                request_id: q.request_id,
+                questions: map_question_prompt_dtos(q.questions),
+            })
+            .collect(),
+        error: chat.error,
+    }
+}
+
+fn map_question_prompt_dtos(
+    prompts: Vec<meerai_studio::StudioChatQuestionPrompt>,
+) -> Vec<StudioChatQuestionPromptDto> {
+    prompts
+        .into_iter()
+        .map(|p| StudioChatQuestionPromptDto {
+            header: p.header,
+            question: p.question,
+            options: p
+                .options
+                .into_iter()
+                .map(|o| StudioChatQuestionOptionDto {
+                    label: o.label,
+                    description: o.description,
+                })
+                .collect(),
+            multi_select: p.multi_select,
+        })
+        .collect()
+}
+
+fn map_binary_status(s: meerai_studio::StudioBinaryStatus) -> StudioBinaryStatusDto {
+    let source = match s.source {
+        meerai_studio::StudioBinarySource::Project => "project",
+        meerai_studio::StudioBinarySource::StudioCache => "studio_cache",
+        meerai_studio::StudioBinarySource::System => "system",
+        meerai_studio::StudioBinarySource::None => "none",
+    }
+    .to_string();
+    StudioBinaryStatusDto {
+        id: s.id,
+        label: s.label,
+        description: s.description,
+        replaces: s.replaces,
+        executable: s.executable,
+        preferred_rel_path: s.preferred_rel_path,
+        source,
+        resolved_path: s.resolved_path,
+        project_bin_path: s.project_bin_path,
+        cache_bin_path: s.cache_bin_path,
+        recommended_hosts: s.recommended_hosts,
+        installable: s.installable,
+    }
+}
+
+fn map_permission_request(r: meerai_store::StudioPermissionRequest) -> StudioPermissionRequestDto {
+    StudioPermissionRequestDto {
+        id: r.id,
+        project_id: r.project_id,
+        thread_id: r.thread_id,
+        role_id: r.role_id,
+        kind: r.kind.as_str().to_string(),
+        target: r.target,
+        reason: r.reason,
+        status: r.status.as_str().to_string(),
+        decision_note: r.decision_note,
+        created_at_ms: r.created_at_ms,
+        updated_at_ms: r.updated_at_ms,
+    }
+}
+
+fn map_thread(t: meerai_store::StudioThread) -> StudioThreadDto {
+    StudioThreadDto {
+        id: t.id,
+        project_id: t.project_id,
+        kind: t.kind.as_str().to_string(),
+        role_id: t.role_id,
+        change_request_id: t.change_request_id,
+        session_id: t.session_id,
+        title: t.title,
+        status: t.status.as_str().to_string(),
+        worktree_path: t.worktree_path,
+        created_at_ms: t.created_at_ms,
+        updated_at_ms: t.updated_at_ms,
+    }
+}
+
 fn map_worker(worker: StudioWorkerView) -> StudioWorkerDto {
     StudioWorkerDto {
         project_id: worker.project_id,
         role_id: worker.role_id,
         label: worker.label,
         discipline_group: worker.discipline_group,
+        summary: worker.summary,
         provider: worker.provider,
         model: worker.model,
         effort: worker.effort,
@@ -2306,7 +4435,9 @@ fn studio_err_response(err: StudioError) -> Response<RespBody> {
         | StudioError::Conflict(_)
         | StudioError::ApprovalRequired(_) => (StatusCode::CONFLICT, ApiErrorCode::ConflictStale),
         StudioError::BudgetExceeded(_) => (StatusCode::PAYMENT_REQUIRED, ApiErrorCode::BadRequest),
+        StudioError::Upstream(_) => (StatusCode::BAD_GATEWAY, ApiErrorCode::Internal),
         StudioError::Io(_) | StudioError::Internal(_) => {
+            eprintln!("studio API error: {err}");
             (StatusCode::INTERNAL_SERVER_ERROR, ApiErrorCode::Internal)
         }
     };
@@ -2315,6 +4446,31 @@ fn studio_err_response(err: StudioError) -> Response<RespBody> {
         other => other.to_string(),
     };
     json_error(status, code, &message)
+}
+
+fn extract_project_cr_subtask_suffix<'a>(
+    path: &'a str,
+    suffix: &str,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    let rest = path.strip_prefix("/api/studio/projects/")?;
+    let trimmed = if suffix.is_empty() {
+        rest
+    } else {
+        rest.strip_suffix(suffix)?
+    };
+    let (project_id, after_cr) = trimmed.split_once("/change-requests/")?;
+    let (cr_id, subtask_id) = after_cr.split_once("/subtasks/")?;
+    if project_id.is_empty()
+        || cr_id.is_empty()
+        || subtask_id.is_empty()
+        || project_id.contains('/')
+        || cr_id.contains('/')
+        || subtask_id.contains('/')
+    {
+        None
+    } else {
+        Some((project_id, cr_id, subtask_id))
+    }
 }
 
 fn extract_project_pair<'a>(path: &'a str, mid: &str, suffix: &str) -> Option<(&'a str, &'a str)> {
@@ -2458,7 +4614,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -2501,6 +4657,8 @@ mod tests {
                 modules: Some(vec!["game".to_string(), "audio".to_string()]),
                 target_runtime: None,
                 scaffold: true,
+                git_user_name: Some("Studio Tester".to_string()),
+                git_user_email: Some("tester@example.com".to_string()),
             })
             .send()
             .await
@@ -2508,6 +4666,13 @@ mod tests {
         assert_eq!(create_resp.status(), StatusCode::CREATED);
         let project: StudioProjectDto = create_resp.json().await.unwrap();
         assert_eq!(project.modules, vec!["game", "audio"]);
+        let git_defaults_resp = client
+            .get(format!("{base}/api/studio/git/defaults"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(git_defaults_resp.status(), StatusCode::OK);
+        let _: StudioGitDefaultsResponse = git_defaults_resp.json().await.unwrap();
 
         let stale = client
             .put(format!(
@@ -2558,6 +4723,47 @@ mod tests {
             .unwrap();
         assert!(workers.workers.iter().any(|w| w.role_id == "artist-2d"));
 
+        let plain_dir = tmp.path().join("plain-open-dir");
+        std::fs::create_dir_all(plain_dir.join("notes")).unwrap();
+        std::fs::write(plain_dir.join("notes/todo.md"), "ship it\n").unwrap();
+        let needs_setup: OpenStudioProjectResponse = client
+            .post(format!("{base}/api/studio/projects/open"))
+            .header("Origin", &origin)
+            .json(&OpenStudioProjectRequest {
+                root_path: plain_dir.to_string_lossy().to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(needs_setup.status, OpenStudioProjectStatus::NeedsSetup);
+        assert_eq!(needs_setup.suggested_name, "plain-open-dir");
+        assert!(!needs_setup.has_manifest);
+
+        let files_res: StudioProjectFilesResponse = client
+            .get(format!("{base}/api/studio/projects/{}/files", project.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(files_res.project_id, project.id);
+        let const_file: StudioFileReadResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/files/read?path=CONSTITUTION.md",
+                project.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!const_file.content.is_empty());
+
         let update_worker = client
             .put(format!(
                 "{base}/api/studio/projects/{}/workers/artist-2d",
@@ -2577,6 +4783,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(update_worker.status(), StatusCode::OK);
+
+        let proj_defaults_res: StudioManifestResponse = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/defaults",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioProjectDefaultsRequest {
+                default_provider: Some("openai".to_string()),
+                default_model: Some("gpt-5".to_string()),
+                default_effort: Some("high".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            proj_defaults_res.default_provider.as_deref(),
+            Some("openai")
+        );
+        assert_eq!(proj_defaults_res.default_model.as_deref(), Some("gpt-5"));
+        assert_eq!(proj_defaults_res.default_effort.as_deref(), Some("high"));
+
+        let chat_res: StudioChatStateResponse = client
+            .get(format!("{base}/api/studio/projects/{}/chat", project.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat_res.role_id, "director");
+        assert_eq!(chat_res.provider, "openai");
+        assert_eq!(chat_res.model, "gpt-5");
+        assert_eq!(chat_res.status, "idle");
+
+        let _ = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/tech-artist-3d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: None,
+                model: None,
+                effort: None,
+                mcp_servers: vec!["blender".to_string()],
+                tool_profile: "creative".to_string(),
+                approval_mode: "ask".to_string(),
+                max_cost_usd: None,
+            })
+            .send()
+            .await
+            .unwrap();
 
         let editor_blocked = client
             .post(format!(
@@ -2629,7 +4891,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del.status(), StatusCode::OK);
-        assert!(tmp.path().join("demo/.meerai/studio.jsonc").is_file());
+        assert!(tmp.path().join("demo/studio.jsonc").is_file());
 
         server.shutdown().await.unwrap();
     }
@@ -2844,7 +5106,7 @@ mod tests {
             .create_project(CreateStudioProjectInput {
                 name: "AI HTTP".to_string(),
                 root_path: proj_dir,
-                template_id: "ai_dev".to_string(),
+                template_id: "dev".to_string(),
                 studio_kind: None,
                 modules: None,
                 target_runtime: None,
@@ -2861,7 +5123,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3056,7 +5318,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3180,7 +5442,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3280,7 +5542,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3410,7 +5672,7 @@ mod tests {
 
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3561,7 +5823,7 @@ mod tests {
         .unwrap();
         let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
         cfg.studio = Some(StudioMountConfig {
-            engine,
+            engine: engine.clone(),
             opener: studio_opener,
             registry: studio_registry,
         });
@@ -3583,6 +5845,8 @@ mod tests {
                 modules: None,
                 target_runtime: None,
                 scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
             })
             .send()
             .await
@@ -3601,6 +5865,8 @@ mod tests {
                 modules: None,
                 target_runtime: None,
                 scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
             })
             .send()
             .await
@@ -3734,6 +6000,1564 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del.status(), StatusCode::OK);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_checkpoints_http_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir.path().to_path_buf()),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let proj: StudioProjectDto = client
+            .post(format!("{base}/api/studio/projects"))
+            .header("Origin", &origin)
+            .json(&CreateStudioProjectRequest {
+                name: "CP Studio".to_string(),
+                root_path: dir.path().to_string_lossy().to_string(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        std::fs::write(dir.path().join("doc.txt"), "v1\n").unwrap();
+        let cp: meerai_protocol::WorkspaceCheckpointSummaryDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/checkpoints",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::CreateWorkspaceCheckpointRequest {
+                workspace: None,
+                label: "baseline".to_string(),
+                reason: Some("before edit".to_string()),
+                snapshot_id: None,
+                tags: vec!["milestone".to_string()],
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cp.label, "baseline");
+        assert_eq!(cp.tags, vec!["milestone"]);
+
+        std::fs::write(dir.path().join("doc.txt"), "v2\n").unwrap();
+        let diff: meerai_protocol::WorkspaceCheckpointDiffDto = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/checkpoints/{}/diff?patch=true",
+                proj.id, cp.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(diff.files_changed, 1);
+        assert!(diff.patch.unwrap_or_default().contains("+v2"));
+
+        let restore: meerai_protocol::WorkspaceCheckpointRestoreReportDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/checkpoints/{}/restore",
+                proj.id, cp.id
+            ))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::RestoreWorkspaceCheckpointRequest {
+                workspace: None,
+                checkpoint_id: cp.id.clone(),
+                paths: None,
+                reason: Some("revert".to_string()),
+                force: false,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(restore.restored_to.id, cp.id);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("doc.txt")).unwrap(),
+            "v1\n"
+        );
+
+        let list: meerai_protocol::WorkspaceCheckpointsResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/checkpoints",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list.checkpoints.len(), 2);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_custom_mcp_and_media_providers_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(dir.path().join("cfg")),
+                data_dir: Some(data_dir.path().to_path_buf()),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let proj_dir = dir.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let proj: StudioProjectDto = client
+            .post(format!("{base}/api/studio/projects"))
+            .header("Origin", &origin)
+            .json(&CreateStudioProjectRequest {
+                name: "MCP Test".to_string(),
+                root_path: proj_dir.display().to_string(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let put_res = client
+            .put(format!("{base}/api/studio/mcp/my-tools/config"))
+            .header("Origin", &origin)
+            .json(&UpdateStudioMcpConfigRequest {
+                project_id: Some(proj.id.clone()),
+                enabled: true,
+                transport: "stdio".to_string(),
+                command: Some("echo".to_string()),
+                args: vec!["ok".to_string()],
+                url: None,
+                env: Default::default(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_res.status(), reqwest::StatusCode::OK);
+
+        let catalog: StudioMcpCatalogResponse = client
+            .get(format!(
+                "{base}/api/studio/mcp/catalog?scope=project&projectId={}",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            catalog
+                .presets
+                .iter()
+                .any(|p| p.id == "my-tools" && p.category == "custom" && p.configured)
+        );
+
+        let del_res = client
+            .delete(format!(
+                "{base}/api/studio/mcp/my-tools/config?projectId={}",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), reqwest::StatusCode::OK);
+
+        let after: StudioMcpCatalogResponse = client
+            .get(format!(
+                "{base}/api/studio/mcp/catalog?scope=project&projectId={}",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!after.presets.iter().any(|p| p.id == "my-tools"));
+
+        let saved_media: StudioMediaProviderDto = client
+            .post(format!("{base}/api/studio/media-providers"))
+            .header("Origin", &origin)
+            .json(&SaveStudioMediaProviderRequest {
+                id: "flux-local".to_string(),
+                name: "Flux Local".to_string(),
+                modality: "image".to_string(),
+                base_url: Some("http://127.0.0.1:8188".to_string()),
+                default_model: Some("flux-dev".to_string()),
+                api_key: Some("secret-key".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved_media.id, "flux-local");
+        assert!(saved_media.has_api_key);
+
+        let media_list: StudioMediaProvidersResponse = client
+            .get(format!("{base}/api/studio/media-providers"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(media_list.providers.len(), 1);
+
+        let media_del = client
+            .delete(format!("{base}/api/studio/media-providers/flux-local"))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(media_del.status(), reqwest::StatusCode::OK);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_phase2_threads_needs_review_constitution_roles_and_tools_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(dir.path().join("cfg")),
+                data_dir: Some(data_dir.path().to_path_buf()),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let proj_dir = dir.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let proj: StudioProjectDto = client
+            .post(format!("{base}/api/studio/projects"))
+            .header("Origin", &origin)
+            .json(&CreateStudioProjectRequest {
+                name: "Phase 2 Test".to_string(),
+                root_path: proj_dir.display().to_string(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let created_thread: StudioThreadDto = client
+            .post(format!("{base}/api/studio/projects/{}/threads", proj.id))
+            .header("Origin", &origin)
+            .json(&CreateStudioThreadRequest {
+                kind: Some("direct_worker".to_string()),
+                role_id: Some("game-designer".to_string()),
+                change_request_id: None,
+                title: Some("Combat Loop".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created_thread.title, "Combat Loop");
+
+        let threads: StudioThreadsResponse = client
+            .get(format!("{base}/api/studio/projects/{}/threads", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(threads.threads.iter().any(|t| t.id == created_thread.id));
+
+        let thread_state: StudioChatStateResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/threads/{}",
+                proj.id, created_thread.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(thread_state.role_id, "game-designer");
+
+        let del_thread = client
+            .delete(format!(
+                "{base}/api/studio/projects/{}/threads/{}",
+                proj.id, created_thread.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_thread.status(), reqwest::StatusCode::OK);
+
+        let needs_review: StudioNeedsReviewResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/needs-review",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(needs_review.approvals.is_empty());
+        assert!(needs_review.questions.is_empty());
+
+        let prop: ProposeStudioConstitutionResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/constitution/propose",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&ProposeStudioConstitutionRequest {
+                prompt: "Keep frame budget under 16ms".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            prop.proposed_content
+                .contains("Keep frame budget under 16ms")
+        );
+        assert!(!prop.diff_lines.is_empty());
+
+        let applied = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/constitution",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioConstitutionRequest {
+                content: prop.proposed_content.clone(),
+                base_sha256: Some(prop.base_sha256.clone()),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(applied.status(), reqwest::StatusCode::OK);
+
+        let stale = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/constitution",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioConstitutionRequest {
+                content: "# stale".to_string(),
+                base_sha256: Some(prop.base_sha256),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+
+        let mut tiers = std::collections::BTreeMap::new();
+        tiers.insert(
+            "director".to_string(),
+            "anthropic/claude-sonnet-4".to_string(),
+        );
+        tiers.insert("builder".to_string(), "openai/gpt-4.1".to_string());
+        tiers.insert(
+            "critic".to_string(),
+            "anthropic/claude-sonnet-4".to_string(),
+        );
+        tiers.insert("fast".to_string(), "openai/gpt-4.1-mini".to_string());
+        let gov = client
+            .put(format!("{base}/api/studio/projects/{}/governance", proj.id))
+            .header("Origin", &origin)
+            .json(&StudioProjectGovernanceRequest {
+                project_max_cost_usd: Some(25.0),
+                role_tier_models: tiers,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gov.status(), reqwest::StatusCode::OK);
+
+        let put_inst = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/director/instructions",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioRoleInstructionsRequest {
+                content: "Always outline milestones first.".to_string(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put_inst.status(), reqwest::StatusCode::OK);
+        let got_inst: StudioRoleInstructionsResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/workers/director/instructions",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(got_inst.content, "Always outline milestones first.");
+
+        let role_res = client
+            .post(format!("{base}/api/studio/projects/{}/roles", proj.id))
+            .header("Origin", &origin)
+            .json(&StudioCustomRoleRequest {
+                role_id: "lore-keeper".to_string(),
+                label: "Lore Keeper".to_string(),
+                discipline_group: "narrative".to_string(),
+                summary: "Maintains world canon".to_string(),
+                instructions: "Protect continuity.".to_string(),
+                tool_profile: "readonly".to_string(),
+                approval_mode: "ask".to_string(),
+                mcp_servers: Vec::new(),
+                max_cost_usd: Some(2.5),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(role_res.status(), reqwest::StatusCode::OK);
+        let workers: StudioWorkersResponse = client
+            .get(format!("{base}/api/studio/projects/{}/workers", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(workers.workers.iter().any(|w| w.role_id == "lore-keeper"));
+
+        let del_role = client
+            .delete(format!(
+                "{base}/api/studio/projects/{}/roles/lore-keeper",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_role.status(), reqwest::StatusCode::OK);
+
+        let save_tool = client
+            .post(format!("{base}/api/studio/projects/{}/tools", proj.id))
+            .header("Origin", &origin)
+            .json(&StudioCustomToolDto {
+                id: "lint-assets".to_string(),
+                description: "Run asset check".to_string(),
+                command: "echo".to_string(),
+                args: vec!["ok".to_string()],
+                enabled: true,
+                effect: "read".to_string(),
+                timeout_ms: 5000,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_tool.status(), reqwest::StatusCode::OK);
+        let tools: StudioCustomToolsResponse = client
+            .get(format!("{base}/api/studio/projects/{}/tools", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(tools.tools.iter().any(|t| t.id == "lint-assets"));
+
+        let del_tool = client
+            .delete(format!(
+                "{base}/api/studio/projects/{}/tools/lint-assets",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_tool.status(), reqwest::StatusCode::OK);
+
+        let skills_res = client
+            .get(format!("{base}/api/studio/projects/{}/skills", proj.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(skills_res.status(), reqwest::StatusCode::OK);
+        let _skills: StudioSkillsResponse = skills_res.json().await.unwrap();
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_phase3_milestones_crs_worktree_pin_to_cr_and_git_changes_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("repo");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&proj_dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@meerai.dev"]);
+        run_git(&["config", "user.name", "Test"]);
+        std::fs::write(proj_dir.join("README.md"), "# init\n").unwrap();
+        run_git(&["add", "."]);
+        run_git(&["commit", "-m", "init"]);
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(dir.path().join("cfg")),
+                data_dir: Some(data_dir.path().to_path_buf()),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let proj: StudioProjectDto = client
+            .post(format!("{base}/api/studio/projects"))
+            .header("Origin", &origin)
+            .json(&CreateStudioProjectRequest {
+                name: "Phase 3 Test".to_string(),
+                root_path: proj_dir.display().to_string(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+                git_user_name: None,
+                git_user_email: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let ms: StudioMilestoneDto = client
+            .post(format!("{base}/api/studio/projects/{}/milestones", proj.id))
+            .header("Origin", &origin)
+            .json(&CreateStudioMilestoneRequest {
+                title: "Vertical Slice".to_string(),
+                description: "Core playable loop".to_string(),
+                sort_order: 1,
+                target_date: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ms.title, "Vertical Slice");
+
+        let cr: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&CreateStudioChangeRequestRequest {
+                title: "Add hero scene".to_string(),
+                brief: "Build initial hero scene".to_string(),
+                milestone_id: Some(ms.id.clone()),
+                acceptance_criteria: vec!["Loads cleanly".to_string()],
+                execution_mode: Some("git_worktree".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cr.execution_mode, "git_worktree");
+
+        let exec_cr: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/execute",
+                proj.id, cr.id
+            ))
+            .header("Origin", &origin)
+            .json(&ExecuteStudioCrRequest {
+                execution_mode: Some("git_worktree".to_string()),
+                schedule: None,
+                advisor_role: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let wt_path = PathBuf::from(exec_cr.worktree_path.as_ref().unwrap());
+        std::fs::write(wt_path.join("scene.txt"), "hero scene\n").unwrap();
+
+        let diff: StudioCrDiffResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/diff?includePatch=true",
+                proj.id, cr.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(diff.files_changed, 1);
+
+        let applied: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/apply",
+                proj.id, cr.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(applied.status, "applied");
+        assert!(proj_dir.join("scene.txt").exists());
+
+        let changes: StudioGitChangesResponse = client
+            .get(format!("{base}/api/studio/projects/{}/changes", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(changes.is_git_repo);
+        assert!(changes.entries.iter().any(|e| e.path == "scene.txt"));
+
+        let stage_res = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/changes/stage",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&StudioGitStageRequest {
+                workspace: None,
+                path: "scene.txt".to_string(),
+                staged: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stage_res.status(), reqwest::StatusCode::OK);
+
+        let file_diff: meerai_protocol::studio::StudioGitFileDiffResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/changes/diff?path=scene.txt&status=A",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(file_diff.path, "scene.txt");
+
+        let assets_dir = proj_dir.join("assets");
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        std::fs::write(assets_dir.join("hero.glb"), vec![0u8; 64]).unwrap();
+        let _idx = client
+            .post(format!("{base}/api/studio/projects/{}/reindex", proj.id))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        let assets: StudioAssetsResponse = client
+            .get(format!("{base}/api/studio/projects/{}/assets", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let note_asset = assets
+            .assets
+            .iter()
+            .find(|a| a.rel_path == "assets/hero.glb")
+            .unwrap();
+        let review: StudioReviewDto = client
+            .post(format!("{base}/api/studio/projects/{}/reviews", proj.id))
+            .header("Origin", &origin)
+            .json(&CreateStudioReviewRequest {
+                asset_id: note_asset.id.clone(),
+                snapshot_id: None,
+                title: "Tighten copy".to_string(),
+                severity: "minor".to_string(),
+                anchor_kind: "design_node".to_string(),
+                anchor_json: "{}".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let pin_cr: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/from-review/{}",
+                proj.id, review.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(pin_cr.title, "Fix: Tighten copy");
+        assert!(pin_cr.brief.contains(&review.id));
+
+        let conflict_cr: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&CreateStudioChangeRequestRequest {
+                title: "Conflict test".to_string(),
+                brief: "Test 409".to_string(),
+                milestone_id: None,
+                acceptance_criteria: vec![],
+                execution_mode: Some("git_worktree".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let exec_conflict: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/execute",
+                proj.id, conflict_cr.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let wt2 = PathBuf::from(exec_conflict.worktree_path.as_ref().unwrap());
+        std::fs::write(wt2.join("conflict.txt"), "from wt\n").unwrap();
+        std::fs::write(proj_dir.join("conflict.txt"), "from main\n").unwrap();
+        let conflict_res = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/apply",
+                proj.id, conflict_cr.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict_res.status(), reqwest::StatusCode::CONFLICT);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_preview_html_and_shader_validate_routes_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("preview-proj");
+        std::fs::create_dir_all(proj_dir.join("assets/vfx")).unwrap();
+        std::fs::write(
+            proj_dir.join("assets/vfx/good.wgsl"),
+            "@fragment\nfn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(0.2, 0.6, 1.0, 1.0); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            proj_dir.join("assets/vfx/bad.wgsl"),
+            "@fragment\nfn fs_main() -> @location(0) vec4<f32> { return 1.0; }\n",
+        )
+        .unwrap();
+
+        let (server, base, origin) = {
+            let data_dir = tmp.path().join("data");
+            let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+            let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+            let studio_registry = SessionRegistry::new();
+            let store = Store::open(":memory:").unwrap();
+            let engine = StudioEngine::new(
+                StudioEngineConfig {
+                    config_dir: Some(tmp.path().join("cfg")),
+                    data_dir: Some(data_dir),
+                },
+                store,
+                Arc::clone(&studio_opener),
+                Arc::clone(&studio_registry),
+                Arc::new(MemorySecretStore::new()),
+            )
+            .unwrap();
+            let mut cfg =
+                ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+            cfg.studio = Some(StudioMountConfig {
+                engine,
+                opener: studio_opener,
+                registry: studio_registry,
+            });
+            let server = start_server(cfg, agent_opener, SessionRegistry::new())
+                .await
+                .unwrap();
+            let base = format!("http://{}", server.addr);
+            let origin = base.clone();
+            (server, base, origin)
+        };
+        let client = reqwest::Client::new();
+        let proj: StudioProjectDto = client
+            .post(format!("{base}/api/studio/projects"))
+            .header("Origin", &origin)
+            .json(&CreateStudioProjectRequest {
+                name: "Preview Test".to_string(),
+                root_path: proj_dir.to_string_lossy().to_string(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+                git_user_name: None,
+                git_user_email: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let preview_resp = client
+            .get(format!("{base}/api/studio/projects/{}/preview", proj.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(preview_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            preview_resp
+                .headers()
+                .get(http::header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
+        assert!(
+            preview_resp
+                .headers()
+                .get(http::header::CONTENT_SECURITY_POLICY)
+                .is_some()
+        );
+        let html = preview_resp.text().await.unwrap();
+        assert!(html.contains("__MEERAI_PREVIEW__"));
+
+        let missing_resp = client
+            .get(format!("{base}/api/studio/projects/missing-id/preview"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let _idx = client
+            .post(format!("{base}/api/studio/projects/{}/reindex", proj.id))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        let assets: StudioAssetsResponse = client
+            .get(format!("{base}/api/studio/projects/{}/assets", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let good = assets
+            .assets
+            .iter()
+            .find(|a| a.rel_path == "assets/vfx/good.wgsl")
+            .unwrap();
+        let bad = assets
+            .assets
+            .iter()
+            .find(|a| a.rel_path == "assets/vfx/bad.wgsl")
+            .unwrap();
+
+        let good_val: serde_json::Value = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/shaders/{}/validate",
+                proj.id, good.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(good_val["valid"], serde_json::json!(true));
+
+        let bad_val: serde_json::Value = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/shaders/{}/validate",
+                proj.id, bad.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_val["valid"], serde_json::json!(false));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_network_binaries_and_permissions_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(tmp.path().join("cfg")),
+                data_dir: Some(tmp.path().join("data")),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let proj = engine
+            .create_project(meerai_studio::CreateStudioProjectInput {
+                name: "NetBinTest".to_string(),
+                root_path: tmp.path().join("proj"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let pending = engine
+            .request_permission(
+                &proj.id,
+                None,
+                "product-manager",
+                meerai_store::StudioPermissionKind::Network,
+                "registry.npmjs.org",
+                "install three",
+            )
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let initial_net: StudioNetworkPolicyDto = client
+            .get(format!("{base}/api/studio/projects/{}/network", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(initial_net.mode, "deny");
+        assert!(initial_net.allowlist.is_empty());
+
+        let bins: StudioBinariesResponse = client
+            .get(format!("{base}/api/studio/projects/{}/binaries", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(bins.binaries.iter().any(|b| b.id == "bun"));
+        assert!(bins.binaries.iter().any(|b| b.id == "uv"));
+
+        let perms: StudioPermissionRequestsResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/permissions?pending=true",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(perms.requests.len(), 1);
+        assert_eq!(perms.requests[0].id, pending.id);
+
+        let nr_before: StudioNeedsReviewResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/needs-review",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(nr_before.permission_requests.len(), 1);
+
+        let decide_resp = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/permissions/{}/decide",
+                proj.id, pending.id
+            ))
+            .header("Origin", &origin)
+            .json(&DecideStudioPermissionRequest {
+                approve: true,
+                note: Some("approved in test".to_string()),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(decide_resp.status(), StatusCode::OK);
+        let decided: StudioPermissionRequestDto = decide_resp.json().await.unwrap();
+        assert_eq!(decided.status, "approved");
+
+        let updated_net: StudioNetworkPolicyDto = client
+            .get(format!("{base}/api/studio/projects/{}/network", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated_net.mode, "allowlist");
+        assert!(
+            updated_net
+                .allowlist
+                .contains(&r"^registry\.npmjs\.org$".to_string())
+        );
+
+        let nr_after: StudioNeedsReviewResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/needs-review",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(nr_after.permission_requests.is_empty());
+
+        let put_net: StudioNetworkPolicyDto = client
+            .put(format!("{base}/api/studio/projects/{}/network", proj.id))
+            .header("Origin", &origin)
+            .json(&UpdateStudioNetworkPolicyRequest {
+                mode: "allowlist".to_string(),
+                allowlist: vec![r"^pypi\.org$".to_string()],
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(put_net.allowlist, vec![r"^pypi\.org$".to_string()]);
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_err_response_maps_upstream_to_bad_gateway_with_message() {
+        let resp = studio_err_response(StudioError::Upstream(
+            "download HTTP error for 'ffmpeg': 410 Gone".to_string(),
+        ));
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        let body = http_body_util::BodyExt::collect(resp.into_body())
+            .await
+            .unwrap()
+            .to_bytes();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("download HTTP error for 'ffmpeg': 410 Gone"));
+    }
+
+    #[tokio::test]
+    async fn studio_cr_schedule_queue_and_detail_logs_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(tmp.path().join("cfg")),
+                data_dir: Some(tmp.path().join("data")),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let proj = engine
+            .create_project(meerai_studio::CreateStudioProjectInput {
+                name: "SchedTest".to_string(),
+                root_path: tmp.path().join("proj"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr1 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "CR One",
+                "First",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let cr2 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "CR Two",
+                "Second",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let exec1: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/execute",
+                proj.id, cr1.id
+            ))
+            .header("Origin", &origin)
+            .json(&ExecuteStudioCrRequest {
+                execution_mode: None,
+                schedule: Some("auto".to_string()),
+                advisor_role: Some("director".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(exec1.status, "in_progress");
+
+        let exec2: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/execute",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&ExecuteStudioCrRequest {
+                execution_mode: None,
+                schedule: Some("auto".to_string()),
+                advisor_role: Some("product-manager".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(exec2.status, "queued");
+
+        let detail: StudioChangeRequestDetailResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}",
+                proj.id, cr2.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail.change_request.status, "queued");
+        assert!(detail.logs.iter().any(|l| l.message.contains("Queued")));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_cr_reorder_stop_continue_and_revert_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(tmp.path().join("cfg")),
+                data_dir: Some(tmp.path().join("data")),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let proj = engine
+            .create_project(meerai_studio::CreateStudioProjectInput {
+                name: "LifecycleHttp".to_string(),
+                root_path: tmp.path().join("proj"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr1 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Ticket A",
+                "First",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let cr2 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Ticket B",
+                "Second",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let reordered: StudioChangeRequestsResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/reorder",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&ReorderStudioChangeRequestsRequest {
+                ordered_ids: vec![cr2.id.clone(), cr1.id.clone()],
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reordered.change_requests[0].id, cr2.id);
+        assert_eq!(reordered.change_requests[1].id, cr1.id);
+
+        let started: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/execute",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&ExecuteStudioCrRequest {
+                execution_mode: None,
+                schedule: Some("parallel".to_string()),
+                advisor_role: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(started.status, "in_progress");
+
+        let stopped: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/stop",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(stopped.status, "paused");
+
+        let continued: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/continue",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&ContinueStudioCrRequest {
+                prompt: Some("Finish remaining edits".to_string()),
+                schedule: Some("parallel".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(continued.status, "in_progress");
+
+        let reverted: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/revert",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&RevertStudioCrRequest { force: true })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reverted.status, "planned");
+
+        let cr_with_subtasks: StudioChangeRequestsResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/change-requests",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let target_cr = cr_with_subtasks
+            .change_requests
+            .iter()
+            .find(|c| c.id == cr2.id)
+            .unwrap();
+        assert!(!target_cr.subtasks.is_empty());
+        let st_id = target_cr.subtasks[0].id.clone();
+
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &st_id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Failed),
+                    handoff_note: Some(Some("simulated failure".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let retry_resp: RetryStudioCrSubtaskResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/subtasks/{}/retry",
+                proj.id, cr2.id, st_id
+            ))
+            .header("Origin", &origin)
+            .json(&RetryStudioCrSubtaskRequest {
+                prompt: Some("Try again cleanly".to_string()),
+                fresh_session: true,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(retry_resp.change_request.status, "in_progress");
+        assert_eq!(retry_resp.subtask.status, "running");
+        assert!(retry_resp.subtask.handoff_note.is_none());
+        assert!(!retry_resp.change_request.subtasks.is_empty());
 
         server.shutdown().await.unwrap();
     }

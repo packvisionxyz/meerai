@@ -40,6 +40,8 @@ async fn orchestrator_can_reuse_update_and_spawn_from_starter_templates() {
             model: Some("gpt-5".into()),
             dirs: Vec::new(),
             orchestrator_instructions: Some("Run the workspace.".into()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 

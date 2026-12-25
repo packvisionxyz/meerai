@@ -183,6 +183,10 @@ pub struct HubCreateWorkspaceRequest {
     pub dirs: Vec<HubWorkspaceDirDto>,
     #[serde(default)]
     pub orchestrator_instructions: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_user_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_user_email: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1477,6 +1481,27 @@ pub struct WorkspaceEnvEntryDto {
     pub is_secret: bool,
     pub is_set: bool,
     pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceSkillDto {
+    pub id: String,
+    pub source: String,
+    #[serde(default)]
+    pub description: String,
+    pub rel_path: String,
+    #[serde(default = "default_true_bool")]
+    pub model_invocable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceSkillsResponse {
+    #[serde(default)]
+    pub skills: Vec<HubWorkspaceSkillDto>,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

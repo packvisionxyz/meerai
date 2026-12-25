@@ -78,8 +78,7 @@ class _PathPickerDialogState extends State<_PathPickerDialog> {
   }
 
   Future<void> _browse() async {
-    final picker = widget.pickDirectory;
-    if (picker == null) return;
+    final picker = resolvePickDirectory(widget.pickDirectory);
     final current = _pathCtrl.text.trim();
     final picked = await picker(
       initialDirectory: current.isEmpty ? null : current,
@@ -105,14 +104,14 @@ class _PathPickerDialogState extends State<_PathPickerDialog> {
               decoration: InputDecoration(hintText: widget.hintText),
             ),
           ),
-          if (widget.pickDirectory != null) ...[
-            const SizedBox(width: AppSpacing.sm),
-            OutlinedButton(
-              style: AppButtonStyles.fieldOutlined(context),
-              onPressed: _browse,
-              child: Text(widget.browseLabel),
-            ),
-          ],
+          const SizedBox(width: AppSpacing.sm),
+          OutlinedButton.icon(
+            key: const Key('path-picker-browse'),
+            style: AppButtonStyles.fieldOutlined(context),
+            onPressed: _browse,
+            icon: const Icon(Icons.folder_open_outlined, size: 15),
+            label: Text(widget.browseLabel),
+          ),
         ],
       ),
       actions: [

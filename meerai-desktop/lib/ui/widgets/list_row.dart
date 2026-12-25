@@ -272,6 +272,10 @@ class RailRow extends StatefulWidget {
     this.metaText,
     this.metaWidget,
     this.revealTrailingOnHover = false,
+    this.overlayTrailingOnHover = false,
+    this.forceShowTrailing = false,
+    this.showBorderOnHighlight = false,
+    this.onHoverChanged,
   });
 
   final String title;
@@ -284,6 +288,10 @@ class RailRow extends StatefulWidget {
   final String? metaText;
   final Widget? metaWidget;
   final bool revealTrailingOnHover;
+  final bool overlayTrailingOnHover;
+  final bool forceShowTrailing;
+  final bool showBorderOnHighlight;
+  final ValueChanged<bool>? onHoverChanged;
 
   @override
   State<RailRow> createState() => _RailRowState();
@@ -310,7 +318,10 @@ class _RailRowState extends State<RailRow> {
                 ),
               )
             : null);
-    final showTrailing = _hovered || _focused || _trailingHasFocus;
+    final showTrailing =
+        widget.forceShowTrailing || _hovered || _focused || _trailingHasFocus;
+    final highlightBorder = widget.showBorderOnHighlight &&
+        (selected || _hovered || widget.forceShowTrailing);
 
     final trailingWidget = widget.trailing == null
         ? null
@@ -325,61 +336,183 @@ class _RailRowState extends State<RailRow> {
             child: widget.trailing!,
           );
 
-    Widget? rightSlot;
-    if (metaContent != null &&
-        trailingWidget != null &&
-        widget.revealTrailingOnHover) {
-      rightSlot = Stack(
-        alignment: Alignment.centerRight,
+    Widget buildTitleColumn({required bool fadeForTrailing}) {
+      final column = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          AnimatedOpacity(
-            opacity: showTrailing ? 0.0 : 1.0,
-            duration: const Duration(milliseconds: 120),
-            child: IgnorePointer(ignoring: showTrailing, child: metaContent),
+          Text(
+            widget.title,
+            maxLines: 1,
+            overflow:
+                fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: 13.0,
+              fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+              color: selected
+                  ? colors.sidebarAccentForeground
+                  : colors.sidebarForeground,
+            ),
           ),
-          AnimatedOpacity(
-            opacity: showTrailing ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 120),
-            child: trailingWidget,
-          ),
+          if (widget.subtitle != null)
+            Text(
+              widget.subtitle!,
+              maxLines: 1,
+              overflow:
+                  fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 12,
+                color: colors.mutedForeground,
+              ),
+            ),
         ],
       );
-    } else if (widget.metaWidget != null && trailingWidget != null) {
-      rightSlot = Row(
-        mainAxisSize: MainAxisSize.min,
+      if (!fadeForTrailing) return column;
+      return ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (bounds) {
+          final width = bounds.width;
+          if (width <= 0) {
+            return const LinearGradient(
+              colors: [Colors.white, Colors.white],
+            ).createShader(bounds);
+          }
+          final fadeStart = ((width - 76.0) / width).clamp(0.0, 1.0);
+          final fadeEnd = ((width - 46.0) / width).clamp(fadeStart, 1.0);
+          return LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: const [
+              Colors.white,
+              Colors.white,
+              Colors.transparent,
+              Colors.transparent,
+            ],
+            stops: [0.0, fadeStart, fadeEnd, 1.0],
+          ).createShader(bounds);
+        },
+        child: column,
+      );
+    }
+
+    Widget content;
+    if (widget.overlayTrailingOnHover) {
+      final fadeTitle = showTrailing && trailingWidget != null;
+      content = Stack(
+        alignment: Alignment.centerLeft,
         children: [
-          widget.metaWidget!,
-          const SizedBox(width: 4),
-          trailingWidget,
+          Container(
+            height: widget.subtitle == null ? 30 : 42,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: highlightBorder
+                ? BoxDecoration(
+                    borderRadius: AppRadii.radiusMd,
+                    border: Border.all(
+                      color: colors.border.withValues(
+                        alpha: selected ? 0.85 : 0.65,
+                      ),
+                    ),
+                  )
+                : null,
+            child: Row(
+              children: [
+                if (widget.leading != null) ...[
+                  widget.leading!,
+                  const SizedBox(width: 8),
+                ] else if (widget.icon != null) ...[
+                  Icon(
+                    widget.icon,
+                    size: 15,
+                    color: selected ? colors.foreground : colors.mutedForeground,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(child: buildTitleColumn(fadeForTrailing: fadeTitle)),
+                if (metaContent != null) ...[
+                  const SizedBox(width: 6),
+                  AnimatedOpacity(
+                    opacity: showTrailing ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 120),
+                    child: IgnorePointer(
+                      ignoring: showTrailing,
+                      child: metaContent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (trailingWidget != null)
+            Positioned(
+              right: 10,
+              top: 0,
+              bottom: 0,
+              child: Center(
+                child: AnimatedOpacity(
+                  opacity: showTrailing ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 120),
+                  child: trailingWidget,
+                ),
+              ),
+            ),
         ],
       );
-    } else if (trailingWidget != null) {
-      rightSlot = widget.revealTrailingOnHover
-          ? AnimatedOpacity(
+    } else {
+      Widget? rightSlot;
+      if (metaContent != null &&
+          trailingWidget != null &&
+          widget.revealTrailingOnHover) {
+        rightSlot = Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            AnimatedOpacity(
+              opacity: showTrailing ? 0.0 : 1.0,
+              duration: const Duration(milliseconds: 120),
+              child: IgnorePointer(ignoring: showTrailing, child: metaContent),
+            ),
+            AnimatedOpacity(
               opacity: showTrailing ? 1.0 : 0.0,
               duration: const Duration(milliseconds: 120),
               child: trailingWidget,
-            )
-          : trailingWidget;
-    } else if (metaContent != null) {
-      rightSlot = metaContent;
-    }
+            ),
+          ],
+        );
+      } else if (widget.metaWidget != null && trailingWidget != null) {
+        rightSlot = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            widget.metaWidget!,
+            const SizedBox(width: 4),
+            trailingWidget,
+          ],
+        );
+      } else if (trailingWidget != null) {
+        rightSlot = widget.revealTrailingOnHover
+            ? AnimatedOpacity(
+                opacity: showTrailing ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 120),
+                child: trailingWidget,
+              )
+            : trailingWidget;
+      } else if (metaContent != null) {
+        rightSlot = metaContent;
+      }
 
-    return TapSurface(
-      semanticLabel: widget.title,
-      semanticHint: widget.subtitle,
-      selected: selected,
-      selectedColor: colors.sidebarAccent,
-      onTap: widget.onTap,
-      onHoverChanged: (hovered) {
-        if (_hovered != hovered) setState(() => _hovered = hovered);
-      },
-      onFocusChanged: (focused) {
-        if (_focused != focused) setState(() => _focused = focused);
-      },
-      child: Container(
+      content = Container(
         height: widget.subtitle == null ? 30 : 42,
         padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: highlightBorder
+            ? BoxDecoration(
+                borderRadius: AppRadii.radiusMd,
+                border: Border.all(
+                  color: colors.border.withValues(
+                    alpha: selected ? 0.85 : 0.65,
+                  ),
+                ),
+              )
+            : null,
         child: Row(
           children: [
             if (widget.leading != null) ...[
@@ -393,40 +526,27 @@ class _RailRowState extends State<RailRow> {
               ),
               const SizedBox(width: 8),
             ],
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.0,
-                      fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-                      color: selected
-                          ? colors.sidebarAccentForeground
-                          : colors.sidebarForeground,
-                    ),
-                  ),
-                  if (widget.subtitle != null)
-                    Text(
-                      widget.subtitle!,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            Expanded(child: buildTitleColumn(fadeForTrailing: false)),
             if (rightSlot != null) ...[const SizedBox(width: 6), rightSlot],
           ],
         ),
-      ),
+      );
+    }
+
+    return TapSurface(
+      semanticLabel: widget.title,
+      semanticHint: widget.subtitle,
+      selected: selected,
+      selectedColor: colors.sidebarAccent,
+      onTap: widget.onTap,
+      onHoverChanged: (hovered) {
+        if (_hovered != hovered) setState(() => _hovered = hovered);
+        widget.onHoverChanged?.call(hovered);
+      },
+      onFocusChanged: (focused) {
+        if (_focused != focused) setState(() => _focused = focused);
+      },
+      child: content,
     );
   }
 }

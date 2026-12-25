@@ -70,6 +70,7 @@ use crate::auth::{
 use crate::cloudflare_access::{CloudflareAccessVerifier, CloudflareAuthError};
 use crate::mapper;
 
+mod checkpoints;
 mod headers;
 mod hub;
 pub mod hub_instructions;
@@ -1421,6 +1422,9 @@ async fn dispatch_privileged_route(
             if let Some(raw_id) = extract_session_action(path, "cancel") {
                 drain_body(req.into_body()).await;
                 return handle_simple_session_cmd(raw_id, |id| state.registry.cancel_turn(id));
+            }
+            if let Some(raw_id) = extract_session_action(path, "compact-replace") {
+                return handle_compact_replace_session(state, raw_id, req).await;
             }
             if let Some(raw_id) = extract_session_action(path, "compact") {
                 return handle_compact_session(state, raw_id, req).await;

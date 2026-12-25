@@ -4,14 +4,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/pick_directory.dart';
 import '../../ui/settings_window.dart';
 import '../../ui/shared/brain_panel.dart';
+import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_icons.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/shells.dart';
+import '../../ui/widgets/switch_row.dart';
 import '../../ui/widgets/tap_surface.dart';
 import 'hub_controller.dart';
 
@@ -425,12 +428,11 @@ class _EditHubMemoryDialogState extends State<_EditHubMemoryDialog> {
             decoration: const InputDecoration(labelText: 'Note'),
           ),
           const SizedBox(height: AppSpacing.xs),
-          CheckboxListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Pin note'),
+          SwitchRow(
+            title: 'Pin note',
             value: _pinned,
-            onChanged: (v) => setState(() => _pinned = v == true),
+            onChanged: (v) => setState(() => _pinned = v),
+            padding: const EdgeInsets.symmetric(vertical: 4),
           ),
         ],
       ),
@@ -474,6 +476,8 @@ class _CreateWorkspaceWizardDialogState
     extends State<CreateWorkspaceWizardDialog> {
   final _nameCtrl = TextEditingController();
   final _pathCtrl = TextEditingController();
+  final _gitNameCtrl = TextEditingController();
+  final _gitEmailCtrl = TextEditingController();
   final _instructionsCtrl = TextEditingController();
   final _externalDirCtrl = TextEditingController();
   final List<_ExternalDirEntry> _externalDirs = [];
@@ -489,6 +493,18 @@ class _CreateWorkspaceWizardDialogState
   void initState() {
     super.initState();
     unawaited(_loadProviders());
+    unawaited(_loadGitDefaults());
+  }
+
+  Future<void> _loadGitDefaults() async {
+    final defaults = await widget.controller.fetchGitDefaults();
+    if (!mounted) return;
+    if (_gitNameCtrl.text.trim().isEmpty && defaults.userName != null) {
+      _gitNameCtrl.text = defaults.userName!;
+    }
+    if (_gitEmailCtrl.text.trim().isEmpty && defaults.userEmail != null) {
+      _gitEmailCtrl.text = defaults.userEmail!;
+    }
   }
 
   Future<void> _loadProviders() async {
@@ -520,22 +536,35 @@ class _CreateWorkspaceWizardDialogState
   void dispose() {
     _nameCtrl.dispose();
     _pathCtrl.dispose();
+    _gitNameCtrl.dispose();
+    _gitEmailCtrl.dispose();
     _instructionsCtrl.dispose();
     _externalDirCtrl.dispose();
     super.dispose();
   }
 
   Future<void> _browse() async {
-    if (widget.pickDirectory == null) return;
-    final picked = await widget.pickDirectory!();
+    final current = _pathCtrl.text.trim();
+    final picked = await resolvePickDirectory(widget.pickDirectory)(
+      initialDirectory: current.isEmpty ? null : current,
+    );
     if (picked == null || picked.isEmpty || !mounted) return;
     setState(() {
       _pathCtrl.text = picked;
       if (_nameCtrl.text.trim().isEmpty) {
-        final parts = picked.split('/').where((p) => p.isNotEmpty).toList();
+        final parts = picked.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
         if (parts.isNotEmpty) _nameCtrl.text = parts.last;
       }
     });
+  }
+
+  Future<void> _browseExtraDir() async {
+    final current = _externalDirCtrl.text.trim();
+    final picked = await resolvePickDirectory(widget.pickDirectory)(
+      initialDirectory: current.isEmpty ? null : current,
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    setState(() => _externalDirCtrl.text = picked);
   }
 
   Future<void> _submit() async {
@@ -550,6 +579,8 @@ class _CreateWorkspaceWizardDialogState
       _error = null;
     });
     try {
+      final gitName = _gitNameCtrl.text.trim();
+      final gitEmail = _gitEmailCtrl.text.trim();
       await widget.controller.createWorkspace(
         name: name,
         path: path,
@@ -562,6 +593,8 @@ class _CreateWorkspaceWizardDialogState
         orchestratorInstructions: _instructionsCtrl.text.trim().isEmpty
             ? null
             : _instructionsCtrl.text.trim(),
+        gitUserName: gitName.isEmpty ? null : gitName,
+        gitUserEmail: gitEmail.isEmpty ? null : gitEmail,
       );
       if (mounted) Navigator.of(context).pop(true);
     } catch (err) {
@@ -639,15 +672,22 @@ class _CreateWorkspaceWizardDialogState
                   ),
                 ),
               ),
-              if (widget.pickDirectory != null) ...[
-                const SizedBox(width: AppSpacing.sm),
-                OutlinedButton(
-                  style: AppButtonStyles.fieldOutlined(context),
-                  onPressed: _browse,
-                  child: const Text('Browse'),
-                ),
-              ],
+              const SizedBox(width: AppSpacing.sm),
+              OutlinedButton.icon(
+                key: const Key('create-workspace-browse'),
+                style: AppButtonStyles.fieldOutlined(context),
+                onPressed: _browse,
+                icon: const Icon(Icons.folder_open_outlined, size: 15),
+                label: const Text('Browse'),
+              ),
             ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          GitAuthorFields(
+            nameController: _gitNameCtrl,
+            emailController: _gitEmailCtrl,
+            nameKey: const Key('create-workspace-git-name'),
+            emailKey: const Key('create-workspace-git-email'),
           ),
           const SizedBox(height: AppSpacing.md),
           const Text(
@@ -777,6 +817,14 @@ class _CreateWorkspaceWizardDialogState
                             hintText: '/path/to/shared/docs',
                           ),
                         ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      OutlinedButton.icon(
+                        key: const Key('create-workspace-extra-dir-browse'),
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: _browseExtraDir,
+                        icon: const Icon(Icons.folder_open_outlined, size: 15),
+                        label: const Text('Browse'),
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       SizedBox(

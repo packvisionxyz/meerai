@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
@@ -45,6 +46,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   static final Map<String, double> _offsets = {};
   static const double _nearBottomThreshold = 160;
   static const double _minMapViewportWidth = 360;
+  static const int _maxInitialBottomPasses = 20;
 
   final Map<int, GlobalKey> _itemKeys = <int, GlobalKey>{};
   final GlobalKey _viewportKey = GlobalKey();
@@ -52,6 +54,10 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   bool _nearBottom = true;
   bool _restoring = false;
   bool _autoScrollQueued = false;
+  bool _pendingInitialBottom = false;
+  bool _initialBottomPassScheduled = false;
+  int _initialBottomGeneration = 0;
+  int _initialBottomStableFrames = 0;
   int _lastItemCount = 0;
   double _lastMaxScrollExtent = 0;
   int _activeMapIndex = -1;
@@ -61,6 +67,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   void initState() {
     super.initState();
     _lastItemCount = widget.itemCount;
+    _pendingInitialBottom = !_offsets.containsKey(widget.restoreKey);
     widget.scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
   }
@@ -77,6 +84,14 @@ class _ChatScrollViewState extends State<ChatScrollView> {
       _itemKeys.clear();
       _activeMapIndex = -1;
       _jumpGeneration++;
+      _initialBottomGeneration++;
+      _initialBottomStableFrames = 0;
+      _initialBottomPassScheduled = false;
+      _pendingInitialBottom = !_offsets.containsKey(widget.restoreKey);
+      if (_pendingInitialBottom && !_nearBottom) {
+        _nearBottom = true;
+        widget.onNearBottomChanged?.call(true);
+      }
       _lastItemCount = widget.itemCount;
       _lastMaxScrollExtent = 0;
       WidgetsBinding.instance.addPostFrameCallback((_) => _restore());
@@ -87,7 +102,12 @@ class _ChatScrollViewState extends State<ChatScrollView> {
       if (widget.itemCount != _lastItemCount) {
         final grew = widget.itemCount > _lastItemCount;
         _lastItemCount = widget.itemCount;
-        if (grew && _nearBottom) {
+        if (_pendingInitialBottom) {
+          _scheduleInitialBottomPass(
+            _initialBottomGeneration,
+            _maxInitialBottomPasses,
+          );
+        } else if (grew && _nearBottom) {
           _scheduleFollowBottom(animate: true);
         }
       }
@@ -115,24 +135,84 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   }
 
   void _saveOffset(String key) {
+    if (_pendingInitialBottom) return;
     final pos = _singlePosition;
-    if (pos == null) return;
+    if (pos == null || !pos.hasContentDimensions) return;
     _offsets[key] = pos.pixels;
   }
 
   void _restore() {
     if (!mounted) return;
     final pos = _singlePosition;
-    if (pos == null) return;
+    if (pos == null || !pos.hasContentDimensions) return;
     final saved = _offsets[widget.restoreKey];
-    _restoring = true;
     if (saved == null) {
-      pos.jumpTo(pos.maxScrollExtent);
-    } else {
-      pos.jumpTo(saved.clamp(0, pos.maxScrollExtent));
+      _pendingInitialBottom = true;
+      _initialBottomStableFrames = 0;
+      _convergeToBottom(
+        _initialBottomGeneration,
+        remainingPasses: _maxInitialBottomPasses,
+      );
+      return;
     }
+    _pendingInitialBottom = false;
+    _restoring = true;
+    pos.jumpTo(saved.clamp(0, pos.maxScrollExtent));
     _lastMaxScrollExtent = pos.maxScrollExtent;
     _restoring = false;
+    _onScroll();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateActiveMapIndex());
+  }
+
+  void _cancelInitialBottom() {
+    if (!_pendingInitialBottom) return;
+    _pendingInitialBottom = false;
+    _initialBottomPassScheduled = false;
+    _initialBottomGeneration++;
+    _initialBottomStableFrames = 0;
+  }
+
+  void _scheduleInitialBottomPass(int gen, int remainingPasses) {
+    if (!mounted ||
+        !_pendingInitialBottom ||
+        gen != _initialBottomGeneration ||
+        _initialBottomPassScheduled) {
+      return;
+    }
+    _initialBottomPassScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _initialBottomPassScheduled = false;
+      _convergeToBottom(gen, remainingPasses: remainingPasses);
+    });
+  }
+
+  void _convergeToBottom(int gen, {required int remainingPasses}) {
+    if (!mounted || !_pendingInitialBottom || gen != _initialBottomGeneration) {
+      return;
+    }
+    final pos = _singlePosition;
+    if (pos == null || !pos.hasContentDimensions) {
+      if (remainingPasses > 0) {
+        _scheduleInitialBottomPass(gen, remainingPasses - 1);
+      }
+      return;
+    }
+    _restoring = true;
+    final delta = (pos.maxScrollExtent - pos.pixels).abs();
+    if (delta > 0.5) {
+      pos.jumpTo(pos.maxScrollExtent);
+      _lastMaxScrollExtent = pos.maxScrollExtent;
+      _initialBottomStableFrames = 0;
+    } else {
+      _lastMaxScrollExtent = pos.maxScrollExtent;
+      _initialBottomStableFrames++;
+    }
+    _restoring = false;
+    if (remainingPasses > 0 && _initialBottomStableFrames < 2) {
+      _scheduleInitialBottomPass(gen, remainingPasses - 1);
+      return;
+    }
+    _pendingInitialBottom = false;
     _onScroll();
     WidgetsBinding.instance.addPostFrameCallback((_) => _updateActiveMapIndex());
   }
@@ -207,7 +287,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   }
 
   void _onScroll() {
-    if (_restoring || !mounted) return;
+    if (_restoring || _pendingInitialBottom || !mounted) return;
     final pos = _singlePosition;
     if (pos == null) return;
     final nearBottom = pos.maxScrollExtent - pos.pixels <= _nearBottomThreshold;
@@ -229,6 +309,19 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     if (_restoring ||
         notification.depth != 0 ||
         notification.metrics.axis != Axis.vertical) {
+      return false;
+    }
+    if (_pendingInitialBottom) {
+      _lastMaxScrollExtent = notification.metrics.maxScrollExtent;
+      if ((notification.metrics.maxScrollExtent - notification.metrics.pixels)
+              .abs() >
+          0.5) {
+        _initialBottomStableFrames = 0;
+        _scheduleInitialBottomPass(
+          _initialBottomGeneration,
+          _maxInitialBottomPasses,
+        );
+      }
       return false;
     }
     final nextMax = notification.metrics.maxScrollExtent;
@@ -284,6 +377,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
   }
 
   void _jumpToMapIndex(int mapIndex) {
+    _cancelInitialBottom();
     if (mapIndex < 0 || mapIndex >= widget.mapEntries.length) return;
     final pos = _singlePosition;
     if (pos == null) return;
@@ -415,9 +509,18 @@ class _ChatScrollViewState extends State<ChatScrollView> {
         return Stack(
           key: _viewportKey,
           children: [
-            NotificationListener<ScrollMetricsNotification>(
-              onNotification: _onScrollMetrics,
-              child: scrollChild,
+            NotificationListener<UserScrollNotification>(
+              onNotification: (notification) {
+                if (notification.depth == 0 &&
+                    notification.direction != ScrollDirection.idle) {
+                  _cancelInitialBottom();
+                }
+                return false;
+              },
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: _onScrollMetrics,
+                child: scrollChild,
+              ),
             ),
             if (showMap)
               Positioned(

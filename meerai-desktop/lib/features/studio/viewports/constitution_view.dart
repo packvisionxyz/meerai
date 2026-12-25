@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/prompt_diff_apply_dialog.dart';
+import '../../../ui/widgets/segmented_control.dart';
 
 class ConstitutionView extends StatefulWidget {
   const ConstitutionView({
@@ -91,41 +93,78 @@ class _ConstitutionViewState extends State<ConstitutionView> {
     }
   }
 
+  Future<void> _openProposeDialog() async {
+    final client = widget.client;
+    if (client == null) return;
+    final applied = await PromptDiffApplyDialog.show(
+      context,
+      adapter: client.toDocProposalAdapter(widget.projectId),
+      title: 'Update Constitution with Prompt',
+      inputLabel: 'Rule or principle to add',
+      inputHint:
+          'e.g. Keep 60 FPS frame budget and zero cloud-only dependencies',
+      keyPrefix: 'studio-constitution',
+    );
+    if (applied != null && mounted) {
+      _ctrl.text = applied.content;
+      setState(() {
+        _sha256 = applied.sha256;
+        _status = 'Applied prompt update';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
           children: [
-            ChoiceChip(
-              label: const Text('Constitution'),
-              selected: !_showManifest,
-              onSelected: (_) => setState(() => _showManifest = false),
+            SegmentedControl<bool>(
+              value: _showManifest,
+              onChanged: (next) => setState(() => _showManifest = next),
+              options: const [
+                SegmentOption(value: false, label: 'Constitution'),
+                SegmentOption(value: true, label: 'Manifest (.jsonc)'),
+              ],
             ),
-            const SizedBox(width: 8),
-            ChoiceChip(
-              label: const Text('Manifest (.jsonc)'),
-              selected: _showManifest,
-              onSelected: (_) => setState(() => _showManifest = true),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (_status != null)
+                  Text(
+                    _status!,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                if (!_showManifest) ...[
+                  OutlinedButton.icon(
+                    key: const Key('studio-constitution-propose-btn'),
+                    onPressed: _saving || widget.client == null
+                        ? null
+                        : () => unawaited(_openProposeDialog()),
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 15),
+                    label: const Text('Update with Prompt'),
+                  ),
+                  FilledButton(
+                    onPressed: _saving || widget.client == null
+                        ? null
+                        : () => unawaited(_save()),
+                    child: const Text('Save'),
+                  ),
+                ],
+              ],
             ),
-            const Spacer(),
-            if (_status != null)
-              Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: Text(
-                  _status!,
-                  style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
-                ),
-              ),
-            if (!_showManifest)
-              FilledButton(
-                onPressed: _saving || widget.client == null
-                    ? null
-                    : () => unawaited(_save()),
-                child: const Text('Save'),
-              ),
           ],
         ),
         const SizedBox(height: 10),
@@ -140,10 +179,10 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                   ),
                   child: SingleChildScrollView(
                     child: SelectableText(
-                      widget.manifest?.content ?? 'No .meerai/studio.jsonc found.',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11.5,
+                      widget.manifest?.content ??
+                          'No studio.jsonc found.',
+                      style: AppTypography.monoStyle(
+                        12,
                         color: colors.foreground,
                       ),
                     ),
@@ -154,13 +193,11 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
+                  style: AppTypography.monoStyle(
+                    12.5,
                     color: colors.foreground,
                   ),
                   decoration: const InputDecoration(
-                    border: OutlineInputBorder(),
                     hintText: '# Project Constitution',
                   ),
                 ),

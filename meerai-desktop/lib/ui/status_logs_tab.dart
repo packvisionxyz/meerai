@@ -105,14 +105,14 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
     }
 
     return PageBody(
-      maxWidth: 920,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'Status & Logs',
           subtitle:
               'Daemon runtime telemetry, vault status, and live server output.',
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         if (controller.status == DaemonStatus.error &&
             controller.lastError != null) ...[
           AppBanner(
@@ -165,7 +165,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Runtime Details',
           children: [
@@ -214,7 +214,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Daemon Logs',
           children: [

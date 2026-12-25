@@ -20,10 +20,12 @@ class HubAttentionDrawer extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onClose,
+    this.embedded = false,
   });
 
   final HubController controller;
   final VoidCallback onClose;
+  final bool embedded;
 
   @override
   State<HubAttentionDrawer> createState() => _HubAttentionDrawerState();
@@ -109,7 +111,6 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
     final envs = controller.allEnvRequests;
     final notifications = controller.notifications;
     final unreadCount = notifications.where((n) => !n.acknowledged).length;
-    final total = inbox.length + permissions.length + envs.length;
 
     final showInbox =
         _filter == _AttentionFilter.all ||
@@ -130,46 +131,8 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            height: 40,
-            padding: const EdgeInsets.fromLTRB(AppSpacing.md, 4, AppSpacing.md, 0),
-            color: Colors.transparent,
-            child: Row(
-              children: [
-                Icon(
-                  Icons.inbox_outlined,
-                  size: 16,
-                  color: total > 0 ? colors.warning : colors.mutedForeground,
-                ),
-                const SizedBox(width: 7),
-                Text(
-                  'Needs Review ($total)',
-                  style: const TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: 'Close',
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.close, size: 16),
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
-                  ),
-                  padding: EdgeInsets.zero,
-                ),
-              ],
-            ),
-          ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.sm,
-              AppSpacing.sm,
-              AppSpacing.sm,
-              0,
-            ),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: SegmentedControl<_AttentionFilter>(

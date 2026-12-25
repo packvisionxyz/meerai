@@ -2,6 +2,8 @@
 
 #include <flutter/standard_method_codec.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <wininet.h>
 
 #include <atomic>
 #include <optional>
@@ -23,6 +25,318 @@ std::string WideToUtf8(const std::wstring& wide) {
                         static_cast<int>(wide.size()), utf8.data(), size,
                         nullptr, nullptr);
   return utf8;
+}
+
+std::wstring Utf8ToWide(const std::string& utf8) {
+  if (utf8.empty()) return {};
+  int size = ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                                   static_cast<int>(utf8.size()), nullptr, 0);
+  if (size <= 0) return {};
+  std::wstring wide(static_cast<size_t>(size), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                        static_cast<int>(utf8.size()), wide.data(), size);
+  return wide;
+}
+
+std::string FilePathToUri(const std::string& path) {
+  std::wstring wide = Utf8ToWide(path);
+  if (wide.empty()) return {};
+  DWORD len = INTERNET_MAX_URL_LENGTH;
+  std::wstring uri(len, L'\0');
+  HRESULT hr = ::UrlCreateFromPathW(wide.c_str(), uri.data(), &len, 0);
+  if (FAILED(hr)) return {};
+  uri.resize(len);
+  return WideToUtf8(uri);
+}
+
+std::string UriToFilePath(const std::string& uri) {
+  std::wstring wide = Utf8ToWide(uri);
+  if (wide.empty()) return {};
+  DWORD len = MAX_PATH;
+  std::wstring path(len, L'\0');
+  HRESULT hr = ::PathCreateFromUrlW(wide.c_str(), path.data(), &len, 0);
+  if (hr == E_POINTER) {
+    path.resize(len + 1);
+    hr = ::PathCreateFromUrlW(wide.c_str(), path.data(), &len, 0);
+  }
+  if (FAILED(hr)) return {};
+  path.resize(len);
+  return WideToUtf8(path);
+}
+
+bool WriteFileClipboard(HWND hwnd, const std::vector<std::string>& paths,
+                        bool is_cut) {
+  if (paths.empty()) return false;
+  std::vector<std::wstring> wide_paths;
+  wide_paths.reserve(paths.size());
+  size_t total_chars = 1;
+  std::string file_list;
+  for (const auto& path : paths) {
+    std::wstring wide = Utf8ToWide(path);
+    if (wide.empty()) continue;
+    total_chars += wide.size() + 1;
+    wide_paths.push_back(std::move(wide));
+    std::string uri = FilePathToUri(path);
+    if (!uri.empty()) {
+      if (!file_list.empty()) file_list.push_back('\n');
+      file_list += uri;
+    }
+  }
+  if (wide_paths.empty()) return false;
+
+  if (!::OpenClipboard(hwnd)) return false;
+  ::EmptyClipboard();
+
+  bool ok = false;
+  const SIZE_T drop_size = sizeof(DROPFILES) + total_chars * sizeof(wchar_t);
+  HGLOBAL hdrop = ::GlobalAlloc(GHND, drop_size);
+  if (hdrop) {
+    auto* df = static_cast<DROPFILES*>(::GlobalLock(hdrop));
+    if (df) {
+      df->pFiles = sizeof(DROPFILES);
+      df->fWide = TRUE;
+      wchar_t* cursor =
+          reinterpret_cast<wchar_t*>(reinterpret_cast<BYTE*>(df) + sizeof(DROPFILES));
+      for (const auto& wide : wide_paths) {
+        memcpy(cursor, wide.c_str(), (wide.size() + 1) * sizeof(wchar_t));
+        cursor += wide.size() + 1;
+      }
+      *cursor = L'\0';
+      ::GlobalUnlock(hdrop);
+      if (::SetClipboardData(CF_HDROP, hdrop) != nullptr) {
+        ok = true;
+      } else {
+        ::GlobalFree(hdrop);
+      }
+    } else {
+      ::GlobalFree(hdrop);
+    }
+  }
+
+  UINT effect_fmt = ::RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+  if (effect_fmt != 0) {
+    HGLOBAL heffect = ::GlobalAlloc(GHND, sizeof(DWORD));
+    if (heffect) {
+      auto* effect = static_cast<DWORD*>(::GlobalLock(heffect));
+      if (effect) {
+        *effect = is_cut ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+        ::GlobalUnlock(heffect);
+        if (::SetClipboardData(effect_fmt, heffect) == nullptr) {
+          ::GlobalFree(heffect);
+        }
+      } else {
+        ::GlobalFree(heffect);
+      }
+    }
+  }
+
+  UINT list_fmt = ::RegisterClipboardFormatW(L"code/file-list");
+  if (list_fmt != 0 && !file_list.empty()) {
+    HGLOBAL hlist = ::GlobalAlloc(GHND, file_list.size() + 1);
+    if (hlist) {
+      char* buf = static_cast<char*>(::GlobalLock(hlist));
+      if (buf) {
+        memcpy(buf, file_list.c_str(), file_list.size() + 1);
+        ::GlobalUnlock(hlist);
+        if (::SetClipboardData(list_fmt, hlist) == nullptr) {
+          ::GlobalFree(hlist);
+        }
+      } else {
+        ::GlobalFree(hlist);
+      }
+    }
+  }
+
+  ::CloseClipboard();
+  return ok;
+}
+
+flutter::EncodableMap ReadFileClipboard(HWND hwnd) {
+  std::vector<std::string> paths;
+  bool is_cut = false;
+  if (::OpenClipboard(hwnd)) {
+    HANDLE hdata = ::GetClipboardData(CF_HDROP);
+    if (hdata) {
+      HDROP hdrop = static_cast<HDROP>(::GlobalLock(hdata));
+      if (hdrop) {
+        UINT count = ::DragQueryFileW(hdrop, 0xFFFFFFFF, nullptr, 0);
+        paths.reserve(count);
+        for (UINT i = 0; i < count; ++i) {
+          UINT len = ::DragQueryFileW(hdrop, i, nullptr, 0);
+          if (len == 0) continue;
+          std::wstring wide(len + 1, L'\0');
+          UINT copied = ::DragQueryFileW(hdrop, i, wide.data(), len + 1);
+          if (copied > 0) {
+            wide.resize(copied);
+            std::string utf8 = WideToUtf8(wide);
+            if (!utf8.empty()) paths.push_back(std::move(utf8));
+          }
+        }
+        ::GlobalUnlock(hdata);
+      }
+    }
+    if (paths.empty()) {
+      UINT list_fmt = ::RegisterClipboardFormatW(L"code/file-list");
+      HANDLE hlist = list_fmt != 0 ? ::GetClipboardData(list_fmt) : nullptr;
+      if (hlist) {
+        const char* raw = static_cast<const char*>(::GlobalLock(hlist));
+        if (raw) {
+          size_t max_len = ::GlobalSize(hlist);
+          std::string text(raw, strnlen(raw, max_len));
+          ::GlobalUnlock(hlist);
+          size_t start = 0;
+          while (start < text.size()) {
+            size_t end = text.find('\n', start);
+            std::string line = end == std::string::npos
+                                   ? text.substr(start)
+                                   : text.substr(start, end - start);
+            while (!line.empty() &&
+                   (line.back() == '\r' || line.back() == ' ')) {
+              line.pop_back();
+            }
+            if (!line.empty()) {
+              std::string path = UriToFilePath(line);
+              if (!path.empty()) paths.push_back(std::move(path));
+            }
+            if (end == std::string::npos) break;
+            start = end + 1;
+          }
+        }
+      }
+    }
+    UINT effect_fmt = ::RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+    HANDLE heffect = effect_fmt != 0 ? ::GetClipboardData(effect_fmt) : nullptr;
+    if (heffect) {
+      auto* effect = static_cast<DWORD*>(::GlobalLock(heffect));
+      if (effect) {
+        is_cut = (*effect & DROPEFFECT_MOVE) != 0;
+        ::GlobalUnlock(heffect);
+      }
+    }
+    ::CloseClipboard();
+  }
+
+  flutter::EncodableList encoded_paths;
+  encoded_paths.reserve(paths.size());
+  for (const auto& path : paths) {
+    encoded_paths.emplace_back(path);
+  }
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("paths")] = flutter::EncodableValue(encoded_paths);
+  map[flutter::EncodableValue("operation")] =
+      flutter::EncodableValue(is_cut ? "cut" : "copy");
+  map[flutter::EncodableValue("changeCount")] =
+      flutter::EncodableValue(static_cast<int64_t>(::GetClipboardSequenceNumber()));
+  return map;
+}
+
+void HandleFileOpsCall(
+    HWND hwnd,
+    const flutter::MethodCall<flutter::EncodableValue>& call,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+  const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+  const std::string& method = call.method_name();
+  if (method == "writeFileClipboard") {
+    std::vector<std::string> paths;
+    bool is_cut = false;
+    if (args) {
+      auto pit = args->find(flutter::EncodableValue("paths"));
+      if (pit != args->end()) {
+        if (const auto* list = std::get_if<flutter::EncodableList>(&pit->second)) {
+          for (const auto& item : *list) {
+            if (const auto* s = std::get_if<std::string>(&item)) {
+              if (!s->empty()) paths.push_back(*s);
+            }
+          }
+        }
+      }
+      auto oit = args->find(flutter::EncodableValue("operation"));
+      if (oit != args->end()) {
+        if (const auto* op = std::get_if<std::string>(&oit->second)) {
+          is_cut = (*op == "cut");
+        }
+      }
+    }
+    bool ok = WriteFileClipboard(hwnd, paths, is_cut);
+    flutter::EncodableMap res;
+    res[flutter::EncodableValue("ok")] = flutter::EncodableValue(ok);
+    res[flutter::EncodableValue("changeCount")] =
+        flutter::EncodableValue(static_cast<int64_t>(::GetClipboardSequenceNumber()));
+    result->Success(flutter::EncodableValue(res));
+    return;
+  }
+  if (method == "readFileClipboard") {
+    result->Success(flutter::EncodableValue(ReadFileClipboard(hwnd)));
+    return;
+  }
+  if (method == "clearFileClipboardIfUnchanged") {
+    bool cleared = false;
+    if (args) {
+      auto cit = args->find(flutter::EncodableValue("changeCount"));
+      if (cit != args->end()) {
+        int64_t expected = -1;
+        if (const auto* v64 = std::get_if<int64_t>(&cit->second)) {
+          expected = *v64;
+        } else if (const auto* v32 = std::get_if<int32_t>(&cit->second)) {
+          expected = *v32;
+        }
+        if (expected >= 0 &&
+            static_cast<int64_t>(::GetClipboardSequenceNumber()) == expected) {
+          if (::OpenClipboard(hwnd)) {
+            ::EmptyClipboard();
+            ::CloseClipboard();
+            cleared = true;
+          }
+        }
+      }
+    }
+    result->Success(flutter::EncodableValue(cleared));
+    return;
+  }
+  if (method == "revealInFileManager") {
+    bool ok = false;
+    if (args) {
+      auto pit = args->find(flutter::EncodableValue("path"));
+      if (pit != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&pit->second)) {
+          std::wstring wide = Utf8ToWide(*s);
+          if (!wide.empty()) {
+            std::wstring params = L"/select,\"" + wide + L"\"";
+            HINSTANCE res = ::ShellExecuteW(nullptr, L"open", L"explorer.exe",
+                                            params.c_str(), nullptr,
+                                            SW_SHOWNORMAL);
+            ok = reinterpret_cast<intptr_t>(res) > 32;
+          }
+        }
+      }
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+  if (method == "moveToTrash") {
+    bool ok = false;
+    if (args) {
+      auto pit = args->find(flutter::EncodableValue("path"));
+      if (pit != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&pit->second)) {
+          std::wstring wide = Utf8ToWide(*s);
+          if (!wide.empty()) {
+            wide.push_back(L'\0');
+            wide.push_back(L'\0');
+            SHFILEOPSTRUCTW op{};
+            op.wFunc = FO_DELETE;
+            op.pFrom = wide.c_str();
+            op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI |
+                        FOF_SILENT;
+            ok = (::SHFileOperationW(&op) == 0) && !op.fAnyOperationsAborted;
+          }
+        }
+      }
+    }
+    result->Success(flutter::EncodableValue(ok));
+    return;
+  }
+  result->NotImplemented();
 }
 
 class FileDropTarget final : public IDropTarget {
@@ -256,6 +570,18 @@ bool FlutterWindow::OnCreate() {
     }
   }
 
+  file_ops_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "meerai/file_ops",
+          &flutter::StandardMethodCodec::GetInstance());
+  HWND ops_hwnd = GetHandle();
+  file_ops_channel_->SetMethodCallHandler(
+      [ops_hwnd](const flutter::MethodCall<flutter::EncodableValue>& call,
+                 std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                     result) {
+        HandleFileOpsCall(ops_hwnd, call, std::move(result));
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -275,6 +601,7 @@ void FlutterWindow::OnDestroy() {
     drop_target_->Release();
     drop_target_ = nullptr;
   }
+  file_ops_channel_ = nullptr;
   file_drop_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

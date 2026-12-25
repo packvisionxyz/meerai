@@ -7,7 +7,6 @@ import '../daemon/daemon_controller.dart';
 import '../daemon/secret_store.dart';
 import '../theme/app_theme.dart';
 import 'widgets/app_banner.dart';
-import 'widgets/app_card.dart';
 import 'widgets/confirm_dialog.dart';
 import 'widgets/field.dart';
 import 'widgets/form_dialog.dart';
@@ -469,160 +468,165 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     final secretStatus = widget.controller.secretStatus;
 
     return PageBody(
-      maxWidth: 880,
+      maxWidth: AppLayout.settingsContentMaxWidth,
       children: [
         const SettingsPageHeader(
           title: 'Access & Security',
           subtitle: 'Control network exposure, allowed HTTPS origins, operator credentials, and Cloudflare Access verification.',
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.xl),
         const AppBanner(
           tone: AppTone.info,
-          message: 'LLM providers, models, workspaces, and Hub teams are managed in Agent and Hub modes to keep profiles isolated.',
+          message: 'LLM providers, models, workspaces, Hub teams, and Studio projects are managed in their respective modes to keep profiles isolated.',
         ),
-        const SizedBox(height: AppSpacing.lg),
-        AppCard(
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
           title: 'Network Exposure',
           subtitle: 'Loopback vs tunnel or reverse proxy host validation.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SegmentedControl<ExposureMode>(
-                value: config.exposure,
-                onChanged: _updateExposure,
-                options: ExposureMode.values
-                    .map(
-                      (m) => SegmentOption<ExposureMode>(
-                        value: m,
-                        label: m.label,
+          children: [
+            Padding(
+              padding: AppInsets.card,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SegmentedControl<ExposureMode>(
+                    value: config.exposure,
+                    onChanged: _updateExposure,
+                    options: ExposureMode.values
+                        .map(
+                          (m) => SegmentOption<ExposureMode>(
+                            value: m,
+                            label: m.label,
+                          ),
+                        )
+                        .toList(growable: false),
+                  ),
+                  if (config.exposure == ExposureMode.remoteServer) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    Field(
+                      label: 'Bind IP address',
+                      helperText: 'Recommended: 127.0.0.1 behind a reverse proxy such as Caddy or Nginx.',
+                      child: TextField(
+                        controller: _bindAddrController,
+                        focusNode: _bindAddrFocus,
+                        style: AppTypography.monoStyle(
+                          12.5,
+                          color: colors.foreground,
+                        ),
+                        decoration: const InputDecoration(hintText: '127.0.0.1'),
+                        onChanged: (raw) {
+                          final trimmed = raw.trim();
+                          widget.onChanged(
+                            trimmed.isEmpty
+                                ? config.copyWith(clearBindAddr: true)
+                                : config.copyWith(bindAddr: trimmed),
+                          );
+                        },
                       ),
-                    )
-                    .toList(growable: false),
+                    ),
+                  ],
+                  if (config.exposure != ExposureMode.localOnly) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    if (config.publicOrigins.isNotEmpty) ...[
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: config.publicOrigins
+                            .map(
+                              (origin) => InputChip(
+                                label: Text(origin),
+                                onDeleted: () => _removeOrigin(origin),
+                              ),
+                            )
+                            .toList(growable: false),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                    ],
+                    Field(
+                      label: 'Allowed public HTTPS origins',
+                      trailing: OutlinedButton(
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: _addOrigin,
+                        child: const Text('Add'),
+                      ),
+                      child: TextField(
+                        controller: _newOriginController,
+                        style: AppTypography.monoStyle(
+                          12.5,
+                          color: colors.foreground,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'https://hub.example.com',
+                          errorText: _originError,
+                        ),
+                        onChanged: (_) {
+                          if (_originError != null) {
+                            setState(() => _originError = null);
+                          }
+                        },
+                        onSubmitted: (_) => _addOrigin(),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    if (config.corsAllowedOrigins.isNotEmpty) ...[
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: config.corsAllowedOrigins
+                            .map(
+                              (origin) => InputChip(
+                                label: Text(origin),
+                                onDeleted: () => _removeCorsOrigin(origin),
+                              ),
+                            )
+                            .toList(growable: false),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                    ],
+                    Field(
+                      label: 'CORS allowed origins (optional)',
+                      helperText: 'Exact https:// origins for cross-origin API clients. Empty sends no CORS headers.',
+                      trailing: OutlinedButton(
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: _addCorsOrigin,
+                        child: const Text('Add'),
+                      ),
+                      child: TextField(
+                        controller: _newCorsOriginController,
+                        style: AppTypography.monoStyle(
+                          12.5,
+                          color: colors.foreground,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'https://app.example.com',
+                          errorText: _corsError,
+                        ),
+                        onChanged: (_) {
+                          if (_corsError != null) {
+                            setState(() => _corsError = null);
+                          }
+                        },
+                        onSubmitted: (_) => _addCorsOrigin(),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-              if (config.exposure == ExposureMode.remoteServer) ...[
-                const SizedBox(height: AppSpacing.lg),
-                Field(
-                  label: 'Bind IP address',
-                  helperText: 'Recommended: 127.0.0.1 behind a reverse proxy such as Caddy or Nginx.',
-                  child: TextField(
-                    controller: _bindAddrController,
-                    focusNode: _bindAddrFocus,
-                    style: AppTypography.monoStyle(
-                      12.5,
-                      color: colors.foreground,
-                    ),
-                    decoration: const InputDecoration(hintText: '127.0.0.1'),
-                    onChanged: (raw) {
-                      final trimmed = raw.trim();
-                      widget.onChanged(
-                        trimmed.isEmpty
-                            ? config.copyWith(clearBindAddr: true)
-                            : config.copyWith(bindAddr: trimmed),
-                      );
-                    },
-                  ),
-                ),
-              ],
-              if (config.exposure != ExposureMode.localOnly) ...[
-                const SizedBox(height: AppSpacing.lg),
-                if (config.publicOrigins.isNotEmpty) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: config.publicOrigins
-                        .map(
-                          (origin) => InputChip(
-                            label: Text(origin),
-                            onDeleted: () => _removeOrigin(origin),
-                          ),
-                        )
-                        .toList(growable: false),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                Field(
-                  label: 'Allowed public HTTPS origins',
-                  trailing: OutlinedButton(
-                    style: AppButtonStyles.fieldOutlined(context),
-                    onPressed: _addOrigin,
-                    child: const Text('Add'),
-                  ),
-                  child: TextField(
-                    controller: _newOriginController,
-                    style: AppTypography.monoStyle(
-                      12.5,
-                      color: colors.foreground,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: 'https://hub.example.com',
-                      errorText: _originError,
-                    ),
-                    onChanged: (_) {
-                      if (_originError != null) {
-                        setState(() => _originError = null);
-                      }
-                    },
-                    onSubmitted: (_) => _addOrigin(),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.lg),
-                if (config.corsAllowedOrigins.isNotEmpty) ...[
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: config.corsAllowedOrigins
-                        .map(
-                          (origin) => InputChip(
-                            label: Text(origin),
-                            onDeleted: () => _removeCorsOrigin(origin),
-                          ),
-                        )
-                        .toList(growable: false),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                ],
-                Field(
-                  label: 'CORS allowed origins (optional)',
-                  helperText: 'Exact https:// origins for cross-origin API clients. Empty sends no CORS headers.',
-                  trailing: OutlinedButton(
-                    style: AppButtonStyles.fieldOutlined(context),
-                    onPressed: _addCorsOrigin,
-                    child: const Text('Add'),
-                  ),
-                  child: TextField(
-                    controller: _newCorsOriginController,
-                    style: AppTypography.monoStyle(
-                      12.5,
-                      color: colors.foreground,
-                    ),
-                    decoration: InputDecoration(
-                      hintText: 'https://app.example.com',
-                      errorText: _corsError,
-                    ),
-                    onChanged: (_) {
-                      if (_corsError != null) {
-                        setState(() => _corsError = null);
-                      }
-                    },
-                    onSubmitted: (_) => _addCorsOrigin(),
-                  ),
-                ),
-              ],
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(height: AppSpacing.lg),
-        AppCard(
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
           title: 'Remote Server',
           subtitle: 'Point this desktop at a remote daemon instead of the local sidecar.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Field(
+          children: [
+            Padding(
+              padding: AppInsets.card,
+              child: Field(
                 label: 'Remote daemon URL',
                 helperText: 'Leave empty to use the local daemon. Bearer tokens use the remote_api_token keychain slot.',
-                trailing: OutlinedButton(
-                  style: AppButtonStyles.fieldOutlined(context),
+                trailing: FilledButton(
+                  style: AppButtonStyles.fieldFilled(context),
                   onPressed: () => _applyRemoteUrl(_remoteUrlController.text),
                   child: const Text('Apply'),
                 ),
@@ -648,11 +652,11 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                   onSubmitted: (v) => _applyRemoteUrl(v),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(height: AppSpacing.lg),
-        AppCard(
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
           title: 'Authentication & Credentials',
           subtitle: 'Operator sign-in mode and OS keychain password storage.',
           trailing: StatusBadge(
@@ -665,193 +669,206 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                 ? AppTone.success
                 : AppTone.warning,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Field(
-                label: 'Auth mode',
-                child: Select<ServerAuthMode>(
-                  key: ValueKey(config.auth.mode),
-                  value: config.auth.mode,
-                  options: ServerAuthMode.values
-                      .map(
-                        (mode) => SelectOption<ServerAuthMode>(
-                          value: mode,
-                          label: mode.label,
-                        ),
-                      )
-                      .toList(growable: false),
-                  onChanged: (mode) {
-                    if (mode == null) return;
-                    widget.onChanged(
-                      config.copyWith(auth: config.auth.copyWith(mode: mode)),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Field(
-                label: 'Operator username',
-                child: TextField(
-                  controller: _usernameController,
-                  focusNode: _usernameFocus,
-                  decoration: const InputDecoration(
-                    hintText: defaultBasicUsername,
-                  ),
-                  onChanged: (raw) {
-                    final trimmed = raw.trim();
-                    widget.onChanged(
-                      config.copyWith(
-                        auth: trimmed.isEmpty
-                            ? config.auth.copyWith(clearUsername: true)
-                            : config.auth.copyWith(username: trimmed),
-                      ),
-                    );
-                  },
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Divider(color: colors.border),
-              const SizedBox(height: AppSpacing.md),
-              Row(
+          children: [
+            Padding(
+              padding: AppInsets.card,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Operator password',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: colors.foreground,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    secretStatus.configured
-                        ? (secretStatus.keychainAvailable
-                              ? 'Stored in OS keychain'
-                              : 'Stored in session memory')
-                        : 'Not configured',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: AppSpacing.sm),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.sm,
-                children: [
-                  OutlinedButton(
-                    onPressed: _generateSecret,
-                    child: const Text('Generate Strong Password'),
-                  ),
-                  OutlinedButton(
-                    onPressed: _setCustomSecret,
-                    child: const Text('Set Custom…'),
-                  ),
-                  OutlinedButton(
-                    onPressed: secretStatus.configured ? _copySecret : null,
-                    child: const Text('Copy Password'),
-                  ),
-                  TextButton(
-                    onPressed: secretStatus.configured ? _clearSecret : null,
-                    child: const Text('Clear'),
-                  ),
-                ],
-              ),
-              if (_secretNotice != null) ...[
-                const SizedBox(height: AppSpacing.md),
-                AppBanner(tone: AppTone.info, message: _secretNotice!),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        AppCard(
-          title: 'Cloudflare Access (Zero Trust JWT)',
-          subtitle: 'Verify edge assertions locally against Cloudflare JWKS.',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Field(
-                label: 'Team domain',
-                child: TextField(
-                  controller: _cfDomainController,
-                  focusNode: _cfDomainFocus,
-                  style: AppTypography.monoStyle(
-                    12.5,
-                    color: colors.foreground,
-                  ),
-                  decoration: const InputDecoration(
-                    hintText: 'myteam.cloudflareaccess.com',
-                  ),
-                  onChanged: (_) => _updateCloudflareFromFields(),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              Field(
-                label: 'Application Audience (AUD) tag',
-                child: TextField(
-                  controller: _cfAudienceController,
-                  focusNode: _cfAudienceFocus,
-                  style: AppTypography.monoStyle(
-                    12.5,
-                    color: colors.foreground,
-                  ),
-                  decoration: const InputDecoration(
-                    hintText: 'Optional AUD tag',
-                  ),
-                  onChanged: (_) => _updateCloudflareFromFields(),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              Field(
-                label: 'Allowed emails (optional, comma separated)',
-                child: TextField(
-                  controller: _cfEmailsController,
-                  focusNode: _cfEmailsFocus,
-                  decoration: const InputDecoration(
-                    hintText: 'operator@example.com',
-                  ),
-                  onChanged: (_) => _updateCloudflareFromFields(),
-                ),
-              ),
-              const SizedBox(height: AppSpacing.lg),
-              Row(
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: _testingJwks ? null : _testJwks,
-                    icon: _testingJwks
-                        ? SizedBox(
-                            width: 13,
-                            height: 13,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: colors.primary,
+                  Field(
+                    label: 'Auth mode',
+                    child: Select<ServerAuthMode>(
+                      key: ValueKey(config.auth.mode),
+                      value: config.auth.mode,
+                      options: ServerAuthMode.values
+                          .map(
+                            (mode) => SelectOption<ServerAuthMode>(
+                              value: mode,
+                              label: mode.label,
                             ),
                           )
-                        : const Icon(Icons.verified_user_outlined, size: 15),
-                    label: const Text('Test JWKS Fetch'),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  if (_jwksResult != null)
-                    Expanded(
-                      child: Text(
-                        _jwksResult!.message,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: _jwksResult!.ok
-                              ? colors.success
-                              : colors.destructive,
-                        ),
-                      ),
+                          .toList(growable: false),
+                      onChanged: (mode) {
+                        if (mode == null) return;
+                        widget.onChanged(
+                          config.copyWith(auth: config.auth.copyWith(mode: mode)),
+                        );
+                      },
                     ),
+                  ),
+                  const SizedBox(height: AppSpacing.lg),
+                  Field(
+                    label: 'Operator username',
+                    child: TextField(
+                      controller: _usernameController,
+                      focusNode: _usernameFocus,
+                      decoration: const InputDecoration(
+                        hintText: defaultBasicUsername,
+                      ),
+                      onChanged: (raw) {
+                        final trimmed = raw.trim();
+                        widget.onChanged(
+                          config.copyWith(
+                            auth: trimmed.isEmpty
+                                ? config.auth.copyWith(clearUsername: true)
+                                : config.auth.copyWith(username: trimmed),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
                 ],
               ),
-            ],
-          ),
+            ),
+            Padding(
+              padding: AppInsets.card,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Operator password',
+                        style: AppTypography.rowTitle(colors.foreground),
+                      ),
+                      const Spacer(),
+                      Text(
+                        secretStatus.configured
+                            ? (secretStatus.keychainAvailable
+                                  ? 'Stored in OS keychain'
+                                  : 'Stored in session memory')
+                            : 'Not configured',
+                        style: AppTypography.caption(colors.mutedForeground),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.sm,
+                    children: [
+                      OutlinedButton(
+                        onPressed: _generateSecret,
+                        child: const Text('Generate Strong Password'),
+                      ),
+                      OutlinedButton(
+                        onPressed: _setCustomSecret,
+                        child: const Text('Set Custom…'),
+                      ),
+                      OutlinedButton(
+                        onPressed: secretStatus.configured ? _copySecret : null,
+                        child: const Text('Copy Password'),
+                      ),
+                      OutlinedButton(
+                        style: AppButtonStyles.toolbarDestructive(context),
+                        onPressed:
+                            secretStatus.configured ? _clearSecret : null,
+                        child: const Text('Clear'),
+                      ),
+                    ],
+                  ),
+                  if (_secretNotice != null) ...[
+                    const SizedBox(height: AppSpacing.md),
+                    AppBanner(tone: AppTone.info, message: _secretNotice!),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
+          title: 'Cloudflare Access (Zero Trust JWT)',
+          subtitle: 'Verify edge assertions locally against Cloudflare JWKS.',
+          children: [
+            Padding(
+              padding: AppInsets.card,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Field(
+                    label: 'Team domain',
+                    child: TextField(
+                      controller: _cfDomainController,
+                      focusNode: _cfDomainFocus,
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.foreground,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: 'myteam.cloudflareaccess.com',
+                      ),
+                      onChanged: (_) => _updateCloudflareFromFields(),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  Field(
+                    label: 'Application Audience (AUD) tag',
+                    child: TextField(
+                      controller: _cfAudienceController,
+                      focusNode: _cfAudienceFocus,
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.foreground,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: 'Optional AUD tag',
+                      ),
+                      onChanged: (_) => _updateCloudflareFromFields(),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.md),
+                  Field(
+                    label: 'Allowed emails (optional, comma separated)',
+                    child: TextField(
+                      controller: _cfEmailsController,
+                      focusNode: _cfEmailsFocus,
+                      decoration: const InputDecoration(
+                        hintText: 'operator@example.com',
+                      ),
+                      onChanged: (_) => _updateCloudflareFromFields(),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.lg),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _testingJwks ? null : _testJwks,
+                        icon: _testingJwks
+                            ? SizedBox(
+                                width: 13,
+                                height: 13,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: colors.primary,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.verified_user_outlined,
+                                size: 15,
+                              ),
+                        label: const Text('Test JWKS Fetch'),
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      if (_jwksResult != null)
+                        Expanded(
+                          child: Text(
+                            _jwksResult!.message,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: _jwksResult!.ok
+                                  ? colors.success
+                                  : colors.destructive,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ],
     );

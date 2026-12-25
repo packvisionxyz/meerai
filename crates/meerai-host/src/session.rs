@@ -46,6 +46,17 @@ pub struct OpenedSession {
     pub event_rx: mpsc::UnboundedReceiver<AgentEvent>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostPromptCompletion {
+    pub text: String,
+    pub ttft_ms: u64,
+    pub latency_ms: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cost_usd: f64,
+}
+
 #[derive(Debug)]
 pub struct ChatGptLoginOutcome {
     pub provider_id: String,
@@ -419,6 +430,26 @@ pub struct ResolvedModelSelection {
     pub effort_levels: Option<Vec<meerai_common::settings::EffortLevel>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioSessionToolProfile {
+    Readonly,
+    Creative,
+    Full,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioSessionPolicy {
+    pub project_id: String,
+    pub role_id: String,
+    pub tool_profile: StudioSessionToolProfile,
+    pub approval_mode: ApprovalMode,
+    pub mcp_servers: Vec<String>,
+    pub ask_mcp_servers: Vec<String>,
+    pub max_cost_usd: Option<f64>,
+    pub allow_custom_workspace_tools: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedAgentApplication {
     pub name: String,
@@ -460,6 +491,21 @@ pub trait SessionOpener: Send + Sync {
         _max_turn_secs: u64,
     ) -> Result<OpenedSession> {
         self.create_session_at(cwd).await
+    }
+    async fn create_studio_session(
+        &self,
+        cwd: &Path,
+        _policy: StudioSessionPolicy,
+    ) -> Result<OpenedSession> {
+        self.create_session_at(cwd).await
+    }
+    async fn open_studio_session(
+        &self,
+        id: &SessionId,
+        _cwd: &Path,
+        _policy: StudioSessionPolicy,
+    ) -> Result<OpenedSession> {
+        self.open_session(id).await
     }
     async fn append_session_event(
         &self,
@@ -857,5 +903,15 @@ pub trait SessionOpener: Send + Sync {
         _entries: Vec<(String, meerai_common::secrets::Credential)>,
     ) -> Result<(usize, usize)> {
         anyhow::bail!("importing provider credentials is not supported by this client")
+    }
+
+    async fn complete_prompt(
+        &self,
+        _provider: &str,
+        _model: &str,
+        _system: &str,
+        _user: &str,
+    ) -> Result<HostPromptCompletion> {
+        anyhow::bail!("provider completion is not configured on this host")
     }
 }

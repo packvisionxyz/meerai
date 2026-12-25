@@ -57,6 +57,13 @@ abstract final class AppControlSize {
   static const double mobileCompact = 36.0;
 }
 
+abstract final class AppLayout {
+  static const double settingsModalMaxWidth = 1120.0;
+  static const double settingsModalMaxHeight = 760.0;
+  static const double settingsSidebarWidth = 236.0;
+  static const double settingsContentMaxWidth = 880.0;
+}
+
 abstract final class AppButtonStyles {
   static const Duration _hoverDuration = Duration(milliseconds: 120);
   static final OutlinedBorder _shape =

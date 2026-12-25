@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/agent_api_client.dart';
 import '../../api/hub_api_client.dart';
 import '../../api/protocol_models.dart';
+import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
@@ -16,17 +16,9 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
+import 'local_model_runtime.dart';
 
-String formatHfRootSourceLabel(String? source) {
-  return switch (source) {
-    'request_override' => 'custom',
-    'config_override' => 'settings',
-    'hf_home' => 'HF_HOME',
-    'hf_hub_cache' => 'HF_HUB_CACHE',
-    'llama_cache' => 'LLAMA_CACHE',
-    _ => 'default',
-  };
-}
+String formatHfRootSourceLabel(String? source) => formatCacheSourceLabel(source);
 
 String formatHfBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -37,19 +29,8 @@ String formatHfBytes(int bytes) {
   return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
 }
 
-Future<void> _defaultOpenHfDirectory(String dirPath) async {
-  final dir = Directory(dirPath);
-  if (!await dir.exists()) {
-    throw FileSystemException('Directory does not exist', dirPath);
-  }
-  if (Platform.isMacOS) {
-    await Process.run('open', [dirPath]);
-  } else if (Platform.isWindows) {
-    await Process.run('explorer', [dirPath]);
-  } else {
-    await Process.run('xdg-open', [dirPath]);
-  }
-}
+Future<void> _defaultOpenHfDirectory(String dirPath) =>
+    openLocalDirectory(dirPath);
 
 class HfDownloadActivity {
   const HfDownloadActivity({
@@ -339,6 +320,20 @@ class HfModelsAdapter {
     );
   }
 
+  factory HfModelsAdapter.studio(StudioApiClient client) {
+    return HfModelsAdapter(
+      profileLabel: 'Studio',
+      loadStatus: client.fetchHfDownloadStatus,
+      startDownload: client.startHfDownload,
+      cancelDownload: client.cancelHfDownload,
+      loadLibrary: client.fetchHfModels,
+      setDownloadDir: client.setHfDownloadDir,
+      deleteModel: client.deleteHfModel,
+      loadLlamaConfig: client.fetchLlamaServerConfig,
+      addToLlamaCpp: client.upsertLlamaServerModel,
+    );
+  }
+
   final String profileLabel;
   final Future<HfDownloadStatus> Function() loadStatus;
   final Future<HfDownloadStatus> Function(Map<String, dynamic> body)
@@ -589,8 +584,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   }
 
   Future<void> _browseDir(TextEditingController target) async {
-    final picker = widget.pickDirectory;
-    if (picker == null) return;
+    final picker = resolvePickDirectory(widget.pickDirectory);
     final current = target.text.trim();
     final initial = current.isNotEmpty
         ? current
@@ -757,14 +751,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     if (!widget.daemonRunning) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.xl),
-          child: Text(
+      return const SettingsOfflineState(
+        message:
             'Start the local daemon to download or discover Hugging Face models.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ),
       );
     }
 
@@ -792,7 +781,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
             children: [
               Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 880),
+                  constraints: const BoxConstraints(
+                    maxWidth: AppLayout.settingsContentMaxWidth,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -802,13 +793,12 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                           subtitle: headerSubtitle,
                           trailing: OutlinedButton.icon(
                             key: const Key('hf-models-refresh-button'),
-                            style: AppButtonStyles.compactOutlined(context),
                             onPressed: _busy ? null : _loadAll,
                             icon: const Icon(Icons.refresh, size: 14),
                             label: const Text('Refresh'),
                           ),
                         ),
-                        const SizedBox(height: 18),
+                        const SizedBox(height: AppSpacing.xl),
                       ],
                       if (_notice != null) ...[
                         AppBanner(tone: AppTone.success, message: _notice!),
@@ -860,18 +850,22 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         ),
                                       ),
                                     ),
-                                    if (widget.pickDirectory != null) ...[
-                                      const SizedBox(width: 6),
-                                      OutlinedButton(
-                                        onPressed: _busy
-                                            ? null
-                                            : () => _browseDir(_dirCtrl),
-                                        child: const Text('Browse'),
-                                      ),
-                                    ],
                                     const SizedBox(width: 6),
                                     OutlinedButton(
+                                      style: AppButtonStyles.fieldOutlined(
+                                        context,
+                                      ),
+                                      onPressed: _busy
+                                          ? null
+                                          : () => _browseDir(_dirCtrl),
+                                      child: const Text('Browse'),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    FilledButton(
                                       key: const Key('hf-dir-save-button'),
+                                      style: AppButtonStyles.fieldFilled(
+                                        context,
+                                      ),
                                       onPressed: _busy
                                           ? null
                                           : _saveDownloadDir,
@@ -880,6 +874,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     if (root != null && root.isNotEmpty) ...[
                                       const SizedBox(width: 6),
                                       OutlinedButton(
+                                        style: AppButtonStyles.fieldOutlined(
+                                          context,
+                                        ),
                                         onPressed: _busy
                                             ? null
                                             : () =>
@@ -894,7 +891,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: AppSpacing.xl),
                       SettingsGroup(
                         title: 'Download Model',
                         trailing: Row(
@@ -1003,15 +1000,16 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         ),
                                       ),
                                     ),
-                                    if (widget.pickDirectory != null) ...[
-                                      const SizedBox(width: 6),
-                                      OutlinedButton(
-                                        onPressed: _busy || running
-                                            ? null
-                                            : () => _browseDir(_targetDirCtrl),
-                                        child: const Text('Browse'),
+                                    const SizedBox(width: 6),
+                                    OutlinedButton(
+                                      style: AppButtonStyles.fieldOutlined(
+                                        context,
                                       ),
-                                    ],
+                                      onPressed: _busy || running
+                                          ? null
+                                          : () => _browseDir(_targetDirCtrl),
+                                      child: const Text('Browse'),
+                                    ),
                                     const SizedBox(width: 6),
                                     if (running)
                                       OutlinedButton(
@@ -1019,7 +1017,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                           'hf-download-cancel-button',
                                         ),
                                         style:
-                                            AppButtonStyles.compactDestructive(
+                                            AppButtonStyles.fieldDestructive(
                                               context,
                                             ),
                                         onPressed: _busy
@@ -1031,6 +1029,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                       FilledButton(
                                         key: const Key(
                                           'hf-download-start-button',
+                                        ),
+                                        style: AppButtonStyles.fieldFilled(
+                                          context,
                                         ),
                                         onPressed: _busy
                                             ? null
@@ -1087,7 +1088,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 18),
+                      const SizedBox(height: AppSpacing.xl),
                       SettingsGroup(
                         title: 'Local Models (${_library.models.length})',
                         trailing: !widget.showHeader

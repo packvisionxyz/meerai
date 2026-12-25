@@ -164,3 +164,32 @@ class _WorkingDotsIndicatorState extends State<WorkingDotsIndicator>
     );
   }
 }
+
+class SessionStatusDot extends StatelessWidget {
+  const SessionStatusDot({
+    super.key,
+    required this.color,
+    this.outerSize = 15.0,
+    this.dotSize = 6.5,
+    this.pulse = false,
+  });
+
+  final Color color;
+  final double outerSize;
+  final double dotSize;
+  final bool pulse;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: outerSize,
+      height: outerSize,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.20),
+        shape: BoxShape.circle,
+      ),
+      child: PulsingDot(color: color, size: dotSize, pulse: pulse),
+    );
+  }
+}

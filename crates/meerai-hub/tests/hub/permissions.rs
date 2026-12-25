@@ -63,6 +63,8 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: Some("Manage acme.".into()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     let orch = store
@@ -342,6 +344,8 @@ async fn hub_agent_create_subordinate_subdir_scopes_working_dirs_and_rejects_tra
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: Some("Manage company-root.".into()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     let orch = store
@@ -449,6 +453,8 @@ async fn default_auto_orchestrator_preserves_worker_mcp_allow_on_update() {
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -545,6 +551,8 @@ async fn trusting_workspace_mcp_auto_grants_allow_to_orchestrator() {
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -659,6 +667,8 @@ async fn implementer_in_auto_mode_promotes_template_ask_grants_to_allow() {
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     let orch = store
@@ -814,6 +824,8 @@ async fn hub_env_set_get_orchestrator_decision_and_worker_isolation() {
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     let orch = store
@@ -1026,6 +1038,8 @@ async fn orchestrator_gets_unrestricted_env_and_escalates_when_restricted() {
             provider: Some("openai".into()),
             model: Some("gpt-5".into()),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     let orch = store

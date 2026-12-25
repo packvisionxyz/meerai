@@ -11,26 +11,31 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+meerai-agents = { workspace = true }
 meerai-common = { workspace = true }
 meerai-core = { workspace = true }
 meerai-host = { workspace = true }
 meerai-mcp = { workspace = true }
+meerai-policy = { workspace = true }
+meerai-session = { workspace = true }
 meerai-store = { workspace = true }
 meerai-studio-core = { workspace = true }
 meerai-studio-physics = { workspace = true }
 meerai-studio-render = { workspace = true }
 
 anyhow = { workspace = true }
+base64 = { workspace = true }
 getrandom = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_yaml = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
-meerai-session = { workspace = true }
 tempfile = { workspace = true }

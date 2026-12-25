@@ -19,6 +19,18 @@ use crate::dto::{
 use crate::error::HubError;
 use crate::runner::{DEFAULT_DEADLINE_SECS, HubRunner};
 
+const HUB_GITIGNORE: &str = "\
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.meerai/checkpoints/
+.meerai/notifications.jsonc
+";
+
 impl HubRunner {
     pub fn start_workspace(&self, workspace: &str) -> Result<HubWorkspaceDto, HubError> {
         self.set_workspace_lifecycle(workspace, HubWorkspaceState::Active)
@@ -233,6 +245,21 @@ impl HubRunner {
                 "cannot create the workspace .meerai directory: {err:#}"
             )));
         }
+        meerai_host::ensure_gitkeep_if_empty(
+            &canonical_path.join(crate::templates::WORKER_PROMPTS_DIR),
+        );
+        let git_author = meerai_host::WorkspaceGitAuthor {
+            name: req.git_user_name,
+            email: req.git_user_email,
+        };
+        let _ = meerai_host::init_workspace_git_repo(
+            canonical_path,
+            Some(HUB_GITIGNORE),
+            Some(&git_author),
+            "Meerai Hub",
+            "hub@meerai.local",
+            "Initial Hub workspace",
+        );
         if !preexisting_mcp {
             let _ = trust_workspace_mcp_in_store(canonical_path, &self.store);
         }

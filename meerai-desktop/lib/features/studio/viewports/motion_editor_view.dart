@@ -4,7 +4,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_ai_edit_dialog.dart';
 
 class MotionEditorView extends StatefulWidget {
   const MotionEditorView({
@@ -12,11 +14,14 @@ class MotionEditorView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialReframe,
+    this.onRequestAiEdit,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final MotionReframeInfo? initialReframe;
+  final void Function(String prompt, {String? roleId, String? contextLabel})?
+  onRequestAiEdit;
 
   @override
   State<MotionEditorView> createState() => _MotionEditorViewState();
@@ -94,14 +99,20 @@ class _MotionEditorViewState extends State<MotionEditorView> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             const StatusBadge(label: 'Motion Canvas (MIT) & dotLottie v2'),
-            DropdownButton<String>(
-              value: _aspect,
-              items: const ['16:9', '9:16', '1:1']
-                  .map((a) => DropdownMenuItem(value: a, child: Text(a)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _aspect = v);
-              },
+            SizedBox(
+              width: 96,
+              child: Select<String>(
+                dense: true,
+                value: _aspect,
+                options: const [
+                  SelectOption(value: '16:9', label: '16:9'),
+                  SelectOption(value: '9:16', label: '9:16'),
+                  SelectOption(value: '1:1', label: '1:1'),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _aspect = v);
+                },
+              ),
             ),
             FilledButton(
               key: const Key('motion-reframe-btn'),
@@ -113,6 +124,28 @@ class _MotionEditorViewState extends State<MotionEditorView> {
               onPressed: widget.client == null ? null : () => unawaited(_stepSm()),
               child: Text('dotLottie Step ($_smState)'),
             ),
+            if (widget.onRequestAiEdit != null)
+              OutlinedButton.icon(
+                key: const Key('motion-editor-ai-edit-btn'),
+                onPressed: () async {
+                  final instruction = await showStudioAiEditDialog(
+                    context,
+                    title: 'Generate / Edit Motion with AI',
+                    hintText: 'Describe keyframes, easing curves, or aspect reframing…',
+                    roleId: 'motion-designer',
+                    targetPath: 'assets/motion/',
+                  );
+                  if (instruction != null && mounted) {
+                    widget.onRequestAiEdit!(
+                      instruction,
+                      roleId: 'motion-designer',
+                      contextLabel: 'Motion Graphics',
+                    );
+                  }
+                },
+                icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+                label: const Text('Edit with AI'),
+              ),
           ],
         ),
         if (_error != null)

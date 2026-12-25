@@ -9,7 +9,10 @@ import '../../ui/widgets/app_card.dart';
 import '../../ui/widgets/app_switch.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/app_divider.dart';
+import '../../ui/widgets/field.dart';
+import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/list_row.dart';
+import '../../ui/widgets/page_body.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/shells.dart';
@@ -423,8 +426,8 @@ class HubTeamTab extends StatelessWidget {
     ];
 
     if (embedded) {
-      return ListView(
-        padding: const EdgeInsets.fromLTRB(32, 26, 40, 28),
+      return PageBody(
+        maxWidth: AppLayout.settingsContentMaxWidth,
         children: sections,
       );
     }
@@ -456,27 +459,43 @@ class _CustomSubagentsSection extends StatelessWidget {
     );
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: Text(existing == null ? 'Add custom subagent' : 'Edit subagent'),
-        content: Column(
+      builder: (dialogCtx) => FormDialog(
+        title: existing == null ? 'Add custom subagent' : 'Edit subagent',
+        icon: Icons.smart_toy_outlined,
+        maxWidth: 460,
+        body: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: idCtrl,
-              readOnly: existing != null,
-              decoration: const InputDecoration(labelText: 'ID'),
+            Field(
+              label: 'ID',
+              child: TextField(
+                controller: idCtrl,
+                readOnly: existing != null,
+                decoration: const InputDecoration(hintText: 'e.g. reviewer'),
+              ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: descCtrl,
-              decoration: const InputDecoration(labelText: 'Description'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Description',
+              child: TextField(
+                controller: descCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'What does this subagent do?',
+                ),
+              ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: promptCtrl,
-              minLines: 4,
-              maxLines: 8,
-              decoration: const InputDecoration(labelText: 'Instructions'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Instructions',
+              child: TextField(
+                controller: promptCtrl,
+                minLines: 4,
+                maxLines: 8,
+                decoration: const InputDecoration(
+                  hintText: 'System instructions for this subagent…',
+                ),
+              ),
             ),
           ],
         ),
@@ -512,19 +531,13 @@ class _CustomSubagentsSection extends StatelessWidget {
     final raw = controller.catalog?.rawSubagents ?? const [];
     return SettingsGroup(
       title: 'Custom Subagents (${raw.length})',
+      trailing: FilledButton.icon(
+        style: AppButtonStyles.compactFilled(context),
+        onPressed: () => _showDialog(context),
+        icon: const Icon(Icons.add, size: 14),
+        label: const Text('Add subagent'),
+      ),
       children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Align(
-            alignment: Alignment.centerRight,
-            child: OutlinedButton.icon(
-              style: AppButtonStyles.compactOutlined(context),
-              onPressed: () => _showDialog(context),
-              icon: const Icon(Icons.add, size: 14),
-              label: const Text('Add subagent'),
-            ),
-          ),
-        ),
         for (final item in raw)
           Builder(
             builder: (context) {
@@ -621,21 +634,32 @@ class _HubWorkTabState extends State<HubWorkTab> {
     final goalCtrl = TextEditingController(text: task.goal);
     final saved = await showDialog<bool>(
       context: context,
-      builder: (dialogCtx) => AlertDialog(
-        title: const Text('Edit task'),
-        content: Column(
+      builder: (dialogCtx) => FormDialog(
+        title: 'Edit task',
+        icon: Icons.task_alt_outlined,
+        maxWidth: 440,
+        body: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            TextField(
-              controller: titleCtrl,
-              decoration: const InputDecoration(labelText: 'Title'),
+            Field(
+              label: 'Title',
+              child: TextField(
+                controller: titleCtrl,
+                decoration: const InputDecoration(hintText: 'Task name'),
+              ),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: goalCtrl,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(labelText: 'Details'),
+            const SizedBox(height: AppSpacing.md),
+            Field(
+              label: 'Details',
+              child: TextField(
+                controller: goalCtrl,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  hintText: 'Goal or details (optional)',
+                ),
+              ),
             ),
           ],
         ),
@@ -804,8 +828,8 @@ class _HubWorkTabState extends State<HubWorkTab> {
     ];
 
     if (widget.embedded) {
-      return ListView(
-        padding: AppInsets.settingsPage,
+      return PageBody(
+        maxWidth: AppLayout.settingsContentMaxWidth,
         children: sections,
       );
     }

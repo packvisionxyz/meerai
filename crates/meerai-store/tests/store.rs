@@ -41,6 +41,25 @@ fn typed_config_persists_and_upserts() -> Result<()> {
     Ok(())
 }
 
+fn drop_studio_tables(conn: &Connection) -> Result<()> {
+    for table in [
+        "studio_permission_requests",
+        "studio_threads",
+        "studio_playtest_runs",
+        "studio_snapshots",
+        "studio_eval_runs",
+        "studio_asset_edges",
+        "studio_generation_jobs",
+        "studio_assets",
+        "studio_worker_configs",
+        "studio_project_links",
+        "studio_projects",
+    ] {
+        conn.execute(&format!("DROP TABLE IF EXISTS {table}"), [])?;
+    }
+    Ok(())
+}
+
 #[test]
 fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
     let dir = TempDir::new()?;
@@ -111,6 +130,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 1)?;
     conn.execute(
         "UPDATE meta SET value = '1' WHERE key = 'schema_version'",
@@ -164,6 +184,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     conn.execute("ALTER TABLE sessions DROP COLUMN temperature", [])?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 2)?;
     conn.execute(
         "UPDATE meta SET value = '2' WHERE key = 'schema_version'",
@@ -211,6 +232,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     conn.execute("ALTER TABLE hub_triggers DROP COLUMN timezone", [])?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 3)?;
     conn.execute(
         "UPDATE meta SET value = '3' WHERE key = 'schema_version'",
@@ -766,6 +788,7 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         )?;
         conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
         conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+        drop_studio_tables(&conn)?;
         conn.pragma_update(None, "user_version", 8)?;
         conn.execute(
             "UPDATE meta SET value = '8' WHERE key = 'schema_version'",
@@ -1108,6 +1131,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 4)?;
     conn.execute(
         "UPDATE meta SET value = '4' WHERE key = 'schema_version'",
@@ -1351,6 +1375,7 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 7)?;
     conn.execute(
         "UPDATE meta SET value = '7' WHERE key = 'schema_version'",
@@ -1621,6 +1646,7 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 14)?;
     conn.execute(
         "UPDATE meta SET value = '14' WHERE key = 'schema_version'",
@@ -2006,6 +2032,7 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 9)?;
     conn.execute(
         "UPDATE meta SET value = '9' WHERE key = 'schema_version'",
@@ -2077,6 +2104,7 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 10)?;
     conn.execute(
         "UPDATE meta SET value = '10' WHERE key = 'schema_version'",
@@ -2141,6 +2169,7 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
     )?;
     conn.execute("DROP INDEX IF EXISTS project_memories_by_scope", [])?;
     conn.execute("ALTER TABLE project_memories DROP COLUMN scope", [])?;
+    drop_studio_tables(&conn)?;
     conn.pragma_update(None, "user_version", 11)?;
     conn.execute(
         "UPDATE meta SET value = '11' WHERE key = 'schema_version'",
@@ -2566,24 +2595,24 @@ fn v18_to_v19_migration_preserves_rows_and_foreign_keys() -> Result<()> {
     let conn = rusqlite::Connection::open(&db_path)?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     for sql in [
-        include_str!("../src/v1.sql"),
-        include_str!("../src/v2.sql"),
-        include_str!("../src/v3.sql"),
-        include_str!("../src/v4.sql"),
-        include_str!("../src/v5.sql"),
-        include_str!("../src/v6.sql"),
-        include_str!("../src/v7.sql"),
-        include_str!("../src/v8.sql"),
-        include_str!("../src/v9.sql"),
-        include_str!("../src/v10.sql"),
-        include_str!("../src/v11.sql"),
-        include_str!("../src/v12.sql"),
-        include_str!("../src/v13.sql"),
-        include_str!("../src/v14.sql"),
-        include_str!("../src/v15.sql"),
-        include_str!("../src/v16.sql"),
-        include_str!("../src/v17.sql"),
-        include_str!("../src/v18.sql"),
+        include_str!("../src/migrations/v1.sql"),
+        include_str!("../src/migrations/v2.sql"),
+        include_str!("../src/migrations/v3.sql"),
+        include_str!("../src/migrations/v4.sql"),
+        include_str!("../src/migrations/v5.sql"),
+        include_str!("../src/migrations/v6.sql"),
+        include_str!("../src/migrations/v7.sql"),
+        include_str!("../src/migrations/v8.sql"),
+        include_str!("../src/migrations/v9.sql"),
+        include_str!("../src/migrations/v10.sql"),
+        include_str!("../src/migrations/v11.sql"),
+        include_str!("../src/migrations/v12.sql"),
+        include_str!("../src/migrations/v13.sql"),
+        include_str!("../src/migrations/v14.sql"),
+        include_str!("../src/migrations/v15.sql"),
+        include_str!("../src/migrations/v16.sql"),
+        include_str!("../src/migrations/v17.sql"),
+        include_str!("../src/migrations/v18.sql"),
     ] {
         conn.execute_batch(sql)?;
     }

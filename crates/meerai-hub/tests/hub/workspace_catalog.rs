@@ -337,6 +337,8 @@ async fn workspace_catalog_discovers_only_workspace_dir_and_persists_mcp_creds_i
             model: None,
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     runner
@@ -394,6 +396,8 @@ async fn workspace_models_update_persists_defaults_and_can_apply_to_agents() {
             model: Some("gpt-5".to_string()),
             dirs: Vec::new(),
             orchestrator_instructions: Some("Manage models.".to_string()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -481,6 +485,8 @@ async fn delete_workspace_succeeds_after_directory_removed_from_disk() {
             model: None,
             dirs: Vec::new(),
             orchestrator_instructions: Some("Temp workspace.".to_string()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -529,6 +535,8 @@ async fn agent_sampling_overrides_and_validation() {
             model: Some("gpt-5".to_string()),
             dirs: Vec::new(),
             orchestrator_instructions: Some("Coordinate.".to_string()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -643,6 +651,8 @@ async fn cleanup_workspace_removes_finished_runs_and_idle_sessions_only() {
             model: Some("gpt-5".to_string()),
             dirs: Vec::new(),
             orchestrator_instructions: Some("Coordinate.".to_string()),
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 
@@ -752,11 +762,15 @@ async fn create_workspace_scaffolds_starter_files_once_and_preserves_existing_un
             model: Some("claude-sonnet-4".to_string()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: Some("Hub Author".to_string()),
+            git_user_email: Some("hub-author@example.com".to_string()),
         })
         .unwrap();
     assert!(clean_ws.join(".meerai/config.jsonc").is_file());
     assert!(clean_ws.join(".meerai/notifications.jsonc").is_file());
     assert!(clean_ws.join(".meerai/instructions.md").is_file());
+    assert!(clean_ws.join(".gitignore").is_file());
+    assert!(clean_ws.join(".git").exists());
     let clean_ws_info = runner
         .list_workspaces()
         .unwrap()
@@ -801,6 +815,8 @@ async fn create_workspace_scaffolds_starter_files_once_and_preserves_existing_un
             model: None,
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     assert_eq!(
@@ -874,6 +890,8 @@ async fn untrusted_workspace_config_jsonc_cannot_overwrite_hub_settings_or_budge
             model: Some("gpt-5".to_string()),
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
     runner

@@ -101,7 +101,7 @@ pub struct AiSdkPreview {
 }
 
 impl StudioEngine {
-    pub fn run_prompt_arena(
+    pub async fn run_prompt_arena(
         &self,
         project_id: &str,
         input: ArenaRunInput,
@@ -124,7 +124,6 @@ impl StudioEngine {
         let mut total_cost = 0.0f64;
         let mut budget_stopped = false;
         let mut outputs: Vec<ArenaModelOutput> = Vec::with_capacity(input.models.len());
-        let input_tokens = ((rendered.system.len() + rendered.user.len()) / 4).max(1) as u64;
 
         for (idx, target) in input.models.iter().enumerate() {
             let est_cost = target.estimated_cost_usd.max(0.0);
@@ -134,17 +133,49 @@ impl StudioEngine {
                 budget_stopped = true;
                 break;
             }
-            let output_text = target.mock_output.clone().unwrap_or_else(|| {
-                if spec.output_schema.is_some() {
-                    serde_json::json!({
-                        "model": format!("{}/{}", target.provider, target.model),
-                        "response": rendered.user,
-                    })
-                    .to_string()
+            let (
+                output_text,
+                ttft_ms,
+                latency_ms,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                model_cost,
+            ) = if let Some(mock) = target.mock_output.as_ref() {
+                let in_tok = ((rendered.system.len() + rendered.user.len()) / 4).max(1) as u64;
+                let out_tok = (mock.len() / 4).max(1) as u64;
+                (mock.clone(), 0u64, 0u64, in_tok, out_tok, 0u64, est_cost)
+            } else {
+                let completion = self
+                    .opener()
+                    .complete_prompt(
+                        &target.provider,
+                        &target.model,
+                        &rendered.system,
+                        &rendered.user,
+                    )
+                    .await
+                    .map_err(|err| {
+                        StudioError::InvalidInput(format!(
+                            "arena completion failed for {}/{}: {err}",
+                            target.provider, target.model
+                        ))
+                    })?;
+                let cost = if completion.cost_usd > 0.0 {
+                    completion.cost_usd
                 } else {
-                    format!("[{}/{}] {}", target.provider, target.model, rendered.user)
-                }
-            });
+                    est_cost
+                };
+                (
+                    completion.text,
+                    completion.ttft_ms,
+                    completion.latency_ms,
+                    completion.input_tokens,
+                    completion.output_tokens,
+                    completion.cache_read_tokens,
+                    cost,
+                )
+            };
             let (schema_valid, schema_errors) = match &spec.output_schema {
                 Some(schema) => {
                     let res = validate_json_schema_basic(&output_text, schema);
@@ -157,11 +188,7 @@ impl StudioEngine {
             } else {
                 compute_line_diff(&outputs[0].output_text, &output_text)
             };
-            let output_tokens = (output_text.len() / 4).max(1) as u64;
-            let ttft_ms = 80 + (idx as u64 * 25);
-            let latency_ms = ttft_ms + 140 + (output_tokens / 2);
-            let cache_read_tokens = if idx > 0 { input_tokens / 2 } else { 0 };
-            total_cost += est_cost;
+            total_cost += model_cost;
 
             outputs.push(ArenaModelOutput {
                 provider: target.provider.clone(),
@@ -175,7 +202,7 @@ impl StudioEngine {
                 input_tokens,
                 output_tokens,
                 cache_read_tokens,
-                cost_usd: est_cost,
+                cost_usd: model_cost,
             });
         }
 
@@ -189,7 +216,7 @@ impl StudioEngine {
         })
     }
 
-    pub fn run_eval_suite(
+    pub async fn run_eval_suite(
         &self,
         project_id: &str,
         input: EvalRunInput,
@@ -238,17 +265,34 @@ impl StudioEngine {
                     break;
                 }
                 let key = format!("{model_id}:{}", case.id);
-                let out_text = input
+                let explicit_mock = input
                     .mock_outputs
                     .get(&key)
                     .or_else(|| input.mock_outputs.get(&case.id))
-                    .or(target.mock_output.as_ref())
-                    .cloned()
-                    .unwrap_or_else(|| case.prompt.clone());
-                let latency_ms = 120u64;
-                let res = evaluate_case_assertions(case, &model_id, &out_text, latency_ms, est);
-                total_cost += est;
-                model_cost += est;
+                    .or(target.mock_output.as_ref());
+                let (out_text, latency_ms, case_cost) = if let Some(mock) = explicit_mock {
+                    (mock.clone(), 0u64, est)
+                } else {
+                    let completion = self
+                        .opener()
+                        .complete_prompt(&target.provider, &target.model, "", &case.prompt)
+                        .await
+                        .map_err(|err| {
+                            StudioError::InvalidInput(format!(
+                                "eval completion failed for {model_id}: {err}"
+                            ))
+                        })?;
+                    let cost = if completion.cost_usd > 0.0 {
+                        completion.cost_usd
+                    } else {
+                        est
+                    };
+                    (completion.text, completion.latency_ms, cost)
+                };
+                let res =
+                    evaluate_case_assertions(case, &model_id, &out_text, latency_ms, case_cost);
+                total_cost += case_cost;
+                model_cost += case_cost;
                 model_latency += latency_ms;
                 model_cases.push(res.clone());
                 cases.push(res);
@@ -478,15 +522,15 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn arena_runs_3_models_and_stops_cleanly_at_cost_cap() {
+    #[tokio::test]
+    async fn arena_runs_3_models_and_stops_cleanly_at_cost_cap() {
         let tmp = tempfile::tempdir().unwrap();
         let engine = test_engine();
         let project = engine
             .create_project(CreateStudioProjectInput {
                 name: "AI Lab".to_string(),
                 root_path: tmp.path().join("ai_lab"),
-                template_id: "ai_dev".to_string(),
+                template_id: "dev".to_string(),
                 studio_kind: None,
                 modules: None,
                 target_runtime: None,
@@ -535,6 +579,7 @@ output_schema:
                     max_eval_cost_usd: Some(0.09),
                 },
             )
+            .await
             .unwrap();
         assert!(res.budget_stopped);
         assert_eq!(res.outputs.len(), 2);
@@ -542,8 +587,8 @@ output_schema:
         assert!(!res.outputs[1].diff_from_baseline.is_empty());
     }
 
-    #[test]
-    fn eval_trace_a2a_mcp_lab_and_sdk_codegen_work_end_to_end() {
+    #[tokio::test]
+    async fn eval_trace_a2a_mcp_lab_and_sdk_codegen_work_end_to_end() {
         let tmp = tempfile::tempdir().unwrap();
         let proj_dir = tmp.path().join("ai_e2e");
         fs::create_dir_all(proj_dir.join("assets/ai")).unwrap();
@@ -558,7 +603,7 @@ output_schema:
             .create_project(CreateStudioProjectInput {
                 name: "AI E2E".to_string(),
                 root_path: proj_dir,
-                template_id: "ai_dev".to_string(),
+                template_id: "dev".to_string(),
                 studio_kind: None,
                 modules: None,
                 target_runtime: None,
@@ -597,6 +642,7 @@ output_schema:
                     mock_outputs: BTreeMap::new(),
                 },
             )
+            .await
             .unwrap();
         assert_eq!(eval.status, StudioEvalStatus::Completed);
         assert_eq!(engine.list_eval_runs(&project.id, 10).unwrap().len(), 1);
@@ -638,5 +684,147 @@ output_schema:
             )
             .unwrap();
         assert!(sdk.code.contains("GENERATED BY MEERAI STUDIO"));
+    }
+
+    #[tokio::test]
+    async fn ac19_prompt_arena_and_eval_call_real_opener_and_fail_without_mock_echo() {
+        struct StubCompletionOpener;
+
+        #[async_trait]
+        impl SessionOpener for StubCompletionOpener {
+            async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+                Ok(Vec::new())
+            }
+            async fn open_session(&self, _id: &SessionId) -> Result<OpenedSession> {
+                Err(anyhow::anyhow!("not implemented"))
+            }
+            async fn create_session(&self) -> Result<OpenedSession> {
+                Err(anyhow::anyhow!("not implemented"))
+            }
+            async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> Result<OpenedSession> {
+                Err(anyhow::anyhow!("not implemented"))
+            }
+            async fn delete_session(&self, _id: &SessionId) -> Result<bool> {
+                Ok(false)
+            }
+            async fn complete_prompt(
+                &self,
+                provider: &str,
+                model: &str,
+                _system: &str,
+                _user: &str,
+            ) -> Result<meerai_host::HostPromptCompletion> {
+                Ok(meerai_host::HostPromptCompletion {
+                    text: format!("real:{provider}/{model}"),
+                    ttft_ms: 42,
+                    latency_ms: 111,
+                    input_tokens: 17,
+                    output_tokens: 9,
+                    cache_read_tokens: 4,
+                    cost_usd: 0.012,
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let real_engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::new(StubCompletionOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = real_engine
+            .create_project(CreateStudioProjectInput {
+                name: "AC19 Real".to_string(),
+                root_path: tmp.path().join("ac19"),
+                template_id: "dev".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let arena = real_engine
+            .run_prompt_arena(
+                &proj.id,
+                ArenaRunInput {
+                    asset_id: None,
+                    raw_prompt_yaml: Some("id: p1\nuser: 'hello'\n".to_string()),
+                    variables: BTreeMap::new(),
+                    models: vec![ArenaModelTarget {
+                        provider: "openai".to_string(),
+                        model: "gpt-4o".to_string(),
+                        estimated_cost_usd: 0.05,
+                        mock_output: None,
+                    }],
+                    max_eval_cost_usd: Some(1.0),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(arena.outputs[0].output_text, "real:openai/gpt-4o");
+        assert_eq!(arena.outputs[0].ttft_ms, 42);
+        assert_eq!(arena.outputs[0].latency_ms, 111);
+        assert_eq!(arena.outputs[0].input_tokens, 17);
+        assert!((arena.outputs[0].cost_usd - 0.012).abs() < 1e-6);
+
+        let eval = real_engine
+            .run_eval_suite(
+                &proj.id,
+                EvalRunInput {
+                    suite_asset_id: None,
+                    raw_suite: Some(
+                        r#"{"id":"s","tests":[{"id":"c1","prompt":"hello","assertions":[{"type":"contains","value":"real:openai/gpt-4o"}]}]}"#
+                            .to_string(),
+                    ),
+                    git_ref: None,
+                    models: vec![ArenaModelTarget {
+                        provider: "openai".to_string(),
+                        model: "gpt-4o".to_string(),
+                        estimated_cost_usd: 0.05,
+                        mock_output: None,
+                    }],
+                    max_eval_cost_usd: Some(1.0),
+                    mock_outputs: BTreeMap::new(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(eval.status, StudioEvalStatus::Completed);
+
+        let dummy_engine = test_engine();
+        let dummy_proj = dummy_engine
+            .create_project(CreateStudioProjectInput {
+                name: "AC19 Fail".to_string(),
+                root_path: tmp.path().join("ac19_fail"),
+                template_id: "dev".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let err = dummy_engine
+            .run_prompt_arena(
+                &dummy_proj.id,
+                ArenaRunInput {
+                    asset_id: None,
+                    raw_prompt_yaml: Some("id: p1\nuser: 'hello'\n".to_string()),
+                    variables: BTreeMap::new(),
+                    models: vec![ArenaModelTarget {
+                        provider: "openai".to_string(),
+                        model: "gpt-4o".to_string(),
+                        estimated_cost_usd: 0.01,
+                        mock_output: None,
+                    }],
+                    max_eval_cost_usd: Some(1.0),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, StudioError::InvalidInput(_)), "got {err:?}");
     }
 }

@@ -1383,6 +1383,10 @@ impl MultiTurnAgent {
         self.provider = Some(provider.into());
     }
 
+    pub fn system_prompt(&self) -> &str {
+        &self.system_prompt
+    }
+
     pub fn set_system_prompt(&mut self, system_prompt: impl Into<String>) {
         self.system_prompt = system_prompt.into();
         self.projection_cache = None;

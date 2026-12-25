@@ -5,22 +5,19 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../theme/app_theme.dart';
-import '../../ui/format/relative_time.dart';
+import '../../ui/pick_directory.dart';
 import '../../ui/settings_window.dart';
 import '../../ui/widgets/confirm_dialog.dart';
-import '../../ui/widgets/copy_button.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/form_dialog.dart';
-import '../../ui/widgets/app_icons.dart';
 import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/merge_context_dialog.dart';
 import '../../ui/widgets/path_picker_dialog.dart';
 import '../../ui/widgets/popup_menu.dart';
+import '../../ui/widgets/rail_chrome.dart';
 import '../../ui/widgets/rail_organize_menu.dart';
-import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/rail_session_summary.dart';
 import 'agent_controller.dart';
-
-final RegExp _rawSessionIdPattern = RegExp(r'^ses-[a-f0-9-]+$');
 
 class _AgentRailRow {
   const _AgentRailRow({
@@ -28,6 +25,10 @@ class _AgentRailRow {
     required this.title,
     required this.cwd,
     this.status,
+    this.model,
+    this.provider,
+    this.approvalMode,
+    this.activeTool,
     this.updatedAtMs = 0,
   });
 
@@ -35,6 +36,10 @@ class _AgentRailRow {
   final String title;
   final String cwd;
   final String? status;
+  final String? model;
+  final String? provider;
+  final String? approvalMode;
+  final String? activeTool;
   final int updatedAtMs;
 }
 
@@ -63,11 +68,7 @@ String _normalizeCwd(String raw) {
 }
 
 String _displayTaskTitle(String? rawTitle, String id) {
-  final trimmed = rawTitle?.trim() ?? '';
-  if (trimmed.isEmpty || _rawSessionIdPattern.hasMatch(trimmed)) {
-    return 'New task';
-  }
-  return trimmed;
+  return formatRailSessionTitle(rawTitle, fallback: 'New task');
 }
 
 class AgentSessionRail extends StatefulWidget {
@@ -219,6 +220,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
         id: stored.id,
         title: _displayTaskTitle(stored.title, stored.id),
         cwd: storedCwd,
+        model: stored.model,
         updatedAtMs: stored.updatedAtMs,
       );
     }
@@ -232,6 +234,10 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
         title: _displayTaskTitle(live.title, live.id),
         cwd: resolvedCwd,
         status: live.status,
+        model: live.model ?? prev?.model,
+        provider: live.provider,
+        approvalMode: live.approvalMode,
+        activeTool: live.activeTool,
         updatedAtMs: live.updatedAtMs > 0
             ? live.updatedAtMs
             : (prev?.updatedAtMs ?? 0),
@@ -346,29 +352,8 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
   }
 
   void _settleScrollAfterCollapse(String cwd) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (_railScrollCtrl.positions.length == 1) {
-        final pos = _railScrollCtrl.position;
-        if (pos.pixels > pos.maxScrollExtent) {
-          pos.jumpTo(pos.maxScrollExtent);
-        }
-      }
-      final headerCtx = _groupHeaderKeys[cwd]?.currentContext;
-      if (headerCtx != null) {
-        unawaited(
-          Scrollable.ensureVisible(
-            headerCtx,
-            alignment: 0.0,
-            duration: Duration.zero,
-          ),
-        );
-      }
-    });
+    settleScrollAfterCollapse(_railScrollCtrl, _groupHeaderKeys[cwd]);
   }
-
-  String _formatRelativeTime(int updatedAtMs) =>
-      formatRelativeTime(updatedAtMs);
 
   Future<void> _showOpenFolderDialog(BuildContext context) async {
     final path = await showPathPickerDialog(
@@ -379,7 +364,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
       inputKey: const Key('agent-workspace-path-input'),
       confirmKey: const Key('confirm-open-workspace-button'),
       initialPath: widget.controller.workspaceRoot,
-      pickDirectory: widget.pickDirectory,
+      pickDirectory: resolvePickDirectory(widget.pickDirectory),
     );
     if (path != null && path.isNotEmpty) {
       if (widget.controller.isRunning) {
@@ -402,15 +387,20 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
     String sessionId,
     String title,
   ) async {
-    final confirmed = await showConfirmDialog(
+    final action = await showDeleteSessionDialog(
       context,
       title: 'Delete task?',
-      message: 'Delete "$title"? This removes the task transcript.',
-      confirmLabel: 'Delete',
-      confirmKey: const Key('confirm-delete-session-button'),
+      message:
+          'Delete "$title"? You can also compact its context into a new task with saved memory.',
+      deleteLabel: 'Delete',
+      compactLabel: 'Compact & New Session',
+      deleteKey: const Key('confirm-delete-session-button'),
+      compactKey: const Key('confirm-compact-replace-session-button'),
     );
-    if (confirmed) {
+    if (action == DeleteSessionAction.delete) {
       await widget.controller.deleteSession(sessionId);
+    } else if (action == DeleteSessionAction.compactAndNew) {
+      await widget.controller.compactAndReplaceSession(sessionId);
     }
   }
 
@@ -770,44 +760,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                           ],
                         )),
           ),
-          if (widget.onOpenSettings != null) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Material(
-                color: Colors.transparent,
-                borderRadius: AppRadii.radiusMd,
-                child: InkWell(
-                  key: const Key('open-settings-button'),
-                  borderRadius: AppRadii.radiusMd,
-                  hoverColor: colors.hoverSurface,
-                  onTap: widget.onOpenSettings,
-                  child: Container(
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.settings_outlined,
-                          size: 15,
-                          color: colors.mutedForeground,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Settings',
-                          style: TextStyle(
-                            fontSize: 13.0,
-                            fontWeight: FontWeight.w400,
-                            color: colors.sidebarForeground,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ] else
-            const SizedBox(height: 8),
+          RailSettingsFooter(onTap: widget.onOpenSettings),
         ],
       ),
     );
@@ -869,7 +822,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
       children: [
         KeyedSubtree(
           key: _headerKeyFor(group.cwd),
-          child: _ProjectGroupHeader(
+          child: RailDirectoryGroupHeader(
             groupKey: Key('agent-project-group-${group.label}'),
             addButtonKey: Key('agent-new-session-in-${group.label}'),
             menuKey: Key('project-menu-${group.label}'),
@@ -887,10 +840,42 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                 }
               });
             },
-            onNewSession: !widget.enabled || group.cwd.isEmpty
+            addTooltip: 'New task in ${group.label}',
+            onAdd: !widget.enabled || group.cwd.isEmpty
                 ? null
                 : () => widget.controller.createSession(cwd: group.cwd),
-            onOpenInspector: widget.onOpenInspector,
+            menuTooltip: 'Folder actions',
+            menuItems: [
+              MenuItem(
+                value: 'new_task',
+                label: 'New task in folder',
+                enabled: widget.enabled && group.cwd.isNotEmpty,
+              ),
+              MenuItem(
+                value: 'copy_path',
+                label: 'Copy folder path',
+                enabled: group.cwd.isNotEmpty,
+              ),
+              MenuItem(
+                value: 'inspector',
+                label: 'Open in Inspector',
+                enabled: widget.onOpenInspector != null,
+              ),
+            ],
+            onMenuSelected: (choice) {
+              switch (choice) {
+                case 'new_task':
+                  if (widget.enabled && group.cwd.isNotEmpty) {
+                    unawaited(widget.controller.createSession(cwd: group.cwd));
+                  }
+                case 'copy_path':
+                  if (group.cwd.isNotEmpty) {
+                    unawaited(Clipboard.setData(ClipboardData(text: group.cwd)));
+                  }
+                case 'inspector':
+                  widget.onOpenInspector?.call();
+              }
+            },
           ),
         ),
         if (!collapsed) ...[
@@ -947,348 +932,98 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
     required List<_AgentRailRow> allRows,
     required bool activeHasPending,
   }) {
-    final colors = AppColors.of(context);
     final isSelected = row.id == widget.controller.activeSessionId;
     final isPending =
         widget.controller.hasPendingAttention(row.id) ||
         (isSelected && activeHasPending);
     final isWorking = _isRowWorking(row, widget.controller.activeSessionId);
-    final dotColor = isPending && !isWorking ? colors.warning : null;
-    final meta = _formatRelativeTime(row.updatedAtMs);
+    final summaryStatus = isWorking
+        ? RailSessionStatus.working
+        : (isPending ? RailSessionStatus.attention : RailSessionStatus.idle);
+    final statusDetail = isWorking
+        ? (row.activeTool != null && row.activeTool!.trim().isNotEmpty
+            ? 'Running ${row.activeTool!.trim()}'
+            : 'Working')
+        : (isPending ? 'Waiting for response' : 'Idle');
     final mergeTargets = allRows
         .where((candidate) => candidate.id != row.id)
         .toList(growable: false);
 
-    final rowWidget = RailRow(
+    return RailSessionRow(
       title: row.title,
       selected: isSelected,
-      metaText: meta.isEmpty ? null : meta,
-      metaWidget: isWorking
-          ? Tooltip(
-              message: 'Working…',
-              waitDuration: const Duration(milliseconds: 350),
-              child: WorkingDotsIndicator(
-                key: Key('session-loading-${row.id}'),
-              ),
-            )
-          : null,
-      leading: dotColor == null
-          ? null
-          : PulsingDot(color: dotColor, pulse: false, size: 5.5),
-      onTap: widget.enabled
-          ? () => widget.controller.selectSession(row.id)
-          : null,
-      revealTrailingOnHover: !isSelected,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          PopupMenu<String>(
-            key: Key('session-menu-${row.id}'),
-            tooltip: 'Task actions',
-            onSelected: (choice) {
-              switch (choice) {
-                case 'open':
-                  if (widget.enabled) {
-                    unawaited(widget.controller.selectSession(row.id));
-                  }
-                case 'compact':
-                  if (widget.enabled) {
-                    unawaited(_showCompactDialog(context, row.id, row.title));
-                  }
-                case 'merge':
-                  if (widget.enabled && mergeTargets.isNotEmpty) {
-                    unawaited(_showMergeDialog(context, row, mergeTargets));
-                  }
-                case 'fork':
-                  if (widget.enabled) {
-                    unawaited(widget.controller.forkSessionById(row.id));
-                  }
-                case 'copy_id':
-                  unawaited(Clipboard.setData(ClipboardData(text: row.id)));
-                case 'remove':
-                  if (widget.enabled) {
-                    unawaited(
-                      _confirmDeleteSession(context, row.id, row.title),
-                    );
-                  }
-              }
-            },
-            items: [
-              MenuItem(
-                value: 'open',
-                label: 'Open task',
-                enabled: widget.enabled,
-              ),
-              MenuItem(
-                value: 'compact',
-                label: 'Compact context…',
-                enabled: widget.enabled,
-              ),
-              MenuItem(
-                value: 'merge',
-                label: 'Merge context into…',
-                enabled: widget.enabled && mergeTargets.isNotEmpty,
-              ),
-              MenuItem(
-                value: 'fork',
-                label: 'Fork task',
-                enabled: widget.enabled,
-              ),
-              const MenuItem(value: 'copy_id', label: 'Copy session ID'),
-              MenuItem(
-                value: 'remove',
-                label: 'Remove task',
-                enabled: widget.enabled,
-                destructive: true,
-                dividerBefore: true,
-              ),
-            ],
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: Icon(
-                Icons.more_horiz,
-                size: 14,
-                color: colors.mutedForeground,
-              ),
-            ),
-          ),
-          IconButton(
-            key: Key('delete-session-${row.id}'),
-            tooltip: 'Delete task',
-            onPressed: widget.enabled
-                ? () => _confirmDeleteSession(context, row.id, row.title)
-                : null,
-            icon: Icon(
-              Icons.delete_outline,
-              size: 13.5,
-              color: colors.mutedForeground,
-            ),
-            constraints: const BoxConstraints.tightFor(width: 22, height: 22),
-            padding: EdgeInsets.zero,
-          ),
-        ],
+      updatedAtMs: row.updatedAtMs,
+      isWorking: isWorking,
+      workingIndicatorKey: Key('session-loading-${row.id}'),
+      hasPendingAttention: isPending,
+      enabled: widget.enabled,
+      onTap: () => widget.controller.selectSession(row.id),
+      summary: RailSessionSummary(
+        id: row.id,
+        title: row.title,
+        modeLabel: 'Agent',
+        status: summaryStatus,
+        statusDetail: statusDetail,
+        workspaceLabel: row.cwd.isEmpty ? null : p.basename(row.cwd),
+        workspacePath: row.cwd.isEmpty ? null : row.cwd,
+        model: row.model,
+        provider: row.provider,
+        approvalMode: row.approvalMode,
+        updatedAtMs: row.updatedAtMs,
       ),
-    );
-
-    return Padding(
-      padding: const EdgeInsets.only(left: 10, bottom: 2),
-      child: isSelected
-          ? DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                borderRadius: AppRadii.radiusMd,
-                border: Border.all(color: colors.border),
-              ),
-              child: rowWidget,
-            )
-          : rowWidget,
-    );
-  }
-}
-
-class _ProjectGroupHeader extends StatefulWidget {
-  const _ProjectGroupHeader({
-    required this.groupKey,
-    required this.addButtonKey,
-    required this.menuKey,
-    required this.label,
-    required this.fullPath,
-    required this.collapsed,
-    required this.isActive,
-    required this.onToggle,
-    this.branch,
-    this.onNewSession,
-    this.onOpenInspector,
-  });
-
-  final Key groupKey;
-  final Key addButtonKey;
-  final Key menuKey;
-  final String label;
-  final String fullPath;
-  final String? branch;
-  final bool collapsed;
-  final bool isActive;
-  final VoidCallback onToggle;
-  final VoidCallback? onNewSession;
-  final VoidCallback? onOpenInspector;
-
-  @override
-  State<_ProjectGroupHeader> createState() => _ProjectGroupHeaderState();
-}
-
-class _ProjectGroupHeaderState extends State<_ProjectGroupHeader> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final showMenuIcon = _hovered || widget.isActive;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Tooltip(
-        message: widget.fullPath,
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: AppRadii.radiusMd,
-          child: InkWell(
-            key: widget.groupKey,
-            borderRadius: AppRadii.radiusMd,
-            hoverColor: colors.hoverSurface,
-            onTap: widget.onToggle,
-            child: Container(
-              height: 28,
-              padding: const EdgeInsets.fromLTRB(4, 0, 2, 0),
-              child: Row(
-                children: [
-                  ChevronIcon.disclosure(
-                    expanded: !widget.collapsed,
-                    size: 13,
-                    color: colors.mutedForeground,
-                  ),
-                  const SizedBox(width: 2),
-                  FolderIcon(
-                    size: 13.5,
-                    color: widget.isActive
-                        ? colors.foreground
-                        : colors.mutedForeground,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            widget.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: widget.isActive
-                                  ? colors.foreground
-                                  : colors.mutedForeground,
-                            ),
-                          ),
-                        ),
-                        if (widget.branch != null &&
-                            widget.branch!.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Tooltip(
-                            message: 'Git branch: ${widget.branch!}',
-                            waitDuration: const Duration(milliseconds: 350),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 76),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  BranchIcon(
-                                    size: 11.0,
-                                    color: colors.mutedForeground.withValues(
-                                      alpha: 0.72,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Flexible(
-                                    child: Text(
-                                      widget.branch!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.monoStyle(
-                                        11,
-                                        color: colors.mutedForeground
-                                            .withValues(alpha: 0.72),
-                                        height: 1.1,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (widget.onNewSession != null)
-                    IgnorePointer(
-                      ignoring: !_hovered,
-                      child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 110),
-                        opacity: _hovered ? 1.0 : 0.0,
-                        child: IconButton(
-                          key: widget.addButtonKey,
-                          tooltip: 'New task in ${widget.label}',
-                          onPressed: widget.onNewSession,
-                          icon: Icon(
-                            Icons.add,
-                            size: 14,
-                            color: colors.mutedForeground,
-                          ),
-                          constraints: const BoxConstraints.tightFor(
-                            width: 22,
-                            height: 22,
-                          ),
-                          padding: EdgeInsets.zero,
-                        ),
-                      ),
-                    ),
-                  PopupMenu<String>(
-                    key: widget.menuKey,
-                    tooltip: 'Folder actions',
-                    onSelected: (choice) {
-                      switch (choice) {
-                        case 'new_task':
-                          widget.onNewSession?.call();
-                        case 'copy_path':
-                          if (widget.fullPath.isNotEmpty) {
-                            unawaited(
-                              Clipboard.setData(
-                                ClipboardData(text: widget.fullPath),
-                              ),
-                            );
-                          }
-                        case 'inspector':
-                          widget.onOpenInspector?.call();
-                      }
-                    },
-                    items: [
-                      MenuItem(
-                        value: 'new_task',
-                        label: 'New task in folder',
-                        enabled: widget.onNewSession != null,
-                      ),
-                      MenuItem(
-                        value: 'copy_path',
-                        label: 'Copy folder path',
-                        enabled: widget.fullPath.isNotEmpty,
-                      ),
-                      MenuItem(
-                        value: 'inspector',
-                        label: 'Open in Inspector',
-                        enabled: widget.onOpenInspector != null,
-                      ),
-                    ],
-                    child: SizedBox(
-                      width: 20,
-                      height: 22,
-                      child: Icon(
-                        Icons.more_horiz,
-                        size: 13.5,
-                        color: colors.mutedForeground.withValues(
-                          alpha: showMenuIcon ? 0.9 : 0.0,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+      menuKey: Key('session-menu-${row.id}'),
+      menuTooltip: 'Task actions',
+      onMenuSelected: (choice) {
+        switch (choice) {
+          case 'open':
+            if (widget.enabled) {
+              unawaited(widget.controller.selectSession(row.id));
+            }
+          case 'compact':
+            if (widget.enabled) {
+              unawaited(_showCompactDialog(context, row.id, row.title));
+            }
+          case 'merge':
+            if (widget.enabled && mergeTargets.isNotEmpty) {
+              unawaited(_showMergeDialog(context, row, mergeTargets));
+            }
+          case 'fork':
+            if (widget.enabled) {
+              unawaited(widget.controller.forkSessionById(row.id));
+            }
+          case 'copy_id':
+            unawaited(Clipboard.setData(ClipboardData(text: row.id)));
+          case 'remove':
+            if (widget.enabled) {
+              unawaited(_confirmDeleteSession(context, row.id, row.title));
+            }
+        }
+      },
+      menuItems: [
+        MenuItem(value: 'open', label: 'Open task', enabled: widget.enabled),
+        MenuItem(
+          value: 'compact',
+          label: 'Compact context…',
+          enabled: widget.enabled,
         ),
-      ),
+        MenuItem(
+          value: 'merge',
+          label: 'Merge context into…',
+          enabled: widget.enabled && mergeTargets.isNotEmpty,
+        ),
+        MenuItem(value: 'fork', label: 'Fork task', enabled: widget.enabled),
+        const MenuItem(value: 'copy_id', label: 'Copy session ID'),
+        MenuItem(
+          value: 'remove',
+          label: 'Remove task',
+          enabled: widget.enabled,
+          destructive: true,
+          dividerBefore: true,
+        ),
+      ],
+      deleteKey: Key('delete-session-${row.id}'),
+      deleteTooltip: 'Delete task',
+      onDelete: () => _confirmDeleteSession(context, row.id, row.title),
     );
   }
 }

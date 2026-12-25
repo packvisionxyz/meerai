@@ -8,10 +8,267 @@ struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   FlMethodChannel* file_drop_channel;
+  FlMethodChannel* file_ops_channel;
+  gint64 file_clipboard_seq;
   gboolean file_drag_active;
   gint last_drag_x;
   gint last_drag_y;
 };
+
+struct FileClipboardData {
+  gchar* gnome_payload;
+  gchar* uri_list;
+  gchar* code_file_list;
+};
+
+static void file_clipboard_data_free(gpointer user_data) {
+  auto* data = static_cast<FileClipboardData*>(user_data);
+  if (data == nullptr) return;
+  g_free(data->gnome_payload);
+  g_free(data->uri_list);
+  g_free(data->code_file_list);
+  g_free(data);
+}
+
+static void file_clipboard_get_cb(GtkClipboard* clipboard,
+                                  GtkSelectionData* selection_data, guint info,
+                                  gpointer user_data) {
+  auto* data = static_cast<FileClipboardData*>(user_data);
+  if (data == nullptr) return;
+  const gchar* payload = nullptr;
+  if (info == 0) {
+    payload = data->gnome_payload;
+  } else if (info == 1) {
+    payload = data->uri_list;
+  } else if (info == 2) {
+    payload = data->code_file_list;
+  }
+  if (payload == nullptr) return;
+  GdkAtom target = gtk_selection_data_get_target(selection_data);
+  gtk_selection_data_set(selection_data, target, 8,
+                         reinterpret_cast<const guchar*>(payload),
+                         static_cast<gint>(strlen(payload)));
+}
+
+static void file_clipboard_clear_cb(GtkClipboard* clipboard,
+                                    gpointer user_data) {
+  file_clipboard_data_free(user_data);
+}
+
+static void append_unique_uri_path(FlValue* paths, GHashTable* seen,
+                                   const gchar* raw_uri) {
+  if (raw_uri == nullptr || raw_uri[0] == '\0') return;
+  g_autofree gchar* filename = g_filename_from_uri(raw_uri, nullptr, nullptr);
+  if (filename == nullptr || filename[0] == '\0') return;
+  if (g_hash_table_contains(seen, filename)) return;
+  g_hash_table_add(seen, g_strdup(filename));
+  fl_value_append_take(paths, fl_value_new_string(filename));
+}
+
+static void handle_file_ops_method_call(FlMethodChannel* channel,
+                                        FlMethodCall* method_call,
+                                        gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  FlValue* args = fl_method_call_get_args(method_call);
+
+  if (g_strcmp0(method, "writeFileClipboard") == 0) {
+    gboolean is_cut = FALSE;
+    GString* gnome_buf = g_string_new("copy");
+    GString* uri_buf = g_string_new("");
+    GString* code_buf = g_string_new("");
+    gboolean has_items = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* op_val = fl_value_lookup_string(args, "operation");
+      if (op_val != nullptr && fl_value_get_type(op_val) == FL_VALUE_TYPE_STRING &&
+          g_strcmp0(fl_value_get_string(op_val), "cut") == 0) {
+        is_cut = TRUE;
+        g_string_assign(gnome_buf, "cut");
+      }
+      FlValue* paths_val = fl_value_lookup_string(args, "paths");
+      if (paths_val != nullptr &&
+          fl_value_get_type(paths_val) == FL_VALUE_TYPE_LIST) {
+        size_t len = fl_value_get_length(paths_val);
+        for (size_t i = 0; i < len; ++i) {
+          FlValue* item = fl_value_get_list_value(paths_val, i);
+          if (item == nullptr ||
+              fl_value_get_type(item) != FL_VALUE_TYPE_STRING) {
+            continue;
+          }
+          const gchar* path = fl_value_get_string(item);
+          if (path == nullptr || path[0] == '\0') continue;
+          g_autofree gchar* uri = g_filename_to_uri(path, nullptr, nullptr);
+          if (uri == nullptr) continue;
+          g_string_append_c(gnome_buf, '\n');
+          g_string_append(gnome_buf, uri);
+          g_string_append(uri_buf, uri);
+          g_string_append(uri_buf, "\r\n");
+          if (has_items) g_string_append_c(code_buf, '\n');
+          g_string_append(code_buf, uri);
+          has_items = TRUE;
+        }
+      }
+    }
+    (void)is_cut;
+    gboolean ok = FALSE;
+    if (has_items) {
+      auto* data = g_new0(FileClipboardData, 1);
+      data->gnome_payload = g_string_free(gnome_buf, FALSE);
+      data->uri_list = g_string_free(uri_buf, FALSE);
+      data->code_file_list = g_string_free(code_buf, FALSE);
+      static const GtkTargetEntry targets[] = {
+          {const_cast<gchar*>("x-special/gnome-copied-files"), 0, 0},
+          {const_cast<gchar*>("text/uri-list"), 0, 1},
+          {const_cast<gchar*>("code/file-list"), 0, 2},
+      };
+      GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+      ok = gtk_clipboard_set_with_data(clipboard, targets, 3,
+                                       file_clipboard_get_cb,
+                                       file_clipboard_clear_cb, data);
+      if (ok) {
+        gtk_clipboard_set_can_store(clipboard, targets, 3);
+        self->file_clipboard_seq++;
+      } else {
+        file_clipboard_data_free(data);
+      }
+    } else {
+      g_string_free(gnome_buf, TRUE);
+      g_string_free(uri_buf, TRUE);
+      g_string_free(code_buf, TRUE);
+    }
+    g_autoptr(FlValue) res = fl_value_new_map();
+    fl_value_set_string_take(res, "ok", fl_value_new_bool(ok));
+    fl_value_set_string_take(res, "changeCount",
+                             fl_value_new_int(self->file_clipboard_seq));
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+
+  if (g_strcmp0(method, "readFileClipboard") == 0) {
+    GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    g_autoptr(FlValue) paths = fl_value_new_list();
+    g_autoptr(GHashTable) seen =
+        g_hash_table_new_full(g_str_hash, g_str_equal, g_free, nullptr);
+    const gchar* operation = "copy";
+
+    GdkAtom gnome_atom =
+        gdk_atom_intern_static_string("x-special/gnome-copied-files");
+    GtkSelectionData* gnome_data =
+        gtk_clipboard_wait_for_contents(clipboard, gnome_atom);
+    if (gnome_data != nullptr && gtk_selection_data_get_length(gnome_data) > 0) {
+      const guchar* raw = gtk_selection_data_get_data(gnome_data);
+      gint len = gtk_selection_data_get_length(gnome_data);
+      g_autofree gchar* text =
+          g_strndup(reinterpret_cast<const gchar*>(raw), static_cast<gsize>(len));
+      g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+      if (lines != nullptr && lines[0] != nullptr) {
+        g_strstrip(lines[0]);
+        if (g_strcmp0(lines[0], "cut") == 0) operation = "cut";
+        for (int i = 1; lines[i] != nullptr; ++i) {
+          g_strstrip(lines[i]);
+          append_unique_uri_path(paths, seen, lines[i]);
+        }
+      }
+      gtk_selection_data_free(gnome_data);
+    }
+
+    if (fl_value_get_length(paths) == 0) {
+      GdkAtom code_atom = gdk_atom_intern_static_string("code/file-list");
+      GtkSelectionData* code_data =
+          gtk_clipboard_wait_for_contents(clipboard, code_atom);
+      if (code_data != nullptr &&
+          gtk_selection_data_get_length(code_data) > 0) {
+        const guchar* raw = gtk_selection_data_get_data(code_data);
+        gint len = gtk_selection_data_get_length(code_data);
+        g_autofree gchar* text = g_strndup(
+            reinterpret_cast<const gchar*>(raw), static_cast<gsize>(len));
+        g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+        for (int i = 0; lines != nullptr && lines[i] != nullptr; ++i) {
+          g_strstrip(lines[i]);
+          append_unique_uri_path(paths, seen, lines[i]);
+        }
+        gtk_selection_data_free(code_data);
+      }
+    }
+
+    if (fl_value_get_length(paths) == 0) {
+      gchar** uris = gtk_clipboard_wait_for_uris(clipboard);
+      if (uris != nullptr) {
+        for (int i = 0; uris[i] != nullptr; ++i) {
+          append_unique_uri_path(paths, seen, uris[i]);
+        }
+        g_strfreev(uris);
+      }
+    }
+
+    g_autoptr(FlValue) res = fl_value_new_map();
+    fl_value_set_string(res, "paths", paths);
+    fl_value_set_string_take(res, "operation", fl_value_new_string(operation));
+    fl_value_set_string_take(res, "changeCount",
+                             fl_value_new_int(self->file_clipboard_seq));
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+
+  if (g_strcmp0(method, "clearFileClipboardIfUnchanged") == 0) {
+    gboolean cleared = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* count_val = fl_value_lookup_string(args, "changeCount");
+      if (count_val != nullptr &&
+          fl_value_get_type(count_val) == FL_VALUE_TYPE_INT &&
+          fl_value_get_int(count_val) == self->file_clipboard_seq) {
+        gtk_clipboard_clear(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD));
+        cleared = TRUE;
+      }
+    }
+    g_autoptr(FlValue) res = fl_value_new_bool(cleared);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+
+  if (g_strcmp0(method, "revealInFileManager") == 0) {
+    gboolean ok = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* path_val = fl_value_lookup_string(args, "path");
+      if (path_val != nullptr &&
+          fl_value_get_type(path_val) == FL_VALUE_TYPE_STRING) {
+        const gchar* path = fl_value_get_string(path_val);
+        if (path != nullptr && path[0] != '\0') {
+          g_autofree gchar* target = g_file_test(path, G_FILE_TEST_IS_DIR)
+                                         ? g_strdup(path)
+                                         : g_path_get_dirname(path);
+          g_autofree gchar* uri = g_filename_to_uri(target, nullptr, nullptr);
+          if (uri != nullptr) {
+            ok = g_app_info_launch_default_for_uri(uri, nullptr, nullptr);
+          }
+        }
+      }
+    }
+    g_autoptr(FlValue) res = fl_value_new_bool(ok);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+
+  if (g_strcmp0(method, "moveToTrash") == 0) {
+    gboolean ok = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* path_val = fl_value_lookup_string(args, "path");
+      if (path_val != nullptr &&
+          fl_value_get_type(path_val) == FL_VALUE_TYPE_STRING) {
+        const gchar* path = fl_value_get_string(path_val);
+        if (path != nullptr && path[0] != '\0') {
+          g_autoptr(GFile) file = g_file_new_for_path(path);
+          ok = g_file_trash(file, nullptr, nullptr);
+        }
+      }
+    }
+    g_autoptr(FlValue) res = fl_value_new_bool(ok);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+
+  fl_method_call_respond_not_implemented(method_call, nullptr);
+}
 
 static gboolean on_drag_motion(GtkWidget* widget, GdkDragContext* context,
                                gint x, gint y, guint time, gpointer user_data) {
@@ -144,10 +401,18 @@ static void my_application_activate(GApplication* application) {
 
   FlEngine* engine = fl_view_get_engine(view);
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_clear_object(&self->file_ops_channel);
   g_clear_object(&self->file_drop_channel);
   self->file_drop_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(engine), "meerai/file_drop",
       FL_METHOD_CODEC(codec));
+  g_clear_object(&self->file_ops_channel);
+  self->file_ops_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "meerai/file_ops",
+      FL_METHOD_CODEC(codec));
+  self->file_clipboard_seq = 0;
+  fl_method_channel_set_method_call_handler(
+      self->file_ops_channel, handle_file_ops_method_call, self, nullptr);
   self->file_drag_active = FALSE;
 
   static const GtkTargetEntry drop_targets[] = {
@@ -206,6 +471,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->file_ops_channel);
   g_clear_object(&self->file_drop_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

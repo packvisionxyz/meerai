@@ -2,67 +2,51 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../bridge/rust_bridge.dart';
-import 'api_errors.dart';
+import 'json_api_transport.dart';
+import 'model_catalog_api.dart';
+import 'model_catalog_mixin.dart';
 import 'protocol_models.dart';
 import 'server_target.dart';
 import 'sse_client.dart';
 
-class AgentApiClient {
+class AgentApiClient
+    with ModelCatalogApiMixin
+    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
   AgentApiClient({
-    required this._target,
+    required ServerTarget target,
     HttpClient? httpClient,
     SseClient? sseClient,
     this._bridge,
-  })  : _http = httpClient ??
-            (HttpClient()
-              ..connectionTimeout = const Duration(seconds: 5)
-              ..idleTimeout = const Duration(seconds: 5)),
-        _sse = sseClient ?? SseClient();
+    Duration requestTimeout = const Duration(seconds: 30),
+  }) : _transport = JsonApiTransport(
+         target: target,
+         apiName: 'Agent API',
+         forbiddenPrefix: '/api/hub',
+         httpClient: httpClient,
+         sseClient: sseClient,
+         requestTimeout: requestTimeout,
+       );
 
-  ServerTarget _target;
-  final HttpClient _http;
-  final SseClient _sse;
+  final JsonApiTransport _transport;
   final MeeraiRustBridge? _bridge;
-  void Function(int statusCode)? onSseUnauthorized;
 
-  ServerTarget get target => _target;
+  @override
+  JsonApiTransport get transport => _transport;
 
-  void updateTarget(ServerTarget next) {
-    _target = next;
+  @override
+  String get modelApiPrefix => '/api';
+
+  void Function(int statusCode)? get onSseUnauthorized =>
+      _transport.onSseUnauthorized;
+
+  set onSseUnauthorized(void Function(int statusCode)? handler) {
+    _transport.onSseUnauthorized = handler;
   }
 
-  Future<dynamic> _sendOnce(String method, Uri uri, Object? body) async {
-    final req = await _http.openUrl(method, uri);
-    if (isLoopbackHost(uri.host)) {
-      req.persistentConnection = false;
-    }
-    final encodedBody = body != null ? utf8.encode(jsonEncode(body)) : null;
-    final expectsJsonContentType =
-        encodedBody != null ||
-        method == 'POST' ||
-        method == 'PUT' ||
-        method == 'PATCH';
-    target.applyHeaders(
-      req.headers,
-      isStateChanging: method != 'GET',
-      hasJsonBody: expectsJsonContentType,
-    );
-    if (encodedBody != null) {
-      req.contentLength = encodedBody.length;
-      req.add(encodedBody);
-    } else if (expectsJsonContentType) {
-      req.contentLength = 0;
-    }
-    final resp = await req.close();
-    final text = await utf8.decodeStream(resp);
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw HttpException(
-        'Agent API $method ${uri.path} failed (${resp.statusCode}): $text',
-        uri: uri,
-      );
-    }
-    if (text.trim().isEmpty) return null;
-    return jsonDecode(text);
+  ServerTarget get target => _transport.target;
+
+  void updateTarget(ServerTarget next) {
+    _transport.updateTarget(next);
   }
 
   Future<dynamic> _request(
@@ -70,20 +54,7 @@ class AgentApiClient {
     String path, {
     Map<String, String>? query,
     Object? body,
-  }) async {
-    assert(
-      !path.startsWith('/api/hub'),
-      'AgentApiClient must never call Hub namespace: $path',
-    );
-    final uri = target.resolve(path, query);
-    try {
-      return await _sendOnce(method, uri, body);
-    } catch (err) {
-      if (!isRetryableTransportError(err)) rethrow;
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      return _sendOnce(method, uri, body);
-    }
-  }
+  }) => _transport.request(method, path, query: query, body: body);
 
   Future<AgentSnapshot> fetchSnapshot() async {
     final json = await _request('GET', '/api/snapshot') as Map<String, dynamic>;
@@ -106,26 +77,6 @@ class AgentApiClient {
         .toList(growable: false);
   }
 
-  Future<ProvidersCatalog> fetchProvidersCatalog() async {
-    final json = await _request('GET', '/api/providers');
-    if (json is Map) {
-      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
-    }
-    if (json is List) {
-      return ProvidersCatalog(
-        providers: json
-            .whereType<Map>()
-            .map((e) => ProviderSummary.fromJson(Map<String, dynamic>.from(e)))
-            .toList(growable: false),
-      );
-    }
-    return const ProvidersCatalog();
-  }
-
-  Future<List<ProviderSummary>> listProviders() async {
-    return (await fetchProvidersCatalog()).providers;
-  }
-
   Future<void> setProviderApiKey(String providerId, String apiKey) async {
     await _request(
       'POST',
@@ -142,6 +93,7 @@ class AgentApiClient {
     );
   }
 
+  @override
   Future<ProvidersCatalog> setModelContextWindow(
     String providerId,
     String model,
@@ -211,184 +163,6 @@ class AgentApiClient {
       'POST',
       '/api/providers/$providerId/chatgpt/$attemptId/cancel',
     );
-  }
-
-  Future<ProviderProbeResult> probeProviderModels(String providerId) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/$providerId/probe',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return ProviderProbeResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return ProviderProbeResult(providerId: providerId, reachable: false);
-  }
-
-  Future<LlamaServerStatus> fetchLlamaServerStatus() async {
-    final json = await _request('GET', '/api/providers/llama-cpp/server');
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
-
-  Future<LlamaServerConfig> fetchLlamaServerConfig() async {
-    final json = await _request('GET', '/api/providers/llama-cpp/config');
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> saveLlamaServerConfig(String content) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/config',
-      body: {'content': content},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> upsertLlamaServerModel(
-    Map<String, dynamic> body,
-  ) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/config/model',
-      body: body,
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerConfig> removeLlamaServerModel(String modelId) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/config/model/remove',
-      body: {'id': modelId},
-    );
-    if (json is Map) {
-      return LlamaServerConfig.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerConfig();
-  }
-
-  Future<LlamaServerActionResult> startLlamaServer() async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/server/start',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
-
-  Future<LlamaServerActionResult> stopLlamaServer() async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/server/stop',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaServerActionResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerActionResult(status: LlamaServerStatus());
-  }
-
-  Future<LlamaServerStatus> setLlamaServerCacheDir(String? cacheDir) async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/cache',
-      body: {'cacheDir': cacheDir},
-    );
-    if (json is Map) {
-      return LlamaServerStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaServerStatus();
-  }
-
-  Future<LlamaCacheCleanupResult> cleanLlamaServerCache() async {
-    final json = await _request(
-      'POST',
-      '/api/providers/llama-cpp/cache/clean',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return LlamaCacheCleanupResult.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const LlamaCacheCleanupResult();
-  }
-
-  Future<HfDownloadStatus> fetchHfDownloadStatus() async {
-    final json = await _request('GET', '/api/hf/download');
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfDownloadStatus> startHfDownload(Map<String, dynamic> body) async {
-    final json = await _request(
-      'POST',
-      '/api/hf/download',
-      body: body,
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfDownloadStatus> cancelHfDownload() async {
-    final json = await _request(
-      'POST',
-      '/api/hf/download/cancel',
-      body: const <String, dynamic>{},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfLibrarySnapshot> fetchHfModels() async {
-    final json = await _request('GET', '/api/hf/models');
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
-  }
-
-  Future<HfDownloadStatus> setHfDownloadDir(String? downloadDir) async {
-    final json = await _request(
-      'POST',
-      '/api/hf/config',
-      body: {'downloadDir': downloadDir},
-    );
-    if (json is Map) {
-      return HfDownloadStatus.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfDownloadStatus();
-  }
-
-  Future<HfLibrarySnapshot> deleteHfModel(String repoId) async {
-    final json = await _request(
-      'POST',
-      '/api/hf/models/delete',
-      body: {'repoId': repoId},
-    );
-    if (json is Map) {
-      return HfLibrarySnapshot.fromJson(Map<String, dynamic>.from(json));
-    }
-    return const HfLibrarySnapshot();
   }
 
   Future<void> updateSettings(Map<String, dynamic> body) async {
@@ -464,6 +238,24 @@ class AgentApiClient {
 
   Future<void> deleteSession(String sessionId) async {
     await _request('DELETE', '/api/sessions/$sessionId');
+  }
+
+  Future<String?> compactAndReplaceSession(
+    String sessionId, {
+    String? focus,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/sessions/$sessionId/compact-replace',
+      body: {
+        if (focus != null && focus.trim().isNotEmpty) 'focus': focus.trim(),
+      },
+    ) as Map<String, dynamic>;
+    final session = json['session'];
+    if (session is Map) {
+      return session['id']?.toString();
+    }
+    return null;
   }
 
   Future<AgentSessionSummary> switchWorkspace(
@@ -832,21 +624,13 @@ class AgentApiClient {
   }
 
   Stream<SseEvent> subscribeEvents({String? lastEventId}) {
-    final query = (lastEventId != null && lastEventId.isNotEmpty)
-        ? <String, String>{'after': lastEventId}
-        : null;
-    return _sse.connect(
-      target,
+    return _transport.subscribeEvents(
       '/api/events',
-      initialLastEventId: lastEventId,
-      afterEventId: lastEventId,
-      query: query,
-      onUnauthorized: (statusCode) => onSseUnauthorized?.call(statusCode),
+      lastEventId: lastEventId,
     );
   }
 
   void close() {
-    _sse.close();
-    _http.close(force: true);
+    _transport.close();
   }
 }

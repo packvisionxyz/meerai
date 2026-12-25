@@ -1871,6 +1871,10 @@ impl HubManagerToolset {
             label: String,
             #[serde(default)]
             reason: Option<String>,
+            #[serde(default)]
+            snapshot_id: Option<String>,
+            #[serde(default)]
+            tags: Vec<String>,
         }
         let orch = self.load_orchestrator()?;
         let req: Args = parse_args(args)?;
@@ -1885,6 +1889,8 @@ impl HubManagerToolset {
                     label: req.label,
                     created_by: actor,
                     reason: req.reason,
+                    snapshot_id: req.snapshot_id,
+                    tags: req.tags,
                 },
             )
         })
@@ -2186,7 +2192,7 @@ impl Toolset for HubManagerToolset {
             def(
                 TOOL_CHECKPOINT_CREATE,
                 "Create a git-backed workspace checkpoint in the shadow repository.",
-                serde_json::json!({"type":"object","properties":{"label":{"type":"string","description":"Short milestone label for this checkpoint."},"reason":{"type":"string","description":"Optional context for why this checkpoint was created."}},"required":["label"]}),
+                serde_json::json!({"type":"object","properties":{"label":{"type":"string","description":"Short milestone label for this checkpoint."},"reason":{"type":"string","description":"Optional context for why this checkpoint was created."},"snapshot_id":{"type":"string","description":"Optional visual snapshot id linked to this checkpoint."},"tags":{"type":"array","items":{"type":"string"},"description":"Optional tags for this checkpoint."}},"required":["label"]}),
             ),
             def(
                 TOOL_CHECKPOINT_LIST,

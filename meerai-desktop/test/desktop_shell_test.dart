@@ -1,7 +1,9 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:meerai_desktop/api/protocol_models.dart';
 import 'package:meerai_desktop/config/desktop_config.dart';
 import 'package:meerai_desktop/config/meerai_paths.dart';
 import 'package:meerai_desktop/daemon/daemon_client.dart';
@@ -14,6 +16,7 @@ import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/settings_window.dart';
 import 'package:meerai_desktop/ui/widgets/app_divider.dart';
 import 'package:meerai_desktop/ui/widgets/app_icons.dart';
+import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
 
 import 'agent_mode_test.dart';
 import 'daemon_controller_test.dart';
@@ -135,6 +138,8 @@ void main() {
         lessThan(shellColors.sidebar.computeLuminance()),
       );
       expect(chatDec.border, isNull);
+      expect(chatBox.margin, const EdgeInsets.only(bottom: 6));
+      expect(chatDec.borderRadius, AppRadii.radiusLg);
       expect(find.byType(AppVerticalDivider), findsNothing);
       expect(find.byKey(const Key('shell-open-ide-button')), findsOneWidget);
 
@@ -249,6 +254,29 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(activeMode.value, DesktopAppMode.hub);
 
+      final topBarCenter = tester.getCenter(
+        find.byKey(const Key('shell-top-bar')),
+      );
+      final mouseBack = await tester.startGesture(
+        topBarCenter,
+        kind: PointerDeviceKind.mouse,
+        buttons: kBackMouseButton,
+      );
+      await mouseBack.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(activeMode.value, DesktopAppMode.agent);
+
+      final mouseForward = await tester.startGesture(
+        topBarCenter,
+        kind: PointerDeviceKind.mouse,
+        buttons: kForwardMouseButton,
+      );
+      await mouseForward.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(activeMode.value, DesktopAppMode.hub);
+
       expect(find.byKey(const Key('open-settings-button')), findsOneWidget);
       await tester.tap(find.byKey(const Key('shell-toggle-left-rail')));
       await tester.pump();
@@ -275,17 +303,44 @@ void main() {
         findsOneWidget,
       );
       expect(
+        find.byKey(const Key('settings-nav-hub-defaults')),
+        findsOneWidget,
+      );
+      expect(
         find.byKey(const Key('settings-nav-hub-providers')),
         findsOneWidget,
       );
       expect(find.byKey(const Key('settings-nav-hub-vault')), findsOneWidget);
       expect(
+        find.byKey(const Key('settings-nav-studio-defaults')),
+        findsOneWidget,
+      );
+      expect(
         find.byKey(const Key('settings-nav-studio-providers')),
         findsOneWidget,
+      );
+      final settingsScrollWidget = tester.widget<Scrollable>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('settings-nav-general')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      final settingsScrollable = find.byWidget(settingsScrollWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-studio-mcp-vault')),
+        120,
+        scrollable: settingsScrollable,
       );
       expect(
         find.byKey(const Key('settings-nav-studio-mcp-vault')),
         findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-hf-models')),
+        120,
+        scrollable: settingsScrollable,
       );
       expect(
         find.byKey(const Key('settings-nav-hf-models')),
@@ -299,15 +354,6 @@ void main() {
         find.byKey(const Key('settings-nav-hub-hf-models')),
         findsNothing,
       );
-      final settingsScrollWidget = tester.widget<Scrollable>(
-        find
-            .ancestor(
-              of: find.byKey(const Key('settings-nav-general')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      final settingsScrollable = find.byWidget(settingsScrollWidget);
       await tester.scrollUntilVisible(
         find.byKey(const Key('settings-nav-access')),
         120,
@@ -646,4 +692,140 @@ void main() {
     expect(launched, hasLength(1));
     expect(launched.first.$1, '/usr/bin/code');
   });
+
+  testWidgets(
+    'MeeraiShell preserves independent drafts across Agent, Hub, and Studio modes',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final draftStore = ComposerDraftStore();
+      late Directory tempDir;
+      late DaemonController controller;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('meerai_shell_draft_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 29912,
+            exposure: 'local_only',
+            hubEnabled: true,
+          )
+          ..pendingCount = 0;
+        controller = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 100,
+              port: 29912,
+              startedAtMs: 1,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await controller.initialize();
+      });
+      final requestedTab = ValueNotifier<int>(0);
+      final activeMode = ValueNotifier<DesktopAppMode>(DesktopAppMode.agent);
+      addTearDown(() async {
+        requestedTab.dispose();
+        activeMode.dispose();
+        await tester.runAsync(() async {
+          controller.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: MeeraiShell(
+            controller: controller,
+            requestedTabIndex: requestedTab,
+            activeMode: activeMode,
+            draftStore: draftStore,
+            agentClientFactory: (t) => FakeAgentApiClient(target: t),
+            hubClientFactory: (t) => FakeHubApiClient(target: t)
+              ..workspaces.add(
+                const HubWorkspace(
+                  workspace: '/repo/hub-demo',
+                  name: 'Hub Demo',
+                  state: 'active',
+                ),
+              )
+              ..agents.add(
+                const HubAgent(
+                  id: 'orch-shell',
+                  name: 'Assistant',
+                  workspace: '/repo/hub-demo',
+                  role: 'orchestrator',
+                  state: 'active',
+                  lifecycle: 'persistent',
+                ),
+              )
+              ..threads.add(
+                const HubThreadSummary(
+                  sessionId: 'hub-shell-t1',
+                  agentId: 'orch-shell',
+                  title: 'Shell Thread',
+                  updatedAtMs: 100,
+                ),
+              ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        'agent mode draft',
+      );
+      await tester.pump();
+
+      activeMode.value = DesktopAppMode.hub;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.enterText(
+        find.byKey(const Key('hub-composer-input')),
+        'hub mode draft',
+      );
+      await tester.pump();
+
+      activeMode.value = DesktopAppMode.studio;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
+      activeMode.value = DesktopAppMode.agent;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('agent-composer-input')))
+            .controller
+            ?.text,
+        'agent mode draft',
+      );
+
+      activeMode.value = DesktopAppMode.hub;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('hub-composer-input')))
+            .controller
+            ?.text,
+        'hub mode draft',
+      );
+    },
+  );
 }

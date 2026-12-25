@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,6 +41,7 @@ class AutocompleteItem {
     this.subtitle = '',
     required this.insertText,
     this.icon,
+    this.badge,
     this.isMonospace = true,
   });
 
@@ -47,6 +49,7 @@ class AutocompleteItem {
   final String subtitle;
   final String insertText;
   final IconData? icon;
+  final String? badge;
   final bool isMonospace;
 }
 
@@ -179,6 +182,7 @@ class Composer extends StatefulWidget {
 
 class _ComposerState extends State<Composer> {
   final Object _dropTargetId = Object();
+  final ScrollController _autocompleteScrollCtrl = ScrollController();
   FocusNode? _ownedFocusNode;
   bool _focused = false;
   bool _isDraggingFiles = false;
@@ -316,7 +320,29 @@ class _ComposerState extends State<Composer> {
     }
     _effectiveFocusNode.removeListener(_onFocusChanged);
     _ownedFocusNode?.dispose();
+    _autocompleteScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollAutocompleteToSelected() {
+    if (!_autocompleteScrollCtrl.hasClients) return;
+    const estimatedRowExtent = 34.0;
+    final targetTop = _selectedIndex * estimatedRowExtent;
+    final targetBottom = targetTop + estimatedRowExtent;
+    final offset = _autocompleteScrollCtrl.offset;
+    final viewport = _autocompleteScrollCtrl.position.viewportDimension;
+    if (targetTop < offset) {
+      _autocompleteScrollCtrl.jumpTo(
+        targetTop.clamp(0.0, _autocompleteScrollCtrl.position.maxScrollExtent),
+      );
+    } else if (targetBottom > offset + viewport) {
+      _autocompleteScrollCtrl.jumpTo(
+        (targetBottom - viewport).clamp(
+          0.0,
+          _autocompleteScrollCtrl.position.maxScrollExtent,
+        ),
+      );
+    }
   }
 
   void _onFocusChanged() {
@@ -340,12 +366,14 @@ class _ComposerState extends State<Composer> {
         setState(() {
           _selectedIndex = (_selectedIndex + 1) % items.length;
         });
+        _scrollAutocompleteToSelected();
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.arrowUp) {
         setState(() {
           _selectedIndex = (_selectedIndex - 1 + items.length) % items.length;
         });
+        _scrollAutocompleteToSelected();
         return KeyEventResult.handled;
       }
       if (key == LogicalKeyboardKey.escape) {
@@ -722,41 +750,54 @@ class _ComposerState extends State<Composer> {
             onKeyEvent: _handleKeyEvent,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(2, 2, 4, 2),
-              child: TextField(
-                key: widget.inputKey,
-                controller: widget.controller,
-                focusNode: _effectiveFocusNode,
-                enabled: widget.enabled,
-                minLines: 1,
-                maxLines: 7,
-                cursorWidth: 1.25,
-                cursorRadius: const Radius.circular(0.75),
-                cursorColor: colors.brightness == Brightness.dark
-                    ? Colors.white
-                    : colors.foreground,
-                keyboardType: TextInputType.multiline,
-                textInputAction: TextInputAction.newline,
-                style: TextStyle(
-                  fontSize: 14.0,
-                  height: 1.48,
-                  color: colors.foreground,
-                ),
-                decoration: InputDecoration(
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                  filled: false,
-                  isDense: true,
-                  constraints: const BoxConstraints(minHeight: 30),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                  hintText: widget.hintText,
-                  hintStyle: TextStyle(
+              child: () {
+                final textField = TextField(
+                  key: widget.inputKey,
+                  controller: widget.controller,
+                  focusNode: _effectiveFocusNode,
+                  enabled: widget.enabled,
+                  minLines: 1,
+                  maxLines: 7,
+                  cursorWidth: 1.25,
+                  cursorOpacityAnimates: true,
+                  cursorRadius: const Radius.circular(0.75),
+                  cursorColor: colors.brightness == Brightness.dark
+                      ? Colors.white
+                      : colors.foreground,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: TextStyle(
                     fontSize: 14.0,
-                    color: colors.mutedForeground.withValues(alpha: 0.85),
+                    height: 1.48,
+                    letterSpacing: 0.0,
+                    color: colors.foreground,
                   ),
-                ),
-              ),
+                  decoration: InputDecoration(
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    disabledBorder: InputBorder.none,
+                    filled: false,
+                    isDense: true,
+                    constraints: const BoxConstraints(minHeight: 30),
+                    contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                    hintText: widget.hintText,
+                    hintStyle: TextStyle(
+                      fontSize: 14.0,
+                      letterSpacing: 0.0,
+                      color: colors.mutedForeground.withValues(alpha: 0.85),
+                    ),
+                  ),
+                );
+                final theme = Theme.of(context);
+                if (theme.platform == TargetPlatform.macOS) {
+                  return Theme(
+                    data: theme.copyWith(platform: TargetPlatform.linux),
+                    child: textField,
+                  );
+                }
+                return textField;
+              }(),
             ),
           ),
         ],
@@ -801,6 +842,12 @@ class _ComposerState extends State<Composer> {
                 final hasDraft =
                     value.text.trim().isNotEmpty ||
                     widget.attachments.items.isNotEmpty;
+                final showSendCircle =
+                    !widget.isRunning ||
+                    (widget.allowQueueWhileRunning && hasDraft);
+                if (!showSendCircle) {
+                  return const SizedBox.shrink();
+                }
                 final activeSend = canSend && hasDraft;
                 final bgColor = activeSend
                     ? colors.primary
@@ -821,22 +868,29 @@ class _ComposerState extends State<Composer> {
                 final hoverFgColor = activeSend
                     ? colors.primaryForeground
                     : colors.foreground;
-                return _ComposerCircleButton(
-                  buttonKey: widget.sendButtonKey,
-                  tooltip: widget.isRunning ? 'Queue' : 'Send',
-                  color: bgColor,
-                  hoverColor: hoverBgColor,
-                  onTap: canSend ? widget.onSend : null,
-                  builder: (hovered) => Icon(
-                    widget.isRunning ? Icons.playlist_add : Icons.arrow_upward,
-                    size: 16,
-                    color: (hovered && canSend) ? hoverFgColor : fgColor,
-                  ),
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ComposerCircleButton(
+                      buttonKey: widget.sendButtonKey,
+                      tooltip: widget.isRunning ? 'Queue' : 'Send',
+                      color: bgColor,
+                      hoverColor: hoverBgColor,
+                      onTap: canSend ? widget.onSend : null,
+                      builder: (hovered) => Icon(
+                        widget.isRunning
+                            ? Icons.playlist_add
+                            : Icons.arrow_upward,
+                        size: 16,
+                        color: (hovered && canSend) ? hoverFgColor : fgColor,
+                      ),
+                    ),
+                    if (widget.isRunning && widget.onStop != null)
+                      const SizedBox(width: 8),
+                  ],
                 );
               },
             ),
-          if (widget.isRunning && widget.onStop != null && showSend)
-            const SizedBox(width: 8),
           if (widget.isRunning && widget.onStop != null)
             _ComposerCircleButton(
               buttonKey: widget.stopButtonKey,
@@ -901,6 +955,7 @@ class _ComposerState extends State<Composer> {
                     children: [
                       Flexible(
                         child: ListView.builder(
+                          controller: _autocompleteScrollCtrl,
                           shrinkWrap: true,
                           padding: const EdgeInsets.all(6),
                           itemCount: widget.autocomplete.items.length,
@@ -932,49 +987,95 @@ class _ComposerState extends State<Composer> {
                                   horizontal: 10,
                                   vertical: 7,
                                 ),
-                                child: Row(
-                                  children: [
-                                    if (item.icon != null) ...[
-                                      Icon(
-                                        item.icon,
-                                        size: 14,
-                                        color: selected
-                                            ? colors.foreground
-                                            : colors.mutedForeground,
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    Flexible(
-                                      flex: 0,
-                                      child: Text(
-                                        item.title,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: item.isMonospace
-                                            ? AppTypography.monoStyle(
-                                                13.5,
-                                                color: colors.foreground,
-                                                fontWeight: FontWeight.w600,
-                                              )
-                                            : TextStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: colors.foreground,
+                                child: LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final hasSubtitle =
+                                        item.subtitle.isNotEmpty;
+                                    final hasBadge =
+                                        item.badge != null &&
+                                        item.badge!.isNotEmpty;
+                                    final titleText = Text(
+                                      item.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: item.isMonospace
+                                          ? AppTypography.monoStyle(
+                                              13.5,
+                                              color: colors.foreground,
+                                              fontWeight: FontWeight.w600,
+                                            )
+                                          : TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              color: colors.foreground,
+                                            ),
+                                    );
+                                    return Row(
+                                      children: [
+                                        if (item.icon != null) ...[
+                                          Icon(
+                                            item.icon,
+                                            size: 14,
+                                            color: selected
+                                                ? colors.foreground
+                                                : colors.mutedForeground,
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
+                                        if (!hasSubtitle && !hasBadge)
+                                          Expanded(child: titleText)
+                                        else
+                                          ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth: math.max(
+                                                80.0,
+                                                constraints.maxWidth *
+                                                    (hasBadge ? 0.55 : 0.65),
                                               ),
-                                      ),
-                                    ),
-                                    if (item.subtitle.isNotEmpty) ...[
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Text(
-                                          item.subtitle,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
+                                            ),
+                                            child: titleText,
+                                          ),
+                                        if (hasSubtitle) ...[
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Text(
+                                              item.subtitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: Theme.of(
+                                                context,
+                                              ).textTheme.bodySmall,
+                                            ),
+                                          ),
+                                        ] else if (hasBadge) ...[
+                                          const Spacer(),
+                                        ],
+                                        if (hasBadge) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 1,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: colors.card,
+                                              borderRadius: AppRadii.radiusSm,
+                                              border: Border.all(
+                                                color: colors.border,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              item.badge!,
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                color: colors.mutedForeground,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    );
+                                  },
                                 ),
                               ),
                             );
@@ -1460,5 +1561,60 @@ class _ComposerChipState extends State<ComposerChip> {
     return widget.tooltip == null
         ? interactive
         : Tooltip(message: widget.tooltip!, child: interactive);
+  }
+}
+
+class ComposerHeaderAction extends StatelessWidget {
+  const ComposerHeaderAction({
+    super.key,
+    this.actionKey,
+    required this.icon,
+    required this.label,
+    this.active = false,
+    this.tooltip,
+    this.onTap,
+  });
+
+  final Key? actionKey;
+  final IconData icon;
+  final String label;
+  final bool active;
+  final String? tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final enabled = onTap != null;
+    final fg = !enabled
+        ? colors.mutedForeground.withValues(alpha: 0.45)
+        : active
+        ? colors.foreground
+        : colors.mutedForeground;
+    final button = Material(
+      color: active ? colors.sidebarAccent : Colors.transparent,
+      borderRadius: AppRadii.radiusSm,
+      child: InkWell(
+        key: actionKey,
+        borderRadius: AppRadii.radiusSm,
+        hoverColor: colors.hoverSurface,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13, color: fg),
+              const SizedBox(width: 4),
+              Text(label, style: TextStyle(fontSize: 12, color: fg)),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: button);
+    }
+    return button;
   }
 }

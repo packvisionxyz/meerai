@@ -1,5 +1,7 @@
 import 'package:path/path.dart' as p;
 
+export 'workspace_checkpoints_models.dart';
+
 class CommandItem {
   const CommandItem({
     required this.group,
@@ -1206,6 +1208,32 @@ class HubWorkspaceDiscovery {
       warnings: rawWarnings is List
           ? rawWarnings.map((e) => e.toString()).toList(growable: false)
           : const [],
+    );
+  }
+}
+
+class HubWorkspaceSkill {
+  const HubWorkspaceSkill({
+    required this.id,
+    this.source = '',
+    this.description = '',
+    this.relPath = '',
+    this.modelInvocable = true,
+  });
+
+  final String id;
+  final String source;
+  final String description;
+  final String relPath;
+  final bool modelInvocable;
+
+  factory HubWorkspaceSkill.fromJson(Map<String, dynamic> json) {
+    return HubWorkspaceSkill(
+      id: json['id']?.toString() ?? '',
+      source: json['source']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      relPath: json['rel_path']?.toString() ?? '',
+      modelInvocable: json['model_invocable'] != false,
     );
   }
 }

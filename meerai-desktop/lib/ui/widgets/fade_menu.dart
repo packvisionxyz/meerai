@@ -24,6 +24,16 @@ Rect? anchorRectForContext(BuildContext context) {
   return topLeft & renderObject.size;
 }
 
+Rect anchorRectForGlobalPosition(BuildContext context, Offset globalPosition) {
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  final overlayBox = overlay?.context.findRenderObject();
+  if (overlayBox is RenderBox && overlayBox.attached) {
+    final local = overlayBox.globalToLocal(globalPosition);
+    return Rect.fromLTWH(local.dx, local.dy, 0, 0);
+  }
+  return Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 0, 0);
+}
+
 Future<MenuResult<T>?> showFadeMenu<T>({
   required BuildContext context,
   required Rect anchorRect,

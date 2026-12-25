@@ -4,20 +4,28 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
 
-const List<String> _kAnchorKinds = [
-  'image_2d',
-  'sprite_frame',
-  'spine_pose',
-  'screen_node',
-  'camera_3d',
-  'map_coord',
-  'physics_body',
-  'video_frame',
-  'audio_region',
-  'design_node',
-  'eval_case',
+const List<SelectOption<String>> _kAnchorKindOptions = [
+  SelectOption(value: 'image_2d', label: '2D Image'),
+  SelectOption(value: 'sprite_frame', label: 'Sprite Frame'),
+  SelectOption(value: 'spine_pose', label: 'Spine Pose'),
+  SelectOption(value: 'screen_node', label: 'Screen Node'),
+  SelectOption(value: 'camera_3d', label: '3D Camera'),
+  SelectOption(value: 'map_coord', label: 'Map Coord'),
+  SelectOption(value: 'physics_body', label: 'Physics Body'),
+  SelectOption(value: 'video_frame', label: 'Video Frame'),
+  SelectOption(value: 'audio_region', label: 'Audio Region'),
+  SelectOption(value: 'design_node', label: 'Design Node'),
+  SelectOption(value: 'eval_case', label: 'Eval Case'),
+];
+
+const List<SelectOption<String>> _kSeverityOptions = [
+  SelectOption(value: 'note', label: 'Note'),
+  SelectOption(value: 'minor', label: 'Minor'),
+  SelectOption(value: 'major', label: 'Major'),
+  SelectOption(value: 'blocker', label: 'Blocker'),
 ];
 
 class ReviewDiffView extends StatefulWidget {
@@ -25,10 +33,14 @@ class ReviewDiffView extends StatefulWidget {
     super.key,
     required this.client,
     required this.projectId,
+    this.assets = const [],
+    this.onChangeRequestCreated,
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final List<StudioAssetInfo> assets;
+  final VoidCallback? onChangeRequestCreated;
 
   @override
   State<ReviewDiffView> createState() => _ReviewDiffViewState();
@@ -38,6 +50,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
   final _titleController = TextEditingController();
   final _assetController = TextEditingController(text: 'asset-main');
   final _commentController = TextEditingController();
+  String? _selectedAssetId;
   String _anchorKind = 'image_2d';
   String _severity = 'minor';
   List<StudioReviewInfo> _reviews = const [];
@@ -45,6 +58,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
   List<StudioReviewCommentInfo> _comments = const [];
   SnapshotDiffInfo? _diff;
   String? _error;
+  String? _notice;
 
   @override
   void initState() {
@@ -81,11 +95,17 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
     final title = _titleController.text.trim();
     if (title.isEmpty) return;
     try {
+      final assetId = widget.assets.isNotEmpty
+          ? (_selectedAssetId != null &&
+                    widget.assets.any((a) => a.id == _selectedAssetId)
+                ? _selectedAssetId!
+                : widget.assets.first.id)
+          : (_assetController.text.trim().isEmpty
+                ? 'asset-main'
+                : _assetController.text.trim());
       await client.createReview(
         widget.projectId,
-        assetId: _assetController.text.trim().isEmpty
-            ? 'asset-main'
-            : _assetController.text.trim(),
+        assetId: assetId,
         title: title,
         severity: _severity,
         anchorKind: _anchorKind,
@@ -103,6 +123,25 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
     try {
       await client.updateReviewStatus(widget.projectId, reviewId, status: status);
       await _loadReviews();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _pinToCr(String reviewId) async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final cr = await client.createChangeRequestFromReview(
+        widget.projectId,
+        reviewId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _notice = 'Created change request: ${cr.title}';
+        _error = null;
+      });
+      widget.onChangeRequestCreated?.call();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
@@ -210,33 +249,58 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                 ),
               ),
             ),
-            SizedBox(
-              width: 130,
-              child: TextField(
-                controller: _assetController,
-                decoration: const InputDecoration(
-                  labelText: 'Asset ID',
-                  isDense: true,
+            if (widget.assets.isNotEmpty)
+              SizedBox(
+                width: 220,
+                child: Select<String>(
+                  dropdownKey: const Key('review-asset-select'),
+                  dense: true,
+                  value:
+                      _selectedAssetId != null &&
+                          widget.assets.any((a) => a.id == _selectedAssetId)
+                      ? _selectedAssetId!
+                      : widget.assets.first.id,
+                  options: [
+                    for (final a in widget.assets)
+                      SelectOption(value: a.id, label: a.relPath),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _selectedAssetId = v);
+                  },
+                ),
+              )
+            else
+              SizedBox(
+                width: 130,
+                child: TextField(
+                  controller: _assetController,
+                  decoration: const InputDecoration(
+                    labelText: 'Asset ID',
+                    isDense: true,
+                  ),
                 ),
               ),
+            SizedBox(
+              width: 155,
+              child: Select<String>(
+                dense: true,
+                value: _anchorKind,
+                options: _kAnchorKindOptions,
+                onChanged: (v) {
+                  if (v != null) setState(() => _anchorKind = v);
+                },
+              ),
             ),
-            DropdownButton<String>(
-              value: _anchorKind,
-              items: _kAnchorKinds
-                  .map((k) => DropdownMenuItem(value: k, child: Text(k)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _anchorKind = v);
-              },
-            ),
-            DropdownButton<String>(
-              value: _severity,
-              items: const ['note', 'minor', 'major', 'blocker']
-                  .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                  .toList(growable: false),
-              onChanged: (v) {
-                if (v != null) setState(() => _severity = v);
-              },
+            SizedBox(
+              width: 110,
+              child: Select<String>(
+                dense: true,
+                value: _severity,
+                options: _kSeverityOptions,
+                onChanged: (v) {
+                  if (v != null) setState(() => _severity = v);
+                },
+              ),
             ),
             FilledButton(
               key: const Key('studio-create-review-btn'),
@@ -245,6 +309,10 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             ),
           ],
         ),
+        if (_notice != null) ...[
+          const SizedBox(height: 8),
+          Text(_notice!, style: TextStyle(color: colors.success, fontSize: 12)),
+        ],
         if (_error != null) ...[
           const SizedBox(height: 8),
           Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 12)),
@@ -266,6 +334,11 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                 trailing: Wrap(
                   spacing: 4,
                   children: [
+                    TextButton(
+                      key: Key('studio-review-pin-to-cr-${r.id}'),
+                      onPressed: () => unawaited(_pinToCr(r.id)),
+                      child: const Text('Create CR'),
+                    ),
                     TextButton(
                       onPressed: () => unawaited(_setStatus(r.id, 'approved')),
                       child: const Text('Approve'),

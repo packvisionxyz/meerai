@@ -151,7 +151,7 @@ class MeeraiRustBridge {
 
   bool get isNativeLoaded => _native != null;
 
-  bool get isPtySupported => _native?.ptySpawn != null;
+  bool get isPtySupported => _native?.pty != null;
 
   String? get loadError => _loadError;
 
@@ -161,9 +161,9 @@ class MeeraiRustBridge {
     int rows = 24,
   }) {
     final native = _native;
-    if (native == null || native.ptySpawn == null) return null;
+    if (native == null || native.pty == null) return null;
     final raw = native.callPtySpawn(cwd, cols, rows);
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final decoded = _decodeJsonMap(raw, 'ptySpawn');
     final id = (decoded['id'] as num?)?.toInt();
     if (id == null) return null;
     return PtySpawnResult(
@@ -175,12 +175,11 @@ class MeeraiRustBridge {
 
   PtyReadResult ptyRead(int id) {
     final native = _native;
-    final fn = native?.ptyRead;
-    if (native == null || fn == null) {
+    if (native == null || native.pty == null) {
       return const PtyReadResult(exited: true);
     }
-    final raw = native._consume(fn(id));
-    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final raw = native.callPtyRead(id);
+    final decoded = _decodeJsonMap(raw, 'ptyRead');
     final b64 = decoded['data']?.toString() ?? '';
     final bytes = b64.isEmpty ? const <int>[] : base64Decode(b64);
     return PtyReadResult(
@@ -192,23 +191,21 @@ class MeeraiRustBridge {
 
   void ptyWrite(int id, List<int> bytes) {
     final native = _native;
-    if (native == null || native.ptyWrite == null) return;
+    if (native == null || native.pty == null) return;
     native.callPtyWrite(id, bytes);
   }
 
   void ptyResize(int id, {required int cols, required int rows}) {
     final native = _native;
-    final fn = native?.ptyResize;
-    if (native == null || fn == null) return;
-    native._consume(fn(id, cols, rows));
+    if (native == null || native.pty == null) return;
+    native.callPtyResize(id, cols, rows);
   }
 
   void ptyClose(int id) {
     final native = _native;
-    final fn = native?.ptyClose;
-    if (native == null || fn == null) return;
+    if (native == null || native.pty == null) return;
     try {
-      native._consume(fn(id));
+      native.callPtyClose(id);
     } catch (_) {}
   }
 
@@ -278,12 +275,19 @@ class MeeraiRustBridge {
     return jsonDecode(raw);
   }
 
-  List<Map<String, dynamic>> listCommands() {
-    final native = _native;
-    if (native == null) {
-      return const [];
+  Map<String, dynamic> _decodeJsonMap(String raw, String context) {
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException catch (err) {
+      throw BridgeException('$context returned invalid JSON: ${err.message}');
     }
-    final raw = native.callZero(native.listCommands);
+    if (decoded is Map<String, dynamic>) return decoded;
+    if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    throw BridgeException('$context expected a JSON object');
+  }
+
+  List<Map<String, dynamic>> _decodeJsonMapList(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! List) return const [];
     return decoded
@@ -292,42 +296,79 @@ class MeeraiRustBridge {
         .toList(growable: false);
   }
 
+  List<Map<String, dynamic>> listCommands() {
+    final native = _native;
+    if (native == null) return const [];
+    return _decodeJsonMapList(native.callZero(native.listCommands));
+  }
+
   Map<String, dynamic>? parseSlashCommand(String input) {
     final native = _native;
-    if (native == null) {
-      return null;
-    }
-    final raw = native.callOne(native.parseSlashCommand, input);
-    final decoded = jsonDecode(raw);
+    if (native == null) return null;
+    final decoded = jsonDecode(native.callOne(native.parseSlashCommand, input));
     if (decoded is Map) return Map<String, dynamic>.from(decoded);
     return null;
   }
 
   List<Map<String, dynamic>> completeCommand(String prefix) {
     final native = _native;
-    if (native == null) {
-      return const [];
-    }
-    final raw = native.callOne(native.completeCommand, prefix);
-    final decoded = jsonDecode(raw);
-    if (decoded is! List) return const [];
-    return decoded
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList(growable: false);
+    if (native == null) return const [];
+    return _decodeJsonMapList(native.callOne(native.completeCommand, prefix));
   }
 
   Map<String, dynamic> validateProtocolJson(String kind, String rawJson) {
     final native = _native;
     if (native == null) {
-      return jsonDecode(rawJson) as Map<String, dynamic>;
+      return _decodeJsonMap(rawJson, 'validateProtocolJson($kind)');
     }
     final canonical = native.callTwo(
       native.validateProtocolJson,
       kind,
       rawJson,
     );
-    return jsonDecode(canonical) as Map<String, dynamic>;
+    return _decodeJsonMap(canonical, 'validateProtocolJson($kind)');
+  }
+}
+
+class _PtyBindings {
+  const _PtyBindings({
+    required this.spawn,
+    required this.read,
+    required this.write,
+    required this.resize,
+    required this.close,
+  });
+
+  final _PtySpawnDart spawn;
+  final _PtyIdDart read;
+  final _PtyWriteDart write;
+  final _PtyResizeDart resize;
+  final _PtyIdDart close;
+
+  static _PtyBindings? tryLoad(DynamicLibrary lib) {
+    const symbols = [
+      'meerai_pty_spawn',
+      'meerai_pty_read',
+      'meerai_pty_write',
+      'meerai_pty_resize',
+      'meerai_pty_close',
+    ];
+    for (final sym in symbols) {
+      if (!lib.providesSymbol(sym)) return null;
+    }
+    return _PtyBindings(
+      spawn: lib.lookupFunction<_PtySpawnNative, _PtySpawnDart>(
+        'meerai_pty_spawn',
+      ),
+      read: lib.lookupFunction<_PtyIdNative, _PtyIdDart>('meerai_pty_read'),
+      write: lib.lookupFunction<_PtyWriteNative, _PtyWriteDart>(
+        'meerai_pty_write',
+      ),
+      resize: lib.lookupFunction<_PtyResizeNative, _PtyResizeDart>(
+        'meerai_pty_resize',
+      ),
+      close: lib.lookupFunction<_PtyIdNative, _PtyIdDart>('meerai_pty_close'),
+    );
   }
 }
 
@@ -342,11 +383,7 @@ class _NativeBindings {
     required this.parseSlashCommand,
     required this.completeCommand,
     required this.validateProtocolJson,
-    this.ptySpawn,
-    this.ptyRead,
-    this.ptyWrite,
-    this.ptyResize,
-    this.ptyClose,
+    this.pty,
   });
 
   factory _NativeBindings.fromLibrary(DynamicLibrary lib) {
@@ -376,27 +413,7 @@ class _NativeBindings {
       validateProtocolJson: lib.lookupFunction<_TwoArgNative, _TwoArgDart>(
         'meerai_validate_protocol_json',
       ),
-      ptySpawn: lib.providesSymbol('meerai_pty_spawn')
-          ? lib.lookupFunction<_PtySpawnNative, _PtySpawnDart>(
-              'meerai_pty_spawn',
-            )
-          : null,
-      ptyRead: lib.providesSymbol('meerai_pty_read')
-          ? lib.lookupFunction<_PtyIdNative, _PtyIdDart>('meerai_pty_read')
-          : null,
-      ptyWrite: lib.providesSymbol('meerai_pty_write')
-          ? lib.lookupFunction<_PtyWriteNative, _PtyWriteDart>(
-              'meerai_pty_write',
-            )
-          : null,
-      ptyResize: lib.providesSymbol('meerai_pty_resize')
-          ? lib.lookupFunction<_PtyResizeNative, _PtyResizeDart>(
-              'meerai_pty_resize',
-            )
-          : null,
-      ptyClose: lib.providesSymbol('meerai_pty_close')
-          ? lib.lookupFunction<_PtyIdNative, _PtyIdDart>('meerai_pty_close')
-          : null,
+      pty: _PtyBindings.tryLoad(lib),
     );
   }
 
@@ -409,15 +426,12 @@ class _NativeBindings {
   final _OneArgDart parseSlashCommand;
   final _OneArgDart completeCommand;
   final _TwoArgDart validateProtocolJson;
-  final _PtySpawnDart? ptySpawn;
-  final _PtyIdDart? ptyRead;
-  final _PtyWriteDart? ptyWrite;
-  final _PtyResizeDart? ptyResize;
-  final _PtyIdDart? ptyClose;
+  final _PtyBindings? pty;
 
-  String callPtySpawn(String cwd, int cols, int rows) {
-    final fn = ptySpawn!;
-    final bytes = utf8.encode(cwd);
+  T _withNativeBytes<T>(
+    List<int> bytes,
+    T Function(Pointer<Uint8> ptr, int len) body,
+  ) {
     final ptr = alloc(bytes.length);
     if (ptr == nullptr) {
       throw const BridgeException('native allocation failed');
@@ -426,26 +440,37 @@ class _NativeBindings {
       if (bytes.isNotEmpty) {
         ptr.asTypedList(bytes.length).setAll(0, bytes);
       }
-      return _consume(fn(ptr, bytes.length, cols.clamp(20, 1000), rows.clamp(5, 400)));
+      return body(ptr, bytes.length);
     } finally {
       freeInput(ptr, bytes.length);
     }
   }
 
+  String callPtySpawn(String cwd, int cols, int rows) {
+    final ptyBindings = pty!;
+    return _withNativeBytes(
+      utf8.encode(cwd),
+      (ptr, len) => _consume(
+        ptyBindings.spawn(ptr, len, cols.clamp(20, 1000), rows.clamp(5, 400)),
+      ),
+    );
+  }
+
+  String callPtyRead(int id) => _consume(pty!.read(id));
+
   void callPtyWrite(int id, List<int> bytes) {
-    final fn = ptyWrite!;
-    final ptr = alloc(bytes.length);
-    if (ptr == nullptr) {
-      throw const BridgeException('native allocation failed');
-    }
-    try {
-      if (bytes.isNotEmpty) {
-        ptr.asTypedList(bytes.length).setAll(0, bytes);
-      }
-      _consume(fn(id, ptr, bytes.length));
-    } finally {
-      freeInput(ptr, bytes.length);
-    }
+    final ptyBindings = pty!;
+    _withNativeBytes(bytes, (ptr, len) {
+      _consume(ptyBindings.write(id, ptr, len));
+    });
+  }
+
+  void callPtyResize(int id, int cols, int rows) {
+    _consume(pty!.resize(id, cols.clamp(20, 1000), rows.clamp(5, 400)));
+  }
+
+  void callPtyClose(int id) {
+    _consume(pty!.close(id));
   }
 
   String _consume(_BridgeBuf buf) {
@@ -468,44 +493,19 @@ class _NativeBindings {
   String callZero(_ZeroArgDart fn) => _consume(fn());
 
   String callOne(_OneArgDart fn, String input) {
-    final bytes = utf8.encode(input);
-    final ptr = alloc(bytes.length);
-    if (ptr == nullptr) {
-      throw const BridgeException('native allocation failed');
-    }
-    try {
-      if (bytes.isNotEmpty) {
-        ptr.asTypedList(bytes.length).setAll(0, bytes);
-      }
-      return _consume(fn(ptr, bytes.length));
-    } finally {
-      freeInput(ptr, bytes.length);
-    }
+    return _withNativeBytes(
+      utf8.encode(input),
+      (ptr, len) => _consume(fn(ptr, len)),
+    );
   }
 
   String callTwo(_TwoArgDart fn, String a, String b) {
-    final aBytes = utf8.encode(a);
-    final bBytes = utf8.encode(b);
-    final aPtr = alloc(aBytes.length);
-    if (aPtr == nullptr) {
-      throw const BridgeException('native allocation failed');
-    }
-    final bPtr = alloc(bBytes.length);
-    if (bPtr == nullptr) {
-      freeInput(aPtr, aBytes.length);
-      throw const BridgeException('native allocation failed');
-    }
-    try {
-      if (aBytes.isNotEmpty) {
-        aPtr.asTypedList(aBytes.length).setAll(0, aBytes);
-      }
-      if (bBytes.isNotEmpty) {
-        bPtr.asTypedList(bBytes.length).setAll(0, bBytes);
-      }
-      return _consume(fn(aPtr, aBytes.length, bPtr, bBytes.length));
-    } finally {
-      freeInput(aPtr, aBytes.length);
-      freeInput(bPtr, bBytes.length);
-    }
+    return _withNativeBytes(
+      utf8.encode(a),
+      (aPtr, aLen) => _withNativeBytes(
+        utf8.encode(b),
+        (bPtr, bLen) => _consume(fn(aPtr, aLen, bPtr, bLen)),
+      ),
+    );
   }
 }

@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../../api/agent_api_client.dart';
 import '../../api/api_errors.dart';
 import '../../api/protocol_models.dart';
+import '../../core/context_handoff.dart';
 import '../../api/sse_client.dart';
 import '../../shell/file_drop_service.dart';
 
@@ -47,6 +47,7 @@ class AgentController extends ChangeNotifier {
 
   AgentSnapshot? _snapshot;
   AgentSessionDetail? _activeSession;
+  String? _lastCreatedSessionId;
   List<AgentStoredSession> _history = const [];
   List<CommandItem> _commands = const [];
   List<String> _workspaceFiles = const [];
@@ -80,6 +81,7 @@ class AgentController extends ChangeNotifier {
   AgentSnapshot? get snapshot => _snapshot;
   AgentSessionDetail? get activeSession => _activeSession;
   String? get activeSessionId => _activeSession?.summary.id;
+  String? get lastCreatedSessionId => _lastCreatedSessionId;
   List<AgentSessionSummary> get sessions => _snapshot?.sessions ?? const [];
   List<AgentStoredSession> get history => _history;
   List<CommandItem> get commands => _commands;
@@ -137,6 +139,21 @@ class AgentController extends ChangeNotifier {
   }
 
   bool get isClearedView => _clearingView;
+
+  ({int additions, int deletions, bool hasTotals}) get diffTotals {
+    var additions = 0;
+    var deletions = 0;
+    var loaded = false;
+    for (final change in fileChanges) {
+      final cached = cachedDiff(change.path);
+      if (cached != null) {
+        additions += cached.additions;
+        deletions += cached.deletions;
+        loaded = true;
+      }
+    }
+    return (additions: additions, deletions: deletions, hasTotals: loaded);
+  }
 
   bool _isUnauthorizedError(Object err) {
     final lower = err.toString().toLowerCase();
@@ -744,6 +761,7 @@ class AgentController extends ChangeNotifier {
       final detail = await client.fetchSessionDetail(created.id);
       if (_disposed || seq != _selectSeq) return;
       _activeSession = detail;
+      _lastCreatedSessionId = detail.summary.id;
       _reconcileSelectedDiff();
       await refresh();
     } catch (err) {
@@ -763,6 +781,7 @@ class AgentController extends ChangeNotifier {
 
   Future<void> selectSession(String sessionId, {bool remoteOnly = false}) async {
     final seq = ++_selectSeq;
+    _lastCreatedSessionId = null;
     try {
       _clearingView = false;
       _contextBreakdown = null;
@@ -802,6 +821,7 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> closeSession(String sessionId) async {
+    _lastCreatedSessionId = null;
     try {
       await client.closeSession(sessionId);
       _sessionCache.remove(sessionId);
@@ -1076,107 +1096,18 @@ class AgentController extends ChangeNotifier {
     final title = (detail.summary.title?.trim().isNotEmpty ?? false)
         ? detail.summary.title!.trim()
         : detail.summary.id;
-    final userRequests = <String>[];
-    final assistantNotes = <String>[];
-    final modifiedFiles = <String>{};
-
-    for (final entry in detail.entries) {
-      if (entry.type == 'user') {
-        final text = entry.text.trim();
-        if (text.isNotEmpty) {
-          userRequests.add(_truncateText(text, 300));
-        }
-      } else if (entry.type == 'assistant') {
-        final text = entry.text.trim();
-        if (text.isNotEmpty) {
-          assistantNotes.add(_truncateText(text, 600));
-        }
-      } else if (entry.type == 'tool') {
-        final lowerName = (entry.name ?? '').toLowerCase();
-        final looksMutating =
-            entry.editDiff.isNotEmpty ||
-            lowerName.contains('edit') ||
-            lowerName.contains('write') ||
-            lowerName.contains('patch') ||
-            lowerName.contains('create') ||
-            lowerName.contains('replace') ||
-            lowerName.contains('delete');
-        if (looksMutating) {
-          final extracted = _extractPathFromToolArgs(entry.args);
-          if (extracted != null) {
-            modifiedFiles.add(extracted);
-          }
-        }
-      }
-    }
-
-    final recentUsers = userRequests.length <= 5
-        ? userRequests
-        : userRequests.sublist(userRequests.length - 5);
-    final recentAssistant = assistantNotes.length <= 3
-        ? assistantNotes
-        : assistantNotes.sublist(assistantNotes.length - 3);
-
-    final buf = StringBuffer()
-      ..writeln('Context merged from task "$title" (${detail.summary.id}):');
-    if (recentUsers.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Recent user requests:');
-      for (final req in recentUsers) {
-        buf.writeln('- $req');
-      }
-    }
-    if (recentAssistant.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Assistant conclusions:');
-      for (final note in recentAssistant) {
-        buf.writeln('- $note');
-      }
-    }
-    if (modifiedFiles.isNotEmpty) {
-      buf
-        ..writeln()
-        ..writeln('Modified files:');
-      for (final file in modifiedFiles.take(30)) {
-        buf.writeln('- $file');
-      }
-    }
-    if (recentUsers.isEmpty && recentAssistant.isEmpty && modifiedFiles.isEmpty) {
-      buf
-        ..writeln()
-        ..writeln('No transcript entries recorded yet.');
-    }
-    return _truncateText(buf.toString().trimRight(), 4000);
-  }
-
-  String _truncateText(String text, int maxChars) {
-    if (text.length <= maxChars) return text;
-    const suffix = '…[truncated]';
-    if (maxChars <= suffix.length) return text.substring(0, maxChars);
-    return '${text.substring(0, maxChars - suffix.length)}$suffix';
-  }
-
-  String? _extractPathFromToolArgs(String rawArgs) {
-    final trimmed = rawArgs.trim();
-    if (trimmed.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(trimmed);
-      if (decoded is Map) {
-        for (final key in const [
-          'path',
-          'file_path',
-          'filePath',
-          'target_file',
-          'filename',
-        ]) {
-          final value = decoded[key]?.toString().trim();
-          if (value != null && value.isNotEmpty) return value;
-        }
-      }
-    } catch (_) {}
-    return null;
+    return buildContextHandoff(
+      header: 'Context merged from task "$title" (${detail.summary.id}):',
+      entries: detail.entries.map(
+        (entry) => ContextHandoffEntry(
+          type: entry.type,
+          text: entry.text,
+          name: entry.name,
+          args: entry.args,
+          hasEditDiff: entry.editDiff.isNotEmpty,
+        ),
+      ),
+    );
   }
 
   Future<void> resetSession() async {
@@ -1200,6 +1131,7 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> deleteSession(String sessionId) async {
+    _lastCreatedSessionId = null;
     try {
       await client.deleteSession(sessionId);
       _sessionCache.remove(sessionId);
@@ -1210,6 +1142,30 @@ class AgentController extends ChangeNotifier {
     } catch (err) {
       _error = formatApiError(err);
       _notify();
+    }
+  }
+
+  Future<bool> compactAndReplaceSession(
+    String sessionId, {
+    String? focus,
+  }) async {
+    try {
+      final newId = await client.compactAndReplaceSession(
+        sessionId,
+        focus: focus,
+      );
+      _sessionCache.remove(sessionId);
+      await refresh();
+      if (newId != null && newId.isNotEmpty) {
+        await selectSession(newId);
+      }
+      _notice = 'Compacted memory into a new task.';
+      _notify();
+      return true;
+    } catch (err) {
+      _error = formatApiError(err);
+      _notify();
+      return false;
     }
   }
 
@@ -1230,9 +1186,12 @@ class AgentController extends ChangeNotifier {
     }
   }
 
-  Future<bool> sendPrompt(String text) async {
+  Future<bool> sendPrompt(String text, {List<String>? attachments}) async {
     final trimmed = text.trim();
-    if ((trimmed.isEmpty && _attachments.isEmpty) || _sending) return false;
+    final activeAttachments = attachments ?? _attachments;
+    if ((trimmed.isEmpty && activeAttachments.isEmpty) || _sending) {
+      return false;
+    }
     final currentSid = activeSessionId;
     if (isRunning && currentSid != null && trimmed.isNotEmpty) {
       _queuedPrompts.putIfAbsent(currentSid, () => <String>[]).add(trimmed);
@@ -1250,7 +1209,7 @@ class AgentController extends ChangeNotifier {
         final created = await client.createSession();
         sid = created.id;
       }
-      final payloadAttachments = _attachments
+      final payloadAttachments = activeAttachments
           .map(
             (path) => <String, dynamic>{
               'path': path,
@@ -1259,7 +1218,9 @@ class AgentController extends ChangeNotifier {
           )
           .toList(growable: false);
       await client.submitPrompt(sid, trimmed, attachments: payloadAttachments);
-      _attachments.clear();
+      if (attachments == null) {
+        _attachments.clear();
+      }
       _activeSession = await client.fetchSessionDetail(sid);
       return true;
     } catch (err) {
@@ -1294,6 +1255,7 @@ class AgentController extends ChangeNotifier {
     final detail = await client.fetchSessionDetail(created.id);
     if (_disposed) return created.id;
     _activeSession = detail;
+    _lastCreatedSessionId = detail.summary.id;
     _upsertSessionSummary(detail.summary);
     _notify();
     return created.id;
@@ -1777,59 +1739,37 @@ class AgentController extends ChangeNotifier {
   Future<void> refreshMcpAuth() async {
     try {
       final servers = await client.fetchMcpAuthStatus(refresh: true);
-      final info = _snapshot?.hostInfo;
-      if (info != null && _snapshot != null) {
-        _snapshot = AgentSnapshot(
-          eventId: _snapshot!.eventId,
-          activeSessionId: _snapshot!.activeSessionId,
-          sessions: _snapshot!.sessions,
-          activeSession: _snapshot!.activeSession,
-          fileChanges: _snapshot!.fileChanges,
-          hostInfo: info.copyWith(mcpServers: servers),
-          raw: _snapshot!.raw,
-        );
-        _notify();
-      }
+      _replaceMcpServers(servers);
     } catch (err) {
       _error = formatApiError(err);
       _notify();
     }
   }
 
+  void _replaceMcpServers(List<AgentMcpServer> servers) {
+    final snapshot = _snapshot;
+    final info = snapshot?.hostInfo;
+    if (info == null || snapshot == null) return;
+    _snapshot = AgentSnapshot(
+      eventId: snapshot.eventId,
+      activeSessionId: snapshot.activeSessionId,
+      sessions: snapshot.sessions,
+      activeSession: snapshot.activeSession,
+      fileChanges: snapshot.fileChanges,
+      hostInfo: info.copyWith(mcpServers: servers),
+      raw: snapshot.raw,
+    );
+    _notify();
+  }
+
   Future<String> startMcpOAuth(String server) => client.startMcpOAuth(server);
 
   Future<void> completeMcpOAuth(String server, String callbackInput) async {
-    final servers = await client.completeMcpOAuth(server, callbackInput);
-    final info = _snapshot?.hostInfo;
-    if (info != null && _snapshot != null) {
-      _snapshot = AgentSnapshot(
-        eventId: _snapshot!.eventId,
-        activeSessionId: _snapshot!.activeSessionId,
-        sessions: _snapshot!.sessions,
-        activeSession: _snapshot!.activeSession,
-        fileChanges: _snapshot!.fileChanges,
-        hostInfo: info.copyWith(mcpServers: servers),
-        raw: _snapshot!.raw,
-      );
-      _notify();
-    }
+    _replaceMcpServers(await client.completeMcpOAuth(server, callbackInput));
   }
 
   Future<void> clearMcpAuth(String server) async {
-    final servers = await client.clearMcpAuth(server);
-    final info = _snapshot?.hostInfo;
-    if (info != null && _snapshot != null) {
-      _snapshot = AgentSnapshot(
-        eventId: _snapshot!.eventId,
-        activeSessionId: _snapshot!.activeSessionId,
-        sessions: _snapshot!.sessions,
-        activeSession: _snapshot!.activeSession,
-        fileChanges: _snapshot!.fileChanges,
-        hostInfo: info.copyWith(mcpServers: servers),
-        raw: _snapshot!.raw,
-      );
-      _notify();
-    }
+    _replaceMcpServers(await client.clearMcpAuth(server));
   }
 
   void _notify() {

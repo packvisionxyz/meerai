@@ -25,14 +25,16 @@ struct PtyReadState {
 
 struct PtySession {
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     child: Option<Box<dyn Child + Send + Sync>>,
     state: Arc<Mutex<PtyReadState>>,
 }
 
 impl Drop for PtySession {
     fn drop(&mut self) {
-        drop(self.writer.take());
+        if let Ok(mut guard) = self.writer.lock() {
+            drop(guard.take());
+        }
         drop(self.master.take());
         if let Some(child) = self.child.take() {
             reap_child(child);
@@ -61,6 +63,19 @@ static SESSIONS: OnceLock<Mutex<HashMap<u64, PtySession>>> = OnceLock::new();
 
 fn sessions() -> &'static Mutex<HashMap<u64, PtySession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_session<T>(
+    id: u64,
+    f: impl FnOnce(&mut PtySession) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut map = sessions()
+        .lock()
+        .map_err(|_| "pty session table poisoned".to_string())?;
+    let session = map
+        .get_mut(&id)
+        .ok_or_else(|| format!("unknown pty session: {id}"))?;
+    f(session)
 }
 
 #[derive(Serialize)]
@@ -217,7 +232,7 @@ pub fn spawn(cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let session = PtySession {
         master: Some(pair.master),
-        writer: Some(writer),
+        writer: Arc::new(Mutex::new(Some(writer))),
         child: Some(child),
         state,
     };
@@ -235,23 +250,16 @@ pub fn spawn(cwd: &str, cols: u16, rows: u16) -> Result<String, String> {
 }
 
 pub fn read(id: u64) -> Result<String, String> {
-    let mut map = sessions()
-        .lock()
-        .map_err(|_| "pty session table poisoned".to_string())?;
-    let session = map
-        .get_mut(&id)
-        .ok_or_else(|| format!("unknown pty session: {id}"))?;
+    let (bytes, exited, exit_code) = with_session(id, |session| {
+        let mut waited_exit_code = None;
+        let mut child_just_exited = false;
+        if let Some(child) = session.child.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            child_just_exited = true;
+            waited_exit_code = Some(status.exit_code() as i32);
+        }
 
-    let mut waited_exit_code = None;
-    let mut child_just_exited = false;
-    if let Some(child) = session.child.as_mut()
-        && let Ok(Some(status)) = child.try_wait()
-    {
-        child_just_exited = true;
-        waited_exit_code = Some(status.exit_code() as i32);
-    }
-
-    let (bytes, exited, exit_code) = {
         let mut guard = session
             .state
             .lock()
@@ -265,8 +273,8 @@ pub fn read(id: u64) -> Result<String, String> {
             .child_exited_at
             .is_some_and(|at| at.elapsed() >= EXIT_DRAIN_GRACE);
         let exited = bytes.is_empty() && (guard.reader_done || grace_elapsed);
-        (bytes, exited, guard.exit_code)
-    };
+        Ok((bytes, exited, guard.exit_code))
+    })?;
 
     serde_json::to_string(&ReadOutput {
         data: STANDARD.encode(bytes),
@@ -277,14 +285,11 @@ pub fn read(id: u64) -> Result<String, String> {
 }
 
 pub fn write(id: u64, bytes: &[u8]) -> Result<String, String> {
-    let mut map = sessions()
+    let writer_arc = with_session(id, |session| Ok(Arc::clone(&session.writer)))?;
+    let mut guard = writer_arc
         .lock()
-        .map_err(|_| "pty session table poisoned".to_string())?;
-    let session = map
-        .get_mut(&id)
-        .ok_or_else(|| format!("unknown pty session: {id}"))?;
-    let writer = session
-        .writer
+        .map_err(|_| "pty writer lock poisoned".to_string())?;
+    let writer = guard
         .as_mut()
         .ok_or_else(|| format!("pty session closed: {id}"))?;
     writer
@@ -297,25 +302,21 @@ pub fn write(id: u64, bytes: &[u8]) -> Result<String, String> {
 }
 
 pub fn resize(id: u64, cols: u16, rows: u16) -> Result<String, String> {
-    let mut map = sessions()
-        .lock()
-        .map_err(|_| "pty session table poisoned".to_string())?;
-    let session = map
-        .get_mut(&id)
-        .ok_or_else(|| format!("unknown pty session: {id}"))?;
-    let master = session
-        .master
-        .as_ref()
-        .ok_or_else(|| format!("pty session closed: {id}"))?;
-    master
-        .resize(PtySize {
-            rows: rows.max(5),
-            cols: cols.max(20),
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(|err| format!("pty resize failed: {err}"))?;
-    Ok("{}".to_string())
+    with_session(id, |session| {
+        let master = session
+            .master
+            .as_ref()
+            .ok_or_else(|| format!("pty session closed: {id}"))?;
+        master
+            .resize(PtySize {
+                rows: rows.max(5),
+                cols: cols.max(20),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|err| format!("pty resize failed: {err}"))?;
+        Ok("{}".to_string())
+    })
 }
 
 pub fn close(id: u64) -> Result<String, String> {

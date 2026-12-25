@@ -2,12 +2,212 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub use meerai_host::{WorkspaceGitAuthor as StudioGitAuthor, detect_default_git_author};
+
 use meerai_studio_core::kernel::{
-    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, StudioManifest, StudioTemplate,
-    render_manifest_jsonc, sha256_hex,
+    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
+    STUDIO_ROLES_DIR, StudioManifest, StudioTemplate, render_manifest_jsonc, sha256_hex,
 };
 
 use crate::error::StudioError;
+
+const STUDIO_GITIGNORE: &str = "\
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.meerai/bin/
+.meerai/tmp/
+.meerai/board-runtime.json
+.meerai/checkpoints/
+.meerai/notifications.jsonc
+studio/proxies/
+";
+
+pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Studio)\n\n\
+- `studio.jsonc` — Project manifest, modules, asset roots, and budgets.\n\
+- `CONSTITUTION.md` — Creative & technical rules followed by every worker.\n\
+- `src/` — Runnable application code (`src/generated/` holds Studio bindings).\n\
+- `assets/` — 3D models, sprites, textures, shaders, audio, design, and generated media.\n\
+- `studio/roles/` — Custom worker role specs (`*.yml`).\n\
+- `studio/prompts/` — Role-specific instruction overrides (`<role>.md`).\n\
+- `studio/renders/` — Turntable and viewport QA renders.\n\
+- `studio/plan.json` — Git-tracked milestones, change requests, and subtasks.\n\
+- `studio/reviews.json` — Git-tracked anchored review pins and comments.\n\
+- `docs/WORKERS_GUIDE.md` — Per-worker LLM tier, optional MCP list, built-in skills, and customization steps.\n\
+- `docs/` — Project documentation and design notes.\n";
+
+pub(crate) const THREEJS_MAIN_TS: &str = r#"import * as THREE from 'three';
+
+type QualityTier = 'low' | 'med' | 'high';
+type CameraPreset = 'hero' | 'wide' | 'closeup' | 'overhead';
+
+const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
+  hero: { pos: [3.2, 2.2, 4.4], target: [0, 0.75, 0] },
+  wide: { pos: [7.5, 4.8, 9.0], target: [0, 0.5, 0] },
+  closeup: { pos: [1.6, 1.35, 2.1], target: [0, 0.85, 0] },
+  overhead: { pos: [0.1, 8.5, 2.2], target: [0, 0.4, 0] },
+};
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const params = new URLSearchParams(window.location.search);
+const initialCam = (params.get('cam') as CameraPreset) || 'hero';
+const initialQuality = (params.get('quality') as QualityTier) || 'med';
+const seed = Number.parseInt(params.get('seed') || '42', 10) || 42;
+const rng = mulberry32(seed);
+
+const container = document.getElementById('app')!;
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0e1014);
+scene.fog = new THREE.FogExp2(0x0e1014, 0.045);
+
+const camera = new THREE.PerspectiveCamera(
+  50,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  1000,
+);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.setSize(window.innerWidth, window.innerHeight);
+container.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xdce8ff, 0x262933, 0.95));
+
+const keyLight = new THREE.DirectionalLight(0xfff5e8, 2.4);
+keyLight.position.set(4.5, 7, 3.5);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+scene.add(keyLight);
+
+const rimLight = new THREE.DirectionalLight(0x6ea8fe, 0.9);
+rimLight.position.set(-4, 3, -4);
+scene.add(rimLight);
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(14, 48),
+  new THREE.MeshStandardMaterial({ color: 0x161a24, roughness: 0.88, metalness: 0.08 }),
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+const grid = new THREE.GridHelper(12, 12, 0x3b4252, 0x1f2430);
+grid.position.y = 0.005;
+scene.add(grid);
+
+const hero = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.75, 1),
+  new THREE.MeshStandardMaterial({ color: 0x6ea8fe, roughness: 0.35, metalness: 0.25 }),
+);
+hero.position.y = 0.95;
+hero.castShadow = true;
+scene.add(hero);
+
+const accentColor = new THREE.Color().setHSL(0.55 + rng() * 0.15, 0.65, 0.62);
+(hero.material as THREE.MeshStandardMaterial).color.copy(accentColor);
+
+let activeCam: CameraPreset = CAMERA_PRESETS[initialCam] ? initialCam : 'hero';
+let activeQuality: QualityTier = ['low', 'med', 'high'].includes(initialQuality)
+  ? initialQuality
+  : 'med';
+let simTime = 0;
+
+function setCamera(preset: CameraPreset) {
+  const cfg = CAMERA_PRESETS[preset] ?? CAMERA_PRESETS.hero;
+  activeCam = CAMERA_PRESETS[preset] ? preset : 'hero';
+  camera.position.set(...cfg.pos);
+  camera.lookAt(...cfg.target);
+}
+
+function setQuality(tier: QualityTier) {
+  activeQuality = tier;
+  const maxRatio = tier === 'low' ? 1 : tier === 'med' ? 1.5 : 2;
+  const shadowSize = tier === 'low' ? 512 : tier === 'med' ? 1024 : 2048;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxRatio));
+  keyLight.shadow.mapSize.set(shadowSize, shadowSize);
+  keyLight.shadow.map?.dispose();
+  keyLight.shadow.map = null;
+  renderer.shadowMap.enabled = tier !== 'low';
+}
+
+function step(dtSec: number) {
+  const clamped = Math.min(Math.max(dtSec, 0), 0.1);
+  simTime += clamped;
+  hero.rotation.y = simTime * 0.6;
+  hero.position.y = 0.95 + Math.sin(simTime * 2) * 0.08;
+}
+
+function getState() {
+  return {
+    camera: activeCam,
+    quality: activeQuality,
+    seed,
+    timeSec: simTime,
+    drawCalls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+  };
+}
+
+declare global {
+  interface Window {
+    __MEERAI_STUDIO__: {
+      setCamera: (preset: CameraPreset) => void;
+      setQuality: (tier: QualityTier) => void;
+      step: (dtSec: number) => void;
+      getState: () => ReturnType<typeof getState>;
+    };
+  }
+}
+
+window.__MEERAI_STUDIO__ = { setCamera, setQuality, step, getState };
+
+setCamera(activeCam);
+setQuality(activeQuality);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+let lastMs = performance.now();
+function animate(nowMs: number) {
+  requestAnimationFrame(animate);
+  step((nowMs - lastMs) / 1000);
+  lastMs = nowMs;
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(animate);
+"#;
+
+pub(crate) fn safe_package_name(project_name: &str) -> String {
+    project_name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}
 
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), StudioError> {
     let parent = path.parent().ok_or_else(|| {
@@ -41,6 +241,7 @@ pub fn ensure_scaffold_files(
     root: &Path,
     template: &StudioTemplate,
     manifest: &StudioManifest,
+    git_author: Option<&StudioGitAuthor>,
 ) -> Result<Option<String>, StudioError> {
     let manifest_path = root.join(STUDIO_MANIFEST_REL_PATH);
     if !manifest_path.exists() {
@@ -54,7 +255,93 @@ pub fn ensure_scaffold_files(
             template.constitution_markdown.as_bytes(),
         )?;
     }
+    let mut created_dirs = Vec::new();
+    for asset_root in &manifest.asset_roots {
+        let trimmed = asset_root.trim();
+        if !trimmed.is_empty() && !trimmed.contains("..") {
+            let dir = root.join(trimmed);
+            let _ = fs::create_dir_all(&dir);
+            created_dirs.push(dir);
+        }
+    }
+    for dir_name in [
+        "docs",
+        STUDIO_ROLES_DIR,
+        STUDIO_PROMPTS_DIR,
+        STUDIO_RENDERS_DIR,
+    ] {
+        let dir = root.join(dir_name);
+        let _ = fs::create_dir_all(&dir);
+        created_dirs.push(dir);
+    }
+    let structure_doc = root.join("docs/PROJECT_STRUCTURE.md");
+    if !structure_doc.exists() {
+        let _ = write_file_atomic(&structure_doc, PROJECT_STRUCTURE_DOC.as_bytes());
+    }
+    let workers_guide_doc = root.join("docs/WORKERS_GUIDE.md");
+    if !workers_guide_doc.exists() {
+        let guide = render_workers_guide(&manifest.modules);
+        let _ = write_file_atomic(&workers_guide_doc, guide.as_bytes());
+    }
+    if template.target_runtime.as_deref() == Some("threejs_webgpu") {
+        scaffold_threejs_starter(root, &manifest.project_name)?;
+    }
+    for dir in &created_dirs {
+        meerai_host::ensure_gitkeep_if_empty(dir);
+    }
+    let _ = meerai_host::init_workspace_git_repo(
+        root,
+        Some(STUDIO_GITIGNORE),
+        git_author,
+        "Meerai Studio",
+        "studio@meerai.local",
+        "Initial Studio scaffold",
+    );
     read_manifest_sha256(root)
+}
+
+fn scaffold_threejs_starter(root: &Path, project_name: &str) -> Result<(), StudioError> {
+    let pkg_path = root.join("package.json");
+    if !pkg_path.exists() {
+        let safe_pkg = safe_package_name(project_name);
+        let pkg = serde_json::json!({
+            "name": if safe_pkg.is_empty() { "meerai-studio-app" } else { &safe_pkg },
+            "private": true,
+            "version": "0.1.0",
+            "type": "module",
+            "scripts": {
+                "dev": "vite",
+                "build": "vite build",
+                "preview": "vite preview"
+            },
+            "dependencies": {
+                "three": "^0.174.0"
+            },
+            "devDependencies": {
+                "@types/three": "^0.174.0",
+                "typescript": "^5.8.0",
+                "vite": "^6.2.0"
+            }
+        });
+        write_file_atomic(
+            &pkg_path,
+            serde_json::to_string_pretty(&pkg)
+                .unwrap_or_else(|_| "{}".to_string())
+                .as_bytes(),
+        )?;
+    }
+    let html_path = root.join("index.html");
+    if !html_path.exists() {
+        let html = format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>{project_name}</title>\n  <style>html,body,#app{{margin:0;height:100%;overflow:hidden;background:#0e1014;}}</style>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/src/main.ts\"></script>\n</body>\n</html>\n"
+        );
+        write_file_atomic(&html_path, html.as_bytes())?;
+    }
+    let main_path = root.join("src/main.ts");
+    if !main_path.exists() {
+        write_file_atomic(&main_path, THREEJS_MAIN_TS.as_bytes())?;
+    }
+    Ok(())
 }
 
 pub fn read_manifest_sha256(root: &Path) -> Result<Option<String>, StudioError> {
@@ -66,6 +353,113 @@ pub fn read_manifest_sha256(root: &Path) -> Result<Option<String>, StudioError> 
     Ok(Some(sha256_hex(&bytes)))
 }
 
+fn worker_recommendations(role_id: &str) -> (&'static str, &'static str) {
+    match role_id {
+        "director" => (
+            "director (planning, vision)",
+            "none required (`context7` optional)",
+        ),
+        "product-manager" => ("director (planning, specs)", "none required"),
+        "critic-qa" => ("critic (vision, QA)", "`playwright`"),
+        "storyteller" => ("fast / director", "none required"),
+        "artist-2d" => (
+            "builder (vision, SVG)",
+            "`image-gen`, `comfyui`, `pixellab`, `aseprite`",
+        ),
+        "artist-3d" => (
+            "builder (spatial, Three.js)",
+            "`trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender`",
+        ),
+        "tech-artist-3d" => ("builder (geometry, UVs)", "`blender` (optional)"),
+        "animator" => ("builder (kinematics)", "`blender` (optional)"),
+        "gfx-vfx" => ("builder (shaders)", "`comfyui` (textures)"),
+        "audio-designer" => ("builder / fast", "`kokoro`, `elevenlabs`, `stable-audio`"),
+        "level-designer" => ("builder (spatial)", "none required"),
+        "ui-designer" => ("builder (Canvas UI)", "`image-gen`"),
+        "physics-engineer" => ("builder (math)", "none required"),
+        "gameplay-coder" => ("builder (TypeScript)", "`context7`"),
+        "screenwriter" => ("fast / director", "none required"),
+        "storyboard-artist" => ("builder (vision)", "`image-gen`, `comfyui`"),
+        "video-director" => (
+            "director (vision)",
+            "`wan`, `ltx-video`, `veo`, `runway`, `kling`, `luma`",
+        ),
+        "video-editor" => ("builder", "`whisper`"),
+        "motion-designer" => ("builder", "`image-gen`"),
+        "colorist" => ("critic (vision)", "none required"),
+        "composer" => ("builder / fast", "`ace-step`, `stable-audio`, `suno`"),
+        "foley-artist" => ("fast / builder", "`elevenlabs`, `stable-audio`"),
+        "voice-director" => (
+            "fast / director",
+            "`kokoro`, `chatterbox`, `elevenlabs`, `cartesia`",
+        ),
+        "mixing-engineer" => ("builder (DSP)", "none required"),
+        "podcast-editor" => ("fast / builder", "`whisper`"),
+        "brand-strategist" => ("director", "none required"),
+        "ui-ux-designer" => ("builder (vision)", "`penpot`, `figma`"),
+        "illustrator" => ("builder (vision)", "`image-gen`, `comfyui`"),
+        "icon-smith" => ("builder (SVG)", "`image-gen`"),
+        "accessibility-auditor" => ("critic (vision)", "`playwright`"),
+        "design-coder" => ("builder", "`playwright`"),
+        "dev" => ("builder", "`context7`, `playwright`"),
+        "prompt-architect" => ("director / builder", "`context7`"),
+        "eval-engineer" => ("builder", "`context7`"),
+        "workflow-builder" => ("builder", "`context7`"),
+        "mcp-engineer" => ("builder", "`context7`"),
+        "red-teamer" => ("critic (security)", "none required"),
+        "product-stager" => ("builder (Three.js PBR)", "`blender`, `trellis`, `meshy`"),
+        "comic-letterer" => ("builder (vision)", "`image-gen`, `comfyui`"),
+        "curriculum-designer" => ("director / fast", "`kokoro`, `elevenlabs`"),
+        _ => ("builder", "`custom`"),
+    }
+}
+
+pub(crate) fn render_workers_guide(
+    modules: &[meerai_studio_core::kernel::StudioModuleId],
+) -> String {
+    let roles = meerai_studio_core::kernel::roles_for_modules(modules);
+    let mut out = String::from(
+        "# Workers Guide\n\n\
+Active worker roles, recommended LLM tiers, and optional MCP services.\n\
+External MCPs stay optional; workers build code, Three.js, SVG, shaders, and DSP directly.\n\n\
+| Role ID | Profile | Default Approval | Recommended Tier | Optional MCPs |\n\
+| --- | --- | --- | --- | --- |\n",
+    );
+    for role in roles {
+        let (tier, mcps) = worker_recommendations(&role.role_id);
+        out.push_str(&format!(
+            "| `{}` | `{}` | `{}` | {} | {} |\n",
+            role.role_id, role.default_tool_profile, role.default_approval_mode, tier, mcps
+        ));
+    }
+    let active_skills = crate::skills::builtin_studio_skills_for_module_ids(modules);
+    if !active_skills.is_empty() {
+        out.push_str("\n## Built-In Studio Craft Skills\n\n");
+        for skill in active_skills {
+            out.push_str(&format!(
+                "- `{}` — {}\n",
+                skill.id,
+                skill.description.unwrap_or_default()
+            ));
+        }
+    }
+    out.push_str(
+        "\n## Built-In Tools & Preview\n\n\
+- `studio_validate_shader` — Validates WGSL, GLSL, and `.vfx.json` assets with `naga`.\n\
+- `studio_capture_turntable` — Renders 6-angle turntables into `studio/renders/`.\n\
+- `studio_migrate_project` — Upgrades older Studio projects with a safety checkpoint.\n\
+- Preview Web App — `/api/studio/projects/<project_id>/preview` (Sound, Effect, 3D Model, 2D/Spine, Tilemap, Scene).\n\
+\n## Modify Workers, Models & MCPs\n\n\
+- **Models & tier defaults:** Project Settings -> Models & Routing.\n\
+- **Per-worker overrides:** Project Settings -> Workers -> Configure (`provider`, `model`, `effort`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`).\n\
+- **MCP servers:** Project Settings -> MCPs & Tools -> Open MCP Vault, or `.meerai/mcp.json`.\n\
+- **Custom role instructions:** `studio/prompts/<role_id>.md`.\n\
+- **Custom roles:** `studio/roles/<role_id>.yml` (`role_id`, `label`, `discipline_group`, `summary`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`, `instructions`).\n\
+- **Media endpoints (`studio_generate_media`):** Studio Settings -> Media Providers.\n",
+    );
+    out
+}
+
 pub fn manifest_path(root: &Path) -> PathBuf {
     root.join(STUDIO_MANIFEST_REL_PATH)
 }
@@ -75,4 +469,217 @@ pub fn new_project_id() -> Result<String, StudioError> {
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("stu_{hex}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+    use meerai_studio_core::kernel::find_template;
+
+    #[test]
+    fn threejs_starter_scaffolds_visible_layout_without_meerai_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("visible-game");
+        let tpl = find_template("game").unwrap();
+        let manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Visible Game", None);
+        let author = StudioGitAuthor {
+            name: Some("Alice Dev".to_string()),
+            email: Some("alice@example.com".to_string()),
+        };
+        ensure_scaffold_files(&root, &tpl, &manifest, Some(&author)).unwrap();
+
+        for rel in [
+            ".gitignore",
+            "studio.jsonc",
+            "CONSTITUTION.md",
+            "package.json",
+            "index.html",
+            "src/main.ts",
+            "docs/PROJECT_STRUCTURE.md",
+            "docs/WORKERS_GUIDE.md",
+        ] {
+            assert!(root.join(rel).is_file(), "missing {rel}");
+        }
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(gitignore.contains("node_modules/"));
+        assert!(gitignore.contains(".env"));
+        assert!(!gitignore.contains("studio/renders/"));
+        assert!(root.join(".git").exists(), "expected initialized .git dir");
+        let head = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "--verify", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(head.status.success(), "expected initial commit on HEAD");
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["status", "--porcelain"])
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert!(
+            String::from_utf8_lossy(&status.stdout).trim().is_empty(),
+            "expected clean working tree after scaffold"
+        );
+        let local_name = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["config", "--local", "--get", "user.name"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&local_name.stdout).trim(),
+            "Alice Dev"
+        );
+        let local_email = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["config", "--local", "--get", "user.email"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&local_email.stdout).trim(),
+            "alice@example.com"
+        );
+        let log_author = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["log", "-1", "--format=%an <%ae>"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&log_author.stdout).trim(),
+            "Alice Dev <alice@example.com>"
+        );
+        for dir in ["studio/roles", "studio/prompts", "studio/renders"] {
+            assert!(root.join(dir).is_dir(), "missing dir {dir}");
+            assert!(
+                root.join(dir).join(".gitkeep").is_file(),
+                "missing .gitkeep in {dir}"
+            );
+        }
+        assert!(root.join("assets").is_dir(), "missing dir assets");
+        assert!(
+            !manifest.asset_roots.is_empty(),
+            "expected template asset_roots"
+        );
+        for asset_root in &manifest.asset_roots {
+            assert!(
+                root.join(asset_root).join(".gitkeep").is_file(),
+                "missing .gitkeep in {asset_root}"
+            );
+        }
+        assert!(
+            !root.join("docs/.gitkeep").exists(),
+            "non-empty docs/ must not contain .gitkeep"
+        );
+        let tracked = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["ls-files"])
+            .output()
+            .unwrap();
+        let tracked_str = String::from_utf8_lossy(&tracked.stdout);
+        assert!(tracked_str.contains("studio/renders/.gitkeep"));
+        assert!(tracked_str.contains("studio/roles/.gitkeep"));
+        assert!(tracked_str.contains(&format!("{}/.gitkeep", manifest.asset_roots[0])));
+        let guide = fs::read_to_string(root.join("docs/WORKERS_GUIDE.md")).unwrap();
+        assert!(guide.contains("artist-3d"));
+        assert!(guide.contains("Modify Workers, Models & MCPs"));
+        assert!(guide.contains("studio/prompts/<role_id>.md"));
+        assert!(guide.contains("studio/roles/<role_id>.yml"));
+        let main_ts = fs::read_to_string(root.join("src/main.ts")).unwrap();
+        assert!(main_ts.contains("ACESFilmicToneMapping"));
+        assert!(main_ts.contains("__MEERAI_STUDIO__"));
+        assert!(main_ts.contains("setCamera"));
+        assert!(
+            !root.join(".meerai").exists(),
+            "new projects must not scaffold .meerai/"
+        );
+    }
+
+    #[test]
+    fn scaffold_skips_git_init_when_inside_existing_git_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(parent)
+                .arg("init")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        fs::write(parent.join("README.md"), "# parent\n").unwrap();
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(parent)
+                .args(["add", "README.md"])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(parent)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@meerai.local",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "--no-gpg-sign",
+                    "-m",
+                    "parent init",
+                ])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let parent_head_before = String::from_utf8_lossy(
+            &Command::new("git")
+                .arg("-C")
+                .arg(parent)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .trim()
+        .to_string();
+
+        let nested = parent.join("nested-game");
+        let tpl = find_template("game").unwrap();
+        let manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Nested Game", None);
+        ensure_scaffold_files(&nested, &tpl, &manifest, None).unwrap();
+
+        assert!(nested.join(".gitignore").is_file());
+        assert!(!nested.join(".git").exists());
+        let parent_head_after = String::from_utf8_lossy(
+            &Command::new("git")
+                .arg("-C")
+                .arg(parent)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .trim()
+        .to_string();
+        assert_eq!(parent_head_before, parent_head_after);
+    }
 }

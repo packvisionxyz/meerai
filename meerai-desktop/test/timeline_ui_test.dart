@@ -1,4 +1,5 @@
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1011,4 +1012,383 @@ fn main() {}
     expect(find.byType(SvgPicture), findsNWidgets(3));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('MarkdownView makes quoted directories and local markdown file links clickable', (
+    tester,
+  ) async {
+    final bridge = MeeraiRustBridge.open();
+    final taps = <(String, int?)>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: MarkdownView(
+            source: 'Inspect `src/dir/` and open [notes](src/foo.rs#L12).',
+            bridge: bridge,
+            onFileLinkTap: (path, line) => taps.add((path, line)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.folder_outlined));
+    await tester.pump();
+    expect(taps, contains(('src/dir/', null)));
+
+    var invokedLink = false;
+    for (final richText in tester.widgetList<RichText>(find.byType(RichText))) {
+      richText.text.visitChildren((span) {
+        if (span is TextSpan && span.recognizer is TapGestureRecognizer) {
+          final plain = span.toPlainText();
+          if (plain.contains('notes')) {
+            (span.recognizer! as TapGestureRecognizer).onTap?.call();
+            invokedLink = true;
+            return false;
+          }
+        }
+        return true;
+      });
+      if (invokedLink) break;
+    }
+    expect(invokedLink, isTrue);
+    expect(taps, contains(('src/foo.rs', 12)));
+  });
+
+  testWidgets('UserMessageBubble makes attachment chips and inline quoted refs clickable', (
+    tester,
+  ) async {
+    final taps = <(String, int?)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: UserMessageBubble(
+            workspaceRoot: '/tmp/ws',
+            onOpenFile: (path, line) => taps.add((path, line)),
+            text:
+                'Check @src/main.rs and `lib/app.dart:9` plus `src/sub/`.\n\n'
+                'Attached context:\n'
+                '- [file] README.md\n'
+                '- [dir] docs',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('user-attachment-chip-README.md')));
+    await tester.pump();
+    expect(taps, contains(('README.md', null)));
+
+    await tester.tap(find.byKey(const Key('user-attachment-chip-docs')));
+    await tester.pump();
+    expect(taps, contains(('docs', null)));
+
+    await tester.tap(find.text('main.rs'));
+    await tester.pump();
+    expect(taps, contains(('src/main.rs', null)));
+
+    await tester.tap(find.text('app.dart:9'));
+    await tester.pump();
+    expect(taps, contains(('lib/app.dart', 9)));
+
+    await tester.tap(find.text('sub/'));
+    await tester.pump();
+    expect(taps, contains(('src/sub/', null)));
+  });
+
+  testWidgets('MarkdownView wide table scrolls horizontally with Scrollbar at 380px width', (
+    tester,
+  ) async {
+    final bridge = MeeraiRustBridge.open();
+    expect(bridge.isNativeLoaded, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 380,
+            child: MarkdownView(
+              bridge: bridge,
+              source:
+                  '| Column Alpha | Column Beta | Column Gamma | Column Delta | Column Epsilon | Column Zeta |\n'
+                  '| --- | --- | --- | --- | --- | --- |\n'
+                  '| alpha_value | beta_value | gamma_value | delta_value | epsilon_value | zeta_value |',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final scrollFinder = find.byKey(const Key('markdown-table-scroll'));
+    expect(scrollFinder, findsOneWidget);
+    expect(find.byType(Scrollbar), findsOneWidget);
+
+    final scrollView = tester.widget<SingleChildScrollView>(scrollFinder);
+    expect(scrollView.scrollDirection, Axis.horizontal);
+    final controller = scrollView.controller!;
+    expect(controller.position.maxScrollExtent, greaterThan(0));
+
+    await tester.drag(scrollFinder, const Offset(-120, 0));
+    await tester.pumpAndSettle();
+    expect(controller.offset, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MarkdownView ragged table renders without throwing', (
+    tester,
+  ) async {
+    final bridge = MeeraiRustBridge.open();
+    expect(bridge.isNativeLoaded, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 380,
+            child: MarkdownView(
+              bridge: bridge,
+              source:
+                  '| Col1 | Col2 | Col3 | Col4 |\n'
+                  '| --- | --- | --- | --- |\n'
+                  '| one | two |\n'
+                  '| a | b | c | d | e |',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const Key('markdown-table-scroll')), findsOneWidget);
+  });
+
+  testWidgets('MarkdownView preformatted block, long inline code, and long file pill handle 380px width', (
+    tester,
+  ) async {
+    final bridge = MeeraiRustBridge.open();
+    expect(bridge.isNativeLoaded, isTrue);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 380,
+            child: SingleChildScrollView(
+              child: MarkdownView(
+                bridge: bridge,
+                onFileLinkTap: (_, _) {},
+                source:
+                    'Long token `this_is_a_very_long_inline_code_identifier_over_thirty_six_chars` '
+                    'and file `src/very/deep/nested/directory/super_long_component_filename_that_exceeds_narrow_pane_width.dart:123`.\n\n'
+                    '<div>very_long_html_attribute="abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789"</div>',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    final preFinder = find.byKey(const Key('markdown-preformatted-scroll'));
+    expect(preFinder, findsOneWidget);
+    final preScrollView = tester.widget<SingleChildScrollView>(preFinder);
+    expect(preScrollView.scrollDirection, Axis.horizontal);
+    expect(preScrollView.controller!.position.maxScrollExtent, greaterThan(0));
+  });
+
+  testWidgets('CommandRow output and EditGroupRow diff scroll horizontally at 380px width', (
+    tester,
+  ) async {
+    final longLine = 'X' * 200;
+    final cmd = TimelineCommandItem(
+      entry: TimelineRawEntry(
+        type: 'toolCall',
+        id: 'cmd-wide',
+        name: 'code-shell',
+        args: '{"command":"echo wide"}',
+        status: 'done',
+        output: 'COL1 | COL2 | COL3 | $longLine',
+      ),
+      command: 'echo wide $longLine',
+      statusLabel: 'PASS',
+      durationLabel: '0.1s',
+    );
+    final edit = TimelineEditGroupItem(
+      entries: const [
+        TimelineRawEntry(
+          type: 'toolCall',
+          id: 'edit-wide',
+          name: 'code-edit',
+          args: '{"path":"lib/wide.dart"}',
+        ),
+      ],
+      files: [
+        TimelineEditedFile(
+          path: 'lib/wide.dart',
+          additions: 1,
+          deletions: 0,
+          entry: TimelineRawEntry(
+            type: 'toolCall',
+            id: 'edit-wide',
+            name: 'code-edit',
+            args: '{"path":"lib/wide.dart"}',
+            editDiff: [
+              AgentUnifiedLine(kind: 'added', text: '+final value = "$longLine";'),
+            ],
+          ),
+        ),
+      ],
+      totalAdditions: 1,
+      totalDeletions: 0,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: SizedBox(
+            width: 380,
+            child: ListView(
+              children: [
+                CommandRow(item: cmd),
+                EditGroupRow(item: edit),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.textContaining('echo wide'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edited 1 file'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    final cmdScrollFinder = find.byKey(const Key('command-output-scroll'));
+    final diffScrollFinder = find.byKey(const Key('edit-diff-scroll'));
+    expect(cmdScrollFinder, findsOneWidget);
+    expect(diffScrollFinder, findsOneWidget);
+
+    final cmdScroll = tester.widget<SingleChildScrollView>(cmdScrollFinder);
+    final diffScroll = tester.widget<SingleChildScrollView>(diffScrollFinder);
+    expect(cmdScroll.scrollDirection, Axis.horizontal);
+    expect(diffScroll.scrollDirection, Axis.horizontal);
+    expect(cmdScroll.controller!.position.maxScrollExtent, greaterThan(0));
+    expect(diffScroll.controller!.position.maxScrollExtent, greaterThan(0));
+
+    await tester.drag(cmdScrollFinder, const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(cmdScroll.controller!.offset, greaterThan(0));
+
+    await tester.drag(diffScrollFinder, const Offset(-100, 0));
+    await tester.pumpAndSettle();
+    expect(diffScroll.controller!.offset, greaterThan(0));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Inline highlighted pills in MarkdownView and UserMessageBubble align on alphabetic baseline',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final bridge = MeeraiRustBridge.open();
+      expect(bridge.isNativeLoaded, isTrue);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                MarkdownView(
+                  bridge: bridge,
+                  onFileLinkTap: (_, _) {},
+                  source:
+                      'Check `SessionHost`, `logging.rs:323`, `src/dir/`, and [`linked_fn`](https://example.com).',
+                ),
+                const SizedBox(height: 16),
+                UserMessageBubble(
+                  workspaceRoot: '/tmp/ws',
+                  onOpenFile: (_, _) {},
+                  text: 'Open `lib/app.dart:9` and `src/sub/` now.',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      var widgetSpanCount = 0;
+      for (final richText in tester.widgetList<RichText>(find.byType(RichText))) {
+        richText.text.visitChildren((span) {
+          if (span is WidgetSpan) {
+            widgetSpanCount++;
+            expect(span.alignment, PlaceholderAlignment.baseline);
+            expect(span.baseline, TextBaseline.alphabetic);
+          }
+          return true;
+        });
+      }
+      expect(widgetSpanCount, greaterThanOrEqualTo(6));
+
+      double baselineY(RenderParagraph paragraph) {
+        final dist = paragraph.computeDryBaseline(
+          BoxConstraints.tight(paragraph.size),
+          TextBaseline.alphabetic,
+        );
+        return paragraph.localToGlobal(Offset(0, dist)).dy;
+      }
+
+      RenderParagraph findParagraph(String exactText) => tester
+          .renderObjectList<RenderParagraph>(find.byType(RichText))
+          .firstWhere((r) => r.text.toPlainText() == exactText);
+
+      final proseParagraph = tester
+          .renderObjectList<RenderParagraph>(find.byType(RichText))
+          .firstWhere((r) => r.text.toPlainText().startsWith('Check '));
+      final proseBaseline = baselineY(proseParagraph);
+
+      for (final label in ['SessionHost', 'logging.rs:323', 'dir/', 'linked_fn']) {
+        final pillParagraph = findParagraph(label);
+        expect(
+          (baselineY(pillParagraph) - proseBaseline).abs(),
+          lessThanOrEqualTo(1.0),
+          reason: 'Expected "$label" baseline to match prose baseline',
+        );
+      }
+
+      final userParagraph = tester
+          .renderObjectList<RenderParagraph>(find.byType(RichText))
+          .firstWhere((r) => r.text.toPlainText().startsWith('Open '));
+      final userBaseline = baselineY(userParagraph);
+
+      for (final label in ['app.dart:9', 'sub/']) {
+        final pillParagraph = findParagraph(label);
+        expect(
+          (baselineY(pillParagraph) - userBaseline).abs(),
+          lessThanOrEqualTo(1.0),
+          reason: 'Expected user pill "$label" baseline to match user prose baseline',
+        );
+      }
+    },
+  );
 }

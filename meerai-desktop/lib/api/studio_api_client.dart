@@ -2,8 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../ui/shared/git_author_fields.dart';
+import 'json_api_transport.dart';
+import 'model_catalog_api.dart';
+import 'model_catalog_mixin.dart';
 import 'protocol_models.dart';
 import 'server_target.dart';
+import 'sse_client.dart';
+import 'workspace_vcs_models.dart';
+
+export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
+
+typedef StudioGitDefaults = WorkspaceGitDefaults;
 
 class StudioTemplateInfo {
   const StudioTemplateInfo({
@@ -90,6 +100,119 @@ class StudioProjectInfo {
   }
 }
 
+class StudioOpenProjectResult {
+  const StudioOpenProjectResult({
+    required this.status,
+    required this.rootPath,
+    required this.suggestedName,
+    required this.hasManifest,
+    this.project,
+  });
+
+  final String status;
+  final String rootPath;
+  final String suggestedName;
+  final bool hasManifest;
+  final StudioProjectInfo? project;
+
+  bool get needsSetup => status == 'needs_setup';
+
+  factory StudioOpenProjectResult.fromJson(Map<String, dynamic> json) {
+    final projectJson = json['project'];
+    return StudioOpenProjectResult(
+      status: json['status']?.toString() ?? 'needs_setup',
+      rootPath: json['rootPath']?.toString() ?? '',
+      suggestedName: json['suggestedName']?.toString() ?? 'Studio Project',
+      hasManifest: json['hasManifest'] == true,
+      project: projectJson is Map
+          ? StudioProjectInfo.fromJson(Map<String, dynamic>.from(projectJson))
+          : null,
+    );
+  }
+}
+
+class StudioFileEntry {
+  const StudioFileEntry({
+    required this.name,
+    required this.relPath,
+    required this.isDir,
+    required this.sizeBytes,
+    this.modifiedMs,
+  });
+
+  final String name;
+  final String relPath;
+  final bool isDir;
+  final int sizeBytes;
+  final int? modifiedMs;
+
+  factory StudioFileEntry.fromJson(Map<String, dynamic> json) {
+    return StudioFileEntry(
+      name: json['name']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      isDir: json['isDir'] == true,
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      modifiedMs: (json['modifiedMs'] as num?)?.toInt(),
+    );
+  }
+}
+
+class StudioDirListing {
+  const StudioDirListing({
+    required this.projectId,
+    required this.rootPath,
+    required this.relPath,
+    this.parentRelPath,
+    required this.entries,
+  });
+
+  final String projectId;
+  final String rootPath;
+  final String relPath;
+  final String? parentRelPath;
+  final List<StudioFileEntry> entries;
+
+  factory StudioDirListing.fromJson(Map<String, dynamic> json) {
+    final raw = json['entries'] as List<dynamic>? ?? const [];
+    return StudioDirListing(
+      projectId: json['projectId']?.toString() ?? '',
+      rootPath: json['rootPath']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      parentRelPath: json['parentRelPath']?.toString(),
+      entries: raw
+          .whereType<Map>()
+          .map((e) => StudioFileEntry.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioTextFile {
+  const StudioTextFile({
+    required this.projectId,
+    required this.relPath,
+    required this.content,
+    required this.truncated,
+    required this.sizeBytes,
+  });
+
+  final String projectId;
+  final String relPath;
+  final String content;
+  final bool truncated;
+  final int sizeBytes;
+
+  factory StudioTextFile.fromJson(Map<String, dynamic> json) {
+    return StudioTextFile(
+      projectId: json['projectId']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+      truncated: json['truncated'] == true,
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioManifestDoc {
   const StudioManifestDoc({
     required this.projectId,
@@ -99,6 +222,9 @@ class StudioManifestDoc {
     required this.studioKind,
     required this.modules,
     this.targetRuntime,
+    this.defaultProvider,
+    this.defaultModel,
+    this.defaultEffort,
   });
 
   final String projectId;
@@ -108,11 +234,14 @@ class StudioManifestDoc {
   final String studioKind;
   final List<String> modules;
   final String? targetRuntime;
+  final String? defaultProvider;
+  final String? defaultModel;
+  final String? defaultEffort;
 
   factory StudioManifestDoc.fromJson(Map<String, dynamic> json) {
     return StudioManifestDoc(
       projectId: json['projectId']?.toString() ?? '',
-      relPath: json['relPath']?.toString() ?? '.meerai/studio.jsonc',
+      relPath: json['relPath']?.toString() ?? 'studio.jsonc',
       content: json['content']?.toString() ?? '',
       sha256: json['sha256']?.toString() ?? '',
       studioKind: json['studioKind']?.toString() ?? 'custom',
@@ -120,79 +249,61 @@ class StudioManifestDoc {
           .map((e) => e.toString())
           .toList(growable: false),
       targetRuntime: json['targetRuntime']?.toString(),
+      defaultProvider: json['defaultProvider']?.toString(),
+      defaultModel: json['defaultModel']?.toString(),
+      defaultEffort: json['defaultEffort']?.toString(),
     );
   }
 }
 
-class StudioApiClient {
+class StudioApiClient
+    with ModelCatalogApiMixin
+    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
   StudioApiClient({
-    required this._target,
+    required ServerTarget target,
     HttpClient? httpClient,
+    SseClient? sseClient,
     this.requestTimeout = const Duration(seconds: 30),
-  }) : _http =
-           httpClient ??
-           (HttpClient()
-             ..connectionTimeout = const Duration(seconds: 5)
-             ..idleTimeout = const Duration(seconds: 5));
+  }) : _transport = JsonApiTransport(
+         target: target,
+         apiName: 'Studio API',
+         allowedPrefix: '/api/studio',
+         httpClient: httpClient,
+         sseClient: sseClient,
+         requestTimeout: requestTimeout,
+       );
 
-  ServerTarget _target;
-  final HttpClient _http;
+  final JsonApiTransport _transport;
   final Duration requestTimeout;
 
-  ServerTarget get target => _target;
+  @override
+  JsonApiTransport get transport => _transport;
+
+  @override
+  String get modelApiPrefix => '/api/studio';
+
+  ServerTarget get target => _transport.target;
 
   void updateTarget(ServerTarget next) {
-    _target = next;
+    _transport.updateTarget(next);
   }
 
   Future<dynamic> _request(
     String method,
     String path, {
+    Map<String, String>? query,
     Object? body,
     Duration? timeout,
-  }) async {
-    assert(path.startsWith('/api/studio'));
-    final uri = _target.resolve(path);
-    final limit = timeout ?? requestTimeout;
-    final req = await _http.openUrl(method, uri).timeout(limit);
-    if (_target.isLocal) {
-      req.persistentConnection = false;
-    }
-    final encodedBody = body != null ? utf8.encode(jsonEncode(body)) : null;
-    final expectsJsonContentType =
-        encodedBody != null ||
-        method == 'POST' ||
-        method == 'PUT' ||
-        method == 'PATCH';
-    _target.applyHeaders(
-      req.headers,
-      isStateChanging: method != 'GET',
-      hasJsonBody: expectsJsonContentType,
-    );
-    if (encodedBody != null) {
-      req.contentLength = encodedBody.length;
-      req.add(encodedBody);
-    } else if (expectsJsonContentType) {
-      req.contentLength = 0;
-    }
-    final resp = await req.close().timeout(limit);
-    final text = await utf8.decodeStream(resp).timeout(limit);
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw HttpException(
-        'Studio API $method ${uri.path} failed (${resp.statusCode}): $text',
-        uri: uri,
-      );
-    }
-    if (text.trim().isEmpty) return null;
-    return jsonDecode(text);
-  }
+  }) => _transport.request(
+    method,
+    path,
+    query: query,
+    body: body,
+    timeout: timeout,
+  );
 
-  Map<String, dynamic> _expectMap(Object? json, String context) {
-    if (json is Map) {
-      return Map<String, dynamic>.from(json);
-    }
-    throw FormatException('Studio API $context expected a JSON object');
-  }
+  Map<String, dynamic> _expectMap(Object? json, String context) =>
+      _transport.expectMap(json, context);
 
   Future<List<StudioTemplateInfo>> fetchTemplates() async {
     final json = _expectMap(
@@ -218,6 +329,14 @@ class StudioApiClient {
         .toList(growable: false);
   }
 
+  Future<StudioGitDefaults> getGitDefaults() async {
+    final json = _expectMap(
+      await _request('GET', '/api/studio/git/defaults'),
+      'getGitDefaults',
+    );
+    return StudioGitDefaults.fromJson(json);
+  }
+
   Future<StudioProjectInfo> createProject({
     required String name,
     required String rootPath,
@@ -226,7 +345,11 @@ class StudioApiClient {
     List<String>? modules,
     String? targetRuntime,
     bool scaffold = true,
+    String? gitUserName,
+    String? gitUserEmail,
   }) async {
+    final trimmedName = gitUserName?.trim() ?? '';
+    final trimmedEmail = gitUserEmail?.trim() ?? '';
     final json = _expectMap(
       await _request(
         'POST',
@@ -239,11 +362,53 @@ class StudioApiClient {
           if (modules != null) 'modules': modules,
           if (targetRuntime != null) 'targetRuntime': targetRuntime,
           'scaffold': scaffold,
+          if (trimmedName.isNotEmpty) 'gitUserName': trimmedName,
+          if (trimmedEmail.isNotEmpty) 'gitUserEmail': trimmedEmail,
         },
       ),
       'createProject',
     );
     return StudioProjectInfo.fromJson(json);
+  }
+
+  Future<StudioOpenProjectResult> openProject(String rootPath) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/open',
+        body: {'rootPath': rootPath},
+      ),
+      'openProject',
+    );
+    return StudioOpenProjectResult.fromJson(json);
+  }
+
+  Future<StudioDirListing> listProjectFiles(
+    String projectId, {
+    String path = '',
+    bool showHidden = false,
+  }) async {
+    final encodedPath = Uri.encodeQueryComponent(path);
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files?path=$encodedPath&hidden=${showHidden ? 'true' : 'false'}',
+      ),
+      'listProjectFiles',
+    );
+    return StudioDirListing.fromJson(json);
+  }
+
+  Future<StudioTextFile> readProjectFile(String projectId, String path) async {
+    final encodedPath = Uri.encodeQueryComponent(path);
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/read?path=$encodedPath',
+      ),
+      'readProjectFile',
+    );
+    return StudioTextFile.fromJson(json);
   }
 
   Future<void> deleteProject(String id) async {
@@ -299,12 +464,260 @@ class StudioApiClient {
     return StudioProjectInfo.fromJson(json);
   }
 
-  Future<ProvidersCatalog> fetchProvidersCatalog() async {
+  Future<StudioManifestDoc> updateProjectDefaults(
+    String id, {
+    String? defaultProvider,
+    String? defaultModel,
+    String? defaultEffort,
+  }) async {
     final json = _expectMap(
-      await _request('GET', '/api/studio/providers'),
-      'providers',
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(id)}/defaults',
+        body: {
+          if (defaultProvider != null) 'defaultProvider': defaultProvider,
+          if (defaultModel != null) 'defaultModel': defaultModel,
+          if (defaultEffort != null) 'defaultEffort': defaultEffort,
+        },
+      ),
+      'updateProjectDefaults',
+    );
+    return StudioManifestDoc.fromJson(json);
+  }
+
+  Future<ProvidersCatalog> setDefaultModel({
+    required String provider,
+    required String model,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/defaults/model',
+        body: {'provider': provider, 'model': model},
+      ),
+      'setDefaultModel',
     );
     return ProvidersCatalog.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> getChatState(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat',
+      ),
+      'getChatState',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> sendChatPrompt(
+    String projectId, {
+    required String prompt,
+    String? display,
+    String? roleId,
+    String? provider,
+    String? model,
+    String? effort,
+    List<Map<String, dynamic>> attachments = const [],
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/prompt',
+        body: {
+          'prompt': prompt,
+          if (display != null && display.trim().isNotEmpty) 'display': display,
+          if (roleId != null) 'roleId': roleId,
+          if (provider != null) 'provider': provider,
+          if (model != null) 'model': model,
+          if (effort != null) 'effort': effort,
+          if (attachments.isNotEmpty) 'attachments': attachments,
+        },
+      ),
+      'sendChatPrompt',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioProjectInfo> renameProject(String projectId, String name) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}',
+        body: {'name': name},
+      ),
+      'renameProject',
+    );
+    return StudioProjectInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> applyChatSkill(
+    String projectId,
+    String skillName, {
+    String? roleId,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/apply-skill',
+        body: {
+          'name': skillName,
+          if (roleId != null) 'roleId': roleId,
+        },
+      ),
+      'applyChatSkill',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<void> cancelChat(String projectId) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/cancel',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<void> approveChat(
+    String projectId, {
+    required String requestId,
+    required String decision,
+    String? scope,
+    String? reason,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/approve',
+      body: {
+        'requestId': requestId,
+        'decision': decision,
+        'scope': ?scope,
+        'reason': ?reason,
+      },
+    );
+  }
+
+  Future<StudioChatStateInfo> resetChat(
+    String projectId, {
+    String? roleId,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/reset',
+        body: {
+          if (roleId != null) 'roleId': roleId,
+        },
+      ),
+      'resetChat',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> setChatModel(
+    String projectId, {
+    String? roleId,
+    required String provider,
+    required String model,
+  }) async {
+    final query = (roleId != null && roleId.trim().isNotEmpty)
+        ? '?roleId=${Uri.encodeQueryComponent(roleId.trim())}'
+        : '';
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/model$query',
+        body: {'provider': provider, 'model': model},
+      ),
+      'setChatModel',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> setChatSampling(
+    String projectId, {
+    String? roleId,
+    String? effort,
+    double? temperature,
+    bool clearTemperature = false,
+  }) async {
+    final query = (roleId != null && roleId.trim().isNotEmpty)
+        ? '?roleId=${Uri.encodeQueryComponent(roleId.trim())}'
+        : '';
+    final normalizedEffort = normalizeEffortWire(effort);
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/sampling$query',
+        body: {
+          if (normalizedEffort != null) 'effort': normalizedEffort,
+          if (temperature != null && !clearTemperature)
+            'temperature': temperature,
+          if (clearTemperature) 'clearTemperature': true,
+        },
+      ),
+      'setChatSampling',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> setThreadModel(
+    String projectId,
+    String threadId, {
+    required String provider,
+    required String model,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/model',
+        body: {'provider': provider, 'model': model},
+      ),
+      'setThreadModel',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> setThreadSampling(
+    String projectId,
+    String threadId, {
+    String? effort,
+    double? temperature,
+    bool clearTemperature = false,
+  }) async {
+    final normalizedEffort = normalizeEffortWire(effort);
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/sampling',
+        body: {
+          if (normalizedEffort != null) 'effort': normalizedEffort,
+          if (temperature != null && !clearTemperature)
+            'temperature': temperature,
+          if (clearTemperature) 'clearTemperature': true,
+        },
+      ),
+      'setThreadSampling',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  @override
+  Future<ProvidersCatalog> setModelContextWindow(
+    String providerId,
+    String model,
+    int? contextWindowTokens,
+  ) async {
+    final json = await _request(
+      'PUT',
+      '/api/studio/providers/${Uri.encodeComponent(providerId)}/context-window',
+      body: {'model': model, 'contextWindowTokens': contextWindowTokens},
+    );
+    if (json is Map) {
+      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
+    }
+    return fetchProvidersCatalog();
   }
 
   Future<void> setProviderApiKey(String providerId, String apiKey) async {
@@ -385,20 +798,244 @@ class StudioApiClient {
     return CopyProvidersResult.fromJson(json);
   }
 
-  Future<ProviderProbeResult> probeProviderModels(String providerId) async {
+  Future<void> resetVault() async {
+    await _request(
+      'POST',
+      '/api/studio/providers/reset-vault',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<List<StudioMediaProviderInfo>> listMediaProviders() async {
+    final json = _expectMap(
+      await _request('GET', '/api/studio/media-providers'),
+      'listMediaProviders',
+    );
+    final raw = json['providers'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (item) => StudioMediaProviderInfo.fromJson(
+            Map<String, dynamic>.from(item),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioMediaProviderInfo> saveMediaProvider({
+    required String id,
+    required String name,
+    required String modality,
+    String? baseUrl,
+    String? defaultModel,
+    String? apiKey,
+  }) async {
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/providers/${Uri.encodeComponent(providerId)}/probe',
-        body: const <String, dynamic>{},
+        '/api/studio/media-providers',
+        body: {
+          'id': id,
+          'name': name,
+          'modality': modality,
+          'baseUrl': ?baseUrl,
+          'defaultModel': ?defaultModel,
+          'apiKey': ?apiKey,
+        },
       ),
-      'probeProviderModels',
+      'saveMediaProvider',
     );
-    return ProviderProbeResult.fromJson(json);
+    return StudioMediaProviderInfo.fromJson(json);
   }
 
+  Future<void> deleteMediaProvider(String id) async {
+    await _request(
+      'DELETE',
+      '/api/studio/media-providers/${Uri.encodeComponent(id)}',
+    );
+  }
+
+  Future<List<WorkspaceCheckpointSummary>> fetchProjectCheckpoints(
+    String projectId, {
+    int limit = 50,
+  }) async {
+    final json = await _request(
+      'GET',
+      '/api/studio/projects/$projectId/checkpoints?limit=$limit',
+    );
+    final map = json is Map ? Map<String, dynamic>.from(json) : const <String, dynamic>{};
+    final raw = map['checkpoints'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => WorkspaceCheckpointSummary.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<WorkspaceCheckpointSummary> createProjectCheckpoint(
+    String projectId, {
+    required String label,
+    String? reason,
+    String? snapshotId,
+    List<String> tags = const [],
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/studio/projects/$projectId/checkpoints',
+      body: {
+        'label': label,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+        if (snapshotId != null && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
+        if (tags.isNotEmpty) 'tags': tags,
+      },
+    );
+    return WorkspaceCheckpointSummary.fromJson(
+      Map<String, dynamic>.from(json as Map),
+    );
+  }
+
+  Future<WorkspaceCheckpointDiff> diffProjectCheckpoint(
+    String projectId,
+    String fromRef, {
+    String? toRef,
+    bool includePatch = true,
+  }) async {
+    final query = <String, String>{
+      if (toRef != null && toRef.isNotEmpty) 'to': toRef,
+      'patch': includePatch ? 'true' : 'false',
+    };
+    final qs = Uri(queryParameters: query).query;
+    final json = await _request(
+      'GET',
+      '/api/studio/projects/$projectId/checkpoints/$fromRef/diff?$qs',
+    );
+    return WorkspaceCheckpointDiff.fromJson(
+      Map<String, dynamic>.from(json as Map),
+    );
+  }
+
+  Future<WorkspaceCheckpointRestoreReport> restoreProjectCheckpoint(
+    String projectId,
+    String checkpointId, {
+    List<String>? paths,
+    String? reason,
+    bool force = false,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/studio/projects/$projectId/checkpoints/$checkpointId/restore',
+      body: {
+        'checkpointId': checkpointId,
+        'paths': ?paths,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+        'force': force,
+      },
+    );
+    return WorkspaceCheckpointRestoreReport.fromJson(
+      Map<String, dynamic>.from(json as Map),
+    );
+  }
+
+  WorkspaceChangesAdapter toChangesAdapter(String projectId) {
+    return WorkspaceChangesAdapter(
+      listChanges: () async {
+        final r = await listGitChanges(projectId);
+        return WorkspaceGitChangesInfo(
+          scopeId: r.projectId,
+          isGitRepo: r.isGitRepo,
+          entries: r.entries
+              .map(
+                (e) => WorkspaceGitChangeEntryInfo(
+                  status: e.status,
+                  path: e.path,
+                  staged: e.staged,
+                  unstaged: e.unstaged,
+                ),
+              )
+              .toList(growable: false),
+        );
+      },
+      getFileDiff: ({required path, status = 'M'}) async {
+        final d = await getGitFileDiff(projectId, path: path, status: status);
+        return WorkspaceGitFileDiffInfo(
+          path: d.path,
+          status: d.status,
+          additions: d.additions,
+          deletions: d.deletions,
+          rows: d.rows
+              .map(
+                (row) => WorkspaceGitDiffRowInfo(
+                  kind: row.kind,
+                  hunkHeader: row.hunkHeader,
+                  left: row.left == null
+                      ? null
+                      : WorkspaceGitDiffCellInfo(
+                          lineNo: row.left!.lineNo,
+                          text: row.left!.text,
+                        ),
+                  right: row.right == null
+                      ? null
+                      : WorkspaceGitDiffCellInfo(
+                          lineNo: row.right!.lineNo,
+                          text: row.right!.text,
+                        ),
+                ),
+              )
+              .toList(growable: false),
+        );
+      },
+      stageFile: ({required path, required staged}) =>
+          stageGitFile(projectId, path: path, staged: staged),
+    );
+  }
+
+  WorkspaceDocProposalAdapter toDocProposalAdapter(String projectId) {
+    return WorkspaceDocProposalAdapter(
+      propose: (prompt) async {
+        final p = await proposeConstitutionUpdate(projectId, prompt: prompt);
+        return WorkspaceDocProposalInfo(
+          relPath: 'CONSTITUTION.md',
+          baseSha256: p.baseSha256,
+          proposedContent: p.proposedContent,
+          diffLines: p.diffLines
+              .map((l) => WorkspaceDocDiffLineInfo(kind: l.kind, text: l.text))
+              .toList(growable: false),
+          generatedBy: p.generatedBy,
+          subtitle: 'Proposed Diff (base v${p.currentVersion})',
+        );
+      },
+      apply: ({required content, baseSha256}) async {
+        final saved = await updateConstitution(
+          projectId,
+          content: content,
+          baseSha256: baseSha256,
+        );
+        return WorkspaceDocApplyResultInfo(
+          content: saved.content,
+          sha256: saved.sha256,
+        );
+      },
+    );
+  }
+
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) {
+    return _transport.subscribeEvents(
+      '/api/studio/events',
+      lastEventId: lastEventId,
+      onOpen: onOpen,
+    );
+  }
+
+  void close() => dispose();
+
   void dispose() {
-    _http.close(force: true);
+    _transport.close();
   }
 
   Future<StudioConstitutionDoc> getConstitution(String projectId) async {
@@ -423,12 +1060,949 @@ class StudioApiClient {
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution',
         body: {
           'content': content,
-          if (baseSha256 != null) 'baseSha256': baseSha256,
+          'baseSha256': ?baseSha256,
         },
       ),
       'updateConstitution',
     );
     return StudioConstitutionDoc.fromJson(json);
+  }
+
+  Future<StudioConstitutionProposalInfo> proposeConstitutionUpdate(
+    String projectId, {
+    required String prompt,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution/propose',
+        body: {'prompt': prompt},
+      ),
+      'proposeConstitutionUpdate',
+    );
+    return StudioConstitutionProposalInfo.fromJson(json);
+  }
+
+  Future<List<StudioThreadInfo>> listThreads(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads',
+      ),
+      'listThreads',
+    );
+    final list = json['threads'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => StudioThreadInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<StudioThreadInfo> createThread(
+    String projectId, {
+    String? kind,
+    String? roleId,
+    String? changeRequestId,
+    String? title,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads',
+        body: {
+          'kind': ?kind,
+          'roleId': ?roleId,
+          'changeRequestId': ?changeRequestId,
+          'title': ?title,
+        },
+      ),
+      'createThread',
+    );
+    return StudioThreadInfo.fromJson(json);
+  }
+
+  Future<StudioThreadInfo> updateThreadRole(
+    String projectId,
+    String threadId, {
+    required String roleId,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
+        body: {'roleId': roleId},
+      ),
+      'updateThreadRole',
+    );
+    return StudioThreadInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> getThreadState(
+    String projectId,
+    String threadId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
+      ),
+      'getThreadState',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<void> deleteThread(String projectId, String threadId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}',
+    );
+  }
+
+  Future<StudioCompactReplaceThreadResult> compactAndReplaceThread(
+    String projectId,
+    String threadId, {
+    String? focus,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/compact-replace',
+        body: {
+          if (focus != null && focus.trim().isNotEmpty) 'focus': focus.trim(),
+        },
+      ),
+      'compactAndReplaceThread',
+    );
+    return StudioCompactReplaceThreadResult.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> sendThreadPrompt(
+    String projectId,
+    String threadId, {
+    required String prompt,
+    String? display,
+    String? roleId,
+    String? provider,
+    String? model,
+    String? effort,
+    List<Map<String, dynamic>> attachments = const [],
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/prompt',
+        body: {
+          'prompt': prompt,
+          if (display != null && display.trim().isNotEmpty) 'display': display,
+          'roleId': ?roleId,
+          'provider': ?provider,
+          'model': ?model,
+          'effort': ?effort,
+          if (attachments.isNotEmpty) 'attachments': attachments,
+        },
+      ),
+      'sendThreadPrompt',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<StudioChatStateInfo> applyThreadSkill(
+    String projectId,
+    String threadId,
+    String skillName,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/apply-skill',
+        body: {'name': skillName},
+      ),
+      'applyThreadSkill',
+    );
+    return StudioChatStateInfo.fromJson(json);
+  }
+
+  Future<void> cancelThread(String projectId, String threadId) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/cancel',
+      body: const <String, dynamic>{},
+    );
+  }
+
+  Future<void> approveThread(
+    String projectId,
+    String threadId, {
+    required String requestId,
+    required String decision,
+    String? scope,
+    String? reason,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/approve',
+      body: {
+        'requestId': requestId,
+        'decision': decision,
+        'scope': ?scope,
+        'reason': ?reason,
+      },
+    );
+  }
+
+  Future<void> answerThreadQuestion(
+    String projectId,
+    String threadId, {
+    required String requestId,
+    required List<StudioQuestionAnswerItem> answers,
+    bool cancel = false,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/answer',
+      body: {
+        'requestId': requestId,
+        'answers': answers.map((a) => a.toJson()).toList(growable: false),
+        'cancel': cancel,
+      },
+    );
+  }
+
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/needs-review',
+      ),
+      'fetchNeedsReview',
+    );
+    return StudioNeedsReviewInfo.fromJson(json);
+  }
+
+  Future<StudioNetworkPolicyInfo> getProjectNetworkPolicy(
+    String projectId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/network',
+      ),
+      'getProjectNetworkPolicy',
+    );
+    return StudioNetworkPolicyInfo.fromJson(json);
+  }
+
+  Future<StudioNetworkPolicyInfo> updateProjectNetworkPolicy(
+    String projectId, {
+    required String mode,
+    required List<String> allowlist,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/network',
+        body: {'mode': mode, 'allowlist': allowlist},
+      ),
+      'updateProjectNetworkPolicy',
+    );
+    return StudioNetworkPolicyInfo.fromJson(json);
+  }
+
+  Future<List<StudioBinaryStatusInfo>> listProjectBinaries(
+    String projectId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries',
+      ),
+      'listProjectBinaries',
+    );
+    final raw = json['binaries'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => StudioBinaryStatusInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioBinaryStatusInfo> installProjectBinary(
+    String projectId,
+    String binaryId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries/${Uri.encodeComponent(binaryId)}/install',
+        body: const <String, dynamic>{},
+        timeout: const Duration(seconds: 150),
+      ),
+      'installProjectBinary',
+    );
+    return StudioBinaryStatusInfo.fromJson(json);
+  }
+
+  Future<StudioBinaryStatusInfo> removeProjectBinary(
+    String projectId,
+    String binaryId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'DELETE',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/binaries/${Uri.encodeComponent(binaryId)}',
+      ),
+      'removeProjectBinary',
+    );
+    return StudioBinaryStatusInfo.fromJson(json);
+  }
+
+  Future<List<StudioPermissionRequestInfo>> listPermissionRequests(
+    String projectId, {
+    bool pendingOnly = false,
+  }) async {
+    final query = pendingOnly ? '?pending=true' : '';
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/permissions$query',
+      ),
+      'listPermissionRequests',
+    );
+    final raw = json['requests'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => StudioPermissionRequestInfo.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioPermissionRequestInfo> decidePermissionRequest(
+    String projectId,
+    String requestId, {
+    required bool approve,
+    String? note,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/permissions/${Uri.encodeComponent(requestId)}/decide',
+        body: {
+          'approve': approve,
+          if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        },
+        timeout: const Duration(seconds: 150),
+      ),
+      'decidePermissionRequest',
+    );
+    return StudioPermissionRequestInfo.fromJson(json);
+  }
+
+  Future<void> approveSession(
+    String projectId,
+    String sessionId, {
+    required String requestId,
+    required String decision,
+    String? scope,
+    String? reason,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/sessions/${Uri.encodeComponent(sessionId)}/approve',
+      body: {
+        'requestId': requestId,
+        'decision': decision,
+        'scope': ?scope,
+        'reason': ?reason,
+      },
+    );
+  }
+
+  Future<void> answerSessionQuestion(
+    String projectId,
+    String sessionId, {
+    required String requestId,
+    required List<StudioQuestionAnswerItem> answers,
+    bool cancel = false,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/sessions/${Uri.encodeComponent(sessionId)}/answer',
+      body: {
+        'requestId': requestId,
+        'answers': answers.map((a) => a.toJson()).toList(growable: false),
+        'cancel': cancel,
+      },
+    );
+  }
+
+  Future<void> updateProjectGovernance(
+    String projectId, {
+    double? projectMaxCostUsd,
+    Map<String, String> roleTierModels = const {},
+  }) async {
+    await _request(
+      'PUT',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/governance',
+      body: {
+        'projectMaxCostUsd': projectMaxCostUsd,
+        'roleTierModels': roleTierModels,
+      },
+    );
+  }
+
+  Future<StudioRoleInstructionsInfo> getRoleInstructions(
+    String projectId,
+    String roleId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}/instructions',
+      ),
+      'getRoleInstructions',
+    );
+    return StudioRoleInstructionsInfo.fromJson(json);
+  }
+
+  Future<StudioRoleInstructionsInfo> saveRoleInstructions(
+    String projectId,
+    String roleId, {
+    required String content,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}/instructions',
+        body: {'content': content},
+      ),
+      'saveRoleInstructions',
+    );
+    return StudioRoleInstructionsInfo.fromJson(json);
+  }
+
+  Future<void> saveCustomRole(
+    String projectId, {
+    required String roleId,
+    required String label,
+    String disciplineGroup = 'custom',
+    String summary = '',
+    String instructions = '',
+    String toolProfile = 'creative',
+    String approvalMode = 'ask',
+    List<String> mcpServers = const [],
+    double? maxCostUsd,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/roles',
+      body: {
+        'roleId': roleId,
+        'label': label,
+        'disciplineGroup': disciplineGroup,
+        'summary': summary,
+        'instructions': instructions,
+        'toolProfile': toolProfile,
+        'approvalMode': approvalMode,
+        'mcpServers': mcpServers,
+        'maxCostUsd': ?maxCostUsd,
+      },
+    );
+  }
+
+  Future<void> deleteCustomRole(String projectId, String roleId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/roles/${Uri.encodeComponent(roleId)}',
+    );
+  }
+
+  Future<List<StudioCustomToolInfo>> listCustomTools(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools',
+      ),
+      'listCustomTools',
+    );
+    final list = json['tools'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => StudioCustomToolInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<StudioCustomToolInfo> saveCustomTool(
+    String projectId,
+    StudioCustomToolInfo tool,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools',
+        body: tool.toJson(),
+      ),
+      'saveCustomTool',
+    );
+    return StudioCustomToolInfo.fromJson(json);
+  }
+
+  Future<void> deleteCustomTool(String projectId, String toolId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/tools/${Uri.encodeComponent(toolId)}',
+    );
+  }
+
+  Future<List<StudioSkillInfo>> listProjectSkills(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/skills',
+      ),
+      'listProjectSkills',
+    );
+    final list = json['skills'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => StudioSkillInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones',
+      ),
+      'listMilestones',
+    );
+    final list = json['milestones'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map((e) => StudioMilestoneInfo.fromJson(Map<String, dynamic>.from(e)))
+        .toList(growable: false);
+  }
+
+  Future<StudioMilestoneInfo> createMilestone(
+    String projectId, {
+    required String title,
+    String description = '',
+    int sortOrder = 0,
+    String? targetDate,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones',
+        body: {
+          'title': title,
+          'description': description,
+          'sortOrder': sortOrder,
+          'targetDate': ?targetDate,
+        },
+      ),
+      'createMilestone',
+    );
+    return StudioMilestoneInfo.fromJson(json);
+  }
+
+  Future<StudioMilestoneInfo> updateMilestone(
+    String projectId,
+    String milestoneId, {
+    String? title,
+    String? description,
+    String? status,
+    int? sortOrder,
+    String? targetDate,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones/${Uri.encodeComponent(milestoneId)}',
+        body: {
+          'title': ?title,
+          'description': ?description,
+          'status': ?status,
+          'sortOrder': ?sortOrder,
+          'targetDate': ?targetDate,
+        },
+      ),
+      'updateMilestone',
+    );
+    return StudioMilestoneInfo.fromJson(json);
+  }
+
+  Future<void> deleteMilestone(String projectId, String milestoneId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/milestones/${Uri.encodeComponent(milestoneId)}',
+    );
+  }
+
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async {
+    final params = <String, String>{
+      if (milestoneId != null && milestoneId.isNotEmpty)
+        'milestoneId': milestoneId,
+      if (status != null && status.isNotEmpty) 'status': status,
+    };
+    final query = params.isEmpty
+        ? ''
+        : '?${params.entries.map((e) => '${Uri.encodeQueryComponent(e.key)}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests$query',
+      ),
+      'listChangeRequests',
+    );
+    final list = json['changeRequests'] as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map>()
+        .map(
+          (e) => StudioChangeRequestInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioChangeRequestInfo> createChangeRequest(
+    String projectId, {
+    required String title,
+    String brief = '',
+    String? milestoneId,
+    List<String> acceptanceCriteria = const [],
+    String? executionMode,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests',
+        body: {
+          'title': title,
+          'brief': brief,
+          'milestoneId': ?milestoneId,
+          'acceptanceCriteria': acceptanceCriteria,
+          'executionMode': ?executionMode,
+        },
+      ),
+      'createChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
+      ),
+      'getChangeRequestDetail',
+    );
+    return StudioChangeRequestDetailInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> createChangeRequestFromReview(
+    String projectId,
+    String reviewId, {
+    String? milestoneId,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/from-review/${Uri.encodeComponent(reviewId)}',
+        body: {
+          'milestoneId': ?milestoneId,
+        },
+      ),
+      'createChangeRequestFromReview',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> updateChangeRequest(
+    String projectId,
+    String crId, {
+    String? milestoneId,
+    String? title,
+    String? brief,
+    List<String>? acceptanceCriteria,
+    String? status,
+    String? executionMode,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
+        body: {
+          'milestoneId': ?milestoneId,
+          'title': ?title,
+          'brief': ?brief,
+          'acceptanceCriteria': ?acceptanceCriteria,
+          'status': ?status,
+          'executionMode': ?executionMode,
+        },
+      ),
+      'updateChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<List<StudioChangeRequestInfo>> reorderChangeRequests(
+    String projectId,
+    List<String> orderedIds,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/reorder',
+        body: {'orderedIds': orderedIds},
+      ),
+      'reorderChangeRequests',
+    );
+    final raw = json['changeRequests'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => StudioChangeRequestInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioChangeRequestInfo> stopChangeRequest(
+    String projectId,
+    String crId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/stop',
+        body: const <String, dynamic>{},
+      ),
+      'stopChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> continueChangeRequest(
+    String projectId,
+    String crId, {
+    String? prompt,
+    String? schedule,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/continue',
+        body: {
+          'prompt': ?prompt,
+          'schedule': ?schedule,
+        },
+      ),
+      'continueChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<int> steerChangeRequest(
+    String projectId,
+    String crId, {
+    required String prompt,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/steer',
+        body: {'prompt': prompt},
+      ),
+      'steerChangeRequest',
+    );
+    return (json['steered'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<StudioChangeRequestInfo> revertChangeRequest(
+    String projectId,
+    String crId, {
+    bool force = false,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/revert',
+        body: {'force': force},
+      ),
+      'revertChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> retryChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? prompt,
+    bool freshSession = false,
+  }) async {
+    final trimmed = prompt?.trim();
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/retry',
+        body: {
+          if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed,
+          'freshSession': freshSession,
+        },
+      ),
+      'retryChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map<String, dynamic>) {
+      return StudioCrSubtaskInfo.fromJson(rawSubtask);
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> executeChangeRequest(
+    String projectId,
+    String crId, {
+    String? executionMode,
+    String? schedule,
+    String? advisorRole,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/execute',
+        body: {
+          'executionMode': ?executionMode,
+          'schedule': ?schedule,
+          'advisorRole': ?advisorRole,
+        },
+      ),
+      'executeChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioCrDiffInfo> diffChangeRequest(
+    String projectId,
+    String crId, {
+    bool includePatch = true,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/diff?includePatch=$includePatch',
+      ),
+      'diffChangeRequest',
+    );
+    return StudioCrDiffInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> applyChangeRequest(
+    String projectId,
+    String crId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/apply',
+        body: const <String, dynamic>{},
+      ),
+      'applyChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> requestChangesOnCr(
+    String projectId,
+    String crId, {
+    required String feedback,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/request-changes',
+        body: {'feedback': feedback},
+      ),
+      'requestChangesOnCr',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<void> deleteChangeRequest(String projectId, String crId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
+    );
+  }
+
+  Future<StudioGitChangesInfo> listGitChanges(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes',
+      ),
+      'listGitChanges',
+    );
+    return StudioGitChangesInfo.fromJson(json);
+  }
+
+  Future<StudioGitFileDiffInfo> getGitFileDiff(
+    String projectId, {
+    required String path,
+    String status = 'M',
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/diff?path=${Uri.encodeQueryComponent(path)}&status=${Uri.encodeQueryComponent(status)}',
+      ),
+      'getGitFileDiff',
+    );
+    return StudioGitFileDiffInfo.fromJson(json);
+  }
+
+  Future<void> stageGitFile(
+    String projectId, {
+    required String path,
+    required bool staged,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/stage',
+      body: {'path': path, 'staged': staged},
+    );
+  }
+
+  Future<List<String>> getPlaytestLogs(String projectId, String runId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/${Uri.encodeComponent(runId)}/logs',
+      ),
+      'getPlaytestLogs',
+    );
+    return (json['lines'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false);
+  }
+
+  Future<void> stopPlaytest(String projectId, String runId) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/stop',
+      body: {'runId': runId},
+    );
   }
 
   Future<List<StudioWorkerInfo>> listWorkers(String projectId) async {
@@ -537,10 +2111,17 @@ class StudioApiClient {
     return StudioJobInfo.fromJson(json);
   }
 
-  Future<List<StudioMcpPresetInfo>> fetchMcpCatalog({String? projectId}) async {
-    final suffix = projectId == null || projectId.isEmpty
-        ? ''
-        : '?projectId=${Uri.encodeComponent(projectId)}';
+  Future<List<StudioMcpPresetInfo>> fetchMcpCatalog({
+    String? projectId,
+    String? scope,
+  }) async {
+    final params = <String>[
+      if (scope != null && scope.isNotEmpty)
+        'scope=${Uri.encodeComponent(scope)}',
+      if (projectId != null && projectId.isNotEmpty)
+        'projectId=${Uri.encodeComponent(projectId)}',
+    ];
+    final suffix = params.isEmpty ? '' : '?${params.join('&')}';
     final json = _expectMap(
       await _request('GET', '/api/studio/mcp/catalog$suffix'),
       'fetchMcpCatalog',
@@ -556,7 +2137,7 @@ class StudioApiClient {
 
   Future<void> updateMcpConfig(
     String server, {
-    required String projectId,
+    String? projectId,
     required bool enabled,
     required String transport,
     String? command,
@@ -568,20 +2149,30 @@ class StudioApiClient {
       'PUT',
       '/api/studio/mcp/${Uri.encodeComponent(server)}/config',
       body: {
-        'projectId': projectId,
+        'projectId': ?projectId,
         'enabled': enabled,
         'transport': transport,
-        if (command != null) 'command': command,
+        'command': ?command,
         'args': args,
-        if (url != null) 'url': url,
+        'url': ?url,
         'env': env,
       },
     );
   }
 
+  Future<void> deleteMcpConfig(String server, {String? projectId}) async {
+    final suffix = projectId == null || projectId.isEmpty
+        ? ''
+        : '?projectId=${Uri.encodeComponent(projectId)}';
+    await _request(
+      'DELETE',
+      '/api/studio/mcp/${Uri.encodeComponent(server)}/config$suffix',
+    );
+  }
+
   Future<void> storeMcpCredentials(
     String server, {
-    required String projectId,
+    String? projectId,
     String? bearerToken,
     Map<String, String> env = const {},
   }) async {
@@ -589,25 +2180,36 @@ class StudioApiClient {
       'POST',
       '/api/studio/mcp/${Uri.encodeComponent(server)}/credentials',
       body: {
-        'projectId': projectId,
-        if (bearerToken != null) 'bearerToken': bearerToken,
+        'projectId': ?projectId,
+        'bearerToken': ?bearerToken,
         'env': env,
       },
     );
   }
 
-  Future<void> clearMcpCredentials(String server, {required String projectId}) async {
+  Future<void> clearMcpCredentials(String server, {String? projectId}) async {
+    final suffix = projectId == null || projectId.isEmpty
+        ? ''
+        : '?projectId=${Uri.encodeComponent(projectId)}';
     await _request(
       'DELETE',
-      '/api/studio/mcp/${Uri.encodeComponent(server)}/credentials?projectId=${Uri.encodeComponent(projectId)}',
+      '/api/studio/mcp/${Uri.encodeComponent(server)}/credentials$suffix',
     );
   }
 
-  Future<void> testMcpServer(String server, {required String projectId}) async {
+  Future<void> testMcpServer(String server, {String? projectId}) async {
     await _request(
       'POST',
       '/api/studio/mcp/${Uri.encodeComponent(server)}/test',
-      body: {'projectId': projectId},
+      body: {'projectId': ?projectId},
+    );
+  }
+
+  Future<void> reconnectMcpServer(String server, {String? projectId}) async {
+    await _request(
+      'POST',
+      '/api/studio/mcp/${Uri.encodeComponent(server)}/reconnect',
+      body: {'projectId': ?projectId},
     );
   }
 
@@ -1264,6 +2866,38 @@ class StudioApiClient {
       'startPlaytest',
     );
     return json['id']?.toString() ?? '';
+  }
+
+  Future<Uri> buildPreviewLaunchUri(
+    String projectId, {
+    String? assetId,
+    String? kind,
+    String? sceneUrl,
+  }) async {
+    final previewPath =
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/preview';
+    final query = <String, String>{
+      if (assetId != null && assetId.isNotEmpty) 'asset': assetId,
+      if (kind != null && kind.isNotEmpty) 'kind': kind,
+      if (sceneUrl != null && sceneUrl.isNotEmpty) 'sceneUrl': sceneUrl,
+    };
+    final direct = target.resolve(previewPath, query.isEmpty ? null : query);
+    if (!target.isLocal || target.authKind == ServerAuthKind.none) {
+      return direct;
+    }
+    try {
+      final json = await _transport.request('POST', '/api/auth/bootstrap');
+      if (json is Map && json['token'] is String) {
+        final next = query.isEmpty
+            ? previewPath
+            : '$previewPath?${Uri(queryParameters: query).query}';
+        return target.resolve('/api/auth/bootstrap', {
+          'token': json['token'] as String,
+          'next': next,
+        });
+      }
+    } catch (_) {}
+    return direct;
   }
 
   Future<List<StudioProjectLinkInfo>> listProjectLinks(String projectId) async {
@@ -2416,7 +4050,7 @@ class StudioConstitutionDoc {
   factory StudioConstitutionDoc.fromJson(Map<String, dynamic> json) {
     return StudioConstitutionDoc(
       projectId: json['projectId']?.toString() ?? '',
-      relPath: json['relPath']?.toString() ?? '.meerai/studio/constitution.md',
+      relPath: json['relPath']?.toString() ?? 'CONSTITUTION.md',
       content: json['content']?.toString() ?? '',
       sha256: json['sha256']?.toString() ?? '',
     );
@@ -2429,6 +4063,7 @@ class StudioWorkerInfo {
     required this.roleId,
     required this.label,
     required this.disciplineGroup,
+    this.summary = '',
     this.provider,
     this.model,
     this.effort,
@@ -2444,6 +4079,7 @@ class StudioWorkerInfo {
   final String roleId;
   final String label;
   final String disciplineGroup;
+  final String summary;
   final String? provider;
   final String? model;
   final String? effort;
@@ -2460,6 +4096,7 @@ class StudioWorkerInfo {
       roleId: json['roleId']?.toString() ?? '',
       label: json['label']?.toString() ?? '',
       disciplineGroup: json['disciplineGroup']?.toString() ?? 'shared',
+      summary: json['summary']?.toString() ?? '',
       provider: json['provider']?.toString(),
       model: json['model']?.toString(),
       effort: json['effort']?.toString(),
@@ -2594,6 +4231,1126 @@ class StudioMcpPresetInfo {
       status: json['status']?.toString() ?? 'disabled',
       hasCredentials: json['hasCredentials'] == true,
       detail: json['detail']?.toString(),
+    );
+  }
+}
+
+class StudioChatEntryInfo {
+  const StudioChatEntryInfo({
+    required this.id,
+    required this.kind,
+    required this.role,
+    required this.text,
+    this.reasoning,
+    this.toolName,
+    this.args,
+    this.output,
+    this.editDiff = const <AgentUnifiedLine>[],
+    this.status,
+    required this.atMs,
+  });
+
+  final String id;
+  final String kind;
+  final String role;
+  final String text;
+  final String? reasoning;
+  final String? toolName;
+  final String? args;
+  final String? output;
+  final List<AgentUnifiedLine> editDiff;
+  final String? status;
+  final int atMs;
+
+  factory StudioChatEntryInfo.fromJson(Map<String, dynamic> json) {
+    final rawDiff = json['editDiff'] as List<dynamic>? ?? const [];
+    return StudioChatEntryInfo(
+      id: json['id']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'system',
+      role: json['role']?.toString() ?? 'system',
+      text: json['text']?.toString() ?? '',
+      reasoning: json['reasoning']?.toString(),
+      toolName: json['toolName']?.toString(),
+      args: json['args']?.toString(),
+      output: json['output']?.toString(),
+      editDiff: rawDiff
+          .whereType<Map>()
+          .map((e) => AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      status: json['status']?.toString(),
+      atMs: (json['atMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioChatApprovalInfo {
+  const StudioChatApprovalInfo({
+    required this.requestId,
+    required this.toolName,
+    required this.summary,
+    this.effect,
+  });
+
+  final String requestId;
+  final String toolName;
+  final String summary;
+  final String? effect;
+
+  factory StudioChatApprovalInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChatApprovalInfo(
+      requestId: json['requestId']?.toString() ?? '',
+      toolName: json['toolName']?.toString() ?? '',
+      summary: json['summary']?.toString() ?? '',
+      effect: json['effect']?.toString(),
+    );
+  }
+}
+
+class StudioChatStateInfo {
+  const StudioChatStateInfo({
+    required this.projectId,
+    this.threadId,
+    this.sessionId,
+    required this.roleId,
+    required this.roleLabel,
+    required this.provider,
+    required this.model,
+    this.effort,
+    this.temperature,
+    this.approvalMode = 'auto',
+    required this.status,
+    this.activeTool,
+    this.streamingText = '',
+    this.streamingReasoning = '',
+    this.entries = const [],
+    this.pendingApprovals = const [],
+    this.pendingQuestions = const [],
+    this.error,
+  });
+
+  final String projectId;
+  final String? threadId;
+  final String? sessionId;
+  final String roleId;
+  final String roleLabel;
+  final String provider;
+  final String model;
+  final String? effort;
+  final double? temperature;
+  final String approvalMode;
+  final String status;
+  final String? activeTool;
+  final String streamingText;
+  final String streamingReasoning;
+  final List<StudioChatEntryInfo> entries;
+  final List<StudioChatApprovalInfo> pendingApprovals;
+  final List<StudioChatQuestionInfo> pendingQuestions;
+  final String? error;
+
+  factory StudioChatStateInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChatStateInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      threadId: json['threadId']?.toString(),
+      sessionId: json['sessionId']?.toString(),
+      roleId: json['roleId']?.toString() ?? 'director',
+      roleLabel: json['roleLabel']?.toString() ?? 'Director',
+      provider: json['provider']?.toString() ?? '',
+      model: json['model']?.toString() ?? '',
+      effort: json['effort']?.toString(),
+      temperature: (json['temperature'] as num?)?.toDouble(),
+      approvalMode: json['approvalMode']?.toString() ?? 'auto',
+      status: json['status']?.toString() ?? 'idle',
+      activeTool: json['activeTool']?.toString(),
+      streamingText: json['streamingText']?.toString() ?? '',
+      streamingReasoning: json['streamingReasoning']?.toString() ?? '',
+      entries: (json['entries'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioChatEntryInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      pendingApprovals: (json['pendingApprovals'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioChatApprovalInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      pendingQuestions: (json['pendingQuestions'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioChatQuestionInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      error: json['error']?.toString(),
+    );
+  }
+}
+
+class StudioChatQuestionOptionInfo {
+  const StudioChatQuestionOptionInfo({
+    required this.label,
+    this.description = '',
+  });
+
+  final String label;
+  final String description;
+
+  factory StudioChatQuestionOptionInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChatQuestionOptionInfo(
+      label: json['label']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioChatQuestionPromptInfo {
+  const StudioChatQuestionPromptInfo({
+    required this.header,
+    required this.question,
+    this.options = const [],
+    this.multiSelect = false,
+  });
+
+  final String header;
+  final String question;
+  final List<StudioChatQuestionOptionInfo> options;
+  final bool multiSelect;
+
+  factory StudioChatQuestionPromptInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChatQuestionPromptInfo(
+      header: json['header']?.toString() ?? '',
+      question: json['question']?.toString() ?? '',
+      options: (json['options'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioChatQuestionOptionInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      multiSelect: json['multiSelect'] == true,
+    );
+  }
+}
+
+class StudioChatQuestionInfo {
+  const StudioChatQuestionInfo({
+    required this.requestId,
+    this.questions = const [],
+  });
+
+  final String requestId;
+  final List<StudioChatQuestionPromptInfo> questions;
+
+  factory StudioChatQuestionInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChatQuestionInfo(
+      requestId: json['requestId']?.toString() ?? '',
+      questions: (json['questions'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioChatQuestionPromptInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioQuestionAnswerItem {
+  const StudioQuestionAnswerItem({
+    required this.header,
+    this.selected = const [],
+  });
+
+  final String header;
+  final List<String> selected;
+
+  Map<String, dynamic> toJson() => {
+    'header': header,
+    'selected': selected,
+  };
+}
+
+class StudioThreadInfo {
+  const StudioThreadInfo({
+    required this.id,
+    required this.projectId,
+    required this.kind,
+    this.roleId,
+    this.changeRequestId,
+    this.sessionId,
+    required this.title,
+    required this.status,
+    this.worktreePath,
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String projectId;
+  final String kind;
+  final String? roleId;
+  final String? changeRequestId;
+  final String? sessionId;
+  final String title;
+  final String status;
+  final String? worktreePath;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioThreadInfo.fromJson(Map<String, dynamic> json) {
+    return StudioThreadInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'director',
+      roleId: json['roleId']?.toString(),
+      changeRequestId: json['changeRequestId']?.toString(),
+      sessionId: json['sessionId']?.toString(),
+      title: json['title']?.toString() ?? 'Thread',
+      status: json['status']?.toString() ?? 'idle',
+      worktreePath: json['worktreePath']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioCompactReplaceThreadResult {
+  const StudioCompactReplaceThreadResult({
+    required this.thread,
+    this.memorySummary,
+    this.memorySaved = false,
+  });
+
+  final StudioThreadInfo thread;
+  final String? memorySummary;
+  final bool memorySaved;
+
+  factory StudioCompactReplaceThreadResult.fromJson(Map<String, dynamic> json) {
+    final rawThread = json['thread'];
+    return StudioCompactReplaceThreadResult(
+      thread: StudioThreadInfo.fromJson(
+        rawThread is Map
+            ? Map<String, dynamic>.from(rawThread)
+            : const <String, dynamic>{},
+      ),
+      memorySummary: json['memorySummary']?.toString(),
+      memorySaved: json['memorySaved'] == true,
+    );
+  }
+}
+
+class StudioNeedsReviewApprovalInfo {
+  const StudioNeedsReviewApprovalInfo({
+    required this.projectId,
+    this.threadId,
+    this.jobId,
+    required this.sessionId,
+    required this.roleId,
+    required this.requestId,
+    required this.toolName,
+    required this.summary,
+    this.effect,
+  });
+
+  final String projectId;
+  final String? threadId;
+  final String? jobId;
+  final String sessionId;
+  final String roleId;
+  final String requestId;
+  final String toolName;
+  final String summary;
+  final String? effect;
+
+  factory StudioNeedsReviewApprovalInfo.fromJson(Map<String, dynamic> json) {
+    return StudioNeedsReviewApprovalInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      threadId: json['threadId']?.toString(),
+      jobId: json['jobId']?.toString(),
+      sessionId: json['sessionId']?.toString() ?? '',
+      roleId: json['roleId']?.toString() ?? 'director',
+      requestId: json['requestId']?.toString() ?? '',
+      toolName: json['toolName']?.toString() ?? '',
+      summary: json['summary']?.toString() ?? '',
+      effect: json['effect']?.toString(),
+    );
+  }
+}
+
+class StudioNeedsReviewQuestionInfo {
+  const StudioNeedsReviewQuestionInfo({
+    required this.projectId,
+    this.threadId,
+    this.jobId,
+    required this.sessionId,
+    required this.roleId,
+    required this.requestId,
+    this.questions = const [],
+  });
+
+  final String projectId;
+  final String? threadId;
+  final String? jobId;
+  final String sessionId;
+  final String roleId;
+  final String requestId;
+  final List<StudioChatQuestionPromptInfo> questions;
+
+  factory StudioNeedsReviewQuestionInfo.fromJson(Map<String, dynamic> json) {
+    return StudioNeedsReviewQuestionInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      threadId: json['threadId']?.toString(),
+      jobId: json['jobId']?.toString(),
+      sessionId: json['sessionId']?.toString() ?? '',
+      roleId: json['roleId']?.toString() ?? 'director',
+      requestId: json['requestId']?.toString() ?? '',
+      questions: (json['questions'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioChatQuestionPromptInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioNetworkPolicyInfo {
+  const StudioNetworkPolicyInfo({
+    this.mode = 'deny',
+    this.allowlist = const [],
+  });
+
+  final String mode;
+  final List<String> allowlist;
+
+  factory StudioNetworkPolicyInfo.fromJson(Map<String, dynamic> json) {
+    return StudioNetworkPolicyInfo(
+      mode: json['mode']?.toString() ?? 'deny',
+      allowlist: (json['allowlist'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioBinaryStatusInfo {
+  const StudioBinaryStatusInfo({
+    required this.id,
+    required this.label,
+    required this.description,
+    required this.replaces,
+    required this.executable,
+    required this.preferredRelPath,
+    required this.source,
+    this.resolvedPath,
+    required this.projectBinPath,
+    this.cacheBinPath,
+    this.recommendedHosts = const [],
+    this.installable = false,
+  });
+
+  final String id;
+  final String label;
+  final String description;
+  final String replaces;
+  final String executable;
+  final String preferredRelPath;
+  final String source;
+  final String? resolvedPath;
+  final String projectBinPath;
+  final String? cacheBinPath;
+  final List<String> recommendedHosts;
+  final bool installable;
+
+  bool get isInstalledInProject => source == 'project';
+
+  factory StudioBinaryStatusInfo.fromJson(Map<String, dynamic> json) {
+    return StudioBinaryStatusInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      replaces: json['replaces']?.toString() ?? '',
+      executable: json['executable']?.toString() ?? '',
+      preferredRelPath: json['preferredRelPath']?.toString() ?? '',
+      source: json['source']?.toString() ?? 'none',
+      resolvedPath: json['resolvedPath']?.toString(),
+      projectBinPath: json['projectBinPath']?.toString() ?? '',
+      cacheBinPath: json['cacheBinPath']?.toString(),
+      recommendedHosts: (json['recommendedHosts'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      installable: json['installable'] == true,
+    );
+  }
+}
+
+class StudioPermissionRequestInfo {
+  const StudioPermissionRequestInfo({
+    required this.id,
+    required this.projectId,
+    this.threadId,
+    required this.roleId,
+    required this.kind,
+    required this.target,
+    this.reason = '',
+    this.status = 'pending',
+    this.decisionNote,
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String projectId;
+  final String? threadId;
+  final String roleId;
+  final String kind;
+  final String target;
+  final String reason;
+  final String status;
+  final String? decisionNote;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioPermissionRequestInfo.fromJson(Map<String, dynamic> json) {
+    return StudioPermissionRequestInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      threadId: json['threadId']?.toString(),
+      roleId: json['roleId']?.toString() ?? 'director',
+      kind: json['kind']?.toString() ?? 'network',
+      target: json['target']?.toString() ?? '',
+      reason: json['reason']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'pending',
+      decisionNote: json['decisionNote']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioNeedsReviewInfo {
+  const StudioNeedsReviewInfo({
+    this.approvals = const [],
+    this.questions = const [],
+    this.changeRequestsInReview = const [],
+    this.permissionRequests = const [],
+  });
+
+  final List<StudioNeedsReviewApprovalInfo> approvals;
+  final List<StudioNeedsReviewQuestionInfo> questions;
+  final List<String> changeRequestsInReview;
+  final List<StudioPermissionRequestInfo> permissionRequests;
+
+  int get totalCount =>
+      approvals.length +
+      questions.length +
+      changeRequestsInReview.length +
+      permissionRequests.length;
+
+  factory StudioNeedsReviewInfo.fromJson(Map<String, dynamic> json) {
+    return StudioNeedsReviewInfo(
+      approvals: (json['approvals'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioNeedsReviewApprovalInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      questions: (json['questions'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioNeedsReviewQuestionInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      changeRequestsInReview:
+          (json['changeRequestsInReview'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toList(growable: false),
+      permissionRequests:
+          (json['permissionRequests'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map(
+                (e) => StudioPermissionRequestInfo.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .toList(growable: false),
+    );
+  }
+}
+
+class StudioConstitutionDiffLineInfo {
+  const StudioConstitutionDiffLineInfo({
+    required this.kind,
+    required this.text,
+  });
+
+  final String kind;
+  final String text;
+
+  factory StudioConstitutionDiffLineInfo.fromJson(Map<String, dynamic> json) {
+    return StudioConstitutionDiffLineInfo(
+      kind: json['kind']?.toString() ?? 'context',
+      text: json['text']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioConstitutionProposalInfo {
+  const StudioConstitutionProposalInfo({
+    required this.baseSha256,
+    required this.currentVersion,
+    required this.proposedContent,
+    this.diffLines = const [],
+    required this.generatedBy,
+  });
+
+  final String baseSha256;
+  final int currentVersion;
+  final String proposedContent;
+  final List<StudioConstitutionDiffLineInfo> diffLines;
+  final String generatedBy;
+
+  factory StudioConstitutionProposalInfo.fromJson(Map<String, dynamic> json) {
+    return StudioConstitutionProposalInfo(
+      baseSha256: json['baseSha256']?.toString() ?? '',
+      currentVersion: (json['currentVersion'] as num?)?.toInt() ?? 0,
+      proposedContent: json['proposedContent']?.toString() ?? '',
+      diffLines: (json['diffLines'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioConstitutionDiffLineInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      generatedBy: json['generatedBy']?.toString() ?? 'structured',
+    );
+  }
+}
+
+class StudioRoleInstructionsInfo {
+  const StudioRoleInstructionsInfo({
+    required this.projectId,
+    required this.roleId,
+    required this.relPath,
+    required this.content,
+  });
+
+  final String projectId;
+  final String roleId;
+  final String relPath;
+  final String content;
+
+  factory StudioRoleInstructionsInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRoleInstructionsInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      roleId: json['roleId']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      content: json['content']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioCustomToolInfo {
+  const StudioCustomToolInfo({
+    required this.id,
+    required this.description,
+    required this.command,
+    this.args = const [],
+    this.enabled = true,
+    this.effect = 'execute',
+    this.timeoutMs = 30000,
+  });
+
+  final String id;
+  final String description;
+  final String command;
+  final List<String> args;
+  final bool enabled;
+  final String effect;
+  final int timeoutMs;
+
+  factory StudioCustomToolInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCustomToolInfo(
+      id: json['id']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      command: json['command']?.toString() ?? '',
+      args: (json['args'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      enabled: json['enabled'] != false,
+      effect: json['effect']?.toString() ?? 'execute',
+      timeoutMs: (json['timeoutMs'] as num?)?.toInt() ?? 30000,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'description': description,
+    'command': command,
+    'args': args,
+    'enabled': enabled,
+    'effect': effect,
+    'timeoutMs': timeoutMs,
+  };
+}
+
+class StudioSkillInfo {
+  const StudioSkillInfo({
+    required this.id,
+    required this.description,
+    required this.relPath,
+    this.source = '.meerai',
+    this.modelInvocable = true,
+  });
+
+  final String id;
+  final String description;
+  final String relPath;
+  final String source;
+  final bool modelInvocable;
+
+  factory StudioSkillInfo.fromJson(Map<String, dynamic> json) {
+    return StudioSkillInfo(
+      id: json['id']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      relPath: json['relPath']?.toString() ?? '',
+      source: json['source']?.toString() ?? '.meerai',
+      modelInvocable: json['modelInvocable'] != false,
+    );
+  }
+}
+
+class StudioMilestoneInfo {
+  const StudioMilestoneInfo({
+    required this.id,
+    required this.projectId,
+    required this.title,
+    this.description = '',
+    this.status = 'planned',
+    this.sortOrder = 0,
+    this.targetDate,
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String projectId;
+  final String title;
+  final String description;
+  final String status;
+  final int sortOrder;
+  final String? targetDate;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioMilestoneInfo.fromJson(Map<String, dynamic> json) {
+    return StudioMilestoneInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'planned',
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+      targetDate: json['targetDate']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioCrSubtaskInfo {
+  const StudioCrSubtaskInfo({
+    required this.id,
+    required this.changeRequestId,
+    required this.projectId,
+    required this.roleId,
+    required this.title,
+    this.promptText = '',
+    this.dependsOn = const [],
+    this.status = 'pending',
+    this.jobId,
+    this.threadId,
+    this.outputPaths = const [],
+    this.handoffNote,
+    this.costUsd = 0.0,
+    this.createdAtMs = 0,
+    this.completedAtMs,
+  });
+
+  final String id;
+  final String changeRequestId;
+  final String projectId;
+  final String roleId;
+  final String title;
+  final String promptText;
+  final List<String> dependsOn;
+  final String status;
+  final String? jobId;
+  final String? threadId;
+  final List<String> outputPaths;
+  final String? handoffNote;
+  final double costUsd;
+  final int createdAtMs;
+  final int? completedAtMs;
+
+  factory StudioCrSubtaskInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCrSubtaskInfo(
+      id: json['id']?.toString() ?? '',
+      changeRequestId: json['changeRequestId']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      roleId: json['roleId']?.toString() ?? 'director',
+      title: json['title']?.toString() ?? '',
+      promptText: json['promptText']?.toString() ?? '',
+      dependsOn: (json['dependsOn'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      status: json['status']?.toString() ?? 'pending',
+      jobId: json['jobId']?.toString(),
+      threadId: json['threadId']?.toString(),
+      outputPaths: (json['outputPaths'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      handoffNote: json['handoffNote']?.toString(),
+      costUsd: (json['costUsd'] as num?)?.toDouble() ?? 0.0,
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      completedAtMs: (json['completedAtMs'] as num?)?.toInt(),
+    );
+  }
+}
+
+class StudioChangeRequestInfo {
+  const StudioChangeRequestInfo({
+    required this.id,
+    required this.projectId,
+    this.milestoneId,
+    required this.title,
+    this.brief = '',
+    this.acceptanceCriteria = const [],
+    this.status = 'planned',
+    this.executionMode = 'checkpoint_direct',
+    this.worktreePath,
+    this.baseCheckpointId,
+    this.headCheckpointId,
+    this.threadId,
+    this.sortOrder = 0,
+    this.subtasks = const [],
+    this.totalCostUsd = 0.0,
+    this.createdAtMs = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String projectId;
+  final String? milestoneId;
+  final String title;
+  final String brief;
+  final List<String> acceptanceCriteria;
+  final String status;
+  final String executionMode;
+  final String? worktreePath;
+  final String? baseCheckpointId;
+  final String? headCheckpointId;
+  final String? threadId;
+  final int sortOrder;
+  final List<StudioCrSubtaskInfo> subtasks;
+  final double totalCostUsd;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioChangeRequestInfo.fromJson(Map<String, dynamic> json) {
+    return StudioChangeRequestInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      milestoneId: json['milestoneId']?.toString(),
+      title: json['title']?.toString() ?? '',
+      brief: json['brief']?.toString() ?? '',
+      acceptanceCriteria:
+          (json['acceptanceCriteria'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toList(growable: false),
+      status: json['status']?.toString() ?? 'planned',
+      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      worktreePath: json['worktreePath']?.toString(),
+      baseCheckpointId: json['baseCheckpointId']?.toString(),
+      headCheckpointId: json['headCheckpointId']?.toString(),
+      threadId: json['threadId']?.toString(),
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+      subtasks: (json['subtasks'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(StudioCrSubtaskInfo.fromJson)
+          .toList(growable: false),
+      totalCostUsd: (json['totalCostUsd'] as num?)?.toDouble() ?? 0.0,
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioCrLogEntryInfo {
+  const StudioCrLogEntryInfo({
+    required this.timestampMs,
+    required this.level,
+    required this.source,
+    required this.message,
+  });
+
+  final int timestampMs;
+  final String level;
+  final String source;
+  final String message;
+
+  factory StudioCrLogEntryInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCrLogEntryInfo(
+      timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
+      level: json['level']?.toString() ?? 'info',
+      source: json['source']?.toString() ?? 'scheduler',
+      message: json['message']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioChangeRequestDetailInfo {
+  const StudioChangeRequestDetailInfo({
+    required this.changeRequest,
+    this.subtasks = const [],
+    this.jobs = const [],
+    this.logs = const [],
+  });
+
+  final StudioChangeRequestInfo changeRequest;
+  final List<StudioCrSubtaskInfo> subtasks;
+  final List<StudioJobInfo> jobs;
+  final List<StudioCrLogEntryInfo> logs;
+
+  factory StudioChangeRequestDetailInfo.fromJson(Map<String, dynamic> json) {
+    final crJson = json['changeRequest'];
+    return StudioChangeRequestDetailInfo(
+      changeRequest: StudioChangeRequestInfo.fromJson(
+        crJson is Map ? Map<String, dynamic>.from(crJson) : const {},
+      ),
+      subtasks: (json['subtasks'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioCrSubtaskInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      jobs: (json['jobs'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioJobInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      logs: (json['logs'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioCrDiffFileInfo {
+  const StudioCrDiffFileInfo({
+    required this.path,
+    required this.kind,
+    this.addedLines,
+    this.deletedLines,
+  });
+
+  final String path;
+  final String kind;
+  final int? addedLines;
+  final int? deletedLines;
+
+  factory StudioCrDiffFileInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCrDiffFileInfo(
+      path: json['path']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'modified',
+      addedLines: (json['addedLines'] as num?)?.toInt(),
+      deletedLines: (json['deletedLines'] as num?)?.toInt(),
+    );
+  }
+}
+
+class StudioCrDiffInfo {
+  const StudioCrDiffInfo({
+    required this.changeRequestId,
+    required this.executionMode,
+    this.worktreePath,
+    this.filesChanged = 0,
+    this.files = const [],
+    this.patch,
+    this.patchTruncated = false,
+  });
+
+  final String changeRequestId;
+  final String executionMode;
+  final String? worktreePath;
+  final int filesChanged;
+  final List<StudioCrDiffFileInfo> files;
+  final String? patch;
+  final bool patchTruncated;
+
+  factory StudioCrDiffInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCrDiffInfo(
+      changeRequestId: json['changeRequestId']?.toString() ?? '',
+      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      worktreePath: json['worktreePath']?.toString(),
+      filesChanged: (json['filesChanged'] as num?)?.toInt() ?? 0,
+      files: (json['files'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioCrDiffFileInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      patch: json['patch']?.toString(),
+      patchTruncated: json['patchTruncated'] == true,
+    );
+  }
+}
+
+class StudioGitChangeEntryInfo {
+  const StudioGitChangeEntryInfo({
+    required this.status,
+    required this.path,
+    this.staged = false,
+    this.unstaged = false,
+  });
+
+  final String status;
+  final String path;
+  final bool staged;
+  final bool unstaged;
+
+  factory StudioGitChangeEntryInfo.fromJson(Map<String, dynamic> json) {
+    return StudioGitChangeEntryInfo(
+      status: json['status']?.toString() ?? 'M',
+      path: json['path']?.toString() ?? '',
+      staged: json['staged'] == true,
+      unstaged: json['unstaged'] == true,
+    );
+  }
+}
+
+class StudioGitChangesInfo {
+  const StudioGitChangesInfo({
+    required this.projectId,
+    this.isGitRepo = false,
+    this.entries = const [],
+  });
+
+  final String projectId;
+  final bool isGitRepo;
+  final List<StudioGitChangeEntryInfo> entries;
+
+  factory StudioGitChangesInfo.fromJson(Map<String, dynamic> json) {
+    return StudioGitChangesInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      isGitRepo: json['isGitRepo'] == true,
+      entries: (json['entries'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) =>
+                StudioGitChangeEntryInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioGitDiffCellInfo {
+  const StudioGitDiffCellInfo({this.lineNo, required this.text});
+
+  final int? lineNo;
+  final String text;
+
+  factory StudioGitDiffCellInfo.fromJson(Map<String, dynamic> json) {
+    return StudioGitDiffCellInfo(
+      lineNo: (json['lineNo'] as num?)?.toInt(),
+      text: json['text']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioGitDiffRowInfo {
+  const StudioGitDiffRowInfo({
+    required this.kind,
+    this.hunkHeader,
+    this.left,
+    this.right,
+  });
+
+  final String kind;
+  final String? hunkHeader;
+  final StudioGitDiffCellInfo? left;
+  final StudioGitDiffCellInfo? right;
+
+  factory StudioGitDiffRowInfo.fromJson(Map<String, dynamic> json) {
+    final l = json['left'];
+    final r = json['right'];
+    return StudioGitDiffRowInfo(
+      kind: json['kind']?.toString() ?? 'context',
+      hunkHeader: json['hunkHeader']?.toString(),
+      left: l is Map
+          ? StudioGitDiffCellInfo.fromJson(Map<String, dynamic>.from(l))
+          : null,
+      right: r is Map
+          ? StudioGitDiffCellInfo.fromJson(Map<String, dynamic>.from(r))
+          : null,
+    );
+  }
+}
+
+class StudioGitFileDiffInfo {
+  const StudioGitFileDiffInfo({
+    required this.path,
+    required this.status,
+    this.additions = 0,
+    this.deletions = 0,
+    this.rows = const [],
+  });
+
+  final String path;
+  final String status;
+  final int additions;
+  final int deletions;
+  final List<StudioGitDiffRowInfo> rows;
+
+  factory StudioGitFileDiffInfo.fromJson(Map<String, dynamic> json) {
+    return StudioGitFileDiffInfo(
+      path: json['path']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'M',
+      additions: (json['additions'] as num?)?.toInt() ?? 0,
+      deletions: (json['deletions'] as num?)?.toInt() ?? 0,
+      rows: (json['rows'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => StudioGitDiffRowInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+    );
+  }
+}
+
+class StudioMediaProviderInfo {
+  const StudioMediaProviderInfo({
+    required this.id,
+    required this.name,
+    required this.modality,
+    this.baseUrl,
+    this.defaultModel,
+    this.hasApiKey = false,
+  });
+
+  final String id;
+  final String name;
+  final String modality;
+  final String? baseUrl;
+  final String? defaultModel;
+  final bool hasApiKey;
+
+  factory StudioMediaProviderInfo.fromJson(Map<String, dynamic> json) {
+    return StudioMediaProviderInfo(
+      id: json['id']?.toString() ?? '',
+      name: json['name']?.toString() ?? '',
+      modality: json['modality']?.toString() ?? 'image',
+      baseUrl: json['baseUrl']?.toString(),
+      defaultModel: json['defaultModel']?.toString(),
+      hasApiKey: json['hasApiKey'] == true,
     );
   }
 }

@@ -7,8 +7,15 @@ use crate::kernel::limits::{
     MAX_VIDEO_DURATION_SECS,
 };
 
-pub const STUDIO_MANIFEST_REL_PATH: &str = ".meerai/studio.jsonc";
-pub const STUDIO_CONSTITUTION_REL_PATH: &str = ".meerai/studio/constitution.md";
+pub const STUDIO_MANIFEST_REL_PATH: &str = "studio.jsonc";
+pub const STUDIO_CONSTITUTION_REL_PATH: &str = "CONSTITUTION.md";
+pub const STUDIO_PROMPTS_DIR: &str = "studio/prompts";
+pub const STUDIO_ROLES_DIR: &str = "studio/roles";
+pub const STUDIO_RENDERS_DIR: &str = "studio/renders";
+pub const STUDIO_PLAN_REL_PATH: &str = "studio/plan.json";
+pub const STUDIO_REVIEWS_REL_PATH: &str = "studio/reviews.json";
+pub const STUDIO_BOARD_RUNTIME_REL_PATH: &str = ".meerai/board-runtime.json";
+pub const CURRENT_STUDIO_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum KernelError {
@@ -29,7 +36,8 @@ pub enum StudioKindId {
     Video,
     Audio,
     Design,
-    AiDev,
+    #[serde(alias = "ai_dev")]
+    Dev,
     Motion,
     #[serde(rename = "spatial_3d")]
     Spatial3d,
@@ -45,7 +53,7 @@ impl StudioKindId {
             Self::Video => "video",
             Self::Audio => "audio",
             Self::Design => "design",
-            Self::AiDev => "ai_dev",
+            Self::Dev => "dev",
             Self::Motion => "motion",
             Self::Spatial3d => "spatial_3d",
             Self::ComicStory => "comic_story",
@@ -60,7 +68,7 @@ impl StudioKindId {
             Self::Video => Some(StudioModuleId::Video),
             Self::Audio => Some(StudioModuleId::Audio),
             Self::Design => Some(StudioModuleId::Design),
-            Self::AiDev => Some(StudioModuleId::AiDev),
+            Self::Dev => Some(StudioModuleId::Dev),
             Self::Motion => Some(StudioModuleId::Motion),
             Self::Spatial3d => Some(StudioModuleId::Spatial3d),
             Self::ComicStory => Some(StudioModuleId::ComicStory),
@@ -77,7 +85,8 @@ pub enum StudioModuleId {
     Video,
     Audio,
     Design,
-    AiDev,
+    #[serde(alias = "ai_dev")]
+    Dev,
     Motion,
     #[serde(rename = "spatial_3d")]
     Spatial3d,
@@ -92,7 +101,7 @@ impl StudioModuleId {
             Self::Video => "video",
             Self::Audio => "audio",
             Self::Design => "design",
-            Self::AiDev => "ai_dev",
+            Self::Dev => "dev",
             Self::Motion => "motion",
             Self::Spatial3d => "spatial_3d",
             Self::ComicStory => "comic_story",
@@ -194,11 +203,19 @@ fn default_cwd() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioManifest {
     pub project_name: String,
+    #[serde(default = "default_legacy_schema_version")]
+    pub studio_schema_version: u32,
     pub studio_kind: StudioKindId,
     #[serde(default)]
     pub modules: Vec<StudioModuleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
     #[serde(default = "default_constitution_path")]
     pub constitution: String,
     #[serde(default)]
@@ -211,6 +228,10 @@ pub struct StudioManifest {
     pub codegen: StudioCodegenConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<StudioPreviewConfig>,
+}
+
+fn default_legacy_schema_version() -> u32 {
+    1
 }
 
 fn default_constitution_path() -> String {
@@ -264,10 +285,17 @@ mod tests {
             "studio_kind": "game",
             "modules": ["game", "video", "game", "audio",],
             "target_runtime": "threejs_webgpu",
+            "default_provider": "openai",
+            "default_model": "gpt-5",
+            "default_effort": "high",
         }"#;
         let parsed = parse_manifest(raw).unwrap();
         assert_eq!(parsed.project_name, "Starlight");
+        assert_eq!(parsed.studio_schema_version, 1);
         assert_eq!(parsed.studio_kind, StudioKindId::Game);
+        assert_eq!(parsed.default_provider.as_deref(), Some("openai"));
+        assert_eq!(parsed.default_model.as_deref(), Some("gpt-5"));
+        assert_eq!(parsed.default_effort.as_deref(), Some("high"));
         assert_eq!(
             parsed.modules,
             vec![
@@ -282,11 +310,17 @@ mod tests {
 
     #[test]
     fn rejects_empty_name_and_oversized_manifest() {
-        let empty = r#"{ "project_name": "   ", "studio_kind": "ai_dev" }"#;
+        let empty = r#"{ "project_name": "   ", "studio_kind": "dev" }"#;
         assert!(matches!(
             parse_manifest(empty),
             Err(KernelError::Validation(_))
         ));
+
+        let legacy =
+            r#"{ "project_name": "Legacy", "studio_kind": "ai_dev", "modules": ["ai_dev"] }"#;
+        let parsed = parse_manifest(legacy).unwrap();
+        assert_eq!(parsed.studio_kind, StudioKindId::Dev);
+        assert_eq!(parsed.modules, vec![StudioModuleId::Dev]);
 
         let huge = " ".repeat(MAX_MANIFEST_BYTES + 1);
         assert!(matches!(

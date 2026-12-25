@@ -811,6 +811,35 @@ pub(super) async fn handle_set_hf_download_dir_with(
     }
 }
 
+pub(super) async fn handle_set_default_model_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: meerai_protocol::SetDefaultModelRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let provider = body.provider.trim();
+    let model = body.model.trim();
+    if provider.is_empty() || model.is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "provider and model must not be empty",
+        );
+    }
+    if let Err(err) = opener.select_model(provider, model).await {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &err.to_string(),
+        );
+    }
+    registry.emit_providers_updated();
+    handle_get_providers_with(opener).await
+}
+
 pub(super) async fn handle_delete_hf_model_with(
     opener: &Arc<dyn SessionOpener>,
     registry: &Arc<SessionRegistry>,

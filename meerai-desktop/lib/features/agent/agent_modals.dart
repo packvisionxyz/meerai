@@ -1,12 +1,13 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/oauth_completion_card.dart';
 import '../../ui/widgets/app_banner.dart';
+import '../../ui/widgets/command_palette_dialog.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/app_divider.dart';
 import '../../ui/widgets/search_field.dart';
@@ -15,7 +16,7 @@ import '../../ui/widgets/shells.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'agent_controller.dart';
 
-class CommandPaletteDialog extends StatefulWidget {
+class CommandPaletteDialog extends StatelessWidget {
   const CommandPaletteDialog({
     super.key,
     required this.controller,
@@ -26,232 +27,77 @@ class CommandPaletteDialog extends StatefulWidget {
   final ValueChanged<CommandItem> onRunCommand;
 
   @override
-  State<CommandPaletteDialog> createState() => _CommandPaletteDialogState();
-}
-
-class _PaletteEntry {
-  const _PaletteEntry.session(this.sessionId, this.title, this.subtitle)
-    : command = null;
-  const _PaletteEntry.command(this.command)
-    : sessionId = null,
-      title = '',
-      subtitle = '';
-
-  final String? sessionId;
-  final String title;
-  final String subtitle;
-  final CommandItem? command;
-}
-
-class _CommandPaletteDialogState extends State<CommandPaletteDialog> {
-  final TextEditingController _queryCtrl = TextEditingController();
-  int _selectedIndex = 0;
-
-  @override
-  void dispose() {
-    _queryCtrl.dispose();
-    super.dispose();
-  }
-
-  void _activate(_PaletteEntry entry) {
-    Navigator.of(context).pop();
-    if (entry.sessionId != null) {
-      unawaited(widget.controller.selectSession(entry.sessionId!));
-    } else if (entry.command != null) {
-      widget.onRunCommand(entry.command!);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final q = _queryCtrl.text.trim().toLowerCase();
     final seenSessionIds = <String>{};
-    final sessionEntries = <_PaletteEntry>[];
-    for (final s in widget.controller.sessions) {
+    final entries = <PaletteEntry<Object>>[];
+    for (final s in controller.sessions) {
       if (s.transient) continue;
       final title = (s.title?.trim().isNotEmpty ?? false)
           ? s.title!.trim()
           : s.id;
-      final subtitle = s.model ?? '';
-      if (q.isEmpty ||
-          title.toLowerCase().contains(q) ||
-          subtitle.toLowerCase().contains(q) ||
-          s.id.toLowerCase().contains(q)) {
-        seenSessionIds.add(s.id);
-        sessionEntries.add(_PaletteEntry.session(s.id, title, subtitle));
-      }
+      seenSessionIds.add(s.id);
+      entries.add(
+        PaletteEntry<Object>(
+          group: 'TASKS',
+          label: title,
+          subtitle: s.id,
+          trailing: s.model,
+          icon: Icons.chat_bubble_outline,
+          value: s.id,
+        ),
+      );
     }
-    for (final h in widget.controller.history) {
+    for (final h in controller.history) {
       if (seenSessionIds.contains(h.id)) continue;
       final title = (h.title?.trim().isNotEmpty ?? false)
           ? h.title!.trim()
           : h.id;
-      if (q.isEmpty ||
-          title.toLowerCase().contains(q) ||
-          h.id.toLowerCase().contains(q)) {
-        seenSessionIds.add(h.id);
-        sessionEntries.add(_PaletteEntry.session(h.id, title, 'History'));
-      }
+      seenSessionIds.add(h.id);
+      entries.add(
+        PaletteEntry<Object>(
+          group: 'TASKS',
+          label: title,
+          subtitle: h.id,
+          trailing: 'History',
+          icon: Icons.history,
+          value: h.id,
+        ),
+      );
     }
-    final commands = widget.controller.commands.where((c) {
-      if (q.isEmpty) return true;
-      return c.name.toLowerCase().contains(q) ||
-          c.label.toLowerCase().contains(q) ||
-          c.description.toLowerCase().contains(q) ||
-          c.group.toLowerCase().contains(q);
-    }).toList(growable: false);
+    for (final c in controller.commands) {
+      entries.add(
+        PaletteEntry<Object>(
+          group: 'COMMANDS',
+          label: c.name,
+          subtitle: c.description,
+          trailing: c.group,
+          icon: Icons.terminal,
+          value: c,
+        ),
+      );
+    }
 
-    final entries = <_PaletteEntry>[
-      ...sessionEntries,
-      for (final c in commands) _PaletteEntry.command(c),
-    ];
-    final activeIndex = entries.isEmpty
-        ? 0
-        : _selectedIndex.clamp(0, entries.length - 1);
-
-    return DialogShell(
-      key: const Key('agent-command-palette-dialog'),
+    return GroupedSearchPaletteDialog<Object>(
+      dialogKey: const Key('agent-command-palette-dialog'),
+      searchKey: const Key('agent-command-palette-input'),
       title: 'Search & Commands',
-      icon: Icons.search,
+      searchHint: 'Type a command or task name…',
+      emptyTitle: 'No matching commands or tasks.',
       maxWidth: 580,
       maxHeight: 520,
       footer: Text(
         '↑↓ navigate · Enter run · Esc close',
         style: TextStyle(fontSize: 12, color: colors.mutedForeground),
       ),
-      child: Focus(
-        onKeyEvent: (node, event) {
-          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-            return KeyEventResult.ignored;
-          }
-          if (entries.isNotEmpty) {
-            if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-              setState(() => _selectedIndex = (activeIndex + 1) % entries.length);
-              return KeyEventResult.handled;
-            }
-            if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-              setState(
-                () => _selectedIndex =
-                    (activeIndex - 1 + entries.length) % entries.length,
-              );
-              return KeyEventResult.handled;
-            }
-            if (event.logicalKey == LogicalKeyboardKey.enter ||
-                event.logicalKey == LogicalKeyboardKey.numpadEnter) {
-              _activate(entries[activeIndex]);
-              return KeyEventResult.handled;
-            }
-          }
-          return KeyEventResult.ignored;
-        },
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.lg,
-                AppSpacing.md,
-                AppSpacing.lg,
-                AppSpacing.md,
-              ),
-              child: SearchField(
-                fieldKey: const Key('agent-command-palette-input'),
-                controller: _queryCtrl,
-                autofocus: true,
-                hintText: 'Type a command or task name…',
-                onChanged: (_) => setState(() => _selectedIndex = 0),
-              ),
-            ),
-            const AppDivider(),
-            Expanded(
-              child: entries.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No matching commands or tasks.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.all(AppSpacing.sm),
-                      children: [
-                        if (sessionEntries.isNotEmpty) ...[
-                          const ModalNavGroupLabel(
-                            label: 'TASKS',
-                            first: true,
-                          ),
-                          for (var i = 0; i < sessionEntries.length; i++)
-                            ListTile(
-                              dense: true,
-                              selected: i == activeIndex,
-                              selectedTileColor: colors.sidebarAccent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: AppRadii.radiusMd,
-                              ),
-                              title: Text(
-                                sessionEntries[i].title,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontSize: 13.5),
-                              ),
-                              trailing: Text(
-                                sessionEntries[i].subtitle,
-                                style: AppTypography.monoStyle(
-                                  12,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                              onTap: () => _activate(entries[i]),
-                            ),
-                        ],
-                        if (commands.isNotEmpty) ...[
-                          const ModalNavGroupLabel(label: 'COMMANDS'),
-                          for (var i = 0; i < commands.length; i++)
-                            ListTile(
-                              dense: true,
-                              selected:
-                                  (sessionEntries.length + i) == activeIndex,
-                              selectedTileColor: colors.sidebarAccent,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: AppRadii.radiusMd,
-                              ),
-                              title: Row(
-                                children: [
-                                  Text(
-                                    commands[i].name,
-                                    style: AppTypography.monoStyle(
-                                      13,
-                                      color: colors.foreground,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      commands[i].description,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.bodySmall,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              trailing: Text(
-                                commands[i].group,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                              onTap: () =>
-                                  _activate(entries[sessionEntries.length + i]),
-                            ),
-                        ],
-                      ],
-                    ),
-            ),
-          ],
-        ),
-      ),
+      entries: entries,
+      onSelected: (value) {
+        if (value is String) {
+          unawaited(controller.selectSession(value));
+        } else if (value is CommandItem) {
+          onRunCommand(value);
+        }
+      },
     );
   }
 }
@@ -444,7 +290,6 @@ class McpServersDialog extends StatefulWidget {
 
 class _McpServersDialogState extends State<McpServersDialog> {
   final Map<String, String> _authorizeUrls = {};
-  final Map<String, TextEditingController> _pasteCtrls = {};
   Timer? _oauthPollTimer;
   bool _pollingMcp = false;
   bool _busy = false;
@@ -471,9 +316,6 @@ class _McpServersDialogState extends State<McpServersDialog> {
   void dispose() {
     widget.controller.removeListener(_syncAuthorizedServers);
     _oauthPollTimer?.cancel();
-    for (final c in _pasteCtrls.values) {
-      c.dispose();
-    }
     super.dispose();
   }
 
@@ -521,7 +363,6 @@ class _McpServersDialogState extends State<McpServersDialog> {
     if (done.isEmpty) return;
     for (final name in done) {
       _authorizeUrls.remove(name);
-      _pasteCtrls[name]?.clear();
     }
     _stopOAuthPollTimerIfIdle();
     if (mounted) setState(() {});
@@ -529,7 +370,6 @@ class _McpServersDialogState extends State<McpServersDialog> {
 
   void _dismissAuthorize(String server) {
     _authorizeUrls.remove(server);
-    _pasteCtrls[server]?.clear();
     _stopOAuthPollTimerIfIdle();
     if (mounted) setState(() {});
   }
@@ -568,8 +408,8 @@ class _McpServersDialogState extends State<McpServersDialog> {
     await widget.controller.runHostAction('/mcp trust');
   }
 
-  Future<void> _completeOAuth(String server, TextEditingController ctrl) async {
-    final input = ctrl.text.trim();
+  Future<void> _completeOAuth(String server, String rawInput) async {
+    final input = rawInput.trim();
     if (input.isEmpty) return;
     setState(() {
       _busy = true;
@@ -584,14 +424,6 @@ class _McpServersDialogState extends State<McpServersDialog> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  Future<void> _copyAuthUrl(String url) async {
-    await Clipboard.setData(ClipboardData(text: url));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied authorize URL.')),
-    );
   }
 
   @override
@@ -660,15 +492,12 @@ class _McpServersDialogState extends State<McpServersDialog> {
                               statusLower == 'needs auth' ||
                               statusLower == 'expired';
                           final authUrl = _authorizeUrls[srv.name];
-                          final pasteCtrl = _pasteCtrls.putIfAbsent(
-                            srv.name,
-                            () => TextEditingController(),
-                          );
                           return Container(
                             padding: const EdgeInsets.all(AppSpacing.md),
                             decoration: BoxDecoration(
                               color: colors.card,
-                              borderRadius: AppRadii.radiusMd,
+                              borderRadius: AppRadii.radiusLg,
+                              border: Border.all(color: colors.border),
                             ),
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -725,113 +554,13 @@ class _McpServersDialogState extends State<McpServersDialog> {
                                 ],
                                 if (authUrl != null) ...[
                                   const SizedBox(height: 8),
-                                  Container(
-                                    padding: const EdgeInsets.all(8),
-                                    decoration: BoxDecoration(
-                                      color: colors.background,
-                                      borderRadius: AppRadii.radiusSm,
-                                      border: Border.all(
-                                        color: colors.hairline,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: SelectableText(
-                                            authUrl,
-                                            style: AppTypography.monoStyle(
-                                              11.5,
-                                              color: colors.mutedForeground,
-                                            ),
-                                          ),
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Copy URL',
-                                          onPressed: () =>
-                                              unawaited(_copyAuthUrl(authUrl)),
-                                          icon: const Icon(
-                                            Icons.copy,
-                                            size: 14,
-                                          ),
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                            width: 26,
-                                            height: 26,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Open in browser',
-                                          onPressed: () {
-                                            final uri = Uri.tryParse(authUrl);
-                                            if (uri != null) {
-                                              unawaited(
-                                                launchUrl(
-                                                  uri,
-                                                  mode: LaunchMode
-                                                      .externalApplication,
-                                                ),
-                                              );
-                                            }
-                                          },
-                                          icon: const Icon(
-                                            Icons.open_in_new,
-                                            size: 14,
-                                          ),
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                            width: 26,
-                                            height: 26,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Dismiss',
-                                          onPressed: () =>
-                                              _dismissAuthorize(srv.name),
-                                          icon: const Icon(
-                                            Icons.close,
-                                            size: 14,
-                                          ),
-                                          constraints:
-                                              const BoxConstraints.tightFor(
-                                            width: 26,
-                                            height: 26,
-                                          ),
-                                          padding: EdgeInsets.zero,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: TextField(
-                                          controller: pasteCtrl,
-                                          enabled: !_busy,
-                                          decoration: const InputDecoration(
-                                            hintText:
-                                                'Paste OAuth callback URL…',
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      FilledButton(
-                                        style: AppButtonStyles.compactFilled(
-                                          context,
-                                        ),
-                                        onPressed: _busy
-                                            ? null
-                                            : () => unawaited(
-                                                _completeOAuth(
-                                                  srv.name,
-                                                  pasteCtrl,
-                                                ),
-                                              ),
-                                        child: const Text('Complete'),
-                                      ),
-                                    ],
+                                  OAuthCompletionCard(
+                                    authorizeUrl: authUrl,
+                                    busy: _busy,
+                                    hintText: 'Paste OAuth callback URL…',
+                                    onComplete: (val) =>
+                                        _completeOAuth(srv.name, val),
+                                    onCancel: () => _dismissAuthorize(srv.name),
                                   ),
                                 ],
                               ],

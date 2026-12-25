@@ -8,6 +8,7 @@ class TapSurface extends StatefulWidget {
     required this.child,
     this.onTap,
     this.onLongPress,
+    this.onSecondaryTapUp,
     this.tooltip,
     this.borderRadius,
     this.color,
@@ -25,6 +26,7 @@ class TapSurface extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final GestureTapUpCallback? onSecondaryTapUp;
   final String? tooltip;
   final BorderRadius? borderRadius;
   final Color? color;
@@ -50,7 +52,10 @@ class _TapSurfaceState extends State<TapSurface> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final radius = widget.borderRadius ?? AppRadii.radiusMd;
-    final enabled = widget.onTap != null || widget.onLongPress != null;
+    final enabled =
+        widget.onTap != null ||
+        widget.onLongPress != null ||
+        widget.onSecondaryTapUp != null;
     final useBleed = widget.bleedHorizontal > 0;
 
     Widget surface;
@@ -74,6 +79,7 @@ class _TapSurfaceState extends State<TapSurface> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           onLongPress: widget.onLongPress,
+          onSecondaryTapUp: widget.onSecondaryTapUp,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
@@ -129,6 +135,7 @@ class _TapSurfaceState extends State<TapSurface> {
               hoverColor: Colors.transparent,
               onTap: widget.onTap,
               onLongPress: widget.onLongPress,
+              onSecondaryTapUp: widget.onSecondaryTapUp,
               child: widget.child,
             ),
           ),

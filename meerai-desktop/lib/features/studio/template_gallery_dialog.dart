@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
+import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/shells.dart';
 import 'studio_controller.dart';
 
@@ -14,6 +16,8 @@ class TemplateGalleryResult {
     required this.studioKind,
     required this.modules,
     this.targetRuntime,
+    this.gitUserName,
+    this.gitUserEmail,
   });
 
   final String name;
@@ -22,6 +26,8 @@ class TemplateGalleryResult {
   final String studioKind;
   final List<String> modules;
   final String? targetRuntime;
+  final String? gitUserName;
+  final String? gitUserEmail;
 }
 
 class TemplateGalleryDialog extends StatefulWidget {
@@ -29,10 +35,20 @@ class TemplateGalleryDialog extends StatefulWidget {
     super.key,
     required this.templates,
     this.pickDirectory,
+    this.initialRootPath,
+    this.initialName,
+    this.initialGitUserName,
+    this.initialGitUserEmail,
+    this.bannerMessage,
   });
 
   final List<StudioTemplateInfo> templates;
   final PickDirectoryCallback? pickDirectory;
+  final String? initialRootPath;
+  final String? initialName;
+  final String? initialGitUserName;
+  final String? initialGitUserEmail;
+  final String? bannerMessage;
 
   @override
   State<TemplateGalleryDialog> createState() => _TemplateGalleryDialogState();
@@ -41,6 +57,8 @@ class TemplateGalleryDialog extends StatefulWidget {
 class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _pathController = TextEditingController();
+  final TextEditingController _gitNameController = TextEditingController();
+  final TextEditingController _gitEmailController = TextEditingController();
   StudioTemplateInfo? _selected;
   Set<String> _modules = <String>{};
   String? _validationError;
@@ -51,12 +69,54 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     if (widget.templates.isNotEmpty) {
       _selectTemplate(widget.templates.first);
     }
+    final initialRoot = widget.initialRootPath?.trim() ?? '';
+    if (initialRoot.isNotEmpty) {
+      _pathController.text = initialRoot;
+    }
+    final initialName = widget.initialName?.trim() ?? '';
+    if (initialName.isNotEmpty) {
+      _nameController.text = initialName;
+    } else if (initialRoot.isNotEmpty) {
+      final base = p.basename(initialRoot);
+      if (base.isNotEmpty && base != '.' && base != '/') {
+        _nameController.text = base;
+      }
+    }
+    final initialGitName = widget.initialGitUserName?.trim() ?? '';
+    if (initialGitName.isNotEmpty) {
+      _gitNameController.text = initialGitName;
+    }
+    final initialGitEmail = widget.initialGitUserEmail?.trim() ?? '';
+    if (initialGitEmail.isNotEmpty) {
+      _gitEmailController.text = initialGitEmail;
+    }
+  }
+
+  Future<void> _browseDirectory() async {
+    final current = _pathController.text.trim();
+    final initialDir = current.isEmpty ? null : current;
+    final picked = await resolvePickDirectory(widget.pickDirectory)(
+      initialDirectory: initialDir,
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    setState(() {
+      _pathController.text = picked;
+      if (_nameController.text.trim().isEmpty) {
+        final base = p.basename(picked);
+        if (base.isNotEmpty && base != '.' && base != '/') {
+          _nameController.text = base;
+        }
+      }
+      _validationError = null;
+    });
   }
 
   @override
   void dispose() {
     _nameController.dispose();
     _pathController.dispose();
+    _gitNameController.dispose();
+    _gitEmailController.dispose();
     super.dispose();
   }
 
@@ -84,6 +144,8 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
       setState(() => _validationError = 'Project directory is required.');
       return;
     }
+    final gitName = _gitNameController.text.trim();
+    final gitEmail = _gitEmailController.text.trim();
     Navigator.of(context).pop(
       TemplateGalleryResult(
         name: name,
@@ -92,6 +154,8 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
         studioKind: template.studioKind,
         modules: _modules.toList(growable: false),
         targetRuntime: template.targetRuntime,
+        gitUserName: gitName.isEmpty ? null : gitName,
+        gitUserEmail: gitEmail.isEmpty ? null : gitEmail,
       ),
     );
   }
@@ -101,19 +165,52 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     final colors = AppColors.of(context);
     final groups = <(String, String)>[
       ('flagship', 'Flagship Studios'),
-      ('hybrid', 'Hybrid Launch Workspaces'),
       ('extended', 'Extended Blueprints'),
     ];
+    final isSetupMode =
+        widget.bannerMessage != null && widget.bannerMessage!.isNotEmpty;
     return DialogShell(
-      title: 'New Studio Project',
+      title: isSetupMode ? 'Setup Studio Project' : 'New Studio Project',
       icon: Icons.auto_awesome_mosaic_outlined,
       maxWidth: 820,
-      maxHeight: 620,
+      maxHeight: 660,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (isSetupMode) ...[
+              Container(
+                key: const Key('studio-template-banner'),
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.tintFill(colors.warning),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: colors.warning.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.info_outline, size: 15, color: colors.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.bannerMessage!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.foreground,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             Expanded(
               child: ListView(
                 children: [
@@ -177,19 +274,33 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                     ),
                   ),
                 ),
-                if (widget.pickDirectory != null) ...[
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: () async {
-                      final picked = await widget.pickDirectory!();
-                      if (picked != null && picked.isNotEmpty) {
-                        _pathController.text = picked;
-                      }
-                    },
-                    child: const Text('Browse'),
-                  ),
-                ],
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  key: const Key('studio-template-browse'),
+                  onPressed: _browseDirectory,
+                  icon: const Icon(Icons.folder_open_outlined, size: 14),
+                  label: const Text('Browse…'),
+                ),
               ],
+            ),
+            const SizedBox(height: 8),
+            GitAuthorFields(
+              nameController: _gitNameController,
+              emailController: _gitEmailController,
+              nameKey: const Key('studio-template-git-name'),
+              emailKey: const Key('studio-template-git-email'),
+            ),
+            if (_selected != null && _selected!.description.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                _selected!.description,
+                style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+              ),
+            ],
+            const SizedBox(height: 4),
+            Text(
+              'Creates studio.jsonc, CONSTITUTION.md, src/, assets/, studio/, and docs/ so this folder stays clean and portable.',
+              style: TextStyle(fontSize: 11, color: colors.mutedForeground),
             ),
             const SizedBox(height: 10),
             Wrap(
@@ -206,19 +317,22 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                   ),
                 ),
                 for (final moduleId in allStudioModules)
-                  FilterChip(
-                    key: Key('studio-template-module-$moduleId'),
-                    label: Text(studioModuleLabel(moduleId)),
-                    selected: _modules.contains(moduleId),
-                    onSelected: (selected) {
-                      setState(() {
-                        if (selected) {
-                          _modules.add(moduleId);
-                        } else {
-                          _modules.remove(moduleId);
-                        }
-                      });
-                    },
+                  Tooltip(
+                    message: studioModuleDescription(moduleId),
+                    child: FilterChip(
+                      key: Key('studio-template-module-$moduleId'),
+                      label: Text(studioModuleLabel(moduleId)),
+                      selected: _modules.contains(moduleId),
+                      onSelected: (selected) {
+                        setState(() {
+                          if (selected) {
+                            _modules.add(moduleId);
+                          } else {
+                            _modules.remove(moduleId);
+                          }
+                        });
+                      },
+                    ),
                   ),
               ],
             ),
@@ -300,7 +414,55 @@ class _TemplateCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11, color: colors.mutedForeground),
             ),
+            const SizedBox(height: 6),
+            Wrap(
+              key: Key('studio-template-card-modules-${template.id}'),
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                if (template.modules.isEmpty)
+                  _ModulePill(label: 'Pick modules', colors: colors, muted: true)
+                else
+                  for (final moduleId in template.modules)
+                    _ModulePill(
+                      label: studioModuleLabel(moduleId),
+                      colors: colors,
+                    ),
+              ],
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ModulePill extends StatelessWidget {
+  const _ModulePill({
+    required this.label,
+    required this.colors,
+    this.muted = false,
+  });
+
+  final String label;
+  final AppColors colors;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      decoration: BoxDecoration(
+        color: muted ? colors.muted : colors.background,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w500,
+          color: muted ? colors.mutedForeground : colors.foreground,
         ),
       ),
     );

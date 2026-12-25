@@ -1,61 +1,40 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../api/agent_api_client.dart';
+import '../../api/client_factories.dart';
 import '../../api/protocol_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
 import '../../plugins/desktop_plugin.dart';
 import '../../shell/file_drop_service.dart';
-import '../../shell/meerai_shell.dart';
+import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
 import '../../shell/shell_overlays.dart';
 import '../../theme/app_theme.dart';
-import '../../ui/settings_window.dart';
+import '../../ui/pick_directory.dart';
+import '../../ui/shared/composer_attachments.dart';
 import '../../ui/shared/model_picker_dialog.dart';
-import '../../ui/widgets/activity_row.dart';
-import '../../ui/widgets/timeline_grouper.dart';
-import '../../ui/widgets/brand_mark.dart';
-import '../../ui/widgets/chat_scroll.dart';
+import '../../ui/widgets/chat_commands.dart';
+import '../../ui/widgets/chat_composer_binding.dart';
+import '../../ui/widgets/chat_section.dart';
 import '../../ui/widgets/composer.dart';
-import '../../ui/widgets/composer_model_indicator.dart';
+import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/confirm_dialog.dart';
-import '../../ui/widgets/empty_state.dart';
+import '../../ui/widgets/drawer_tab_controller.dart';
 import '../../ui/widgets/file_drop_zone.dart';
-import '../../ui/widgets/app_icons.dart';
-import '../../ui/widgets/resizable_pane.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/starter_prompts.dart';
-import '../../ui/widgets/transcript.dart';
-import '../../ui/widgets/workbench_header.dart';
+import '../../ui/widgets/workbench_scaffold.dart';
+import 'agent_chat_canvas.dart';
 import 'agent_controller.dart';
 import 'agent_drawer_panel.dart';
 import 'agent_modals.dart';
 import 'agent_session_rail.dart';
-import 'agent_transcript_cards.dart';
-
-const List<StarterPrompt> _starterPrompts = [
-  StarterPrompt(
-    icon: Icons.account_tree_outlined,
-    title: 'Explore this repository',
-    prompt: 'Summarize the architecture, key crates/packages, and test commands in this repository.',
-  ),
-  StarterPrompt(
-    icon: Icons.rate_review_outlined,
-    title: 'Review recent changes',
-    prompt: 'Inspect git status and diff, then flag any bugs, regressions, or missing tests.',
-  ),
-  StarterPrompt(
-    icon: Icons.bug_report_outlined,
-    title: 'Fix a failing test',
-    prompt: 'Run the relevant tests, diagnose any failure, and propose the smallest fix.',
-  ),
-];
 
 class AgentModeView extends StatefulWidget {
   const AgentModeView({
@@ -66,6 +45,7 @@ class AgentModeView extends StatefulWidget {
     this.clientFactory,
     this.pickDirectory,
     this.pickFile,
+    this.ideLauncher,
     this.onHostThemeChanged,
     this.onOpenProviders,
     this.onOpenHfModels,
@@ -76,6 +56,7 @@ class AgentModeView extends StatefulWidget {
     this.onReorderSessions,
     this.hiddenWorkspaces = const <String>[],
     this.onSetWorkspaceHidden,
+    this.draftStore,
   });
 
   final DaemonController daemonController;
@@ -84,6 +65,7 @@ class AgentModeView extends StatefulWidget {
   final AgentClientFactory? clientFactory;
   final PickDirectoryCallback? pickDirectory;
   final PickFileCallback? pickFile;
+  final IdeLauncher? ideLauncher;
   final ValueChanged<ThemeTokens>? onHostThemeChanged;
   final FutureOr<void> Function(String?)? onOpenProviders;
   final FutureOr<void> Function()? onOpenHfModels;
@@ -95,46 +77,40 @@ class AgentModeView extends StatefulWidget {
   onReorderSessions;
   final List<String> hiddenWorkspaces;
   final Future<void> Function(String path, bool hidden)? onSetWorkspaceHidden;
+  final ComposerDraftStore? draftStore;
 
   @override
   State<AgentModeView> createState() => _AgentModeViewState();
 }
 
-class _AutocompleteState {
-  const _AutocompleteState({
-    this.items = const [],
-    this.popupKey,
-    this.isSlash = false,
-  });
-
-  final List<AutocompleteItem> items;
-  final Key? popupKey;
-  final bool isSlash;
-}
-
 class _AgentModeViewState extends State<AgentModeView> {
   late final AgentApiClient _apiClient;
   late final AgentController _agent;
-  final TextEditingController _composerCtrl = TextEditingController();
-  final FocusNode _composerFocusNode = FocusNode();
-  final ScrollController _scrollCtrl = ScrollController();
   final GlobalKey _drawerPanelKey = GlobalKey();
-  String _foldedCacheKey = '';
-  List<TimelineItem> _cachedFolded = const [];
-  final Map<String, GlobalKey> _terminalKeys = {};
-  final ValueNotifier<_AutocompleteState> _autocomplete = ValueNotifier(
-    const _AutocompleteState(),
-  );
+  late final ChatComposerBinding _composer;
+  final DrawerTabController<AgentDrawerTab> _drawerCtrl =
+      DrawerTabController<AgentDrawerTab>(idPrefix: 'tab');
 
-  final List<AgentRightTabInstance> _openTabs = [];
-  String? _activeTabId;
+  TextEditingController get _composerCtrl => _composer.textController;
+  FocusNode get _composerFocusNode => _composer.focusNode;
+  ScrollController get _scrollCtrl => _composer.scrollController;
+  ChatAutocompleteController get _autocomplete => _composer.autocomplete;
+  ComposerDraftBinding get _draftBinding => _composer.draft;
+
   bool _drawerOpen = false;
-  int _tabSeq = 0;
   int? _highlightedDiffLine;
   bool _backendInitialized = false;
   double _localLeftWidth = 240;
-  double _localRightWidth = 640;
+  double _localRightWidth = 520;
   ThemeTokens? _lastReportedTheme;
+
+  String _computeDraftKey() {
+    final sid = _agent.activeSessionId;
+    if (sid != null && sid.isNotEmpty) {
+      return 'agent:session:$sid';
+    }
+    return 'agent:new:${_agent.workspaceRoot}';
+  }
 
   @override
   void initState() {
@@ -148,7 +124,19 @@ class _AgentModeViewState extends State<AgentModeView> {
         : AgentApiClient(target: target, bridge: bridge);
     _agent = AgentController(client: _apiClient);
     _agent.addListener(_syncToChrome);
-    _composerCtrl.addListener(_onComposerChanged);
+    _composer = ChatComposerBinding(
+      store: widget.draftStore ?? ComposerDraftStore.instance,
+      bootstrapKey: 'agent:new:',
+      trackAttachments: true,
+      shouldMigrateDraft: (prevKey, nextKey) {
+        final createdId = _agent.lastCreatedSessionId;
+        return createdId != null &&
+            prevKey == 'agent:new:${_agent.workspaceRoot}' &&
+            nextKey == 'agent:session:$createdId';
+      },
+      onChanged: _updateAutocomplete,
+    );
+    _composer.attach(_computeDraftKey());
     widget.daemonController.addListener(_onDaemonChanged);
     _registerChromeCallbacks();
     if (widget.daemonController.isRunning) {
@@ -160,6 +148,12 @@ class _AgentModeViewState extends State<AgentModeView> {
   @override
   void didUpdateWidget(covariant AgentModeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.draftStore != widget.draftStore) {
+      _draftBinding.updateStore(
+        widget.draftStore ?? ComposerDraftStore.instance,
+        _computeDraftKey(),
+      );
+    }
     if (oldWidget.daemonController != widget.daemonController) {
       oldWidget.daemonController.removeListener(_onDaemonChanged);
       widget.daemonController.addListener(_onDaemonChanged);
@@ -230,33 +224,20 @@ class _AgentModeViewState extends State<AgentModeView> {
     }
   }
 
-  AgentRightTabInstance _makeTab(AgentDrawerTab kind) {
-    _tabSeq++;
-    final countOfKind = _openTabs.where((t) => t.kind == kind).length;
-    final title = (kind == AgentDrawerTab.terminal && countOfKind > 0)
-        ? '${kind.label} ${countOfKind + 1}'
+  String _titleForAgentTab(AgentDrawerTab kind, int existingCount) {
+    return (kind == AgentDrawerTab.terminal && existingCount > 0)
+        ? '${kind.label} ${existingCount + 1}'
         : kind.label;
-    return AgentRightTabInstance(id: 'tab-$_tabSeq', kind: kind, title: title);
-  }
-
-  void _openKindInternal(AgentDrawerTab kind, {bool allowDuplicate = false}) {
-    if (!allowDuplicate) {
-      for (final existing in _openTabs) {
-        if (existing.kind == kind) {
-          _activeTabId = existing.id;
-          return;
-        }
-      }
-    }
-    final nextTab = _makeTab(kind);
-    _openTabs.add(nextTab);
-    _activeTabId = nextTab.id;
   }
 
   void _openTabKind(AgentDrawerTab kind, {bool allowDuplicate = false}) {
     setState(() {
       _drawerOpen = true;
-      _openKindInternal(kind, allowDuplicate: allowDuplicate);
+      _drawerCtrl.openKind(
+        kind,
+        titleBuilder: _titleForAgentTab,
+        allowDuplicate: allowDuplicate,
+      );
     });
     widget.chrome?.setAgentRightRailOpen(true);
     if (kind == AgentDrawerTab.memory) {
@@ -270,48 +251,32 @@ class _AgentModeViewState extends State<AgentModeView> {
     final clean = path.trim().replaceAll('\\', '/');
     if (clean.isEmpty) return;
     final normalized = clean.startsWith('./') ? clean.substring(2) : clean;
+    final base = p.basename(normalized);
     setState(() {
       _drawerOpen = true;
-      for (final existing in _openTabs) {
-        if (existing.kind == AgentDrawerTab.artifact &&
-            existing.artifactPath == normalized) {
-          _activeTabId = existing.id;
-          return;
-        }
-      }
-      _tabSeq++;
-      final base = p.basename(normalized);
-      final nextTab = AgentRightTabInstance(
-        id: 'tab-$_tabSeq',
-        kind: AgentDrawerTab.artifact,
-        title: base.isNotEmpty ? base : AgentDrawerTab.artifact.label,
-        artifactPath: normalized,
-        artifactContent: content,
+      _drawerCtrl.openKind(
+        AgentDrawerTab.artifact,
+        titleBuilder: (_, _) =>
+            base.isNotEmpty ? base : AgentDrawerTab.artifact.label,
+        extraPath: normalized,
+        extraContent: content,
       );
-      _openTabs.add(nextTab);
-      _activeTabId = nextTab.id;
     });
     widget.chrome?.setAgentRightRailOpen(true);
   }
 
   void _closeTabInstance(String id) {
+    final becameEmpty = _drawerCtrl.closeTab(id);
     setState(() {
-      final idx = _openTabs.indexWhere((t) => t.id == id);
-      if (idx == -1) return;
-      _openTabs.removeAt(idx);
-      _terminalKeys.remove(id);
-      if (_openTabs.isEmpty) {
-        _activeTabId = null;
+      if (becameEmpty) {
         _drawerOpen = false;
-      } else if (_activeTabId == id) {
-        final nextIdx = idx.clamp(0, _openTabs.length - 1);
-        _activeTabId = _openTabs[nextIdx].id;
       }
     });
-    widget.chrome?.setAgentRightRailOpen(_drawerOpen && _openTabs.isNotEmpty);
+    widget.chrome?.setAgentRightRailOpen(_drawerOpen && !becameEmpty);
   }
 
   void _syncToChrome() {
+    _draftBinding.syncKey(_computeDraftKey());
     final tokens = _agent.hostInfo?.settings.theme;
     if (tokens != null && tokens != _lastReportedTheme) {
       _lastReportedTheme = tokens;
@@ -319,17 +284,7 @@ class _AgentModeViewState extends State<AgentModeView> {
         widget.onHostThemeChanged?.call(tokens);
       });
     }
-    var diffAdditions = 0;
-    var diffDeletions = 0;
-    var hasDiffTotals = false;
-    for (final change in _agent.fileChanges) {
-      final cached = _agent.cachedDiff(change.path);
-      if (cached != null) {
-        diffAdditions += cached.additions;
-        diffDeletions += cached.deletions;
-        hasDiffTotals = true;
-      }
-    }
+    final totals = _agent.diffTotals;
     final activeTasksCount =
         _agent.queuedPrompts.length + (_agent.isRunning ? 1 : 0);
     widget.chrome?.updateAgent(
@@ -341,9 +296,9 @@ class _AgentModeViewState extends State<AgentModeView> {
       workspaceRoot: _agent.workspaceRoot,
       queuedCount: _agent.queuedPrompts.length,
       changedFilesCount: _agent.fileChanges.length,
-      diffAdditions: diffAdditions,
-      diffDeletions: diffDeletions,
-      hasDiffTotals: hasDiffTotals,
+      diffAdditions: totals.additions,
+      diffDeletions: totals.deletions,
+      hasDiffTotals: totals.hasTotals,
       activeTasksCount: activeTasksCount,
       pendingApprovals: _agent.activeSession?.pendingApprovals ?? const [],
       pendingQuestions: _agent.activeSession?.pendingQuestions ?? const [],
@@ -353,26 +308,18 @@ class _AgentModeViewState extends State<AgentModeView> {
   @override
   void dispose() {
     widget.daemonController.removeListener(_onDaemonChanged);
+    widget.chrome?.agentActions.clear();
     widget.chrome?.removeListener(_onChromeChanged);
     _agent.removeListener(_syncToChrome);
-    _composerCtrl.removeListener(_onComposerChanged);
-    _composerCtrl.dispose();
-    _composerFocusNode.dispose();
-    _scrollCtrl.dispose();
-    _autocomplete.dispose();
+    _draftBinding.detach();
+    _composer.dispose();
+    _drawerCtrl.dispose();
     _agent.dispose();
     _apiClient.close();
     super.dispose();
   }
 
-  void _clearAutocomplete() {
-    if (_autocomplete.value.items.isNotEmpty ||
-        _autocomplete.value.popupKey != null) {
-      _autocomplete.value = const _AutocompleteState();
-    }
-  }
-
-  void _onComposerChanged() {
+  void _updateAutocomplete() {
     final text = _composerCtrl.text;
     final bridge = widget.bridge ?? MeeraiRustBridge.instance;
     if (text.startsWith('/') && !text.contains(' ')) {
@@ -388,23 +335,25 @@ class _AgentModeViewState extends State<AgentModeView> {
                   },
                 )
                 .toList(growable: false);
-      _autocomplete.value = _AutocompleteState(
-        isSlash: true,
-        popupKey: const Key('slash-autocomplete-popup'),
-        items: matches
-            .take(8)
-            .map(
-              (item) => AutocompleteItem(
-                title: item['name']?.toString() ?? '',
-                subtitle: item['description']?.toString() ?? '',
-                insertText:
-                    item['insert']?.toString() ??
-                    item['name']?.toString() ??
-                    '',
-                icon: Icons.terminal,
-              ),
-            )
-            .toList(growable: false),
+      _autocomplete.setCustom(
+        ChatAutocompleteState(
+          isSlash: true,
+          popupKey: const Key('slash-autocomplete-popup'),
+          items: matches
+              .take(8)
+              .map(
+                (item) => AutocompleteItem(
+                  title: item['name']?.toString() ?? '',
+                  subtitle: item['description']?.toString() ?? '',
+                  insertText:
+                      item['insert']?.toString() ??
+                      item['name']?.toString() ??
+                      '',
+                  icon: Icons.terminal,
+                ),
+              )
+              .toList(growable: false),
+        ),
       );
       return;
     }
@@ -417,70 +366,48 @@ class _AgentModeViewState extends State<AgentModeView> {
             .where((f) => f.toLowerCase().contains(query))
             .take(8)
             .toList(growable: false);
-        _autocomplete.value = _AutocompleteState(
-          isSlash: false,
-          popupKey: const Key('mention-autocomplete-popup'),
-          items: files
-              .map(
-                (path) => AutocompleteItem(
-                  title: path,
-                  insertText: path,
-                  icon: Icons.description_outlined,
-                ),
-              )
-              .toList(growable: false),
+        _autocomplete.setCustom(
+          ChatAutocompleteState(
+            isSlash: false,
+            popupKey: const Key('mention-autocomplete-popup'),
+            items: files
+                .map(
+                  (path) => AutocompleteItem(
+                    title: path,
+                    insertText: path,
+                    icon: Icons.description_outlined,
+                  ),
+                )
+                .toList(growable: false),
+          ),
         );
         return;
       }
     }
 
-    _clearAutocomplete();
+    _autocomplete.clear();
   }
 
-  void _selectAutocomplete(AutocompleteItem item) {
-    if (_autocomplete.value.isSlash) {
-      _composerCtrl.value = TextEditingValue(
-        text: item.insertText,
-        selection: TextSelection.collapsed(offset: item.insertText.length),
-      );
-    } else {
-      final text = _composerCtrl.text;
-      final atIdx = text.lastIndexOf('@');
-      final next = atIdx == -1
-          ? '@${item.insertText} '
-          : '${text.substring(0, atIdx)}@${item.insertText} ';
-      _composerCtrl.value = TextEditingValue(
-        text: next,
-        selection: TextSelection.collapsed(offset: next.length),
-      );
+  void _addAttachments(Iterable<String> paths) {
+    if (_draftBinding.addAttachments(paths) && mounted) {
+      setState(() {});
     }
-    _clearAutocomplete();
+  }
+
+  void _removeAttachment(String path) {
+    if (_draftBinding.removeAttachment(path) && mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _attachImages() async {
-    const group = XTypeGroup(
-      label: 'Images',
-      extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'],
-    );
-    final files = await openFiles(acceptedTypeGroups: const [group]);
-    for (final file in files) {
-      if (file.path.isNotEmpty) {
-        _agent.addAttachment(file.path);
-      }
-    }
+    _addAttachments(await pickComposerImagePaths());
   }
 
   Future<void> _attachFile() async {
-    if (widget.pickFile != null) {
-      final picked = await widget.pickFile!();
-      if (picked != null && picked.isNotEmpty) {
-        _agent.addAttachment(picked);
-      }
-      return;
-    }
-    final file = await openFile();
-    if (file != null && file.path.isNotEmpty) {
-      _agent.addAttachment(file.path);
+    final picked = await pickComposerFilePath(pickFile: widget.pickFile);
+    if (picked != null) {
+      _addAttachments([picked]);
     }
   }
 
@@ -488,18 +415,17 @@ class _AgentModeViewState extends State<AgentModeView> {
     final initialDirectory = _agent.workspaceRoot.isEmpty
         ? null
         : _agent.workspaceRoot;
-    final picked = widget.pickDirectory != null
-        ? await widget.pickDirectory!(initialDirectory: initialDirectory)
-        : await getDirectoryPath(initialDirectory: initialDirectory);
-    if (picked != null && picked.isNotEmpty) {
-      _agent.addAttachment(picked);
+    final picked = await pickComposerFolderPath(
+      pickDirectory: widget.pickDirectory,
+      initialDirectory: initialDirectory,
+    );
+    if (picked != null) {
+      _addAttachments([picked]);
     }
   }
 
   void _onFilesDropped(List<String> paths) {
-    for (final path in paths) {
-      _agent.addAttachment(path);
-    }
+    _addAttachments(paths);
     _composerFocusNode.requestFocus();
   }
 
@@ -530,9 +456,10 @@ class _AgentModeViewState extends State<AgentModeView> {
     final summary = _agent.activeSession?.summary;
     final effortLevels =
         _agent.hostInfo?.settings.context.effortLevels ?? const [];
-    showDialog<void>(
-      context: context,
-      builder: (_) => ModelPickerDialog(
+    unawaited(
+      showModelPickerDialog(
+        context,
+        catalogApi: _apiClient,
         activeProvider:
             summary?.provider ?? _agent.providersCatalog?.defaultProvider,
         activeModel: summary?.model?.isNotEmpty == true
@@ -546,23 +473,11 @@ class _AgentModeViewState extends State<AgentModeView> {
         availableEfforts: effortLevels.isNotEmpty
             ? effortLevels
             : const ['low', 'medium', 'high', 'extrahigh', 'max'],
-        loadCatalog: _apiClient.fetchProvidersCatalog,
         onSelectModel: _agent.setModel,
         onChangeEffort: _agent.setEffort,
         onChangeTemperature: _agent.setTemperature,
         onChangeContextWindow: _agent.setModelContextWindow,
         onForgetModel: _agent.forgetModel,
-        onProbeProvider: _apiClient.probeProviderModels,
-        loadLlamaServerStatus: _apiClient.fetchLlamaServerStatus,
-        onStartLlamaServer: _apiClient.startLlamaServer,
-        onStopLlamaServer: _apiClient.stopLlamaServer,
-        loadLlamaServerConfig: _apiClient.fetchLlamaServerConfig,
-        onSaveLlamaServerConfig: _apiClient.saveLlamaServerConfig,
-        onUpsertLlamaServerModel: _apiClient.upsertLlamaServerModel,
-        onRemoveLlamaServerModel: _apiClient.removeLlamaServerModel,
-        onSetLlamaServerCacheDir: _apiClient.setLlamaServerCacheDir,
-        onCleanLlamaServerCache: _apiClient.cleanLlamaServerCache,
-        loadHfModels: _apiClient.fetchHfModels,
         onOpenHfModels: widget.onOpenHfModels,
         pickDirectory: widget.pickDirectory,
         onOpenProviders: (providerId) {
@@ -601,7 +516,7 @@ class _AgentModeViewState extends State<AgentModeView> {
           if (attachMode) {
             final path = token.trim().replaceFirst(RegExp(r'^@'), '');
             if (path.isNotEmpty) {
-              _agent.addAttachment(path);
+              _addAttachments([path]);
             }
             return;
           }
@@ -624,8 +539,7 @@ class _AgentModeViewState extends State<AgentModeView> {
   }
 
   Future<void> _showFolderPicker() async {
-    if (widget.pickDirectory == null) return;
-    final picked = await widget.pickDirectory!(
+    final picked = await resolvePickDirectory(widget.pickDirectory)(
       initialDirectory: _agent.workspaceRoot.isEmpty
           ? null
           : _agent.workspaceRoot,
@@ -729,42 +643,43 @@ class _AgentModeViewState extends State<AgentModeView> {
   Future<void> _send() async {
     if (_agent.sending || !widget.daemonController.isRunning) return;
     final originalText = _composerCtrl.text;
+    final sentDraftKey = _draftBinding.activeKey;
+    final pendingAttachments = List<String>.of(_draftBinding.attachments);
     final trimmed = originalText.trim();
-    if (trimmed.isEmpty && _agent.attachments.isEmpty) return;
-    _clearAutocomplete();
+    if (trimmed.isEmpty && pendingAttachments.isEmpty) return;
+    _autocomplete.clear();
     if (trimmed.startsWith('!')) {
       final ok = await _agent.runShell(trimmed.substring(1).trim());
-      if (ok && mounted && _composerCtrl.text == originalText) {
-        _composerCtrl.clear();
+      if (ok && mounted) {
+        _draftBinding.clearIfUnchanged(originalText, draftKey: sentDraftKey);
       }
       return;
     }
     if (trimmed.startsWith('/')) {
-      _composerCtrl.clear();
+      _draftBinding.clearIfUnchanged(originalText, draftKey: sentDraftKey);
       await _executeSlash(trimmed);
       return;
     }
-    final ok = await _agent.sendPrompt(trimmed);
-    if (ok && mounted && _composerCtrl.text == originalText) {
-      _composerCtrl.clear();
-    }
-    if (ok && _scrollCtrl.positions.length == 1) {
-      unawaited(
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
-        ),
+    final ok = await _agent.sendPrompt(
+      trimmed,
+      attachments: pendingAttachments,
+    );
+    if (ok && mounted) {
+      _draftBinding.clearIfUnchanged(
+        originalText,
+        draftKey: sentDraftKey,
+        removeAttachments: pendingAttachments,
       );
+      setState(() {});
+    }
+    if (ok) {
+      scrollChatToBottom(_scrollCtrl);
     }
   }
 
   void _toggleDrawer(AgentDrawerTab tab) {
-    final activeIdx = _activeTabId == null
-        ? -1
-        : _openTabs.indexWhere((t) => t.id == _activeTabId);
-    final isShowingKind =
-        _drawerOpen && activeIdx != -1 && _openTabs[activeIdx].kind == tab;
+    final active = _drawerCtrl.activeTab;
+    final isShowingKind = _drawerOpen && active != null && active.kind == tab;
     if (isShowingKind) {
       _closeDrawer();
       return;
@@ -851,7 +766,42 @@ class _AgentModeViewState extends State<AgentModeView> {
     return null;
   }
 
+  bool _isLocalWorkspaceDirectory(String rawPath) {
+    final rootRaw = _agent.workspaceRoot.trim();
+    if (rootRaw.isEmpty) return false;
+    var clean = rawPath.trim();
+    if (clean.startsWith('@')) clean = clean.substring(1).trim();
+    if (clean.isEmpty) return false;
+    if (clean.endsWith('/')) return true;
+    try {
+      final canonicalRoot = Directory(rootRaw).resolveSymbolicLinksSync();
+      final candidate = p.isAbsolute(clean)
+          ? p.normalize(clean)
+          : p.normalize(p.join(canonicalRoot, clean));
+      if (candidate != canonicalRoot && !p.isWithin(canonicalRoot, candidate)) {
+        return false;
+      }
+      return FileSystemEntity.typeSync(candidate, followLinks: false) ==
+          FileSystemEntityType.directory;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _handleTranscriptFileTap(String path, int? line) {
+    if (_isLocalWorkspaceDirectory(path)) {
+      setState(() {
+        _drawerOpen = true;
+        _drawerCtrl.openFileAtLine(
+          path,
+          null,
+          filesKind: AgentDrawerTab.files,
+          filesTitle: AgentDrawerTab.files.label,
+        );
+      });
+      widget.chrome?.setAgentRightRailOpen(true);
+      return;
+    }
     final artifactPath = _resolveArtifactPathForTap(path, line);
     if (artifactPath != null) {
       _openArtifact(artifactPath);
@@ -895,7 +845,10 @@ class _AgentModeViewState extends State<AgentModeView> {
     setState(() {
       _drawerOpen = true;
       _highlightedDiffLine = line;
-      _openKindInternal(AgentDrawerTab.diff);
+      _drawerCtrl.openKind(
+        AgentDrawerTab.diff,
+        titleBuilder: _titleForAgentTab,
+      );
     });
     widget.chrome?.setAgentRightRailOpen(true);
     unawaited(_agent.loadDiff(resolved, status: status));
@@ -933,10 +886,7 @@ class _AgentModeViewState extends State<AgentModeView> {
     if (confirmed) {
       final restored = await _agent.rewindTurn(turnId, scope: selectedScope);
       if (restored != null && restored.isNotEmpty && mounted) {
-        _composerCtrl.value = TextEditingValue(
-          text: restored,
-          selection: TextSelection.collapsed(offset: restored.length),
-        );
+        _draftBinding.replaceText(restored);
       }
     }
   }
@@ -999,141 +949,149 @@ class _AgentModeViewState extends State<AgentModeView> {
     final leftOpen = widget.chrome?.agentLeftRailOpen ?? true;
     final leftWidth = widget.chrome?.agentLeftWidth ?? _localLeftWidth;
     final rightWidth = widget.chrome?.agentRightWidth ?? _localRightWidth;
+    final drawerTabs = [
+      for (final tab in _drawerCtrl.tabs)
+        AgentRightTabInstance(
+          id: tab.id,
+          kind: tab.kind,
+          title: tab.title,
+          artifactPath: tab.extraPath,
+          artifactContent: tab.extraContent,
+        ),
+    ];
 
     return ListenableBuilder(
       listenable: _agent,
       builder: (context, _) {
-        final center = Focus(
-          onKeyEvent: _handleCenterKeyEvent,
-          child: Column(
-            children: [
-              if (_agent.error != null)
-                NoticeBanner(
-                  message: _agent.error!,
-                  tone: AppTone.destructive,
-                  onDismiss: _agent.dismissError,
-                ),
-              if (_agent.notice != null)
-                NoticeBanner(
-                  message: _agent.notice!,
-                  tone: AppTone.success,
-                  scrollable: true,
-                  onDismiss: _agent.dismissNotice,
-                ),
-              Expanded(child: _buildTimeline(context)),
-              _buildComposer(context),
-            ],
+        final ready = widget.daemonController.isRunning;
+        final center = AgentChatCanvas(
+          agent: _agent,
+          ready: ready,
+          bridge: widget.bridge,
+          composer: _composer,
+          actions: AgentCanvasActions(
+            onKeyEvent: _handleCenterKeyEvent,
+            onSend: () => unawaited(_send()),
+            onApplyStarter: _applyStarterPrompt,
+            onTranscriptFileTap: _handleTranscriptFileTap,
+            onConfirmRewindTurn: (turnId) =>
+                unawaited(_confirmRewindTurn(turnId)),
+            onOpenTab: _openTabKind,
+            onOpenModelPicker: _openModelPicker,
+            onShowFolderPicker: _showFolderPicker,
+            onOpenDiagnose: _openDiagnoseModal,
+            onAttachImages: () => unawaited(_attachImages()),
+            onAttachFile: () => unawaited(_attachFile()),
+            onAttachFolder: () => unawaited(_attachFolder()),
+            onSearchFiles: () => _openSearch(attachMode: true),
+            onEditQueuedPrompt: _editQueuedPrompt,
+            onRemoveAttachment: _removeAttachment,
           ),
         );
 
-        return AdaptiveWorkbench(
+        return WorkbenchScaffold(
           leftOpen: leftOpen,
-          leftPane: ResizablePane(
-            width: leftWidth,
-            minWidth: 200,
-            maxWidth: 420,
-            defaultWidth: 240,
-            edge: PaneEdge.left,
-            onWidthChanged: (w) {
-              if (widget.chrome != null) {
-                widget.chrome!.setAgentLeftWidth(w);
-              } else {
-                setState(() => _localLeftWidth = w);
-              }
-            },
-            child: FileDropTarget(
-              backgroundKey: const Key('agent-history-drop-bg'),
-              overlayKey: const Key('agent-sidebar-folder-drop-overlay'),
-              visual: FileDropVisual.background,
-              highlightOnAnyDrag: false,
-              enabled: widget.daemonController.isRunning,
-              priority: 10,
-              isFallback: false,
-              canAcceptHover: (count, hasDir) =>
-                  hasDir && (count == null || count == 1),
-              canAcceptDrop: (payload) =>
-                  payload.paths.length == 1 && payload.hasDirectories,
-              titleBuilder: (_) => 'Drop folder to open workspace',
-              iconBuilder: (_) => Icons.folder_open_outlined,
-              borderRadius: AppRadii.radiusLg,
-              onFilesDropped: (paths) =>
-                  unawaited(_onSidebarFolderDropped(paths)),
-              child: AgentSessionRail(
-                controller: _agent,
-                header: widget.sidebarHeader,
-                enabled: widget.daemonController.isRunning,
-                pickDirectory: widget.pickDirectory,
-                onOpenFiles: widget.daemonController.isRunning
-                    ? () => _openTabKind(AgentDrawerTab.files)
-                    : null,
-                onOpenInspector: widget.daemonController.isRunning
-                    ? () => _openTabKind(AgentDrawerTab.diff)
-                    : null,
-                onOpenArtifacts: widget.daemonController.isRunning
-                    ? () => _openTabKind(AgentDrawerTab.artifact)
-                    : null,
-                onOpenMcp: widget.daemonController.isRunning
-                    ? () => _openTabKind(AgentDrawerTab.mcp)
-                    : null,
-                onOpenSettings: widget.onOpenGlobalSettings,
-                changedFilesCount: _agent.fileChanges.length,
-                sessionOrder: widget.sessionOrder,
-                onReorderSessions: widget.onReorderSessions,
-                hiddenWorkspaces: widget.hiddenWorkspaces,
-                onSetWorkspaceHidden: widget.onSetWorkspaceHidden,
-              ),
+          leftWidth: leftWidth,
+          leftHandleKey: const Key('agent-left-resize-handle'),
+          onLeftWidthChanged: (w) {
+            if (widget.chrome != null) {
+              widget.chrome!.setAgentLeftWidth(w);
+            } else {
+              setState(() => _localLeftWidth = w);
+            }
+          },
+          leftPane: FileDropTarget(
+            backgroundKey: const Key('agent-history-drop-bg'),
+            overlayKey: const Key('agent-sidebar-folder-drop-overlay'),
+            visual: FileDropVisual.background,
+            highlightOnAnyDrag: false,
+            enabled: ready,
+            priority: 10,
+            isFallback: false,
+            canAcceptHover: (count, hasDir) =>
+                hasDir && (count == null || count == 1),
+            canAcceptDrop: (payload) =>
+                payload.paths.length == 1 && payload.hasDirectories,
+            titleBuilder: (_) => 'Drop folder to open workspace',
+            iconBuilder: (_) => Icons.folder_open_outlined,
+            borderRadius: AppRadii.radiusLg,
+            onFilesDropped: (paths) =>
+                unawaited(_onSidebarFolderDropped(paths)),
+            child: AgentSessionRail(
+              controller: _agent,
+              header: widget.sidebarHeader,
+              enabled: ready,
+              pickDirectory: widget.pickDirectory,
+              onOpenFiles: ready
+                  ? () => _openTabKind(AgentDrawerTab.files)
+                  : null,
+              onOpenInspector: ready
+                  ? () => _openTabKind(AgentDrawerTab.diff)
+                  : null,
+              onOpenArtifacts: ready
+                  ? () => _openTabKind(AgentDrawerTab.artifact)
+                  : null,
+              onOpenMcp: ready
+                  ? () => _openTabKind(AgentDrawerTab.mcp)
+                  : null,
+              onOpenSettings: widget.onOpenGlobalSettings,
+              changedFilesCount: _agent.fileChanges.length,
+              sessionOrder: widget.sessionOrder,
+              onReorderSessions: widget.onReorderSessions,
+              hiddenWorkspaces: widget.hiddenWorkspaces,
+              onSetWorkspaceHidden: widget.onSetWorkspaceHidden,
             ),
           ),
           center: FileDropTarget(
             backgroundKey: const Key('agent-thread-drop-bg'),
             overlayKey: const Key('agent-file-drop-overlay'),
             visual: FileDropVisual.background,
-            enabled: widget.daemonController.isRunning,
+            enabled: ready,
             priority: 5,
             isFallback: true,
             onFilesDropped: _onFilesDropped,
             child: center,
           ),
           rightOpen: _drawerOpen,
+          rightWidth: rightWidth,
+          rightHandleKey: const Key('agent-right-resize-handle'),
+          onRightWidthChanged: (w) {
+            if (widget.chrome != null) {
+              widget.chrome!.setAgentRightWidth(w);
+            } else {
+              setState(() => _localRightWidth = w);
+            }
+          },
           onDismissRightOverlay: _closeDrawer,
-          rightPane: (!_drawerOpen && _openTabs.isEmpty)
+          rightPane: (!_drawerOpen && _drawerCtrl.tabs.isEmpty)
               ? null
-              : ResizablePane(
-                  width: rightWidth,
-                  minWidth: 320,
-                  maxWidth: 920,
-                  defaultWidth: 640,
-                  edge: PaneEdge.right,
-                  onWidthChanged: (w) {
-                    if (widget.chrome != null) {
-                      widget.chrome!.setAgentRightWidth(w);
-                    } else {
-                      setState(() => _localRightWidth = w);
-                    }
+              : AgentDrawerPanel(
+                  key: _drawerPanelKey,
+                  controller: _agent,
+                  tabs: drawerTabs,
+                  activeTabId: _drawerCtrl.activeTabId,
+                  terminalKeys: _drawerCtrl.terminalKeys,
+                  onSelectTab: (id) {
+                    _drawerCtrl.selectTab(id);
+                    if (mounted) setState(() {});
                   },
-                  child: AgentDrawerPanel(
-                    key: _drawerPanelKey,
-                    controller: _agent,
-                    tabs: List.unmodifiable(_openTabs),
-                    activeTabId: _activeTabId,
-                    terminalKeys: _terminalKeys,
-                    onSelectTab: (id) => setState(() => _activeTabId = id),
-                    onCloseTab: _closeTabInstance,
-                    onNewLauncherTab: () => setState(() {
-                      _drawerOpen = true;
-                      _activeTabId = null;
-                    }),
-                    onOpenKind: (kind) => _openTabKind(kind),
-                    onNewTerminal: () => _openTabKind(
-                      AgentDrawerTab.terminal,
-                      allowDuplicate: true,
-                    ),
-                    onOpenFile: (path) => _openFileInDiff(path, null),
-                    onOpenArtifact: _openArtifact,
-                    onClose: _closeDrawer,
-                    highlightedLine: _highlightedDiffLine,
-                    bridge: widget.bridge,
+                  onCloseTab: _closeTabInstance,
+                  onNewLauncherTab: () {
+                    _drawerCtrl.openLauncher();
+                    setState(() => _drawerOpen = true);
+                  },
+                  onOpenKind: (kind) => _openTabKind(kind),
+                  onNewTerminal: () => _openTabKind(
+                    AgentDrawerTab.terminal,
+                    allowDuplicate: true,
                   ),
+                  onOpenFile: (path) => _openFileInDiff(path, null),
+                  onOpenArtifact: _openArtifact,
+                  onClose: _closeDrawer,
+                  highlightedLine: _highlightedDiffLine,
+                  fileOpenRequest: _drawerCtrl.fileOpenRequest,
+                  bridge: widget.bridge,
+                  ideLauncher: widget.ideLauncher,
                 ),
         );
       },
@@ -1141,241 +1099,9 @@ class _AgentModeViewState extends State<AgentModeView> {
   }
 
   void _applyStarterPrompt(StarterPrompt prompt) {
-    _composerCtrl.value = TextEditingValue(
-      text: prompt.prompt,
-      selection: TextSelection.collapsed(offset: prompt.prompt.length),
-    );
-    _composerFocusNode.requestFocus();
-  }
-
-  String _approvalModeLabel(String? mode) {
-    return switch (mode) {
-      'plan' => 'Plan',
-      'auto' => 'Auto',
-      _ => 'Ask',
-    };
-  }
-
-  String _approvalModeHint(String? mode) {
-    return switch (mode) {
-      'plan' => 'Plan mode: the agent proposes steps before it edits files.',
-      'auto' => 'Auto mode: the agent runs tools without asking each time.',
-      _ => 'Ask mode: the agent asks before each tool call.',
-    };
-  }
-
-  Widget _buildTimeline(BuildContext context) {
-    final colors = AppColors.of(context);
-    final session = _agent.activeSession;
-    final entries = _agent.isClearedView
-        ? const <AgentTranscriptEntry>[]
-        : (session?.entries ?? const <AgentTranscriptEntry>[]);
-    final approvals = session?.pendingApprovals ?? const [];
-    final questions = session?.pendingQuestions ?? const [];
-    final streaming = session?.streamingText ?? '';
-    final streamingReasoning = session?.streamingReasoning ?? '';
-    final isStreaming =
-        streaming.isNotEmpty ||
-        streamingReasoning.isNotEmpty ||
-        _agent.isRunning;
-
-    if (entries.isEmpty &&
-        approvals.isEmpty &&
-        questions.isEmpty &&
-        !isStreaming) {
-      return EmptyState(
-        customIcon: const BrandMark(size: 46, subtle: true),
-        title: 'What should we build today?',
-        maxWidth: 740,
-        footer: StarterPromptList(
-          prompts: _starterPrompts,
-          onSelected: _applyStarterPrompt,
-        ),
-      );
-    }
-
-    final lastEntry = entries.isNotEmpty ? entries.last : null;
-    final foldedKey =
-        '${_agent.activeSessionId}:${entries.length}:'
-        '${entries.isNotEmpty ? entries.first.id : ""}:'
-        '${lastEntry?.id ?? ""}:${lastEntry?.text.length ?? 0}:'
-        '${lastEntry?.status ?? ""}:${lastEntry?.output?.length ?? 0}';
-    final List<TimelineItem> folded;
-    if (foldedKey == _foldedCacheKey) {
-      folded = _cachedFolded;
-    } else {
-      final rawEntries = entries
-          .map(TimelineRawEntry.fromAgent)
-          .toList(growable: false);
-      folded = foldTimelineActivity(groupTimelineEntries(rawEntries));
-      _foldedCacheKey = foldedKey;
-      _cachedFolded = folded;
-    }
-
-    Widget buildForkButton({
-      required Key key,
-      required String sessionId,
-      String? turnId,
-    }) {
-      return IconButton(
-        key: key,
-        tooltip: 'Fork from this message',
-        onPressed: () => _agent.forkSession(sessionId, turnId: turnId),
-        icon: Icon(Icons.call_split, size: 13.5, color: colors.mutedForeground),
-        constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-        padding: EdgeInsets.zero,
-      );
-    }
-
-    List<Widget> promptActions(TimelineRawEntry entry) {
-      final turnId = entry.turnId;
-      final hasTurn = turnId != null && turnId.isNotEmpty;
-      return [
-        if (hasTurn)
-          IconButton(
-            key: Key('rewind-turn-$turnId'),
-            tooltip: 'Rewind to this turn',
-            onPressed: () => unawaited(_confirmRewindTurn(turnId)),
-            icon: Icon(Icons.undo, size: 14, color: colors.mutedForeground),
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-            padding: EdgeInsets.zero,
-          ),
-      ];
-    }
-
-    final turnIdsForIndex = List<String?>.filled(folded.length, null);
-    String? runningTurnId;
-    for (var i = 0; i < folded.length; i++) {
-      final item = folded[i];
-      if (item is TimelinePromptItem &&
-          item.entry.turnId != null &&
-          item.entry.turnId!.isNotEmpty) {
-        runningTurnId = item.entry.turnId;
-      }
-      turnIdsForIndex[i] = runningTurnId;
-    }
-
-    final activeSid = _agent.activeSessionId;
-
-    final items = <Widget>[
-      for (var i = 0; i < folded.length; i++)
-        Padding(
-          key: ValueKey(switch (folded[i]) {
-            TimelinePromptItem(:final entry) => 'prompt-${entry.id}',
-            TimelineAssistantItem(:final entry) => 'assistant-${entry.id}',
-            TimelineNoticeItem(:final entry) => 'notice-${entry.id}',
-            TimelineErrorItem(:final entry) => 'error-${entry.id}',
-            TimelineCommandItem(:final entry) => 'cmd-${entry.id}',
-            TimelineOtherToolItem(:final entry) => 'tool-${entry.id}',
-            TimelineActivityDigestItem() => 'digest-$i',
-            TimelineThoughtItem() => 'thought-$i',
-            TimelineExploreGroupItem() => 'explore-$i',
-            TimelineEditGroupItem() => 'edit-$i',
-          }),
-          padding: EdgeInsets.only(
-            bottom: (folded[i] is TimelineActivityDigestItem &&
-                    i + 1 < folded.length &&
-                    folded[i + 1] is TimelineAssistantItem)
-                ? AppSpacing.sm
-                : AppSpacing.lg,
-          ),
-          child: switch (folded[i]) {
-            TimelinePromptItem(:final entry) => UserMessageBubble(
-              text: entry.text,
-              workspaceRoot: _agent.workspaceRoot,
-              actions: promptActions(entry),
-            ),
-            TimelineActivityDigestItem() => ActivityDigestRow(
-              item: folded[i] as TimelineActivityDigestItem,
-              onOpenFile: _handleTranscriptFileTap,
-            ),
-            TimelineThoughtItem() => ReasoningBlock(
-              reasoning: (folded[i] as TimelineThoughtItem).reasoning,
-              isStreaming: (folded[i] as TimelineThoughtItem).isStreaming,
-            ),
-            TimelineExploreGroupItem() => ExploreGroupRow(
-              item: folded[i] as TimelineExploreGroupItem,
-              onOpenFile: _handleTranscriptFileTap,
-            ),
-            TimelineCommandItem() => CommandRow(
-              item: folded[i] as TimelineCommandItem,
-            ),
-            TimelineEditGroupItem() => EditGroupRow(
-              item: folded[i] as TimelineEditGroupItem,
-              onOpenFile: _handleTranscriptFileTap,
-            ),
-            TimelineOtherToolItem() => OtherToolRow(
-              item: folded[i] as TimelineOtherToolItem,
-            ),
-            TimelineAssistantItem(:final entry) => AssistantMessage(
-              text: entry.text,
-              reasoning: entry.reasoning,
-              bridge: widget.bridge,
-              copyKey: Key('copy-assistant-${entry.id}'),
-              onFileLinkTap: _handleTranscriptFileTap,
-              actions: [
-                if (activeSid != null && entry.text.trim().isNotEmpty)
-                  buildForkButton(
-                    key: Key('fork-assistant-${entry.id}'),
-                    sessionId: activeSid,
-                    turnId: turnIdsForIndex[i],
-                  ),
-              ],
-            ),
-            TimelineNoticeItem(:final entry) => SystemNoticeCard(
-              text: entry.text,
-              kind: entry.type,
-            ),
-            TimelineErrorItem(:final entry) => ErrorCard(
-              text: entry.text,
-            ),
-          },
-        ),
-      if (isStreaming)
-        Padding(
-          key: const ValueKey('streaming'),
-          padding: const EdgeInsets.only(bottom: AppSpacing.lg),
-          child: StreamingTurn(
-            streamingText: streaming,
-            streamingReasoning: streamingReasoning,
-            activeTool: session?.summary.activeTool,
-            bridge: widget.bridge,
-            onFileLinkTap: _handleTranscriptFileTap,
-          ),
-        ),
-      for (final req in approvals)
-        Padding(
-          key: ValueKey('approval-${req.requestId}'),
-          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-          child: AgentApprovalCard(request: req, controller: _agent),
-        ),
-      for (final req in questions)
-        Padding(
-          key: ValueKey('question-${req.requestId}'),
-          padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-          child: AgentQuestionCard(request: req, controller: _agent),
-        ),
-      if (_agent.fileChanges.isNotEmpty)
-        Padding(
-          key: const ValueKey('chat-changed-files-summary'),
-          padding: const EdgeInsets.only(bottom: AppSpacing.lg),
-          child: _ChangedFilesSummaryBar(
-            controller: _agent,
-            onReview: () => _openTabKind(AgentDrawerTab.diff),
-          ),
-        ),
-    ];
-
-    return ChatScrollView(
-      scrollController: _scrollCtrl,
-      restoreKey: 'agent:${_agent.activeSessionId ?? "session"}',
-      itemCount: items.length,
-      itemBuilder: (context, index) => items[index],
-      mapEntries: buildChatMapEntries(
-        folded,
-        workspaceRoot: _agent.workspaceRoot,
-      ),
-      maxWidth: 760,
+    _draftBinding.replaceText(
+      prompt.prompt,
+      focusNode: _composerFocusNode,
     );
   }
 
@@ -1416,264 +1142,10 @@ class _AgentModeViewState extends State<AgentModeView> {
     if (index < 0 || index >= queued.length) return;
     final text = queued[index];
     _agent.removeQueuedPrompt(index);
-    final existing = _composerCtrl.text;
-    final next = existing.trim().isEmpty ? text : '$existing\n$text';
-    _composerCtrl.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
-    _composerFocusNode.requestFocus();
-  }
-
-  Widget _buildComposer(BuildContext context) {
-    final colors = AppColors.of(context);
-    final ready = widget.daemonController.isRunning;
-    final summary = _agent.activeSession?.summary;
-    final root = _agent.activeSession != null ? _agent.workspaceRoot : '';
-    final repoLabel = root.isEmpty ? 'Select folder' : p.basename(root);
-    final branch = _agent.hostInfo?.gitBranch?.trim();
-
-    return ValueListenableBuilder<_AutocompleteState>(
-      valueListenable: _autocomplete,
-      builder: (context, ac, _) => Composer(
-        controller: _composerCtrl,
-        focusNode: _composerFocusNode,
-        inputKey: const Key('agent-composer-input'),
-        sendButtonKey: const Key('agent-send-button'),
-        stopButtonKey: const Key('agent-stop-button'),
-        hintText: 'Ask anything, @ to mention, / for commands, ! for shell',
-        enabled: true,
-        sendEnabled: ready,
-        isRunning: _agent.isRunning,
-        isSending: _agent.sending,
-        allowQueueWhileRunning: true,
-        onSend: () => unawaited(_send()),
-        onStop: () => unawaited(_agent.cancelActive()),
-        queue: ComposerQueueConfig(
-          prompts: _agent.queuedPrompts,
-          onSteer: (i) => unawaited(_agent.steerQueued(i)),
-          onEdit: _editQueuedPrompt,
-          onRemove: _agent.removeQueuedPrompt,
-        ),
-        attachments: ComposerAttachmentsConfig(
-          items: _agent.attachments,
-          onAttachImage: ready ? () => unawaited(_attachImages()) : null,
-          onAttachFile: ready ? () => unawaited(_attachFile()) : null,
-          onAttachFolder: ready ? () => unawaited(_attachFolder()) : null,
-          onSearchFiles: ready ? () => _openSearch(attachMode: true) : null,
-          onRemove: _agent.removeAttachment,
-        ),
-        autocomplete: ComposerAutocompleteConfig(
-          items: ac.items,
-          popupKey: ac.popupKey,
-          onSelect: _selectAutocomplete,
-          onDismiss: _clearAutocomplete,
-        ),
-        diagnostics: ComposerDiagnosticsConfig(
-          contextBreakdown: _agent.contextBreakdown,
-          metrics: _agent.activeSession?.metrics,
-          onOpenDiagnose: ready ? _openDiagnoseModal : null,
-        ),
-        maxWidth: 760,
-        headerBar: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              InkWell(
-                borderRadius: AppRadii.radiusSm,
-                hoverColor: colors.hoverSurface,
-                onTap: !ready || widget.pickDirectory == null
-                    ? null
-                    : _showFolderPicker,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 2,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FolderIcon(size: 13, color: colors.mutedForeground),
-                      const SizedBox(width: 5),
-                      Text(
-                        repoLabel,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (branch != null && branch.isNotEmpty) ...[
-                const SizedBox(width: 10),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    BranchIcon(size: 12.5, color: colors.mutedForeground),
-                    const SizedBox(width: 4),
-                    Text(
-                      branch,
-                      style: AppTypography.monoStyle(
-                        11.5,
-                        color: colors.mutedForeground,
-                        height: 1.2,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        leadingControls: [
-          Builder(
-            builder: (_) {
-              final modelVisual = resolveComposerModelVisual(
-                catalog: _agent.providersCatalog,
-                providerId: summary?.provider,
-                modelId: summary?.model,
-                backendType: summary?.backendType,
-                acpPreset: summary?.acpPreset,
-              );
-              return ComposerChip(
-                key: const Key('agent-composer-model-button'),
-                leading: modelVisual.showLeading
-                    ? ComposerModelLeading(visual: modelVisual)
-                    : null,
-                label: summary?.model?.isNotEmpty == true
-                    ? summary!.model!
-                    : (_agent.providersCatalog?.defaultModel?.isNotEmpty == true
-                        ? _agent.providersCatalog!.defaultModel!
-                        : 'Select model'),
-                trailing: modelVisual.showStatusPill
-                    ? ComposerModelStatusPill(visual: modelVisual)
-                    : null,
-                tooltip: modelVisual.tooltip,
-                tone: ComposerChipTone.prominent,
-                showChevron: true,
-                onTap: ready ? _openModelPicker : null,
-              );
-            },
-          ),
-        ],
-        trailingControls: [
-          ComposerChip(
-            leading: const Icon(Icons.shield_outlined),
-            label: _approvalModeLabel(summary?.approvalMode),
-            tooltip: _approvalModeHint(summary?.approvalMode),
-            tone: ComposerChipTone.muted,
-            onTap: ready ? _agent.cycleMode : null,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ChangedFilesSummaryBar extends StatelessWidget {
-  const _ChangedFilesSummaryBar({
-    required this.controller,
-    required this.onReview,
-  });
-
-  final AgentController controller;
-  final VoidCallback onReview;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final count = controller.fileChanges.length;
-    var additions = 0;
-    var deletions = 0;
-    var hasTotals = false;
-    for (final change in controller.fileChanges) {
-      final cached = controller.cachedDiff(change.path);
-      if (cached != null) {
-        additions += cached.additions;
-        deletions += cached.deletions;
-        hasTotals = true;
-      }
-    }
-    final label = count == 1 ? '1 file changed' : '$count files changed';
-
-    return Material(
-      color: colors.surfaceElevated,
-      borderRadius: AppRadii.radiusLg,
-      child: InkWell(
-        key: const Key('chat-changed-files-bar'),
-        borderRadius: AppRadii.radiusLg,
-        hoverColor: colors.hoverSurface,
-        onTap: onReview,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: AppRadii.radiusLg,
-            border: Border.all(color: colors.border),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.foreground,
-                        ),
-                      ),
-                    ),
-                    if (hasTotals) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        '+$additions',
-                        style: AppTypography.monoStyle(
-                          11.5,
-                          color: colors.successText,
-                          fontWeight: FontWeight.w600,
-                          height: 1.15,
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        '-$deletions',
-                        style: AppTypography.monoStyle(
-                          11.5,
-                          color: colors.destructiveText,
-                          fontWeight: FontWeight.w600,
-                          height: 1.15,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(width: 4),
-                    ChevronIcon(
-                      direction: ChevronDirection.right,
-                      size: 15,
-                      color: colors.mutedForeground,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              OutlinedButton.icon(
-                key: const Key('chat-changed-files-review-button'),
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: onReview,
-                icon: const Icon(Icons.difference_outlined, size: 13.5),
-                label: const Text('Review'),
-              ),
-            ],
-          ),
-        ),
-      ),
+    _draftBinding.replaceText(
+      text,
+      focusNode: _composerFocusNode,
+      mode: DraftTextInsertMode.appendLine,
     );
   }
 }

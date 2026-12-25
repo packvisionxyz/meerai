@@ -1,0 +1,408 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../api/studio_api_client.dart';
+import '../../theme/app_theme.dart';
+import '../../ui/pick_directory.dart';
+import '../../ui/shared/git_author_fields.dart';
+import '../../ui/widgets/brand_mark.dart';
+
+class IdeaOnboardingView extends StatefulWidget {
+  const IdeaOnboardingView({
+    super.key,
+    required this.client,
+    required this.onProjectCreated,
+    required this.onOpenExistingFolder,
+    required this.onBrowseTemplates,
+  });
+
+  final StudioApiClient? client;
+  final Future<void> Function(StudioProjectInfo project) onProjectCreated;
+  final VoidCallback onOpenExistingFolder;
+  final VoidCallback onBrowseTemplates;
+
+  @override
+  State<IdeaOnboardingView> createState() => _IdeaOnboardingViewState();
+}
+
+class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
+  final TextEditingController _pitchCtrl = TextEditingController();
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _pathCtrl = TextEditingController();
+  final TextEditingController _gitNameCtrl = TextEditingController();
+  final TextEditingController _gitEmailCtrl = TextEditingController();
+  String _preset = 'game';
+  bool _kickoffInterview = true;
+  bool _creating = false;
+  String? _error;
+
+  static const _presets = [
+    ('game', 'Game'),
+    ('video', 'Video'),
+    ('audio', 'Audio'),
+    ('design', 'Design'),
+    ('dev', 'Dev'),
+    ('custom', 'Custom'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    final home = Platform.environment['HOME'] ?? Directory.current.path;
+    _pathCtrl.text = p.join(home, 'MeeraiStudio', 'new-studio-project');
+    unawaited(_loadGitDefaults());
+  }
+
+  Future<void> _loadGitDefaults() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final defaults = await client.getGitDefaults();
+      if (!mounted) return;
+      if (_gitNameCtrl.text.trim().isEmpty &&
+          defaults.userName != null &&
+          defaults.userName!.isNotEmpty) {
+        _gitNameCtrl.text = defaults.userName!;
+      }
+      if (_gitEmailCtrl.text.trim().isEmpty &&
+          defaults.userEmail != null &&
+          defaults.userEmail!.isNotEmpty) {
+        _gitEmailCtrl.text = defaults.userEmail!;
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _pitchCtrl.dispose();
+    _nameCtrl.dispose();
+    _pathCtrl.dispose();
+    _gitNameCtrl.dispose();
+    _gitEmailCtrl.dispose();
+    super.dispose();
+  }
+
+  String _slugify(String raw) {
+    final cleaned = raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    return cleaned.isEmpty ? 'new-studio-project' : cleaned;
+  }
+
+  Future<void> _pickFolder() async {
+    final selected = await defaultPickDirectory(
+      initialDirectory: _pathCtrl.text.trim().isEmpty
+          ? null
+          : _pathCtrl.text.trim(),
+    );
+    if (selected != null && selected.isNotEmpty && mounted) {
+      setState(() => _pathCtrl.text = selected);
+    }
+  }
+
+  Future<void> _createFromIdea() async {
+    final client = widget.client;
+    if (client == null) return;
+    final pitch = _pitchCtrl.text.trim();
+    final name = _nameCtrl.text.trim().isNotEmpty
+        ? _nameCtrl.text.trim()
+        : (pitch.isNotEmpty
+              ? pitch.split(RegExp(r'\s+')).take(4).join(' ')
+              : 'Untitled Studio Project');
+    final rootPath = _pathCtrl.text.trim();
+    if (rootPath.isEmpty) {
+      setState(() => _error = 'Choose a project folder path.');
+      return;
+    }
+
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
+    try {
+      final gitName = _gitNameCtrl.text.trim();
+      final gitEmail = _gitEmailCtrl.text.trim();
+      final project = await client.createProject(
+        name: name,
+        rootPath: rootPath,
+        templateId: _preset,
+        studioKind: _preset == 'custom' ? 'custom' : _preset,
+        modules: _preset == 'custom' ? const ['dev'] : null,
+        scaffold: true,
+        gitUserName: gitName.isEmpty ? null : gitName,
+        gitUserEmail: gitEmail.isEmpty ? null : gitEmail,
+      );
+      if (_kickoffInterview) {
+        final goal = pitch.isEmpty ? 'Craft $name from idea to ship.' : pitch;
+        final constitution =
+            '# $name Constitution\n\n## Vision\n\n$goal\n\n## Stack & Workflow\n\n- Studio preset: $_preset\n- Primary 3D/2D pipeline: Three.js WebGPU, procedural geometry/shaders, SVG/Canvas 2D, and optional AI media providers (Blender/Aseprite optional).\n';
+        try {
+          final current = await client.getConstitution(project.id);
+          await client.updateConstitution(
+            project.id,
+            content: constitution,
+            baseSha256: current.sha256,
+          );
+        } catch (_) {
+          await client.updateConstitution(project.id, content: constitution);
+        }
+        await client.createMilestone(
+          project.id,
+          title: 'Foundation',
+          description: 'Align constitution, architecture, and core assets.',
+          sortOrder: 1,
+        );
+        await client.createMilestone(
+          project.id,
+          title: 'Playable Slice',
+          description: 'Build and verify the first end-to-end slice.',
+          sortOrder: 2,
+        );
+        if (pitch.isNotEmpty) {
+          try {
+            final thread = await client.createThread(
+              project.id,
+              kind: 'director',
+              roleId: 'director',
+              title: 'Kickoff plan',
+            );
+            unawaited(
+              _sendKickoffPrompt(client, project.id, thread.id, pitch),
+            );
+          } catch (_) {}
+        }
+      }
+      if (!mounted) return;
+      await widget.onProjectCreated(project);
+    } catch (err) {
+      if (mounted) {
+        setState(() {
+          _error = err.toString();
+          _creating = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _sendKickoffPrompt(
+    StudioApiClient client,
+    String projectId,
+    String threadId,
+    String pitch,
+  ) async {
+    try {
+      await client.sendThreadPrompt(
+        projectId,
+        threadId,
+        prompt:
+            'New project pitch: "$pitch"\n\nReview the constitution and milestones, propose a concrete Three.js-native (Blender-optional) plan, and outline the first Change Requests we should execute.',
+        roleId: 'director',
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Center(
+      key: const Key('studio-idea-onboarding'),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Row(
+                children: [
+                  BrandMark(size: 36, subtle: true),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Start from an Idea',
+                          style: TextStyle(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          'Describe what you want to craft. Studio sets up your team, constitution, and milestones.',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.card,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    TextField(
+                      key: const Key('studio-idea-pitch-input'),
+                      controller: _pitchCtrl,
+                      minLines: 2,
+                      maxLines: 4,
+                      onChanged: (val) {
+                        if (_nameCtrl.text.trim().isEmpty && val.isNotEmpty) {
+                          final home =
+                              Platform.environment['HOME'] ??
+                              Directory.current.path;
+                          final slug = _slugify(
+                            val.split(RegExp(r'\s+')).take(3).join(' '),
+                          );
+                          _pathCtrl.text = p.join(home, 'MeeraiStudio', slug);
+                        }
+                      },
+                      decoration: const InputDecoration(
+                        labelText: 'What are you building? (1–3 sentences)',
+                        hintText:
+                            'e.g. A stylized 3D tower defense game where players reshape enemy paths in real time.',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Studio Preset',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final (id, label) in _presets)
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: _preset == id,
+                            onSelected: (_) => setState(() => _preset = id),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('studio-idea-name-input'),
+                      controller: _nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Project Name (optional)',
+                        isDense: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const Key('studio-idea-path-input'),
+                            controller: _pathCtrl,
+                            decoration: const InputDecoration(
+                              labelText: 'Project Folder',
+                              isDense: true,
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: () => unawaited(_pickFolder()),
+                          icon: const Icon(Icons.folder_open_outlined, size: 15),
+                          label: const Text('Browse'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    GitAuthorFields(
+                      nameController: _gitNameCtrl,
+                      emailController: _gitEmailCtrl,
+                      nameKey: const Key('studio-idea-git-name-input'),
+                      emailKey: const Key('studio-idea-git-email-input'),
+                      nameLabel: 'Git Name (optional)',
+                      emailLabel: 'Git Email (optional)',
+                      outlined: true,
+                      spacing: 8,
+                    ),
+                    const SizedBox(height: 4),
+                    Material(
+                      color: Colors.transparent,
+                      child: CheckboxListTile(
+                        key: const Key('studio-kickoff-checkbox'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        visualDensity: VisualDensity.compact,
+                        value: _kickoffInterview,
+                        onChanged: (v) =>
+                            setState(() => _kickoffInterview = v ?? true),
+                        title: const Text(
+                          'Draft initial Constitution & starter Milestones (Kickoff)',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: colors.destructive,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 8,
+                      children: [
+                        FilledButton.icon(
+                          key: const Key('studio-idea-create-btn'),
+                          onPressed: _creating || widget.client == null
+                              ? null
+                              : () => unawaited(_createFromIdea()),
+                          icon: const Icon(Icons.auto_awesome, size: 16),
+                          label: Text(
+                            _creating ? 'Creating…' : 'Create Studio Project',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('studio-onboarding-open-folder-btn'),
+                          onPressed: widget.onOpenExistingFolder,
+                          icon: const Icon(Icons.folder_open_outlined, size: 16),
+                          label: const Text('Open Existing Folder'),
+                        ),
+                        TextButton.icon(
+                          key: const Key('studio-onboarding-templates-btn'),
+                          onPressed: widget.onBrowseTemplates,
+                          icon: const Icon(Icons.grid_view_outlined, size: 16),
+                          label: const Text('Browse Templates'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

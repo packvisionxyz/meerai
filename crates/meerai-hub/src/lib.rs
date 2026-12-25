@@ -101,8 +101,8 @@ pub use dto::{
     WorkspaceConnectorSecretDto,
 };
 pub use dto::{
-    DecideHubEnvRequest, DeleteWorkspaceEnvRequest, ProvideHubEnvRequest, SetWorkspaceEnvRequest,
-    WorkspaceEnvEntryDto,
+    DecideHubEnvRequest, DeleteWorkspaceEnvRequest, HubWorkspaceSkillDto,
+    HubWorkspaceSkillsResponse, ProvideHubEnvRequest, SetWorkspaceEnvRequest, WorkspaceEnvEntryDto,
 };
 pub use engine::{HubEngine, HubEngineConfig, WEBHOOK_INGEST_PREFIX, is_webhook_ingest_path};
 pub use env::{

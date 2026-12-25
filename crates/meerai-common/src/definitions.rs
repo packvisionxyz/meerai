@@ -116,6 +116,7 @@ pub struct SkillDefinition {
     pub token_estimate: u64,
     pub warnings: Vec<String>,
     pub supporting_files: Vec<String>,
+    pub embedded_files: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -608,6 +609,7 @@ fn parse_skill_file(
         token_estimate: estimate,
         warnings: local,
         supporting_files: supporting_files(path),
+        embedded_files: BTreeMap::new(),
     })
 }
 

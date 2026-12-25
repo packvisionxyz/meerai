@@ -1,16 +1,27 @@
 pub mod ai_dev;
 pub mod audio;
+pub mod binaries;
+pub mod board_store;
+pub mod browser;
+pub mod change_requests;
+pub mod chat;
+pub mod checkpoints;
 pub mod design;
 pub mod engine;
 pub mod error;
 pub mod game;
+pub mod git_changes;
 pub mod indexer;
 pub mod links;
 pub mod mcp;
+pub mod migrate;
+pub mod permissions;
 pub mod reviews;
 pub mod scaffold;
+pub mod skills;
 pub mod toolset;
 pub mod video;
+pub mod watcher;
 pub mod workers;
 
 pub use ai_dev::{
@@ -18,6 +29,33 @@ pub use ai_dev::{
     McpLabProbeInput, McpLabProbeResult, OtelTraceInspection,
 };
 pub use audio::StudioAudioBounceOutput;
+pub use binaries::{
+    STUDIO_PROJECT_BIN_REL_DIR, STUDIO_PROJECT_TMP_REL_DIR, StudioBinarySource, StudioBinarySpec,
+    StudioBinaryStatus, curated_binary_specs, find_binary_spec, studio_cache_bin_dir,
+    studio_project_bin_dir, studio_project_shell_path_env, studio_project_tmp_dir,
+};
+pub use board_store::{
+    NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioChangeRequest,
+    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
+    StudioExecutionMode, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
+    StudioSubtaskStatus,
+};
+pub use browser::{
+    StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,
+    StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus, current_cft_platform,
+    detect_browser_status, validate_loopback_probe_url,
+};
+pub use change_requests::{StudioCrDiff, StudioCrScheduleMode, StudioCrScheduleOutcome};
+pub use chat::{
+    StudioChatApproval, StudioChatEntry, StudioChatQuestion, StudioChatQuestionOption,
+    StudioChatQuestionPrompt, StudioChatState, StudioCompactReplaceResult, StudioNeedsReview,
+    StudioNeedsReviewApproval, StudioNeedsReviewQuestion,
+};
+pub use checkpoints::{
+    CheckpointCreateRequest, CheckpointDiff, CheckpointDiffEntry, CheckpointDiffKind,
+    CheckpointRestoreReport, CheckpointSummary,
+};
 pub use design::ScreenLayoutOutput;
 pub use meerai_studio_core::ai_dev::{
     A2aValidationReport, AiSdkTarget, DiffLine, DiffLineKind, McpAppSanitizedPayload,
@@ -35,27 +73,40 @@ pub use meerai_studio_core::extended::{
 pub use toolset::{StudioToolset, studio_lazy_toolset};
 
 pub use engine::{
-    CreateStudioProjectInput, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
+    CreateStudioProjectInput, OpenStudioProjectOutcome, SaveStudioMediaProviderInput,
+    StudioCrLogEntry, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
+    StudioMediaProvider,
 };
 pub use error::StudioError;
 pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;
+pub use git_changes::{
+    DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView, StudioGitChangesReport,
+};
 pub use indexer::{
-    SafeAssetFile, StudioDocumentData, StudioGraphData, StudioIndexSummary, is_sensitive_rel_path,
-    resolve_safe_path,
+    SafeAssetFile, StudioDirListing, StudioDocumentData, StudioFileEntry, StudioGraphData,
+    StudioIndexSummary, StudioTextFile, is_sensitive_rel_path, resolve_safe_path,
 };
 pub use mcp::{StudioMcpCatalogEntry, UpdateStudioMcpConfigInput};
 pub use meerai_studio_core::game::{SPINE_LICENSE_NOTICE, SpinePoseResult};
 pub use meerai_studio_core::kernel::{
-    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, StudioKindId, StudioManifest,
-    StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,
-    StudioModuleId, StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec,
-    built_in_mcp_presets, built_in_templates, built_in_worker_roles, find_mcp_preset,
-    find_template, find_worker_role, is_editor_mcp, roles_for_modules,
+    CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH,
+    STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
+    STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioMcpAuthMode,
+    StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
+    StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec, built_in_mcp_presets,
+    built_in_templates, built_in_worker_roles, find_mcp_preset, find_template, find_worker_role,
+    is_editor_mcp, roles_for_modules,
 };
 pub use meerai_studio_core::sprite::{
     AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput, SpriteSliceRect,
 };
 pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
+pub use migrate::{
+    StudioMigrationAction, StudioMigrationItem, StudioMigrationItemKind, StudioMigrationReport,
+};
+pub use scaffold::{StudioGitAuthor, detect_default_git_author};
 pub use workers::{
-    DispatchWorkerInput, StudioConstitutionDocument, StudioWorkerView, UpdateStudioWorkerInput,
+    DispatchWorkerInput, StudioConstitutionDocument, StudioConstitutionProposal,
+    StudioCustomRoleSpec, StudioProjectSkill, StudioRoleInstructions, StudioWorkerView,
+    UpdateStudioWorkerInput, parse_custom_tool_effect,
 };

@@ -399,6 +399,138 @@ pub(super) async fn handle_compact_session(
         Err(err) => host_err_response(err),
     }
 }
+pub(super) async fn handle_compact_replace_session(
+    state: &AppState,
+    raw_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let session_id = match parse_session_id(raw_id) {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let body: meerai_protocol::CompactReplaceSessionRequest = match parse_optional_json(req).await {
+        Ok(body) => body,
+        Err(resp) => return resp,
+    };
+    let focus = body
+        .focus
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty());
+
+    let (old_cwd, old_title) = if let Some(summary) = state.registry.session_summary(&session_id) {
+        (summary.cwd.map(std::path::PathBuf::from), summary.title)
+    } else {
+        match state.opener.open_session(&session_id).await {
+            Ok(opened) => {
+                let cwd = opened.cwd.clone();
+                let title = opened.title.clone();
+                let _ = state.registry.register_opened(opened);
+                (Some(cwd), title)
+            }
+            Err(err) => {
+                return json_error(
+                    StatusCode::NOT_FOUND,
+                    ApiErrorCode::NotFound,
+                    &format!("session not found: {err}"),
+                );
+            }
+        }
+    };
+
+    let label = old_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(session_id.as_str());
+    let memory_summary = meerai_host::compact_session_and_extract_memory(
+        &state.registry,
+        &state.opener,
+        &session_id,
+        focus,
+        old_title.as_deref(),
+    )
+    .await
+    .ok()
+    .flatten();
+
+    let project_root = old_cwd
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .or_else(|| {
+            state
+                .opener
+                .workspace_root()
+                .map(|p| p.display().to_string())
+        })
+        .unwrap_or_default();
+    let memory_saved =
+        if let (Some(summary), false) = (memory_summary.as_deref(), project_root.is_empty()) {
+            meerai_host::persist_handoff_memory(
+                &state.opener,
+                &project_root,
+                &session_id,
+                label,
+                summary,
+            )
+            .await
+        } else {
+            false
+        };
+
+    let created = match old_cwd.as_deref() {
+        Some(cwd) if cwd.is_dir() => state.opener.create_session_at(cwd).await,
+        _ => state.opener.create_session().await,
+    };
+    let created = match created {
+        Ok(opened) => opened,
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiErrorCode::Internal,
+                &format!("failed to create replacement session: {err}"),
+            );
+        }
+    };
+    let new_sid = created.session_id.clone();
+    drop(created);
+
+    if let Some(summary) = memory_summary.as_deref()
+        && let Err(err) =
+            meerai_host::seed_session_with_compaction_memory(&state.opener, &new_sid, summary).await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorCode::Internal,
+            &format!("failed to seed compacted memory: {err}"),
+        );
+    }
+
+    let reopened = match state.opener.open_session(&new_sid).await {
+        Ok(opened) => opened,
+        Err(err) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiErrorCode::Internal,
+                &format!("failed to reopen replacement session: {err}"),
+            );
+        }
+    };
+    let new_summary = state.registry.register_opened_active(reopened);
+
+    if state.registry.has_session(&session_id) {
+        let _ = state.registry.close_and_wait_session(&session_id).await;
+    }
+    let _ = state.opener.delete_session(&session_id).await;
+
+    json_response(
+        StatusCode::CREATED,
+        &meerai_protocol::CompactReplaceSessionResponse {
+            session: mapper::map_summary(new_summary),
+            memory_summary,
+            memory_saved,
+        },
+    )
+}
 pub(super) async fn handle_rewind_session(
     state: &AppState,
     raw_id: &str,

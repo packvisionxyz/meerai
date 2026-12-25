@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -6,25 +7,76 @@ import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/status_badge.dart';
+import 'studio_preview_launcher.dart';
+
+final RegExp _localhostUrlPattern = RegExp(
+  r'http://(?:localhost|127\.0\.0\.1):\d+[^\s]*',
+);
 
 class CodeWiringView extends StatefulWidget {
   const CodeWiringView({
     super.key,
     required this.client,
     required this.projectId,
+    this.studioKind = 'game',
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final String studioKind;
 
   @override
   State<CodeWiringView> createState() => _CodeWiringViewState();
 }
 
 class _CodeWiringViewState extends State<CodeWiringView> {
+  final TextEditingController _commandCtrl = TextEditingController(
+    text: 'npm run dev',
+  );
+  Timer? _logTimer;
+  String? _activeRunId;
+  List<String> _logLines = const [];
+  String? _detectedUrl;
   int _moduleCount = 0;
   String? _status;
   String? _error;
+
+  @override
+  void dispose() {
+    _logTimer?.cancel();
+    _commandCtrl.dispose();
+    super.dispose();
+  }
+
+  void _startLogPolling(String runId) {
+    _logTimer?.cancel();
+    unawaited(_pollLogs(runId));
+    _logTimer = Timer.periodic(
+      const Duration(milliseconds: 1500),
+      (_) => unawaited(_pollLogs(runId)),
+    );
+  }
+
+  Future<void> _pollLogs(String runId) async {
+    final client = widget.client;
+    if (client == null || _activeRunId != runId) return;
+    try {
+      final lines = await client.getPlaytestLogs(widget.projectId, runId);
+      if (!mounted || _activeRunId != runId) return;
+      String? url = _detectedUrl;
+      for (final line in lines) {
+        final match = _localhostUrlPattern.firstMatch(line);
+        if (match != null) {
+          url = match.group(0);
+          break;
+        }
+      }
+      setState(() {
+        _logLines = lines;
+        _detectedUrl = url;
+      });
+    } catch (_) {}
+  }
 
   Future<void> _generate() async {
     final client = widget.client;
@@ -45,25 +97,59 @@ class _CodeWiringViewState extends State<CodeWiringView> {
   Future<void> _confirmPlaytest() async {
     final client = widget.client;
     if (client == null) return;
+    final command = _commandCtrl.text.trim().isEmpty
+        ? 'npm run dev'
+        : _commandCtrl.text.trim();
     final ok = await showConfirmDialog(
       context,
       title: 'Start non-sandboxed playtest?',
       message:
-          'External preview/playtest runs as a supervised host process inheriting your OS user policy. It is NOT a sandbox.',
+          'External preview/playtest runs "$command" as a supervised host process inheriting your OS user policy. It is NOT a sandbox.',
       confirmLabel: 'Launch',
     );
     if (!ok || !mounted) return;
     try {
       final runId = await client.startPlaytest(
         widget.projectId,
-        commandDisplay: 'pnpm dev',
+        commandDisplay: command,
         operatorConfirmed: true,
       );
       if (!mounted) return;
       setState(() {
+        _activeRunId = runId;
+        _logLines = const [];
+        _detectedUrl = null;
         _status = 'Playtest started (non-sandboxed): $runId';
         _error = null;
       });
+      _startLogPolling(runId);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _stopPlaytest() async {
+    final client = widget.client;
+    final runId = _activeRunId;
+    if (client == null || runId == null) return;
+    _logTimer?.cancel();
+    _logTimer = null;
+    try {
+      await client.stopPlaytest(widget.projectId, runId);
+      if (!mounted) return;
+      setState(() {
+        _activeRunId = null;
+        _status = 'Playtest stopped: $runId';
+        _error = null;
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _openInBrowser(String url) async {
+    try {
+      await Process.run(Platform.isMacOS ? 'open' : 'xdg-open', [url]);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
@@ -72,25 +158,80 @@ class _CodeWiringViewState extends State<CodeWiringView> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final url = _detectedUrl;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Wrap(
           spacing: 8,
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const StatusBadge(label: 'Three.js Tier-1 (9 Modules)'),
-            FilledButton(
-              key: const Key('studio-generate-bindings-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_generate()),
-              child: const Text('Generate Bindings'),
+            StatusBadge(
+              label: switch (widget.studioKind) {
+                'game' => 'Three.js Tier-1 (9 Modules)',
+                'design' => 'Design Tokens & Component Exports',
+                'video' => 'Timeline & Media Exports',
+                'audio' => 'Audio Stem & Master Exports',
+                'dev' || 'ai_dev' => 'Prompt & SDK Exports',
+                _ => 'Project Exports',
+              },
+            ),
+            if (widget.studioKind == 'game' ||
+                widget.studioKind == 'spatial_3d')
+              FilledButton(
+                key: const Key('studio-generate-bindings-btn'),
+                onPressed: widget.client == null
+                    ? null
+                    : () => unawaited(_generate()),
+                child: const Text('Generate Bindings'),
+              ),
+            SizedBox(
+              width: 200,
+              child: TextField(
+                key: const Key('studio-playtest-command-field'),
+                controller: _commandCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Playtest command',
+                  isDense: true,
+                ),
+              ),
             ),
             OutlinedButton(
               key: const Key('studio-playtest-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_confirmPlaytest()),
+              onPressed: widget.client == null || _activeRunId != null
+                  ? null
+                  : () => unawaited(_confirmPlaytest()),
               child: const Text('Run Playtest (non-sandboxed)'),
             ),
+            if (_activeRunId != null)
+              OutlinedButton.icon(
+                key: const Key('studio-playtest-stop-btn'),
+                onPressed: () => unawaited(_stopPlaytest()),
+                icon: const Icon(Icons.stop, size: 15),
+                label: const Text('Stop'),
+              ),
+            if (widget.client != null)
+              OutlinedButton.icon(
+                key: const Key('studio-scene-open-preview-btn'),
+                onPressed: () => unawaited(
+                  launchStudioPreview(
+                    widget.client!,
+                    widget.projectId,
+                    kind: 'scene',
+                    sceneUrl: _detectedUrl,
+                  ),
+                ),
+                icon: const Icon(Icons.open_in_new, size: 14),
+                label: const Text('Open Scene Preview'),
+              ),
+            if (url != null)
+              FilledButton.tonalIcon(
+                key: const Key('studio-playtest-open-browser-btn'),
+                onPressed: () => unawaited(_openInBrowser(url)),
+                icon: const Icon(Icons.open_in_browser, size: 15),
+                label: const Text('Open in Browser'),
+              ),
           ],
         ),
         const SizedBox(height: 10),
@@ -100,13 +241,36 @@ class _CodeWiringViewState extends State<CodeWiringView> {
         ),
         if (_error != null) ...[
           const SizedBox(height: 6),
-          Text(_error!, style: TextStyle(fontSize: 11.5, color: colors.destructive)),
+          Text(
+            _error!,
+            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+          ),
         ],
         if (_status != null || _moduleCount > 0) ...[
           const SizedBox(height: 8),
           Text(
             _status ?? 'Ready ($_moduleCount modules).',
             style: TextStyle(fontSize: 12, color: colors.foregroundStrong),
+          ),
+        ],
+        if (_logLines.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Expanded(
+            child: Container(
+              key: const Key('studio-playtest-logs'),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.card,
+                border: Border.all(color: colors.hairline),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  _logLines.join('\n'),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                ),
+              ),
+            ),
           ),
         ],
       ],
@@ -120,11 +284,13 @@ class SimpleGameToolView extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.badge,
+    this.onOpenPreview,
   });
 
   final String title;
   final String subtitle;
   final String badge;
+  final VoidCallback? onOpenPreview;
 
   @override
   Widget build(BuildContext context) {
@@ -144,6 +310,15 @@ class SimpleGameToolView extends StatelessWidget {
                 ),
               ),
             ),
+            if (onOpenPreview != null) ...[
+              OutlinedButton.icon(
+                key: const Key('studio-simple-tool-open-preview-btn'),
+                onPressed: onOpenPreview,
+                icon: const Icon(Icons.open_in_new, size: 14),
+                label: const Text('Open Preview'),
+              ),
+              const SizedBox(width: 8),
+            ],
             StatusBadge(label: badge),
           ],
         ),

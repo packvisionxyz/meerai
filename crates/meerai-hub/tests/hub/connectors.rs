@@ -2074,6 +2074,8 @@ async fn stopping_workspace_stops_connectors_and_starting_resumes_them() {
             model: None,
             dirs: Vec::new(),
             orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
         })
         .unwrap();
 

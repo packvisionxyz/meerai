@@ -169,6 +169,7 @@ Future<String?> showTextPromptDialog(
   String? label,
   String? hintText,
   String initialValue = '',
+  TextSelection? initialSelection,
   required String confirmLabel,
   String cancelLabel = 'Cancel',
   bool obscureText = false,
@@ -187,6 +188,7 @@ Future<String?> showTextPromptDialog(
       label: label,
       hintText: hintText,
       initialValue: initialValue,
+      initialSelection: initialSelection,
       confirmLabel: confirmLabel,
       cancelLabel: cancelLabel,
       obscureText: obscureText,
@@ -208,6 +210,7 @@ class _TextPromptDialog extends StatefulWidget {
     this.label,
     this.hintText,
     required this.initialValue,
+    this.initialSelection,
     required this.confirmLabel,
     required this.cancelLabel,
     required this.obscureText,
@@ -224,6 +227,7 @@ class _TextPromptDialog extends StatefulWidget {
   final String? label;
   final String? hintText;
   final String initialValue;
+  final TextSelection? initialSelection;
   final String confirmLabel;
   final String cancelLabel;
   final bool obscureText;
@@ -244,6 +248,19 @@ class _TextPromptDialogState extends State<_TextPromptDialog> {
     text: widget.initialValue,
   );
   String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    final sel = widget.initialSelection;
+    if (sel != null) {
+      final len = widget.initialValue.length;
+      _ctrl.selection = TextSelection(
+        baseOffset: sel.baseOffset.clamp(0, len),
+        extentOffset: sel.extentOffset.clamp(0, len),
+      );
+    }
+  }
 
   @override
   void dispose() {
