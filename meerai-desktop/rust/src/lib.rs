@@ -463,6 +463,27 @@ pub extern "C" fn meerai_studio_scene3d_pick(
     }))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_image_diff(
+    width: u32,
+    height: u32,
+    base_ptr: *const u8,
+    base_len: usize,
+    cand_ptr: *const u8,
+    cand_len: usize,
+    threshold: u8,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let base = read_bytes(base_ptr, base_len)?;
+        let cand = read_bytes(cand_ptr, cand_len)?;
+        let report = meerai_studio_core::extended::compute_rgba8_pixel_diff(
+            width, height, base, cand, threshold,
+        )
+        .map_err(|e| e.to_string())?;
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,5 +638,25 @@ mod tests {
         let pk_buf = meerai_studio_scene3d_pick(sc3.as_ptr(), sc3.len(), 32, 32, 16, 16);
         assert!(!pk_buf.is_err);
         unsafe { meerai_bridge_free_buf(pk_buf) };
+
+        let base_rgba = vec![0u8; 2 * 2 * 4];
+        let cand_rgba = vec![255u8; 2 * 2 * 4];
+        let df_buf = meerai_studio_image_diff(
+            2,
+            2,
+            base_rgba.as_ptr(),
+            base_rgba.len(),
+            cand_rgba.as_ptr(),
+            cand_rgba.len(),
+            5,
+        );
+        assert!(!df_buf.is_err);
+        let df_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(df_buf.ptr, df_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(df_buf) };
+        assert!(df_str.contains("\"changed_pixels\":4"));
     }
 }

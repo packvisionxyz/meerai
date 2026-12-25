@@ -708,6 +708,14 @@ both modes, do not install a TLS interception certificate. A missing file, a
 different profile directory or a binary without this feature can restore
 normal routing at startup. See [VPN verification](llm-vpn-plan.md).
 
+### 2.19 Studio Mode profile isolation, asset boundaries, and non-sandboxed playtest
+
+- **Profile and crate isolation:** `RuntimeProfile::Studio` runs with separate config, data, SQLite (`studio/meerai.db`), and encrypted vault directories. `MEERAI_STUDIO_VAULT_PASSPHRASE` is scrubbed alongside `MEERAI_HUB_VAULT_PASSPHRASE`. `scripts/check-crate-boundaries.py` forbids cross-imports between `meerai-hub` and `meerai-studio*` and forbids `meerai-studio*` in `meerai-tui`.
+- **Fail-closed asset streaming:** `/api/studio/projects/{id}/assets/{aid}/file` fails closed under `ServeAuth::None`, enforces `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and `Cache-Control: no-store`, canonicalizes paths inside the project root, rejects symlinks and sensitive files (`.env`, `.git`, keys, credentials, secrets), and caps reads at `MAX_ASSET_BYTES`.
+- **Read-only cross-project links:** `studio_project_links` enforces `read_only = true`, forbids self-links, restricts access to `allowed_roots` prefixes inside the linked project's canonical root, blocks traversal and symlinks, and verifies optional `pinned_sha256` digests before returning bytes.
+- **Parser bomb resistance and licensing:** Parsers enforce `MAX_TEXTURE_PX`, `MAX_BONES`, and bounded JSON nesting depth without panicking. Studio uses zero GPL FFmpeg linking (only opt-in user-installed external `ffmpeg`) and clean-room Apache-2.0 Spine 4.2 parsing/evaluation with an explicit notice.
+- **Non-sandboxed playtest:** External preview and playtest launches require explicit operator confirmation and disclose that they run as supervised host processes inheriting user OS policy and are **NOT** a sandbox.
+
 ## 3. Planned controls
 
 | Item | Description | Gate |

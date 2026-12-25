@@ -1133,6 +1133,20 @@ impl StudioRepo<'_> {
             })
     }
 
+    pub fn get_snapshot(&self, id: &str) -> Result<Option<StudioSnapshotRecord>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
+                        width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                 FROM studio_snapshots WHERE id = ?1",
+                params![id],
+                row_to_snapshot,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
     pub fn list_snapshots(
         &self,
         project_id: &str,
@@ -1225,6 +1239,205 @@ impl StudioRepo<'_> {
             )?;
             let rows = stmt.query_map(params![project_id, cap], row_to_playtest)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
+
+    pub fn upsert_project_link(&self, input: NewStudioProjectLink) -> Result<StudioProjectLink> {
+        let now = now_millis() as i64;
+        let roots_json = serde_json::to_string(&input.allowed_roots)?;
+        let project_id = input.project_id.clone();
+        let alias = input.alias.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_project_links (
+                    project_id, linked_project_id, alias, allowed_roots_json,
+                    pinned_sha256, read_only, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)
+                 ON CONFLICT(project_id, alias) DO UPDATE SET
+                    linked_project_id = excluded.linked_project_id,
+                    allowed_roots_json = excluded.allowed_roots_json,
+                    pinned_sha256 = excluded.pinned_sha256,
+                    read_only = 1",
+                params![
+                    input.project_id,
+                    input.linked_project_id,
+                    input.alias,
+                    roots_json,
+                    input.pinned_sha256,
+                    now,
+                ],
+            )
+            .context("upsert studio_project_links row")?;
+            Ok(())
+        })?;
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT project_id, linked_project_id, alias, allowed_roots_json,
+                            pinned_sha256, read_only, created_at_ms
+                     FROM studio_project_links
+                     WHERE project_id = ?1 AND alias = ?2",
+                params![project_id, alias],
+                row_to_project_link,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_project_links(&self, project_id: &str) -> Result<Vec<StudioProjectLink>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT project_id, linked_project_id, alias, allowed_roots_json,
+                        pinned_sha256, read_only, created_at_ms
+                 FROM studio_project_links
+                 WHERE project_id = ?1
+                 ORDER BY alias ASC",
+            )?;
+            let rows = stmt.query_map(params![project_id], row_to_project_link)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn delete_project_link(&self, project_id: &str, alias: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let n = tx
+                .execute(
+                    "DELETE FROM studio_project_links WHERE project_id = ?1 AND alias = ?2",
+                    params![project_id, alias],
+                )
+                .context("delete studio_project_links row")?;
+            Ok(n > 0)
+        })
+    }
+
+    pub fn create_review(&self, input: NewStudioReview) -> Result<StudioReview> {
+        let now = now_millis() as i64;
+        let id = input.id.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_reviews (
+                    id, project_id, asset_id, snapshot_id, title, status,
+                    severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, NULL, ?9, ?9)",
+                params![
+                    input.id,
+                    input.project_id,
+                    input.asset_id,
+                    input.snapshot_id,
+                    input.title,
+                    input.severity.as_str(),
+                    input.anchor_kind.as_str(),
+                    input.anchor_json,
+                    now,
+                ],
+            )
+            .context("insert studio_reviews row")?;
+            Ok(())
+        })?;
+        self.get_review(&id)?.context("review missing after insert")
+    }
+
+    pub fn get_review(&self, id: &str) -> Result<Option<StudioReview>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, asset_id, snapshot_id, title, status,
+                        severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
+                 FROM studio_reviews WHERE id = ?1",
+                params![id],
+                row_to_review,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_reviews(
+        &self,
+        project_id: &str,
+        status: Option<StudioReviewStatus>,
+    ) -> Result<Vec<StudioReview>> {
+        self.store.read(|conn| {
+            if let Some(st) = status {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, asset_id, snapshot_id, title, status,
+                            severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
+                     FROM studio_reviews
+                     WHERE project_id = ?1 AND status = ?2
+                     ORDER BY updated_at_ms DESC",
+                )?;
+                let rows = stmt.query_map(params![project_id, st.as_str()], row_to_review)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, asset_id, snapshot_id, title, status,
+                            severity, anchor_kind, anchor_json, session_id, created_at_ms, updated_at_ms
+                     FROM studio_reviews
+                     WHERE project_id = ?1
+                     ORDER BY updated_at_ms DESC",
+                )?;
+                let rows = stmt.query_map(params![project_id], row_to_review)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+            }
+        })
+    }
+
+    pub fn update_review_status(
+        &self,
+        id: &str,
+        status: StudioReviewStatus,
+    ) -> Result<Option<StudioReview>> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE studio_reviews SET status = ?2, updated_at_ms = ?3 WHERE id = ?1",
+                params![id, status.as_str(), now],
+            )
+            .context("update studio_reviews status")?;
+            Ok(())
+        })?;
+        self.get_review(id)
+    }
+
+    pub fn add_review_comment(&self, input: NewStudioReviewComment) -> Result<StudioReviewComment> {
+        let now = now_millis() as i64;
+        let id = input.id.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_review_comments (id, review_id, author_kind, body, created_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    input.id,
+                    input.review_id,
+                    input.author_kind.as_str(),
+                    input.body,
+                    now,
+                ],
+            )
+            .context("insert studio_review_comments row")?;
+            Ok(())
+        })?;
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, review_id, author_kind, body, created_at_ms
+                 FROM studio_review_comments WHERE id = ?1",
+                params![id],
+                row_to_review_comment,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_review_comments(&self, review_id: &str) -> Result<Vec<StudioReviewComment>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, review_id, author_kind, body, created_at_ms
+                 FROM studio_review_comments
+                 WHERE review_id = ?1
+                 ORDER BY created_at_ms ASC",
+            )?;
+            let rows = stmt.query_map(params![review_id], row_to_review_comment)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
         })
     }
 }
@@ -1395,6 +1608,56 @@ fn row_to_playtest(row: &Row<'_>) -> rusqlite::Result<StudioPlaytestRun> {
     })
 }
 
+fn row_to_project_link(row: &Row<'_>) -> rusqlite::Result<StudioProjectLink> {
+    let roots_raw: String = row.get(3)?;
+    let allowed_roots: Vec<String> = serde_json::from_str(&roots_raw).unwrap_or_default();
+    let ro: i64 = row.get(5)?;
+    Ok(StudioProjectLink {
+        project_id: row.get(0)?,
+        linked_project_id: row.get(1)?,
+        alias: row.get(2)?,
+        allowed_roots,
+        pinned_sha256: row.get(4)?,
+        read_only: ro != 0,
+        created_at_ms: row.get(6)?,
+    })
+}
+
+fn row_to_review(row: &Row<'_>) -> rusqlite::Result<StudioReview> {
+    let status_raw: String = row.get(5)?;
+    let sev_raw: String = row.get(6)?;
+    let anchor_raw: String = row.get(7)?;
+    let status = StudioReviewStatus::parse(&status_raw).map_err(|err| sql_conv_error(5, err))?;
+    let severity = StudioReviewSeverity::parse(&sev_raw).map_err(|err| sql_conv_error(6, err))?;
+    let anchor_kind = StudioAnchorKind::parse(&anchor_raw).map_err(|err| sql_conv_error(7, err))?;
+    Ok(StudioReview {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        asset_id: row.get(2)?,
+        snapshot_id: row.get(3)?,
+        title: row.get(4)?,
+        status,
+        severity,
+        anchor_kind,
+        anchor_json: row.get(8)?,
+        session_id: row.get(9)?,
+        created_at_ms: row.get(10)?,
+        updated_at_ms: row.get(11)?,
+    })
+}
+
+fn row_to_review_comment(row: &Row<'_>) -> rusqlite::Result<StudioReviewComment> {
+    let author_raw: String = row.get(2)?;
+    let author_kind = StudioAuthorKind::parse(&author_raw).map_err(|err| sql_conv_error(2, err))?;
+    Ok(StudioReviewComment {
+        id: row.get(0)?,
+        review_id: row.get(1)?,
+        author_kind,
+        body: row.get(3)?,
+        created_at_ms: row.get(4)?,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioEvalRun {
     pub id: String,
@@ -1478,6 +1741,71 @@ pub struct NewStudioPlaytestRun {
     pub project_id: String,
     pub command_display: String,
     pub state: StudioPlaytestState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioProjectLink {
+    pub project_id: String,
+    pub linked_project_id: String,
+    pub alias: String,
+    pub allowed_roots: Vec<String>,
+    pub pinned_sha256: Option<String>,
+    pub read_only: bool,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioProjectLink {
+    pub project_id: String,
+    pub linked_project_id: String,
+    pub alias: String,
+    pub allowed_roots: Vec<String>,
+    pub pinned_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioReview {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: String,
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub status: StudioReviewStatus,
+    pub severity: StudioReviewSeverity,
+    pub anchor_kind: StudioAnchorKind,
+    pub anchor_json: String,
+    pub session_id: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioReview {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: String,
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub severity: StudioReviewSeverity,
+    pub anchor_kind: StudioAnchorKind,
+    pub anchor_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioReviewComment {
+    pub id: String,
+    pub review_id: String,
+    pub author_kind: StudioAuthorKind,
+    pub body: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioReviewComment {
+    pub id: String,
+    pub review_id: String,
+    pub author_kind: StudioAuthorKind,
+    pub body: String,
 }
 
 #[cfg(test)]
@@ -1776,5 +2104,114 @@ mod tests {
             .unwrap();
         assert_eq!(done.status, StudioEvalStatus::Completed);
         assert_eq!(repo.list_eval_runs("proj-w", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn links_and_reviews_round_trip_all_anchor_kinds() {
+        let store = Store::open(":memory:").unwrap();
+        let repo = store.studio();
+        repo.create_project(NewStudioProject {
+            id: "proj-a".to_string(),
+            root_path: "/tmp/studio/a".to_string(),
+            name: "Project A".to_string(),
+            studio_kind: StudioKind::Game,
+            modules: vec![StudioModule::Game],
+            target_runtime: Some("threejs_webgpu".to_string()),
+            manifest_sha256: None,
+        })
+        .unwrap();
+        repo.create_project(NewStudioProject {
+            id: "proj-b".to_string(),
+            root_path: "/tmp/studio/b".to_string(),
+            name: "Project B".to_string(),
+            studio_kind: StudioKind::Design,
+            modules: vec![StudioModule::Design],
+            target_runtime: None,
+            manifest_sha256: None,
+        })
+        .unwrap();
+
+        let link = repo
+            .upsert_project_link(NewStudioProjectLink {
+                project_id: "proj-a".to_string(),
+                linked_project_id: "proj-b".to_string(),
+                alias: "brand".to_string(),
+                allowed_roots: vec!["assets/design".to_string()],
+                pinned_sha256: Some("abc123".to_string()),
+            })
+            .unwrap();
+        assert!(link.read_only);
+        assert_eq!(repo.list_project_links("proj-a").unwrap().len(), 1);
+        assert!(repo.delete_project_link("proj-a", "brand").unwrap());
+        assert!(repo.list_project_links("proj-a").unwrap().is_empty());
+
+        let asset = repo
+            .upsert_asset(UpsertStudioAsset {
+                id: "asset-r".to_string(),
+                project_id: "proj-a".to_string(),
+                rel_path: "assets/hero.png".to_string(),
+                kind: StudioAssetKind::Concept,
+                content_sha256: "sha-r".to_string(),
+                size_bytes: 64,
+                metadata_json: "{}".to_string(),
+                diagnostics_json: "[]".to_string(),
+                thumbnail_rel_path: None,
+                parse_state: StudioParseState::Ok,
+            })
+            .unwrap();
+
+        let kinds = [
+            StudioAnchorKind::Image2d,
+            StudioAnchorKind::SpriteFrame,
+            StudioAnchorKind::SpinePose,
+            StudioAnchorKind::ScreenNode,
+            StudioAnchorKind::Camera3d,
+            StudioAnchorKind::MapCoord,
+            StudioAnchorKind::PhysicsBody,
+            StudioAnchorKind::VideoFrame,
+            StudioAnchorKind::AudioRegion,
+            StudioAnchorKind::DesignNode,
+            StudioAnchorKind::EvalCase,
+        ];
+        for (idx, kind) in kinds.iter().enumerate() {
+            let rev = repo
+                .create_review(NewStudioReview {
+                    id: format!("rev-{idx}"),
+                    project_id: "proj-a".to_string(),
+                    asset_id: asset.id.clone(),
+                    snapshot_id: None,
+                    title: format!("Check {}", kind.as_str()),
+                    severity: StudioReviewSeverity::Minor,
+                    anchor_kind: *kind,
+                    anchor_json: format!(r#"{{"kind":"{}"}}"#, kind.as_str()),
+                })
+                .unwrap();
+            assert_eq!(rev.status, StudioReviewStatus::Open);
+            assert_eq!(rev.anchor_kind, *kind);
+        }
+        assert_eq!(repo.list_reviews("proj-a", None).unwrap().len(), 11);
+
+        let updated = repo
+            .update_review_status("rev-0", StudioReviewStatus::Approved)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.status, StudioReviewStatus::Approved);
+        assert_eq!(
+            repo.list_reviews("proj-a", Some(StudioReviewStatus::Approved))
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let comment = repo
+            .add_review_comment(NewStudioReviewComment {
+                id: "cmt-1".to_string(),
+                review_id: "rev-0".to_string(),
+                author_kind: StudioAuthorKind::Operator,
+                body: "Looks sharp.".to_string(),
+            })
+            .unwrap();
+        assert_eq!(comment.author_kind, StudioAuthorKind::Operator);
+        assert_eq!(repo.list_review_comments("rev-0").unwrap().len(), 1);
     }
 }

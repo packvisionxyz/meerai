@@ -63,13 +63,11 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
       id: 'review',
       label: 'Review Pins',
       section: 'Workspace',
-      phaseLabel: 'Phase 9',
     ),
     const StudioNavCategory(
       id: 'links',
       label: 'Project Links',
       section: 'Workspace',
-      phaseLabel: 'Phase 9',
     ),
     const StudioNavCategory(
       id: 'exports',
@@ -240,7 +238,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Comic Pages',
         section: 'Story',
         moduleId: 'comic_story',
-        phaseLabel: 'Phase 9',
       ),
     );
   }
@@ -251,7 +248,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Course Builder',
         section: 'Course',
         moduleId: 'course_docs',
-        phaseLabel: 'Phase 9',
       ),
     );
   }

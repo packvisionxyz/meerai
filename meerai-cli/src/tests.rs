@@ -17,6 +17,75 @@ use super::sessions_cmd::*;
 use super::*;
 
 #[test]
+fn parses_studio_subcommands() {
+    let projects = parse_args(vec![
+        "studio".to_string(),
+        "projects".to_string(),
+        "--json".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        projects.subcommand,
+        Some(CliSubcommand::Studio(StudioCommand::Projects {
+            json: true
+        }))
+    );
+
+    let reindex = parse_args(vec![
+        "studio".to_string(),
+        "reindex".to_string(),
+        "stu_1".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        reindex.subcommand,
+        Some(CliSubcommand::Studio(StudioCommand::Reindex {
+            project_id: "stu_1".to_string()
+        }))
+    );
+
+    let validate = parse_args(vec![
+        "studio".to_string(),
+        "validate".to_string(),
+        "stu_1".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        validate.subcommand,
+        Some(CliSubcommand::Studio(StudioCommand::Validate {
+            project_id: "stu_1".to_string()
+        }))
+    );
+
+    let eval = parse_args(vec![
+        "studio".to_string(),
+        "eval".to_string(),
+        "stu_1".to_string(),
+        "--suite".to_string(),
+        "evals/core.json".to_string(),
+        "--fail-below=85.5".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        eval.subcommand,
+        Some(CliSubcommand::Studio(StudioCommand::Eval {
+            project_id: "stu_1".to_string(),
+            suite: PathBuf::from("evals/core.json"),
+            fail_below: Some(85.5),
+        }))
+    );
+
+    assert!(
+        parse_args(vec![
+            "studio".to_string(),
+            "eval".to_string(),
+            "stu_1".to_string()
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn parses_provider_model_and_system_flags() {
     let parsed = parse_args(vec![
         "-p".to_string(),

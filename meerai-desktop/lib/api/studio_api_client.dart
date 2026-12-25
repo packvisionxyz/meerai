@@ -1265,6 +1265,326 @@ class StudioApiClient {
     );
     return json['id']?.toString() ?? '';
   }
+
+  Future<List<StudioProjectLinkInfo>> listProjectLinks(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links',
+      ),
+      'listProjectLinks',
+    );
+    final raw = json['links'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StudioProjectLinkInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<StudioProjectLinkInfo> createProjectLink(
+    String projectId, {
+    required String linkedProjectId,
+    required String alias,
+    required List<String> allowedRoots,
+    String? pinnedSha256,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links',
+        body: {
+          'linkedProjectId': linkedProjectId,
+          'alias': alias,
+          'allowedRoots': allowedRoots,
+          if (pinnedSha256 != null && pinnedSha256.isNotEmpty)
+            'pinnedSha256': pinnedSha256,
+        },
+      ),
+      'createProjectLink',
+    );
+    return StudioProjectLinkInfo.fromJson(json);
+  }
+
+  Future<bool> deleteProjectLink(String projectId, String alias) async {
+    final json = _expectMap(
+      await _request(
+        'DELETE',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/links/${Uri.encodeComponent(alias)}',
+      ),
+      'deleteProjectLink',
+    );
+    return json['deleted'] == true;
+  }
+
+  Future<List<StudioReviewInfo>> listReviews(
+    String projectId, {
+    String? status,
+  }) async {
+    final suffix = (status != null && status.isNotEmpty)
+        ? '?status=${Uri.encodeQueryComponent(status)}'
+        : '';
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews$suffix',
+      ),
+      'listReviews',
+    );
+    final raw = json['reviews'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StudioReviewInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<StudioReviewInfo> createReview(
+    String projectId, {
+    required String assetId,
+    String? snapshotId,
+    required String title,
+    required String severity,
+    required String anchorKind,
+    String anchorJson = '{}',
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews',
+        body: {
+          'assetId': assetId,
+          if (snapshotId != null) 'snapshotId': snapshotId,
+          'title': title,
+          'severity': severity,
+          'anchorKind': anchorKind,
+          'anchorJson': anchorJson,
+        },
+      ),
+      'createReview',
+    );
+    return StudioReviewInfo.fromJson(json);
+  }
+
+  Future<StudioReviewInfo> updateReviewStatus(
+    String projectId,
+    String reviewId, {
+    required String status,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}',
+        body: {'status': status},
+      ),
+      'updateReviewStatus',
+    );
+    return StudioReviewInfo.fromJson(json);
+  }
+
+  Future<List<StudioReviewCommentInfo>> listReviewComments(
+    String projectId,
+    String reviewId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}/comments',
+      ),
+      'listReviewComments',
+    );
+    final raw = json['comments'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(StudioReviewCommentInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<StudioReviewCommentInfo> addReviewComment(
+    String projectId,
+    String reviewId, {
+    required String authorKind,
+    required String body,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews/${Uri.encodeComponent(reviewId)}/comments',
+        body: {'authorKind': authorKind, 'body': body},
+      ),
+      'addReviewComment',
+    );
+    return StudioReviewCommentInfo.fromJson(json);
+  }
+
+  Future<SnapshotDiffInfo> diffSnapshots(
+    String projectId, {
+    required int width,
+    required int height,
+    required String baselineRgbaHex,
+    required String candidateRgbaHex,
+    int threshold = 8,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/snapshots/diff',
+        body: {
+          'width': width,
+          'height': height,
+          'baselineRgbaHex': baselineRgbaHex,
+          'candidateRgbaHex': candidateRgbaHex,
+          'threshold': threshold,
+        },
+      ),
+      'diffSnapshots',
+    );
+    return SnapshotDiffInfo.fromJson(json);
+  }
+}
+
+class StudioProjectLinkInfo {
+  const StudioProjectLinkInfo({
+    required this.projectId,
+    required this.linkedProjectId,
+    required this.alias,
+    required this.allowedRoots,
+    this.pinnedSha256,
+    required this.readOnly,
+    required this.createdAtMs,
+  });
+
+  final String projectId;
+  final String linkedProjectId;
+  final String alias;
+  final List<String> allowedRoots;
+  final String? pinnedSha256;
+  final bool readOnly;
+  final int createdAtMs;
+
+  factory StudioProjectLinkInfo.fromJson(Map<String, dynamic> json) {
+    return StudioProjectLinkInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      linkedProjectId: json['linkedProjectId']?.toString() ?? '',
+      alias: json['alias']?.toString() ?? '',
+      allowedRoots: (json['allowedRoots'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      pinnedSha256: json['pinnedSha256']?.toString(),
+      readOnly: json['readOnly'] != false,
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioReviewInfo {
+  const StudioReviewInfo({
+    required this.id,
+    required this.projectId,
+    required this.assetId,
+    this.snapshotId,
+    required this.title,
+    required this.status,
+    required this.severity,
+    required this.anchorKind,
+    required this.anchorJson,
+    this.sessionId,
+    required this.createdAtMs,
+    required this.updatedAtMs,
+  });
+
+  final String id;
+  final String projectId;
+  final String assetId;
+  final String? snapshotId;
+  final String title;
+  final String status;
+  final String severity;
+  final String anchorKind;
+  final String anchorJson;
+  final String? sessionId;
+  final int createdAtMs;
+  final int updatedAtMs;
+
+  factory StudioReviewInfo.fromJson(Map<String, dynamic> json) {
+    return StudioReviewInfo(
+      id: json['id']?.toString() ?? '',
+      projectId: json['projectId']?.toString() ?? '',
+      assetId: json['assetId']?.toString() ?? '',
+      snapshotId: json['snapshotId']?.toString(),
+      title: json['title']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'open',
+      severity: json['severity']?.toString() ?? 'note',
+      anchorKind: json['anchorKind']?.toString() ?? 'image_2d',
+      anchorJson: json['anchorJson']?.toString() ?? '{}',
+      sessionId: json['sessionId']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioReviewCommentInfo {
+  const StudioReviewCommentInfo({
+    required this.id,
+    required this.reviewId,
+    required this.authorKind,
+    required this.body,
+    required this.createdAtMs,
+  });
+
+  final String id;
+  final String reviewId;
+  final String authorKind;
+  final String body;
+  final int createdAtMs;
+
+  factory StudioReviewCommentInfo.fromJson(Map<String, dynamic> json) {
+    return StudioReviewCommentInfo(
+      id: json['id']?.toString() ?? '',
+      reviewId: json['reviewId']?.toString() ?? '',
+      authorKind: json['authorKind']?.toString() ?? 'operator',
+      body: json['body']?.toString() ?? '',
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class SnapshotDiffInfo {
+  const SnapshotDiffInfo({
+    required this.width,
+    required this.height,
+    required this.totalPixels,
+    required this.changedPixels,
+    required this.changedPixelPct,
+    this.minX,
+    this.minY,
+    this.maxX,
+    this.maxY,
+  });
+
+  final int width;
+  final int height;
+  final int totalPixels;
+  final int changedPixels;
+  final double changedPixelPct;
+  final int? minX;
+  final int? minY;
+  final int? maxX;
+  final int? maxY;
+
+  factory SnapshotDiffInfo.fromJson(Map<String, dynamic> json) {
+    final bbox = json['boundingBox'] as Map<String, dynamic>?;
+    return SnapshotDiffInfo(
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
+      totalPixels: (json['totalPixels'] as num?)?.toInt() ?? 0,
+      changedPixels: (json['changedPixels'] as num?)?.toInt() ?? 0,
+      changedPixelPct: (json['changedPixelPct'] as num?)?.toDouble() ?? 0.0,
+      minX: (bbox?['minX'] as num?)?.toInt(),
+      minY: (bbox?['minY'] as num?)?.toInt(),
+      maxX: (bbox?['maxX'] as num?)?.toInt(),
+      maxY: (bbox?['maxY'] as num?)?.toInt(),
+    );
+  }
 }
 
 class TimelineRenderPlanInfo {

@@ -140,6 +140,22 @@ const COMMANDS: &[HelpRow] = &[
         usage: "daemon secret [status [--json] | generate [--print] | set --stdin | get | clear] [--slot SLOT]",
         description: "Manage daemon and plugin secrets in the OS keychain",
     },
+    HelpRow {
+        usage: "studio projects [--json]",
+        description: "List registered Studio projects",
+    },
+    HelpRow {
+        usage: "studio reindex <PROJECT_ID>",
+        description: "Reindex assets and dependency edges for a Studio project",
+    },
+    HelpRow {
+        usage: "studio validate <PROJECT_ID>",
+        description: "Reindex and fail if any Studio asset has parse errors",
+    },
+    HelpRow {
+        usage: "studio eval <PROJECT_ID> --suite <PATH> [--fail-below <PCT>]",
+        description: "Run an eval suite headlessly and optionally enforce a pass threshold",
+    },
 ];
 
 const TUI_COMMANDS: &[HelpRow] = &[
@@ -505,7 +521,26 @@ pub(crate) enum CliSubcommand {
     Pack(PackCommand),
     Routes(RoutesCommand),
     Sessions(SessionsCommand),
+    Studio(StudioCommand),
     Tui,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StudioCommand {
+    Projects {
+        json: bool,
+    },
+    Reindex {
+        project_id: String,
+    },
+    Validate {
+        project_id: String,
+    },
+    Eval {
+        project_id: String,
+        suite: PathBuf,
+        fail_below: Option<f64>,
+    },
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -836,6 +871,91 @@ where
                     bail!(
                         "unknown daemon subcommand: {other}. Expected: start, status, stop, config, secret"
                     );
+                }
+            },
+            "studio" if subcommand.is_none() => match iter.next().as_deref() {
+                Some("projects") => {
+                    let mut sub_json = false;
+                    while let Some(arg) = iter.next() {
+                        match arg.as_str() {
+                            "--json" => sub_json = true,
+                            "-h" | "--help" => show_help = true,
+                            other => bail!("unexpected argument for studio projects: {other}"),
+                        }
+                    }
+                    subcommand = Some(CliSubcommand::Studio(StudioCommand::Projects {
+                        json: sub_json,
+                    }));
+                }
+                Some("reindex") => {
+                    let Some(project_id) = iter.next() else {
+                        bail!("missing PROJECT_ID for studio reindex");
+                    };
+                    if let Some(extra) = iter.next() {
+                        bail!("unexpected argument for studio reindex: {extra}");
+                    }
+                    subcommand = Some(CliSubcommand::Studio(StudioCommand::Reindex { project_id }));
+                }
+                Some("validate") => {
+                    let Some(project_id) = iter.next() else {
+                        bail!("missing PROJECT_ID for studio validate");
+                    };
+                    if let Some(extra) = iter.next() {
+                        bail!("unexpected argument for studio validate: {extra}");
+                    }
+                    subcommand = Some(CliSubcommand::Studio(StudioCommand::Validate {
+                        project_id,
+                    }));
+                }
+                Some("eval") => {
+                    let Some(project_id) = iter.next() else {
+                        bail!("missing PROJECT_ID for studio eval");
+                    };
+                    let mut suite: Option<PathBuf> = None;
+                    let mut fail_below: Option<f64> = None;
+                    while let Some(arg) = iter.next() {
+                        if arg == "--suite" {
+                            let val = iter
+                                .next()
+                                .ok_or_else(|| anyhow::anyhow!("missing value for --suite"))?;
+                            suite = Some(PathBuf::from(val));
+                        } else if let Some(val) = arg.strip_prefix("--suite=") {
+                            suite = Some(PathBuf::from(val));
+                        } else if arg == "--fail-below" {
+                            let val = iter
+                                .next()
+                                .ok_or_else(|| anyhow::anyhow!("missing value for --fail-below"))?;
+                            let num = val.parse::<f64>().map_err(|_| {
+                                anyhow::anyhow!("invalid --fail-below value: {val}")
+                            })?;
+                            fail_below = Some(num);
+                        } else if let Some(val) = arg.strip_prefix("--fail-below=") {
+                            let num = val.parse::<f64>().map_err(|_| {
+                                anyhow::anyhow!("invalid --fail-below value: {val}")
+                            })?;
+                            fail_below = Some(num);
+                        } else if arg == "-h" || arg == "--help" {
+                            show_help = true;
+                        } else {
+                            bail!("unexpected argument for studio eval: {arg}");
+                        }
+                    }
+                    let suite =
+                        suite.ok_or_else(|| anyhow::anyhow!("missing required --suite <PATH>"))?;
+                    subcommand = Some(CliSubcommand::Studio(StudioCommand::Eval {
+                        project_id,
+                        suite,
+                        fail_below,
+                    }));
+                }
+                Some("-h" | "--help") => show_help = true,
+                Some(other) => {
+                    bail!(
+                        "unknown studio subcommand: {other}. Expected: projects, reindex, validate, eval"
+                    );
+                }
+                None => {
+                    bail!("missing studio subcommand. Expected: projects, reindex, validate, eval")
                 }
             },
             "acp" if subcommand.is_none() => match iter.next().as_deref() {

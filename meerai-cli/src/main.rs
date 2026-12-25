@@ -15,6 +15,8 @@ mod hooks_cmd;
 mod instruction_writer;
 mod sessions_cmd;
 mod store_cmd;
+#[cfg(feature = "daemon")]
+mod studio_cmd;
 #[cfg(test)]
 mod tests;
 
@@ -377,6 +379,14 @@ async fn main() -> Result<()> {
             DaemonCommand::Status { .. } | DaemonCommand::Stop | DaemonCommand::Secret(_),
         )) => {
             bail!("meerai daemon requires a build with the `daemon` feature enabled");
+        }
+        #[cfg(feature = "daemon")]
+        Some(CliSubcommand::Studio(studio_cmd)) => {
+            return studio_cmd::run_studio(studio_cmd.clone()).await;
+        }
+        #[cfg(not(feature = "daemon"))]
+        Some(CliSubcommand::Studio(_)) => {
+            bail!("meerai studio requires a build with the `daemon` feature enabled");
         }
         _ => {}
     }

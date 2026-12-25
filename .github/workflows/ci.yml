@@ -58,6 +58,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check crate boundaries
+        run: python3 scripts/check-crate-boundaries.py
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets
 
@@ -105,7 +108,7 @@ jobs:
             changed=false
             files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" \
               --paginate --jq '.[].filename')"
-            if printf '%s\n' "$files" | grep -qxE 'Cargo\.(toml|lock)'; then
+            if printf '%s\n' "$files" | grep -qxE '(^|/)Cargo\.(toml|lock)$'; then
               changed=true
             fi
           fi
@@ -120,7 +123,9 @@ jobs:
 
       - name: Run cargo-deny audit
         if: steps.deps.outputs.changed == 'true'
-        run: cargo deny --all-features check
+        run: |
+          cargo deny --all-features check
+          cargo deny --manifest-path meerai-desktop/rust/Cargo.toml check licenses
 
   desktop:
     name: Flutter Desktop Analyze and Test

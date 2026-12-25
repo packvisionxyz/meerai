@@ -56,13 +56,14 @@ pub use packs::{InstalledPack, PackRepo, PackSourceKind};
 pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};
 pub use studio::{
     CreateStudioEvalRun, NewStudioGenerationJob, NewStudioPlaytestRun, NewStudioProject,
-    NewStudioSnapshot, StudioAnchorKind, StudioApprovalMode, StudioAssetEdge, StudioAssetKind,
-    StudioAssetRecord, StudioAuthorKind, StudioEdgeRelation, StudioEvalRun, StudioEvalStatus,
-    StudioGenerationJob, StudioGenerationJobPatch, StudioJobKind, StudioJobStatus, StudioKind,
-    StudioModule, StudioParseState, StudioPlaytestRun, StudioPlaytestState, StudioProject,
-    StudioProjectPatch, StudioRepo, StudioReviewSeverity, StudioReviewStatus, StudioSnapshotRecord,
-    StudioSnapshotSource, StudioToolProfile, StudioWorkerConfig, UpdateStudioEvalRun,
-    UpsertStudioAsset, UpsertStudioWorkerConfig,
+    NewStudioProjectLink, NewStudioReview, NewStudioReviewComment, NewStudioSnapshot,
+    StudioAnchorKind, StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord,
+    StudioAuthorKind, StudioEdgeRelation, StudioEvalRun, StudioEvalStatus, StudioGenerationJob,
+    StudioGenerationJobPatch, StudioJobKind, StudioJobStatus, StudioKind, StudioModule,
+    StudioParseState, StudioPlaytestRun, StudioPlaytestState, StudioProject, StudioProjectLink,
+    StudioProjectPatch, StudioRepo, StudioReview, StudioReviewComment, StudioReviewSeverity,
+    StudioReviewStatus, StudioSnapshotRecord, StudioSnapshotSource, StudioToolProfile,
+    StudioWorkerConfig, UpdateStudioEvalRun, UpsertStudioAsset, UpsertStudioWorkerConfig,
 };
 pub use usage::{UsageEntry, UsageRepo};
 pub use workspace::{

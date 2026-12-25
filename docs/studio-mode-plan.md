@@ -4,7 +4,7 @@ Specifies a third isolated runtime mode — **Studio** (`RuntimeProfile::Studio`
 
 | | |
 | --- | --- |
-| **Status** | In progress (Phases 1–8 implemented; Phase 9 planned) — verified on 2026-12-25 |
+| **Status** | Implemented (Phases 1–9 complete; verified on 2026-12-25) |
 | **Audience** | Maintainers of `meerai-common`, `meerai-store`, `meerai-protocol`, `meerai-core`, `meerai-mcp`, `meerai-engine`, `meerai-daemon`, `meerai-cli`, `meerai-desktop`, planned `meerai-studio-core` / `meerai-studio-render` / `meerai-studio-physics` / `meerai-studio` crates, and security reviewers |
 | **Scope** | `crates/meerai-common`, `crates/meerai-store`, `crates/meerai-protocol`, `crates/meerai-core`, `crates/meerai-mcp`, `crates/meerai-engine`, `crates/meerai-daemon`, `crates/meerai-studio-core` (planned), `crates/meerai-studio-render` (planned), `crates/meerai-studio-physics` (planned), `crates/meerai-studio` (planned), `meerai-cli`, `meerai-desktop/` (including `meerai-desktop/rust/`), `scripts/check-crate-boundaries.py`, `.github/workflows/`, `docs/` |
 | **Related** | [architecture.md](architecture.md) · [agent-vs-hub.md](agent-vs-hub.md) · [hub-v2-flutter-desktop-plan.md](hub-v2-flutter-desktop-plan.md) · [design-tokens.md](design-tokens.md) · [threat-model.md](threat-model.md) · [harness-spec.md](harness-spec.md) · [prompt-registry.md](prompt-registry.md) · [AGENTS.md](../AGENTS.md) · [DESIGNS.md](../meerai-desktop/DESIGNS.md) |

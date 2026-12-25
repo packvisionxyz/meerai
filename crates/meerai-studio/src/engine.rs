@@ -62,6 +62,19 @@ pub enum StudioEvent {
         run_id: String,
         status: String,
     },
+    ProjectLinkUpdated {
+        project_id: String,
+        alias: String,
+    },
+    ReviewCreated {
+        project_id: String,
+        review_id: String,
+    },
+    ReviewUpdated {
+        project_id: String,
+        review_id: String,
+        status: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

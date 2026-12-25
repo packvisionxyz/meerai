@@ -25,6 +25,7 @@ import 'viewports/game_workbench_views.dart';
 import 'viewports/mcp_lab_view.dart';
 import 'viewports/model_3d_viewport.dart';
 import 'viewports/motion_editor_view.dart';
+import 'viewports/phase9_views.dart';
 import 'viewports/physics_sandbox_view.dart';
 import 'viewports/prompt_arena_view.dart';
 import 'viewports/screen_designer_view.dart';
@@ -702,6 +703,16 @@ class _StudioStage extends StatelessWidget {
                 subtitle: 'Simulates branching choices and audits dead-end nodes and missing locale keys.',
                 badge: 'Narrative',
               ),
+              'review' => ReviewDiffView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'links' => ProjectLinksView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'comic_pages' => ComicLayoutView(projectId: current.id),
+              'course_builder' => CourseStudioView(projectId: current.id),
               'exports' => CodeWiringView(
                 client: controller.client,
                 projectId: current.id,

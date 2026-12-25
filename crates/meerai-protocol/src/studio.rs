@@ -1122,6 +1122,138 @@ pub struct StudioPlaytestRunDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioProjectLinkDto {
+    pub project_id: String,
+    pub linked_project_id: String,
+    pub alias: String,
+    pub allowed_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_sha256: Option<String>,
+    pub read_only: bool,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStudioProjectLinkRequest {
+    pub linked_project_id: String,
+    pub alias: String,
+    pub allowed_roots: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioProjectLinksResponse {
+    pub links: Vec<StudioProjectLinkDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReviewDto {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    pub anchor_kind: String,
+    pub anchor_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStudioReviewRequest {
+    pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    pub title: String,
+    pub severity: String,
+    pub anchor_kind: String,
+    #[serde(default = "default_empty_obj")]
+    pub anchor_json: String,
+}
+
+fn default_empty_obj() -> String {
+    "{}".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudioReviewStatusRequest {
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReviewsResponse {
+    pub reviews: Vec<StudioReviewDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReviewCommentDto {
+    pub id: String,
+    pub review_id: String,
+    pub author_kind: String,
+    pub body: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddStudioReviewCommentRequest {
+    pub author_kind: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReviewCommentsResponse {
+    pub comments: Vec<StudioReviewCommentDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiffRequest {
+    pub width: u32,
+    pub height: u32,
+    pub baseline_rgba_hex: String,
+    pub candidate_rgba_hex: String,
+    #[serde(default)]
+    pub threshold: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PixelDiffBoxDto {
+    pub min_x: u32,
+    pub min_y: u32,
+    pub max_x: u32,
+    pub max_y: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDiffResponse {
+    pub width: u32,
+    pub height: u32,
+    pub total_pixels: u64,
+    pub changed_pixels: u64,
+    pub changed_pixel_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounding_box: Option<PixelDiffBoxDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
     ProjectUpdated {
@@ -1141,6 +1273,19 @@ pub enum StudioSseEvent {
     EvalRunUpdated {
         project_id: String,
         run_id: String,
+        status: String,
+    },
+    ProjectLinkUpdated {
+        project_id: String,
+        alias: String,
+    },
+    ReviewCreated {
+        project_id: String,
+        review_id: String,
+    },
+    ReviewUpdated {
+        project_id: String,
+        review_id: String,
         status: String,
     },
     WorkerConfigUpdated {

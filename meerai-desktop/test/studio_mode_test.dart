@@ -17,6 +17,7 @@ import 'package:meerai_desktop/features/studio/viewports/game_workbench_views.da
 import 'package:meerai_desktop/features/studio/viewports/mcp_lab_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/model_3d_viewport.dart';
 import 'package:meerai_desktop/features/studio/viewports/motion_editor_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/phase9_views.dart';
 import 'package:meerai_desktop/features/studio/viewports/physics_sandbox_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
@@ -688,5 +689,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Three.js Tier-1 (9 Modules)'), findsOneWidget);
     expect(find.text('Run Playtest (non-sandboxed)'), findsOneWidget);
+  });
+
+  testWidgets('Phase 9 viewports render review pins, read-only links, comic, and course studios', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: SingleChildScrollView(
+            child: ReviewDiffView(client: null, projectId: 'p1'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Multimodal Review Pins (11 Anchors)'), findsOneWidget);
+    expect(find.text('Run Pixel-Diff Heatmap'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: SingleChildScrollView(
+            child: ProjectLinksView(client: null, projectId: 'p1'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Read-Only'), findsOneWidget);
+    expect(find.text('Cross-Project Asset Links'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: ComicLayoutView(projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Page Grid & Character Consistency Registry'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: CourseStudioView(projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Lessons & Quiz Builder'), findsOneWidget);
   });
 }

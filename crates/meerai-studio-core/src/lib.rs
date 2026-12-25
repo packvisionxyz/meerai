@@ -1,6 +1,7 @@
 pub mod ai_dev;
 pub mod audio;
 pub mod design;
+pub mod extended;
 pub mod game;
 pub mod graph;
 pub mod kernel;

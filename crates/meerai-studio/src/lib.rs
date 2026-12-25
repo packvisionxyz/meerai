@@ -5,8 +5,11 @@ pub mod engine;
 pub mod error;
 pub mod game;
 pub mod indexer;
+pub mod links;
 pub mod mcp;
+pub mod reviews;
 pub mod scaffold;
+pub mod toolset;
 pub mod video;
 pub mod workers;
 
@@ -24,6 +27,12 @@ pub use meerai_studio_core::audio::{WavBuffer, encode_wav_pcm16};
 pub use meerai_studio_core::design::{
     DesignAuditIssue, DesignAuditReport, DesignCodegenTarget, WcagTarget,
 };
+pub use meerai_studio_core::extended::{
+    ComicBookDocument, CourseDocument, ExtendedValidationReport, PixelDiffBox, PixelDiffReport,
+    compute_rgba8_pixel_diff, parse_comic_book, parse_course_doc, validate_comic_book,
+    validate_course_doc,
+};
+pub use toolset::{StudioToolset, studio_lazy_toolset};
 
 pub use engine::{
     CreateStudioProjectInput, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
