@@ -936,14 +936,20 @@ fn parses_continue_and_resume_flags() {
         "hi".to_string(),
     ])
     .unwrap();
-    assert_eq!(resume.session, SessionSelection::Resume("ses-abc".to_string()));
+    assert_eq!(
+        resume.session,
+        SessionSelection::Resume("ses-abc".to_string())
+    );
 
     let equals = parse_args(vec![
         "--resume=ses-xyz".to_string(),
         "--prompt=hi".to_string(),
     ])
     .unwrap();
-    assert_eq!(equals.session, SessionSelection::Resume("ses-xyz".to_string()));
+    assert_eq!(
+        equals.session,
+        SessionSelection::Resume("ses-xyz".to_string())
+    );
 
     let continued = parse_args(vec![
         "--continue".to_string(),
@@ -958,7 +964,10 @@ fn parses_continue_and_resume_flags() {
     assert_eq!(tui_continue.prompt, None);
 
     let tui_resume = parse_args(vec!["--resume".to_string(), "ses-abc".to_string()]).unwrap();
-    assert_eq!(tui_resume.session, SessionSelection::Resume("ses-abc".to_string()));
+    assert_eq!(
+        tui_resume.session,
+        SessionSelection::Resume("ses-abc".to_string())
+    );
     assert_eq!(tui_resume.prompt, None);
 
     let conflict = parse_args(vec![
@@ -1310,10 +1319,16 @@ fn parses_sessions_fork_and_top_level_fork_flags() {
     assert!(parse_args(sessions(&["fork", "ses-123", "extra"])).is_err());
 
     let spaced = parse_args(vec!["--fork".to_string(), "ses-abc".to_string()]).unwrap();
-    assert_eq!(spaced.session, SessionSelection::Fork("ses-abc".to_string()));
+    assert_eq!(
+        spaced.session,
+        SessionSelection::Fork("ses-abc".to_string())
+    );
 
     let equals = parse_args(vec!["--fork=ses-xyz".to_string()]).unwrap();
-    assert_eq!(equals.session, SessionSelection::Fork("ses-xyz".to_string()));
+    assert_eq!(
+        equals.session,
+        SessionSelection::Fork("ses-xyz".to_string())
+    );
 
     assert!(parse_args(vec!["--fork".to_string()]).is_err());
 

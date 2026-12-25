@@ -7,7 +7,8 @@ pub mod server;
 pub use auth::{
     BASIC_USERNAME, BearerToken, DEFAULT_SERVE_PORT, DEFAULT_SERVE_SECRET, MIN_SECRET_CHARS,
     OriginPolicy, SESSION_COOKIE_NAME, SecretError, ServeAuth, ServeSecret, ValidatedOrigin,
-    has_bearer_auth, validate_state_changing_for_policy, verify_bearer_auth,
+    has_bearer_auth, validate_mcp_request_for_policy, validate_optional_origin_for_policy,
+    validate_state_changing_for_policy, verify_bearer_auth,
 };
 pub use cloudflare_access::{CF_ACCESS_JWT_HEADER, CloudflareAccessVerifier, CloudflareIdentity};
 pub use lock::{DaemonLock, DaemonLockError, DaemonLockInfo, DaemonLockStatus, read_lock_status};

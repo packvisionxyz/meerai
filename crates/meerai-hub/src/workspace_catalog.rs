@@ -20,10 +20,11 @@ use meerai_common::workspace_tools::{
 use meerai_host::{HostMcpAuthKind, HostMcpAuthStatus, HostMcpStatus};
 use meerai_mcp::{
     McpAuthConfig, McpError, McpServerConfig, McpTransport, ResolvedMcpAuth,
-    check_http_auth_requirement, connect_with_auth, default_resolver, delete_workspace_server,
-    exchange_oauth_code_with_resource, load_workspace_only_config, mcp_vault_key,
-    parse_oauth_callback_input, refresh_oauth_token_with_resource, set_workspace_server_enabled,
-    start_oauth_flow_with_probe_scopes, upsert_workspace_server, wait_for_oauth_callback,
+    callback_input_is_bare_code, check_http_auth_requirement, connect_with_auth, default_resolver,
+    delete_workspace_server, exchange_oauth_code_with_resource, load_workspace_only_config,
+    mcp_vault_key, parse_oauth_callback_input, refresh_oauth_token_with_resource,
+    set_workspace_server_enabled, start_oauth_flow_with_probe_scopes, upsert_workspace_server,
+    validate_oauth_callback, wait_for_oauth_callback_verified,
 };
 use meerai_store::{
     HubAgentPatch, HubAgentRole, HubAgentState, HubCostWindow, HubDirPermission, HubWorkspaceDir,
@@ -59,6 +60,8 @@ pub(crate) struct PendingOAuthState {
     pub(crate) token_endpoint: String,
     pub(crate) scopes: Vec<String>,
     pub(crate) resource: String,
+    pub(crate) issuer: Option<String>,
+    pub(crate) require_iss: bool,
 }
 
 const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
@@ -776,6 +779,8 @@ impl HubRunner {
             token_endpoint: pending.token_endpoint.clone(),
             scopes: pending.scopes.clone(),
             resource: pending.resource.clone(),
+            issuer: pending.issuer.clone(),
+            require_iss: pending.require_iss,
         };
         self.pending_mcp_oauth
             .lock()
@@ -797,7 +802,12 @@ impl HubRunner {
             tokio::spawn(async move {
                 let result = tokio::time::timeout(
                     Duration::from_secs(300),
-                    wait_for_oauth_callback(&listener, &pending_state.state),
+                    wait_for_oauth_callback_verified(
+                        &listener,
+                        &pending_state.state,
+                        pending_state.issuer.as_deref(),
+                        pending_state.require_iss,
+                    ),
                 )
                 .await;
                 if let Ok(Ok(query)) = result {
@@ -883,13 +893,16 @@ impl HubRunner {
             })?;
         let parsed = parse_oauth_callback_input(&req.callback_input)
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
-        if let Some(actual_state) = parsed.state.as_deref()
-            && actual_state != pending.state
-        {
-            return Err(HubError::BadRequest(
-                "OAuth callback state does not match".to_string(),
-            ));
-        }
+        let require_state = !callback_input_is_bare_code(&req.callback_input);
+        let require_iss = pending.require_iss && require_state;
+        validate_oauth_callback(
+            &parsed,
+            &pending.state,
+            pending.issuer.as_deref(),
+            require_state,
+            require_iss,
+        )
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let tokens = exchange_oauth_code_with_resource(
             &pending.token_endpoint,
             &pending.client_id,

@@ -2,8 +2,10 @@ use std::collections::BTreeMap;
 
 use meerai_core::ToolObservation;
 use meerai_core::async_trait;
+use rmcp::ClientHandler;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ContentBlock, JsonObject, ProtocolVersion, Tool,
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
+    Implementation, JsonObject, ProtocolVersion, Tool,
 };
 use rmcp::service::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -18,7 +20,19 @@ use crate::tool::{McpTool, screen_description};
 
 pub const MAX_INLINE_RESULT_CHARS: usize = 64 * 1024;
 
-type Client = RunningService<RoleClient, ()>;
+#[derive(Clone, Copy, Debug, Default)]
+struct MeeraiMcpClient;
+
+impl ClientHandler for MeeraiMcpClient {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("meerai", env!("CARGO_PKG_VERSION")),
+        )
+    }
+}
+
+type Client = RunningService<RoleClient, MeeraiMcpClient>;
 type HttpTransport = StreamableHttpClientTransport<reqwest::Client>;
 
 pub struct McpConnection {
@@ -161,7 +175,8 @@ async fn start(
             }
             let (child, tail) = spawn_command(&plan)?;
             stderr = tail;
-            ().serve_with_lifecycle(child, lifecycle_mode())
+            MeeraiMcpClient
+                .serve_with_lifecycle(child, lifecycle_mode())
                 .await
                 .map_err(|error| {
                     McpError::Transport(format!(
@@ -187,7 +202,10 @@ async fn start(
                 effective_headers.insert(header_name.clone(), header_value.clone());
             }
             let transport = http_transport(url, &effective_headers, &resolver)?;
-            match ().serve_with_lifecycle(transport, lifecycle_mode()).await {
+            match MeeraiMcpClient
+                .serve_with_lifecycle(transport, lifecycle_mode())
+                .await
+            {
                 Ok(svc) => svc,
                 Err(error) => {
                     let msg = error.to_string();
@@ -428,6 +446,9 @@ pub fn render_result(result: CallToolResult) -> ToolObservation {
             ContentBlock::Text(content) => push_line(&mut text, &content.text),
             ContentBlock::Image(image) => {
                 push_line(&mut text, &format!("[image: {}]", image.mime_type));
+            }
+            ContentBlock::Audio(audio) => {
+                push_line(&mut text, &format!("[audio: {}]", audio.mime_type));
             }
             ContentBlock::Resource(resource) => {
                 let uri = match &resource.resource {

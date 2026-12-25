@@ -2508,6 +2508,7 @@ dependencies = [
  "meerai-core",
  "meerai-host",
  "meerai-hub",
+ "meerai-mcp",
  "meerai-policy",
  "meerai-protocol",
  "meerai-session",

@@ -631,14 +631,20 @@ processes cannot write or delete the same live session concurrently;
   (pruning disabled) and a positive value enables it; `audit_retention_days` defaults
   to `0` too.
 - **MCP endpoint is off by default and adds no authority.** `POST /mcp`
-  (`crates/meerai-hub/src/mcp_server.rs`) answers MCP JSON-RPC only when
-  `mcp_server_enabled` is `true`; otherwise it answers `404`. It is dispatched
-  after `authenticate_operator`, so it inherits the same Basic auth, `Host`, and
-  `Origin` checks as every other route, and it binds no second listener. Its six
-  tools read hub state and one (`hub_run_agent`) starts a run through
-  `run_manual_with_attachments`, which means `PolicyEngine`, spend caps,
-  workspace scoping, and approval gates apply unchanged. Every tool call and every
-  refusal writes an audit row. Tool results are capped at 32 000 characters.
+  (`crates/meerai-hub/src/mcp_server.rs`) answers MCP `2026-07-28` JSON-RPC
+  (with legacy `2025-11-25`/`2025-06-18` fallback) only when
+  `mcp_server_enabled` is `true`; otherwise it answers `404`. `GET` and `DELETE`
+  return `405` (`Allow: POST`). It is dispatched after `authenticate_operator`,
+  so it inherits the same operator auth and `Host` checks as every other route,
+  and it binds no second listener. To support machine-to-machine MCP clients,
+  `POST /mcp` allows an absent `Origin` header, while rejecting any present
+  invalid or duplicate `Origin` with `403 Forbidden`. All `/api/*`
+  state-changing routes still require `Origin`. Its six tools read hub state
+  (`readOnlyHint: true`) and one (`hub_run_agent`, `readOnlyHint: false`) starts
+  a run through `run_manual_with_attachments`, which means `PolicyEngine`, spend
+  caps, workspace scoping, and approval gates apply unchanged. Every tool call
+  and every refusal writes an audit row. Tool results are capped at 32 000
+  characters.
 
 ### 2.18 Native LLM proxy
 

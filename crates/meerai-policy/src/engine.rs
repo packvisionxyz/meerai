@@ -308,8 +308,12 @@ impl PolicyEngine {
     }
 
     pub fn with_capability_allows(mut self, rules: Vec<PermissionRule>) -> Self {
-        self.capability_allows
-            .set(rules.into_iter().filter(|rule| rule.effect == Effect::Allow).collect());
+        self.capability_allows.set(
+            rules
+                .into_iter()
+                .filter(|rule| rule.effect == Effect::Allow)
+                .collect(),
+        );
         self.recompile();
         self
     }
@@ -394,8 +398,11 @@ impl PolicyEngine {
 
     pub fn external_directory_effect(&self, path: &Path) -> Option<Effect> {
         let raw = path.display().to_string();
-        let candidate =
-            Candidate::new(PermissionAction::ExternalDirectory, &raw, &self.workspace_root);
+        let candidate = Candidate::new(
+            PermissionAction::ExternalDirectory,
+            &raw,
+            &self.workspace_root,
+        );
         self.rules
             .compiled()
             .iter()

@@ -1140,9 +1140,7 @@ impl Toolset for SubagentToolset {
             && let Some(child_harness) = child_agent.harness()
         {
             for grant in child_harness.policy.grants() {
-                if grant.scope == GrantScope::Session
-                    && !bridge.policy.grants.contains(&grant)
-                {
+                if grant.scope == GrantScope::Session && !bridge.policy.grants.contains(&grant) {
                     let _ = bridge.grant_tx.send(grant);
                 }
             }

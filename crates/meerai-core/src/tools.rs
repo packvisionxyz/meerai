@@ -370,10 +370,7 @@ impl SharedPathRoots {
         let Ok(state) = self.0.read() else {
             return base.to_vec();
         };
-        let mut combined = state
-            .policy_read
-            .clone()
-            .unwrap_or_else(|| base.to_vec());
+        let mut combined = state.policy_read.clone().unwrap_or_else(|| base.to_vec());
         push_unique(&mut combined, &state.extra_read);
         push_unique(&mut combined, &state.extra_write);
         combined
@@ -383,10 +380,7 @@ impl SharedPathRoots {
         let Ok(state) = self.0.read() else {
             return base.to_vec();
         };
-        let mut combined = state
-            .policy_write
-            .clone()
-            .unwrap_or_else(|| base.to_vec());
+        let mut combined = state.policy_write.clone().unwrap_or_else(|| base.to_vec());
         push_unique(&mut combined, &state.extra_write);
         combined
     }

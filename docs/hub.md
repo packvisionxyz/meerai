@@ -1206,13 +1206,20 @@ runs it every six hours under `run_retention_days` (default `0`, which disables 
 positive day count to enable it). The session log is
 never touched: pruning removes the projection, not the history.
 
-**MCP endpoint (`POST /mcp`).** `crates/meerai-hub/src/mcp_server.rs` answers MCP JSON-RPC
-(`initialize`, `ping`, `tools/list`, `tools/call`) over the same listener, so an external agent can
-read hub state. Six tools exist: `hub_list_workspaces`, `hub_list_agents`, `hub_list_runs`,
-`hub_run_summary`, `hub_list_audit`, and `hub_run_agent`. The endpoint is **disabled by default**
-(`mcp_server_enabled: false`); when disabled it answers `404`. When enabled it sits behind the same
-operator Basic auth, `Host`, and `Origin` checks as every other route, because it is dispatched after
-`authenticate_operator`. It grants no new authority: `hub_run_agent` goes through
+**MCP endpoint (`POST /mcp`).** `crates/meerai-hub/src/mcp_server.rs` implements MCP `2026-07-28`
+Streamable HTTP JSON-RPC (`server/discover`, `tools/list`, `tools/call`) with legacy fallback
+(`initialize`, `ping` for `2025-11-25` and `2025-06-18`) over the same listener, so an external agent
+can read hub state. `GET /mcp` and `DELETE /mcp` return `405 Method Not Allowed` with `Allow: POST`.
+Six tools exist: `hub_list_workspaces`, `hub_list_agents`, `hub_list_runs`, `hub_run_summary`,
+`hub_list_audit` (annotated `readOnlyHint: true`), and `hub_run_agent` (`readOnlyHint: false`). The
+endpoint validates `Accept` (`application/json`), `Content-Type: application/json`, and
+`MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` headers against the JSON-RPC payload (`400` with
+`-32020` on mismatch, `-32022` on unsupported protocol versions), and returns `202 Accepted` for
+notifications. The endpoint is **disabled by default** (`mcp_server_enabled: false`); when disabled
+it answers `404`. When enabled it sits behind the same operator auth and `Host` checks as every
+other route, because it is dispatched after `authenticate_operator`. It validates `Origin` when
+present (`403` on disallowed or duplicate `Origin`) and allows absent `Origin` for
+machine-to-machine MCP clients. It grants no new authority: `hub_run_agent` goes through
 `run_manual_with_attachments`, so `PolicyEngine`, spend caps, and approvals apply unchanged, and every
 tool call writes an audit row.
 

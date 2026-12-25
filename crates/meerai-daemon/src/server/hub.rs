@@ -98,18 +98,79 @@ pub(super) async fn handle_mcp_request(
             "mcp endpoint is disabled; set mcp_server_enabled in the hub runtime config",
         );
     }
+    if !accepts_json(req.headers()) {
+        return json_error(
+            StatusCode::NOT_ACCEPTABLE,
+            ApiErrorCode::BadRequest,
+            "Accept header must allow application/json",
+        );
+    }
+    let mcp_headers = meerai_hub::mcp_server::McpHttpHeaders {
+        protocol_version: header_string(req.headers(), "mcp-protocol-version"),
+        method: header_string(req.headers(), "mcp-method"),
+        name: header_string(req.headers(), "mcp-name"),
+    };
     let body = match read_json_body(req).await {
         Ok(bytes) => bytes,
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest, msg),
     };
-    let response = server.handle(&body).await;
-    if meerai_hub::mcp_server::is_notification(&body) {
-        return Response::builder()
+    match server.handle_http(&mcp_headers, &body).await {
+        meerai_hub::mcp_server::McpHttpResponse::Accepted => Response::builder()
             .status(StatusCode::ACCEPTED)
             .body(Full::new(Bytes::new()).boxed())
-            .unwrap_or_else(|_| internal_error("failed to build mcp response"));
+            .unwrap_or_else(|_| internal_error("failed to build mcp response")),
+        meerai_hub::mcp_server::McpHttpResponse::Json { status, body } => json_response(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+            &body,
+        ),
     }
-    json_response(StatusCode::OK, &response)
+}
+
+fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn accepts_json(headers: &HeaderMap) -> bool {
+    let mut values = headers.get_all(http::header::ACCEPT).iter().peekable();
+    if values.peek().is_none() {
+        return true;
+    }
+    for value in values {
+        let Ok(raw) = value.to_str() else {
+            continue;
+        };
+        for item in raw.split(',') {
+            let mut parts = item.split(';');
+            let Some(range) = parts.next() else {
+                continue;
+            };
+            let media = range.trim().to_ascii_lowercase();
+            if !matches!(media.as_str(), "application/json" | "application/*" | "*/*") {
+                continue;
+            }
+            let mut allowed = true;
+            for param in parts {
+                let Some((k, v)) = param.split_once('=') else {
+                    continue;
+                };
+                if k.trim().eq_ignore_ascii_case("q") {
+                    match v.trim().parse::<f64>() {
+                        Ok(q) if q > 0.0 => {}
+                        _ => allowed = false,
+                    }
+                }
+            }
+            if allowed {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub(super) async fn dispatch_hub_api(

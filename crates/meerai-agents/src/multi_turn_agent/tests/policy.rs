@@ -1605,7 +1605,10 @@ async fn outside_roots_sync_across_toolsets_and_revoke_on_oneshot_turn_reset_and
                 let (decision, scope) = match count {
                     1 => (ApprovalDecision::Accept, None),
                     2 => (ApprovalDecision::Accept, Some(GrantScope::Turn)),
-                    _ => (ApprovalDecision::AcceptForSession, Some(GrantScope::Session)),
+                    _ => (
+                        ApprovalDecision::AcceptForSession,
+                        Some(GrantScope::Session),
+                    ),
                 };
                 let _ = cmd_tx.send(AgentCommand::Approve {
                     request_id: request.request_id,
@@ -1651,8 +1654,14 @@ async fn outside_roots_sync_across_toolsets_and_revoke_on_oneshot_turn_reset_and
         .await
         .unwrap();
     assert_eq!(out2, "turn2");
-    assert_eq!(*primary.extra_read.lock().unwrap(), vec![session_file.clone()]);
-    assert_eq!(*sibling.extra_read.lock().unwrap(), vec![session_file.clone()]);
+    assert_eq!(
+        *primary.extra_read.lock().unwrap(),
+        vec![session_file.clone()]
+    );
+    assert_eq!(
+        *sibling.extra_read.lock().unwrap(),
+        vec![session_file.clone()]
+    );
 
     agent.reset();
     assert!(primary.extra_read.lock().unwrap().is_empty());
@@ -1840,7 +1849,11 @@ async fn external_directory_rules_allow_or_deny_and_wildcard_does_not_bypass() {
         .unwrap();
     assert_eq!(out, "done");
     let prompts = driver.await.unwrap();
-    assert_eq!(prompts.len(), 1, "only wildcard-covered other_file should prompt: {prompts:?}");
+    assert_eq!(
+        prompts.len(),
+        1,
+        "only wildcard-covered other_file should prompt: {prompts:?}"
+    );
     assert!(prompts[0].contains(&other_file.display().to_string()));
     assert!(mock.extra_read.lock().unwrap().is_empty());
 }

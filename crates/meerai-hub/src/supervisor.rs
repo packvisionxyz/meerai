@@ -2036,7 +2036,10 @@ impl HubSupervisor {
             return None;
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        active.park.pending_inputs.push_back(ParkedInput::WaitResume(tx));
+        active
+            .park
+            .pending_inputs
+            .push_back(ParkedInput::WaitResume(tx));
         self.dispatch_notify.notify_one();
         Some(rx)
     }
@@ -2048,7 +2051,10 @@ impl HubSupervisor {
             active.park.wait_requests.remove(wait_key);
             if active.park.wait_requests.is_empty() && active.park.parked {
                 let (tx, _rx) = tokio::sync::oneshot::channel();
-                active.park.pending_inputs.push_back(ParkedInput::WaitResume(tx));
+                active
+                    .park
+                    .pending_inputs
+                    .push_back(ParkedInput::WaitResume(tx));
                 self.dispatch_notify.notify_one();
             }
         }
@@ -2406,14 +2412,7 @@ impl HubSupervisor {
                     .workspace_budget
                     .snapshot()
                     .map(|(cap, window, start, baseline, live)| {
-                        (
-                            active.workspace.clone(),
-                            cap,
-                            window,
-                            start,
-                            baseline,
-                            live,
-                        )
+                        (active.workspace.clone(), cap, window, start, baseline, live)
                     })
             } else {
                 None
@@ -3062,9 +3061,12 @@ impl HubSupervisor {
         if let Ok(mut state) = self.state.lock() {
             for active in state.active.values_mut() {
                 if active.workspace == workspace {
-                    active
-                        .workspace_budget
-                        .reset(max_cost_usd, cost_window, window_start, baseline);
+                    active.workspace_budget.reset(
+                        max_cost_usd,
+                        cost_window,
+                        window_start,
+                        baseline,
+                    );
                 }
             }
         }
@@ -3605,7 +3607,8 @@ fn inflight_budget_totals(state: &SupervisorState, agent: &HubAgent, now_ms: u64
     let mut ws_baseline = 0.0f64;
     let mut ws_live = 0.0f64;
     for active in state.active.values() {
-        if active.agent_id == agent.id && active.agent_budget.window_start_ms == agent_window_start {
+        if active.agent_id == agent.id && active.agent_budget.window_start_ms == agent_window_start
+        {
             agent_baseline = agent_baseline.max(active.agent_budget.baseline_cost_usd);
             agent_live += active.agent_budget.live_cost_usd;
         }

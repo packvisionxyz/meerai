@@ -205,13 +205,13 @@ fn report_for(server: &McpServerConfig, rejected: Option<ServerStatus>) -> Serve
     } else if !server.enabled {
         (ServerStatus::Disabled, None)
     } else if matches!(server.transport, McpTransport::Unsupported { .. }) {
-        (
-            ServerStatus::Unsupported,
-            Some(format!(
-                "transport '{}' is not supported yet",
-                server.kind()
-            )),
-        )
+        let detail = if server.kind() == "sse" {
+            "legacy 'sse' transport is deprecated and unsupported; use Streamable HTTP ('http')"
+                .to_string()
+        } else {
+            format!("transport '{}' is not supported", server.kind())
+        };
+        (ServerStatus::Unsupported, Some(detail))
     } else {
         (ServerStatus::Configured, None)
     };

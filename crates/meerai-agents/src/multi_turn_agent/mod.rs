@@ -49,8 +49,8 @@ use crate::intercept::{
 };
 use crate::redact::{SecretValuesProvider, redact_run_with_secrets, redact_text_with_secrets};
 use crate::subagent::{
-    ParentPolicySnapshot, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate, SubagentToolFactory,
-    SubagentToolset,
+    ParentPolicySnapshot, SUBAGENT_BRIDGE, SubagentBridge, SubagentBudgetUpdate,
+    SubagentToolFactory, SubagentToolset,
 };
 
 use meerai_core::prompt::{

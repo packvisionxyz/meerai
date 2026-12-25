@@ -12,13 +12,15 @@ pub mod toolset;
 pub mod workspace_config;
 
 pub use auth::{
-    HttpAuthProbe, McpAuthResolver, OAuthCallbackListener, OAuthCallbackQuery, OAuthMetadata,
-    OAuthTokenResult, PendingMcpOAuth, ResolvedMcpAuth, check_http_auth_requirement,
+    HttpAuthProbe, MCP_PROTOCOL_VERSION, McpAuthResolver, OAUTH_CLIENT_METADATA_URL_ENV,
+    OAuthCallbackListener, OAuthCallbackQuery, OAuthMetadata, OAuthTokenResult, PendingMcpOAuth,
+    ResolvedMcpAuth, callback_input_is_bare_code, check_http_auth_requirement,
     discover_oauth_metadata, exchange_oauth_code, exchange_oauth_code_with_resource,
     extract_resource_metadata_url, extract_www_auth_param, parse_oauth_callback_input,
     pkce_challenge, refresh_oauth_token, refresh_oauth_token_with_resource,
     register_dynamic_client, start_oauth_flow, start_oauth_flow_with_probe_scopes,
-    wait_for_oauth_callback,
+    validate_cimd_client_id_url, validate_oauth_callback, wait_for_oauth_callback,
+    wait_for_oauth_callback_verified,
 };
 pub use budget::{
     AdmissionMode, DEFAULT_FULL_BUDGET_TOKENS, DEFAULT_MAX_LOADED_TOKENS, DEFAULT_MAX_LOADED_TOOLS,

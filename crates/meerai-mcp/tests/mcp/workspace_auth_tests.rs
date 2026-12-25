@@ -3,11 +3,13 @@ use std::fs;
 use std::sync::Arc;
 
 use meerai_mcp::{
-    McpAuthConfig, McpRegistry, McpServerConfig, McpTransport, ServerStatus,
-    build_hub_workspace_setup, delete_workspace_server, extract_resource_metadata_url,
-    load_workspace_only_config, mcp_vault_key, parse_oauth_callback_input, pkce_challenge,
-    set_workspace_server_enabled, start_oauth_flow, start_oauth_flow_with_probe_scopes,
-    upsert_workspace_server,
+    HttpAuthProbe, MCP_PROTOCOL_VERSION, McpAuthConfig, McpRegistry, McpServerConfig, McpTransport,
+    ServerStatus, build_hub_workspace_setup, build_setup, callback_input_is_bare_code,
+    check_http_auth_requirement, delete_workspace_server, discover_oauth_metadata,
+    extract_resource_metadata_url, load_workspace_only_config, mcp_vault_key,
+    parse_oauth_callback_input, pkce_challenge, render_result, set_workspace_server_enabled,
+    start_oauth_flow, start_oauth_flow_with_probe_scopes, upsert_workspace_server,
+    validate_cimd_client_id_url, validate_oauth_callback, wait_for_oauth_callback_verified,
 };
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -381,4 +383,240 @@ async fn configured_and_probe_scopes_merge_and_follow_the_provider_scope_dialect
         "{}",
         generic_pending.authorize_url
     );
+}
+
+#[tokio::test]
+async fn http_auth_probe_uses_2026_07_28_discover_and_headers() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 8192];
+        let n = socket.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+        let resp = format!(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"http://127.0.0.1:{}/.well-known/oauth-protected-resource\", scope=\"mcp:tools\"\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+            addr.port()
+        );
+        socket.write_all(resp.as_bytes()).await.unwrap();
+        let _ = socket.shutdown().await;
+        req
+    });
+
+    let url = format!("http://127.0.0.1:{}/mcp", addr.port());
+    let probe = check_http_auth_requirement(&url, &BTreeMap::new(), None).await;
+    let raw_req = server_task.await.unwrap();
+    let lower = raw_req.to_ascii_lowercase();
+    assert!(
+        lower.contains(&format!(
+            "mcp-protocol-version: {}",
+            MCP_PROTOCOL_VERSION.to_ascii_lowercase()
+        )),
+        "{raw_req}"
+    );
+    assert!(lower.contains("mcp-method: server/discover"), "{raw_req}");
+    assert!(
+        raw_req.contains(r#""method":"server/discover""#),
+        "{raw_req}"
+    );
+    assert!(
+        raw_req.contains("io.modelcontextprotocol/protocolVersion"),
+        "{raw_req}"
+    );
+    assert!(!raw_req.contains(r#""method":"initialize""#), "{raw_req}");
+    assert!(
+        matches!(probe, HttpAuthProbe::NeedsAuth { .. }),
+        "{probe:?}"
+    );
+}
+
+#[tokio::test]
+async fn oauth_callback_enforces_state_and_rfc9207_issuer() {
+    let parsed = parse_oauth_callback_input(
+        "http://127.0.0.1:50000/oauth/callback?code=c1&state=s1&iss=https%3A%2F%2Fauth.example.com",
+    )
+    .unwrap();
+    assert_eq!(parsed.iss.as_deref(), Some("https://auth.example.com"));
+    assert!(!callback_input_is_bare_code(
+        "http://127.0.0.1:50000/oauth/callback?code=c1&state=s1"
+    ));
+    assert!(callback_input_is_bare_code("bare-code"));
+
+    assert!(
+        validate_oauth_callback(&parsed, "s1", Some("https://auth.example.com"), true, true)
+            .is_ok()
+    );
+    assert!(
+        validate_oauth_callback(&parsed, "s1", Some("https://other.example.com"), true, true)
+            .is_err()
+    );
+    let no_state =
+        parse_oauth_callback_input("?code=c1&iss=https%3A%2F%2Fauth.example.com").unwrap();
+    assert!(
+        validate_oauth_callback(
+            &no_state,
+            "s1",
+            Some("https://auth.example.com"),
+            true,
+            true
+        )
+        .is_err()
+    );
+    let no_iss = parse_oauth_callback_input("?code=c1&state=s1").unwrap();
+    assert!(
+        validate_oauth_callback(&no_iss, "s1", Some("https://auth.example.com"), true, true)
+            .is_err()
+    );
+    assert!(
+        validate_oauth_callback(&no_iss, "s1", Some("https://auth.example.com"), true, false)
+            .is_ok()
+    );
+
+    let pending = start_oauth_flow(
+        META_MCP_URL,
+        &meta_oauth_config("app-1", Some("http://127.0.0.1:0/cb"), &["ads_read"]),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener = pending.listener.unwrap();
+    let callback_uri = pending.redirect_uri.clone();
+    let state = pending.state.clone();
+
+    let wait_task = tokio::spawn(async move {
+        wait_for_oauth_callback_verified(&listener, &state, Some("https://auth.example.com"), true)
+            .await
+    });
+
+    let client = reqwest::Client::new();
+    let missing_state_resp = client
+        .get(format!(
+            "{callback_uri}?code=abc&iss=https%3A%2F%2Fauth.example.com"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        missing_state_resp.status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    let err = wait_task.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("missing required state"), "{err}");
+
+    let pending2 = start_oauth_flow(
+        META_MCP_URL,
+        &meta_oauth_config("app-1", Some("http://127.0.0.1:0/cb"), &["ads_read"]),
+        None,
+    )
+    .await
+    .unwrap();
+    let listener2 = pending2.listener.unwrap();
+    let callback_uri2 = pending2.redirect_uri.clone();
+    let state2 = pending2.state.clone();
+    let wait_task2 = tokio::spawn(async move {
+        wait_for_oauth_callback_verified(
+            &listener2,
+            &state2,
+            Some("https://auth.example.com"),
+            true,
+        )
+        .await
+    });
+    let ok_resp = client
+        .get(format!(
+            "{callback_uri2}?code=abc&state={}&iss=https%3A%2F%2Fauth.example.com",
+            pending2.state
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), reqwest::StatusCode::OK);
+    let got = wait_task2.await.unwrap().unwrap();
+    assert_eq!(got.code, "abc");
+    assert_eq!(got.iss.as_deref(), Some("https://auth.example.com"));
+}
+
+#[tokio::test]
+async fn oauth_metadata_parses_issuer_and_cimd_and_validates_cimd_urls() {
+    assert!(validate_cimd_client_id_url("https://app.example.com/oauth/client.json").is_ok());
+    assert!(validate_cimd_client_id_url("http://app.example.com/oauth/client.json").is_err());
+    assert!(validate_cimd_client_id_url("https://app.example.com/").is_err());
+    assert!(validate_cimd_client_id_url("https://app.example.com/client.json#frag").is_err());
+    assert!(validate_cimd_client_id_url("https://user:pass@app.example.com/client.json").is_err());
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let base_clone = base.clone();
+    let mock = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let b = base_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or_default();
+                let (status, body) = match path {
+                    "/.well-known/oauth-authorization-server" => (
+                        "200 OK",
+                        format!(
+                            r#"{{"issuer":"https://auth.example.com","authorization_endpoint":"{b}/authorize","token_endpoint":"{b}/token","authorization_response_iss_parameter_supported":true,"client_id_metadata_document_supported":true}}"#
+                        ),
+                    ),
+                    _ => ("404 Not Found", "{}".to_string()),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let meta = discover_oauth_metadata(&format!("{base}/mcp"), None, &McpAuthConfig::None)
+        .await
+        .unwrap();
+    assert_eq!(meta.issuer.as_deref(), Some("https://auth.example.com"));
+    assert!(meta.authorization_response_iss_parameter_supported);
+    assert!(meta.client_id_metadata_document_supported);
+
+    let err = start_oauth_flow(&format!("{base}/mcp"), &McpAuthConfig::None, None)
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("CIMD"), "{err}");
+
+    mock.abort();
+}
+
+#[test]
+fn render_result_formats_audio_and_setup_reports_deprecated_sse() {
+    let result = rmcp::model::CallToolResult::success(vec![rmcp::model::ContentBlock::Audio(
+        rmcp::model::AudioContent::new("AAAA", "audio/wav"),
+    )]);
+    let obs = render_result(result);
+    assert_eq!(obs.stdout, "[audio: audio/wav]");
+
+    let user_dir = TempDir::new().unwrap();
+    let project_dir = TempDir::new().unwrap();
+    fs::write(
+        user_dir.path().join(".mcp.json"),
+        r#"{"mcpServers":{"old":{"type":"sse","url":"https://example.com/sse"}}}"#,
+    )
+    .unwrap();
+    let setup = build_setup(Some(user_dir.path()), project_dir.path(), None);
+    let detail = setup.servers[0].detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("deprecated"), "{detail}");
+    assert!(detail.contains("Streamable HTTP"), "{detail}");
 }

@@ -1229,7 +1229,8 @@ impl MultiTurnAgent {
                         None,
                     )
                 }
-                Authorization::Allowed | Authorization::AllowedOnce(_) => match plan.outcome.take() {
+                Authorization::Allowed | Authorization::AllowedOnce(_) => match plan.outcome.take()
+                {
                     Some(CallOutcome::Run(mut run)) => {
                         let secrets = self.current_secret_values();
                         redact_run_with_secrets(&mut run, &secrets);
@@ -1886,8 +1887,7 @@ impl MultiTurnAgent {
                 decision = Decision::Ask;
             }
         }
-        let outside_forced =
-            outside.is_some() && ext_effect != Some(meerai_policy::Effect::Allow);
+        let outside_forced = outside.is_some() && ext_effect != Some(meerai_policy::Effect::Allow);
 
         let report = self
             .run_hook(
@@ -1932,14 +1932,15 @@ impl MultiTurnAgent {
         }
 
         match decision {
-            Decision::Allow => match outside
-                .filter(|path| !self.outside_grants.is_granted(check.action, path))
-            {
-                Some(path) => {
-                    Authorization::AllowedOnce(OutsideRoot::for_action(check.action, path.to_path_buf()))
+            Decision::Allow => {
+                match outside.filter(|path| !self.outside_grants.is_granted(check.action, path)) {
+                    Some(path) => Authorization::AllowedOnce(OutsideRoot::for_action(
+                        check.action,
+                        path.to_path_buf(),
+                    )),
+                    None => Authorization::Allowed,
                 }
-                None => Authorization::Allowed,
-            },
+            }
             Decision::Deny { reason } => {
                 let message = if (denied_by_rule && outside.is_none()) || denied_by_external_rule {
                     format!(

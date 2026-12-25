@@ -370,15 +370,27 @@ async fn set_extra_and_policy_roots_revoke_read_and_write_access() {
         .with_readable_roots(vec![extra.path().to_path_buf()])
         .with_writable_roots(vec![extra.path().to_path_buf()]);
     tools.set_extra_path_roots(&[], &[extra.path().to_path_buf()]);
-    assert!(tools.effective_writable_roots().contains(&extra.path().to_path_buf()));
+    assert!(
+        tools
+            .effective_writable_roots()
+            .contains(&extra.path().to_path_buf())
+    );
 
     tools.set_policy_path_roots(
         &[workspace.root().to_path_buf()],
         &[workspace.root().to_path_buf()],
     );
     tools.set_extra_path_roots(&[], &[]);
-    assert!(!tools.effective_writable_roots().contains(&extra.path().to_path_buf()));
-    assert!(!tools.effective_readable_roots().contains(&extra.path().to_path_buf()));
+    assert!(
+        !tools
+            .effective_writable_roots()
+            .contains(&extra.path().to_path_buf())
+    );
+    assert!(
+        !tools
+            .effective_readable_roots()
+            .contains(&extra.path().to_path_buf())
+    );
 
     let read_run = call(&tools, "read_file", json!({ "path": target })).await;
     assert_eq!(read_run.observation.status, ObservationStatus::Refused);

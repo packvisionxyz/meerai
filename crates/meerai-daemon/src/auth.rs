@@ -696,6 +696,55 @@ pub fn validate_state_changing_for_policy(
     Ok(())
 }
 
+pub fn validate_optional_origin_for_policy(
+    headers: &HeaderMap,
+    validated: &ValidatedOrigin,
+    policy: &OriginPolicy,
+) -> Result<(), RequestCheckError> {
+    let mut origins = headers.get_all(http::header::ORIGIN).iter();
+    let Some(origin) = origins.next() else {
+        return Ok(());
+    };
+    if origins.next().is_some() {
+        return Err(RequestCheckError::DisallowedOrigin);
+    }
+    let Ok(origin_str) = origin.to_str() else {
+        return Err(RequestCheckError::DisallowedOrigin);
+    };
+    let trimmed = origin_str.trim();
+    let origin_allowed = trimmed.eq_ignore_ascii_case(&validated.origin)
+        || policy
+            .cors_allowed_origins
+            .iter()
+            .any(|allowed| trimmed.eq_ignore_ascii_case(allowed.as_str()));
+    if !origin_allowed {
+        return Err(RequestCheckError::DisallowedOrigin);
+    }
+    Ok(())
+}
+
+pub fn validate_mcp_request_for_policy(
+    headers: &HeaderMap,
+    validated: &ValidatedOrigin,
+    policy: &OriginPolicy,
+    method: &Method,
+) -> Result<(), RequestCheckError> {
+    validate_optional_origin_for_policy(headers, validated, policy)?;
+    if *method == Method::POST {
+        let mut content_types = headers.get_all(http::header::CONTENT_TYPE).iter();
+        let Some(content_type) = content_types.next() else {
+            return Err(RequestCheckError::MissingContentType);
+        };
+        if content_types.next().is_some() {
+            return Err(RequestCheckError::UnsupportedContentType);
+        }
+        if !is_json_content_type(content_type) {
+            return Err(RequestCheckError::UnsupportedContentType);
+        }
+    }
+    Ok(())
+}
+
 pub fn method_expects_json_body(method: &Method) -> bool {
     matches!(method, &Method::POST | &Method::PUT | &Method::PATCH)
 }
@@ -1067,5 +1116,62 @@ mod tests {
         let one_time = bootstrap.issue().unwrap();
         assert!(bootstrap.consume(&one_time));
         assert!(!bootstrap.consume(&one_time));
+    }
+
+    #[test]
+    fn mcp_origin_is_optional_but_validated_when_present() {
+        let policy = OriginPolicy::loopback(28860);
+        let validated = ValidatedOrigin {
+            host: "127.0.0.1:28860".to_string(),
+            origin: "http://127.0.0.1:28860".to_string(),
+            is_loopback: true,
+        };
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        assert_eq!(
+            validate_mcp_request_for_policy(&headers, &validated, &policy, &Method::POST),
+            Ok(())
+        );
+
+        headers.insert(
+            http::header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:28860"),
+        );
+        assert_eq!(
+            validate_mcp_request_for_policy(&headers, &validated, &policy, &Method::POST),
+            Ok(())
+        );
+
+        headers.insert(
+            http::header::ORIGIN,
+            HeaderValue::from_static("https://evil.example"),
+        );
+        assert_eq!(
+            validate_mcp_request_for_policy(&headers, &validated, &policy, &Method::POST),
+            Err(RequestCheckError::DisallowedOrigin)
+        );
+
+        headers.append(
+            http::header::ORIGIN,
+            HeaderValue::from_static("http://127.0.0.1:28860"),
+        );
+        assert_eq!(
+            validate_mcp_request_for_policy(&headers, &validated, &policy, &Method::POST),
+            Err(RequestCheckError::DisallowedOrigin)
+        );
+
+        let mut bad_ct = HeaderMap::new();
+        bad_ct.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/plain"),
+        );
+        assert_eq!(
+            validate_mcp_request_for_policy(&bad_ct, &validated, &policy, &Method::POST),
+            Err(RequestCheckError::UnsupportedContentType)
+        );
     }
 }

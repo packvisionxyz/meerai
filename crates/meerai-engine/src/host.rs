@@ -690,11 +690,12 @@ impl SessionHost {
                     if root == workspace_root {
                         return None;
                     }
-                    let level = if !structurally_read_only && dir.permission == HubDirPermission::Edit {
-                        DirAccessLevel::ReadWrite
-                    } else {
-                        DirAccessLevel::Read
-                    };
+                    let level =
+                        if !structurally_read_only && dir.permission == HubDirPermission::Edit {
+                            DirAccessLevel::ReadWrite
+                        } else {
+                            DirAccessLevel::Read
+                        };
                     Some(DirPermissionRule { path: root, level })
                 })
                 .collect();
@@ -1986,8 +1987,8 @@ pub fn resolve_configured_external_dirs(
 ) -> Vec<(PathBuf, ExternalDirAccess)> {
     use std::path::Component;
 
-    let canonical_ws = std::fs::canonicalize(workspace_root)
-        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    let canonical_ws =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
     let mut resolved: Vec<(PathBuf, ExternalDirAccess)> = Vec::new();
     for entry in entries {
         let raw = entry.path.trim();

@@ -7,9 +7,28 @@ use crate::audit::{ACTION_MCP_DENIED, ACTION_MCP_TOOL_CALL, AuditEvent};
 use crate::error::HubError;
 use crate::runner::HubRunner;
 
-pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18"];
+const LEGACY_INITIALIZE_VERSION: &str = "2025-11-25";
 const SERVER_NAME: &str = "meerai-hub";
 const MAX_TOOL_RESULT_CHARS: usize = 32_000;
+const ERR_HEADER_MISMATCH: i64 = -32020;
+const ERR_UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+const META_PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const META_SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpHttpHeaders {
+    pub protocol_version: Option<String>,
+    pub method: Option<String>,
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum McpHttpResponse {
+    Accepted,
+    Json { status: u16, body: Value },
+}
 
 pub struct McpServer {
     runner: Arc<HubRunner>,
@@ -25,53 +44,186 @@ impl McpServer {
     }
 
     pub async fn handle(&self, body: &[u8]) -> Value {
-        let request: Value = match serde_json::from_slice(body) {
-            Ok(value) => value,
-            Err(err) => {
-                return jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}"));
-            }
-        };
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let Some(method) = request.get("method").and_then(Value::as_str) else {
-            return jsonrpc_error(id, -32600, "invalid request: missing method");
-        };
-        let params = request.get("params").cloned().unwrap_or(Value::Null);
-
-        match method {
-            "initialize" => self.initialize(id),
-            "notifications/initialized" => json!({}),
-            "ping" => jsonrpc_result(id, json!({})),
-            "tools/list" => self.tools_list(id),
-            "tools/call" => self.tools_call(id, &params).await,
-            other => jsonrpc_error(id, -32601, &format!("unknown method: {other}")),
+        match self.handle_http(&McpHttpHeaders::default(), body).await {
+            McpHttpResponse::Accepted => json!({}),
+            McpHttpResponse::Json { body, .. } => body,
         }
     }
 
-    fn initialize(&self, id: Value) -> Value {
+    pub async fn handle_http(&self, headers: &McpHttpHeaders, body: &[u8]) -> McpHttpResponse {
+        let request: Value = match serde_json::from_slice(body) {
+            Ok(value) => value,
+            Err(err) => {
+                return json_http(
+                    400,
+                    jsonrpc_error(Value::Null, -32700, &format!("parse error: {err}")),
+                );
+            }
+        };
+        let Some(object) = request.as_object() else {
+            return json_http(
+                400,
+                jsonrpc_error(Value::Null, -32600, "invalid request: expected JSON object"),
+            );
+        };
+        let id = object.get("id").cloned().unwrap_or(Value::Null);
+        let is_notification = !object.contains_key("id");
+        if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return json_http(
+                400,
+                jsonrpc_error(id, -32600, "invalid request: jsonrpc must be '2.0'"),
+            );
+        }
+        let Some(method) = object.get("method").and_then(Value::as_str) else {
+            return json_http(
+                400,
+                jsonrpc_error(id, -32600, "invalid request: missing method"),
+            );
+        };
+        let params = object.get("params").cloned().unwrap_or(Value::Null);
+        let meta_version = params
+            .get("_meta")
+            .and_then(|meta| meta.get(META_PROTOCOL_VERSION_KEY))
+            .and_then(Value::as_str);
+        let header_version = headers.protocol_version.as_deref();
+
+        if let (Some(h_ver), Some(m_ver)) = (header_version, meta_version)
+            && h_ver != m_ver
+        {
+            return json_http(
+                400,
+                jsonrpc_error(
+                    id,
+                    ERR_HEADER_MISMATCH,
+                    "MCP-Protocol-Version header does not match params._meta protocolVersion",
+                ),
+            );
+        }
+
+        let effective_version = header_version.or(meta_version);
+        if let Some(version) = effective_version
+            && !SUPPORTED_PROTOCOL_VERSIONS.contains(&version)
+        {
+            return json_http(
+                400,
+                jsonrpc_error_with_data(
+                    id,
+                    ERR_UNSUPPORTED_PROTOCOL_VERSION,
+                    &format!("unsupported protocol version: {version}"),
+                    json!({
+                        "requested": version,
+                        "supported": SUPPORTED_PROTOCOL_VERSIONS,
+                    }),
+                ),
+            );
+        }
+
+        if let Some(header_method) = headers.method.as_deref()
+            && header_method != method
+        {
+            return json_http(
+                400,
+                jsonrpc_error(
+                    id,
+                    ERR_HEADER_MISMATCH,
+                    "Mcp-Method header does not match JSON-RPC method",
+                ),
+            );
+        }
+
+        if let Some(header_name) = headers.name.as_deref() {
+            let target = match method {
+                "tools/call" | "prompts/get" => params.get("name").and_then(Value::as_str),
+                "resources/read" => params.get("uri").and_then(Value::as_str),
+                _ => None,
+            };
+            if let Some(actual_target) = target
+                && actual_target != header_name
+            {
+                return json_http(
+                    400,
+                    jsonrpc_error(
+                        id,
+                        ERR_HEADER_MISMATCH,
+                        "Mcp-Name header does not match request target",
+                    ),
+                );
+            }
+        }
+
+        if is_notification {
+            return McpHttpResponse::Accepted;
+        }
+
+        let is_modern = effective_version == Some(MCP_PROTOCOL_VERSION);
+        let response = match method {
+            "server/discover" => self.discover(id),
+            "initialize" => self.initialize(id, &params),
+            "ping" if is_modern => jsonrpc_error(id, -32601, "unknown method: ping"),
+            "ping" => jsonrpc_result(id, json!({ "_meta": server_info_meta() })),
+            "tools/list" => self.tools_list(id, is_modern),
+            "tools/call" => self.tools_call(id, &params, is_modern).await,
+            other => jsonrpc_error(id, -32601, &format!("unknown method: {other}")),
+        };
+        json_http(200, response)
+    }
+
+    fn discover(&self, id: Value) -> Value {
         jsonrpc_result(
             id,
             json!({
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "resultType": "complete",
+                "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                "ttlMs": 0,
+                "cacheScope": "private",
+                "_meta": server_info_meta(),
             }),
         )
     }
 
-    fn tools_list(&self, id: Value) -> Value {
-        jsonrpc_result(id, json!({ "tools": tool_definitions() }))
+    fn initialize(&self, id: Value, params: &Value) -> Value {
+        let negotiated = match params.get("protocolVersion").and_then(Value::as_str) {
+            Some(requested) if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) => requested,
+            None => MCP_PROTOCOL_VERSION,
+            Some(_) => LEGACY_INITIALIZE_VERSION,
+        };
+        jsonrpc_result(
+            id,
+            json!({
+                "protocolVersion": negotiated,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": server_info(),
+                "_meta": server_info_meta(),
+            }),
+        )
     }
 
-    async fn tools_call(&self, id: Value, params: &Value) -> Value {
+    fn tools_list(&self, id: Value, is_modern: bool) -> Value {
+        let mut result = json!({
+            "tools": tool_definitions(),
+            "_meta": server_info_meta(),
+        });
+        if is_modern && let Some(map) = result.as_object_mut() {
+            map.insert(
+                "resultType".to_string(),
+                Value::String("complete".to_string()),
+            );
+        }
+        jsonrpc_result(id, result)
+    }
+
+    async fn tools_call(&self, id: Value, params: &Value, is_modern: bool) -> Value {
         let Some(name) = params.get("name").and_then(Value::as_str) else {
             return jsonrpc_error(id, -32602, "invalid params: missing tool name");
         };
         let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        match self.call_tool(name, &args).await {
-            Ok(text) => jsonrpc_result(
-                id,
-                json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-            ),
+        let mut result = match self.call_tool(name, &args).await {
+            Ok(text) => json!({
+                "content": [{ "type": "text", "text": text }],
+                "isError": false,
+                "_meta": server_info_meta(),
+            }),
             Err(err) => {
                 let message = err.to_string();
                 self.runner.record_audit(
@@ -80,15 +232,20 @@ impl McpServer {
                         .outcome(HubAuditOutcome::Denied)
                         .detail(message.clone()),
                 );
-                jsonrpc_result(
-                    id,
-                    json!({
-                        "content": [{ "type": "text", "text": message }],
-                        "isError": true,
-                    }),
-                )
+                json!({
+                    "content": [{ "type": "text", "text": message }],
+                    "isError": true,
+                    "_meta": server_info_meta(),
+                })
             }
+        };
+        if is_modern && let Some(map) = result.as_object_mut() {
+            map.insert(
+                "resultType".to_string(),
+                Value::String("complete".to_string()),
+            );
         }
+        jsonrpc_result(id, result)
     }
 
     async fn call_tool(&self, name: &str, args: &Value) -> Result<String, HubError> {
@@ -294,7 +451,8 @@ fn tool_definitions() -> Value {
         {
             "name": "hub_list_workspaces",
             "description": "List registered hub workspaces with agent and run counts.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "hub_list_agents",
@@ -303,7 +461,8 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": { "workspace": { "type": "string" } },
                 "additionalProperties": false
-            }
+            },
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "hub_list_runs",
@@ -322,7 +481,8 @@ fn tool_definitions() -> Value {
                     "offset": { "type": "integer" }
                 },
                 "additionalProperties": false
-            }
+            },
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "hub_run_summary",
@@ -336,7 +496,8 @@ fn tool_definitions() -> Value {
                     "until_ms": { "type": "integer" }
                 },
                 "additionalProperties": false
-            }
+            },
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "hub_list_audit",
@@ -351,7 +512,8 @@ fn tool_definitions() -> Value {
                     "limit": { "type": "integer" }
                 },
                 "additionalProperties": false
-            }
+            },
+            "annotations": { "readOnlyHint": true }
         },
         {
             "name": "hub_run_agent",
@@ -364,9 +526,22 @@ fn tool_definitions() -> Value {
                 },
                 "required": ["agent_id", "prompt"],
                 "additionalProperties": false
-            }
+            },
+            "annotations": { "readOnlyHint": false }
         }
     ])
+}
+
+fn server_info() -> Value {
+    json!({ "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") })
+}
+
+fn server_info_meta() -> Value {
+    json!({ META_SERVER_INFO_KEY: server_info() })
+}
+
+fn json_http(status: u16, body: Value) -> McpHttpResponse {
+    McpHttpResponse::Json { status, body }
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<String, HubError> {
@@ -379,6 +554,14 @@ fn jsonrpc_result(id: Value, result: Value) -> Value {
 
 fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn jsonrpc_error_with_data(id: Value, code: i64, message: &str, data: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message, "data": data },
+    })
 }
 
 fn truncate(text: &str) -> String {

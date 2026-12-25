@@ -16,9 +16,11 @@ use meerai_core::{
 use meerai_mcp::{
     McpAuthConfig, McpAuthResolver, McpError, McpRegistry, McpServerConfig, McpSetupReport,
     McpTool, McpToolset, McpTransport, ResolvedMcpAuth, ServerReport, ServerStatus,
-    build_hub_workspace_setup, build_setup, check_http_auth_requirement, connect_with_auth,
-    default_resolver, exchange_oauth_code_with_resource, mcp_vault_key, parse_oauth_callback_input,
-    refresh_oauth_token_with_resource, start_oauth_flow_with_probe_scopes, wait_for_oauth_callback,
+    build_hub_workspace_setup, build_setup, callback_input_is_bare_code,
+    check_http_auth_requirement, connect_with_auth, default_resolver,
+    exchange_oauth_code_with_resource, mcp_vault_key, parse_oauth_callback_input,
+    refresh_oauth_token_with_resource, start_oauth_flow_with_probe_scopes, validate_oauth_callback,
+    wait_for_oauth_callback_verified,
 };
 use meerai_store::{CachedMcpTool, HubMcpGrant, HubPermissionLevel};
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,8 @@ pub struct PendingMcpOAuthState {
     pub token_endpoint: String,
     pub scopes: Vec<String>,
     pub resource: String,
+    pub issuer: Option<String>,
+    pub require_iss: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1143,6 +1147,8 @@ impl McpAuthService {
             token_endpoint: pending.token_endpoint.clone(),
             scopes: pending.scopes.clone(),
             resource: pending.resource.clone(),
+            issuer: pending.issuer.clone(),
+            require_iss: pending.require_iss,
         };
         let scope_key = self.vault_scope(&canonical);
         self.runtime
@@ -1166,7 +1172,12 @@ impl McpAuthService {
             tokio::spawn(async move {
                 let result = tokio::time::timeout(
                     OAUTH_WAIT_TIMEOUT,
-                    wait_for_oauth_callback(&listener, &pending_state.state),
+                    wait_for_oauth_callback_verified(
+                        &listener,
+                        &pending_state.state,
+                        pending_state.issuer.as_deref(),
+                        pending_state.require_iss,
+                    ),
                 )
                 .await;
                 if let Ok(Ok(query)) = result {
@@ -1246,11 +1257,15 @@ impl McpAuthService {
                 anyhow!("no active OAuth flow for MCP server '{name}'; start authentication first")
             })?;
         let parsed = parse_oauth_callback_input(callback_input)?;
-        if let Some(actual_state) = parsed.state.as_deref()
-            && actual_state != pending.state
-        {
-            bail!("OAuth callback state does not match");
-        }
+        let require_state = !callback_input_is_bare_code(callback_input);
+        let require_iss = pending.require_iss && require_state;
+        validate_oauth_callback(
+            &parsed,
+            &pending.state,
+            pending.issuer.as_deref(),
+            require_state,
+            require_iss,
+        )?;
         let tokens = exchange_oauth_code_with_resource(
             &pending.token_endpoint,
             &pending.client_id,

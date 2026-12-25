@@ -63,7 +63,8 @@ use crate::auth::{
     AuthBackoff, BearerToken, BootstrapTokenStore, OriginPolicy, RequestCheckError, ServeAuth,
     SessionCookieStore, ValidatedOrigin, WWW_AUTHENTICATE_VALUE, clear_session_cookie_header,
     has_bearer_auth, is_state_changing, issue_session_cookie_header, log_rejection,
-    validate_host_with_policy, validate_state_changing_for_policy, verify_basic_auth,
+    validate_host_with_policy, validate_mcp_request_for_policy,
+    validate_optional_origin_for_policy, validate_state_changing_for_policy, verify_basic_auth,
     verify_bearer_auth,
 };
 use crate::cloudflare_access::{CloudflareAccessVerifier, CloudflareAuthError};
@@ -561,7 +562,9 @@ fn apply_cors_headers(mut resp: Response<RespBody>, origin: Option<&str>) -> Res
     headers.insert(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
     headers.insert(
         http::header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("Authorization, Content-Type, Last-Event-ID"),
+        HeaderValue::from_static(
+            "Authorization, Content-Type, Last-Event-ID, MCP-Protocol-Version, Mcp-Method, Mcp-Name",
+        ),
     );
     headers.insert(http::header::VARY, HeaderValue::from_static("Origin"));
     resp
@@ -677,6 +680,59 @@ async fn dispatch_request_inner(
         return resp;
     }
 
+    if path == "/mcp" {
+        let Some(mount) = state.hub.as_ref() else {
+            return hub_not_mounted();
+        };
+        return match mcp_route(
+            method.clone(),
+            mount.engine.runner().runtime().mcp_server_enabled,
+        ) {
+            McpRoute::Handle => {
+                if let Err(err) = validate_mcp_request_for_policy(
+                    req.headers(),
+                    &validated,
+                    &state.origin_policy,
+                    method,
+                ) {
+                    log_rejection(method, path, err.as_str());
+                    let (status, code) = match err {
+                        RequestCheckError::MissingContentType
+                        | RequestCheckError::UnsupportedContentType => {
+                            (StatusCode::UNSUPPORTED_MEDIA_TYPE, ApiErrorCode::BadRequest)
+                        }
+                        _ => (StatusCode::FORBIDDEN, ApiErrorCode::Forbidden),
+                    };
+                    return json_error(status, code, err.as_str());
+                }
+                hub::handle_mcp_request(mount, req).await
+            }
+            McpRoute::MethodNotAllowed => {
+                if let Err(err) = validate_optional_origin_for_policy(
+                    req.headers(),
+                    &validated,
+                    &state.origin_policy,
+                ) {
+                    log_rejection(method, path, err.as_str());
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        ApiErrorCode::Forbidden,
+                        err.as_str(),
+                    );
+                }
+                let mut resp = method_not_allowed();
+                resp.headers_mut()
+                    .insert(http::header::ALLOW, HeaderValue::from_static("POST"));
+                resp
+            }
+            McpRoute::Disabled => json_error(
+                StatusCode::NOT_FOUND,
+                ApiErrorCode::NotFound,
+                "mcp endpoint is disabled; set mcp_server_enabled in the hub runtime config",
+            ),
+        };
+    }
+
     if is_state_changing(method)
         && let Err(err) = validate_state_changing_for_policy(
             req.headers(),
@@ -704,24 +760,6 @@ async fn dispatch_request_inner(
     if *method == Method::POST && path == "/api/auth/bootstrap" {
         drain_body(req.into_body()).await;
         return handle_issue_bootstrap(&state, &validated);
-    }
-
-    if path == "/mcp" {
-        let Some(mount) = state.hub.as_ref() else {
-            return hub_not_mounted();
-        };
-        return match mcp_route(
-            method.clone(),
-            mount.engine.runner().runtime().mcp_server_enabled,
-        ) {
-            McpRoute::Handle => hub::handle_mcp_request(mount, req).await,
-            McpRoute::MethodNotAllowed => method_not_allowed(),
-            McpRoute::Disabled => json_error(
-                StatusCode::NOT_FOUND,
-                ApiErrorCode::NotFound,
-                "mcp endpoint is disabled; set mcp_server_enabled in the hub runtime config",
-            ),
-        };
     }
 
     if is_hub_path(path) {

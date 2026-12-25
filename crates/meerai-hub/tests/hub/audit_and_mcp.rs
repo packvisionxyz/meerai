@@ -4,7 +4,7 @@ use meerai_hub::audit::{
     ACTION_AGENT_CREATE, ACTION_AGENT_STATE, ACTION_APPROVAL_DECIDE, ACTION_MCP_TOOL_CALL,
     ACTION_RUN_START, ACTION_TRIGGER_CREATE, ACTION_WORKSPACE_REGISTER,
 };
-use meerai_hub::mcp_server::McpServer;
+use meerai_hub::mcp_server::{MCP_PROTOCOL_VERSION, McpHttpHeaders, McpHttpResponse, McpServer};
 use meerai_store::{
     HubAuditActorKind, HubAuditOutcome, HubAuditQuery, HubRunOrigin, HubRunQuery, HubRunState,
     Store,
@@ -269,9 +269,51 @@ async fn mcp_initialize_and_tools_list() {
 
     assert!(server.enabled());
 
+    let discover = mcp_call(
+        &server,
+        "server/discover",
+        json!({
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION
+            }
+        }),
+    );
+    assert_eq!(discover["result"]["resultType"], "complete");
+    assert_eq!(discover["result"]["ttlMs"], 0);
+    assert_eq!(discover["result"]["cacheScope"], "private");
+    assert_eq!(
+        discover["result"]["supportedVersions"][0],
+        MCP_PROTOCOL_VERSION
+    );
+    assert_eq!(
+        discover["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "meerai-hub"
+    );
+
     let init = mcp_call(&server, "initialize", json!({}));
-    assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(init["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
     assert_eq!(init["result"]["serverInfo"]["name"], "meerai-hub");
+
+    let legacy_init = mcp_call(
+        &server,
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25" }),
+    );
+    assert_eq!(legacy_init["result"]["protocolVersion"], "2025-11-25");
+
+    let old_init = mcp_call(
+        &server,
+        "initialize",
+        json!({ "protocolVersion": "2025-06-18" }),
+    );
+    assert_eq!(old_init["result"]["protocolVersion"], "2025-06-18");
+
+    let unknown_init = mcp_call(
+        &server,
+        "initialize",
+        json!({ "protocolVersion": "2020-01-01" }),
+    );
+    assert_eq!(unknown_init["result"]["protocolVersion"], "2025-11-25");
 
     let listed = mcp_call(&server, "tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
@@ -283,6 +325,14 @@ async fn mcp_initialize_and_tools_list() {
     assert!(names.contains(&"hub_list_runs"));
     assert!(names.contains(&"hub_list_audit"));
     assert!(names.contains(&"hub_run_agent"));
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let expected_ro = name != "hub_run_agent";
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"], expected_ro,
+            "unexpected readOnlyHint for {name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -393,6 +443,126 @@ async fn mcp_rejects_malformed_json() {
 
     let response = server.handle(b"{not json").await;
     assert_eq!(response["error"]["code"], -32700);
+}
+
+#[tokio::test]
+async fn mcp_http_validates_headers_version_jsonrpc_and_ping() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("meerai.db")).unwrap();
+    let opener = Arc::new(FakeOpener::new(store.clone()));
+    let mut runtime = default_runtime();
+    runtime.mcp_server_enabled = true;
+    let engine = start_engine(dir.path(), runtime, store, opener);
+    let server = McpServer::new(Arc::clone(engine.runner()));
+
+    let version_mismatch = server
+        .handle_http(
+            &McpHttpHeaders {
+                protocol_version: Some("2025-11-25".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+        )
+        .await;
+    assert!(
+        matches!(version_mismatch, McpHttpResponse::Json { status: 400, ref body } if body["error"]["code"] == -32020),
+        "{version_mismatch:?}"
+    );
+
+    let method_mismatch = server
+        .handle_http(
+            &McpHttpHeaders {
+                method: Some("tools/call".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+        )
+        .await;
+    assert!(
+        matches!(method_mismatch, McpHttpResponse::Json { status: 400, ref body } if body["error"]["code"] == -32020),
+        "{method_mismatch:?}"
+    );
+
+    let name_mismatch = server
+        .handle_http(
+            &McpHttpHeaders {
+                method: Some("tools/call".to_string()),
+                name: Some("hub_list_agents".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hub_list_workspaces","arguments":{}}}"#,
+        )
+        .await;
+    assert!(
+        matches!(name_mismatch, McpHttpResponse::Json { status: 400, ref body } if body["error"]["code"] == -32020),
+        "{name_mismatch:?}"
+    );
+
+    let unsupported = server
+        .handle_http(
+            &McpHttpHeaders {
+                protocol_version: Some("2020-01-01".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}"#,
+        )
+        .await;
+    match unsupported {
+        McpHttpResponse::Json { status, body } => {
+            assert_eq!(status, 400);
+            assert_eq!(body["error"]["code"], -32022);
+            assert_eq!(body["error"]["data"]["supported"][0], MCP_PROTOCOL_VERSION);
+        }
+        other => panic!("expected json error, got {other:?}"),
+    }
+
+    let bad_jsonrpc = server
+        .handle_http(
+            &McpHttpHeaders::default(),
+            br#"{"jsonrpc":"1.0","id":1,"method":"tools/list"}"#,
+        )
+        .await;
+    assert!(
+        matches!(bad_jsonrpc, McpHttpResponse::Json { status: 400, ref body } if body["error"]["code"] == -32600),
+        "{bad_jsonrpc:?}"
+    );
+
+    let modern_ping = server
+        .handle_http(
+            &McpHttpHeaders {
+                protocol_version: Some(MCP_PROTOCOL_VERSION.to_string()),
+                method: Some("ping".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#,
+        )
+        .await;
+    assert!(
+        matches!(modern_ping, McpHttpResponse::Json { status: 200, ref body } if body["error"]["code"] == -32601),
+        "{modern_ping:?}"
+    );
+
+    let legacy_ping = server
+        .handle_http(
+            &McpHttpHeaders {
+                protocol_version: Some("2025-11-25".to_string()),
+                ..Default::default()
+            },
+            br#"{"jsonrpc":"2.0","id":1,"method":"ping","params":{}}"#,
+        )
+        .await;
+    assert!(
+        matches!(legacy_ping, McpHttpResponse::Json { status: 200, ref body } if body.get("result").is_some()),
+        "{legacy_ping:?}"
+    );
+
+    let notif = server
+        .handle_http(
+            &McpHttpHeaders::default(),
+            br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        )
+        .await;
+    assert_eq!(notif, McpHttpResponse::Accepted);
 }
 
 #[tokio::test]

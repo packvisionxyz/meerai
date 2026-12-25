@@ -12,6 +12,8 @@ use tokio::net::TcpListener;
 use crate::config::McpAuthConfig;
 use crate::error::{McpError, McpResult};
 
+pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+pub const OAUTH_CLIENT_METADATA_URL_ENV: &str = "MEERAI_MCP_OAUTH_CLIENT_METADATA_URL";
 const CALLBACK_HOST: &str = "127.0.0.1";
 const CALLBACK_PATH: &str = "/oauth/callback";
 const OAUTH_USER_AGENT: &str = concat!("meerai/", env!("CARGO_PKG_VERSION"));
@@ -57,11 +59,30 @@ pub async fn check_http_auth_requirement(
         Err(error) => return HttpAuthProbe::Unreachable(error.to_string()),
     };
 
+    let probe_body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "meerai",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "io.modelcontextprotocol/clientCapabilities": {},
+            }
+        }
+    })
+    .to_string();
+
     let mut req = client
         .post(url)
         .header("Accept", "application/json, text/event-stream")
         .header("Content-Type", "application/json")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"meerai","version":"0.4.1"}}}"#);
+        .header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+        .header("Mcp-Method", "server/discover")
+        .body(probe_body);
 
     for (k, v) in headers {
         if let (Ok(name), Ok(val)) = (
@@ -152,6 +173,12 @@ pub struct OAuthMetadata {
     pub grant_types_supported: Vec<String>,
     #[serde(default)]
     pub resource: Option<String>,
+    #[serde(default)]
+    pub issuer: Option<String>,
+    #[serde(default)]
+    pub authorization_response_iss_parameter_supported: bool,
+    #[serde(default)]
+    pub client_id_metadata_document_supported: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,6 +193,8 @@ struct ProtectedResourceMetadata {
 
 #[derive(Debug, Deserialize)]
 struct AuthServerMetadata {
+    #[serde(default)]
+    issuer: Option<String>,
     authorization_endpoint: Option<String>,
     token_endpoint: Option<String>,
     registration_endpoint: Option<String>,
@@ -173,6 +202,10 @@ struct AuthServerMetadata {
     scopes_supported: Vec<String>,
     #[serde(default)]
     grant_types_supported: Vec<String>,
+    #[serde(default)]
+    authorization_response_iss_parameter_supported: Option<bool>,
+    #[serde(default)]
+    client_id_metadata_document_supported: Option<bool>,
 }
 
 fn push_unique(list: &mut Vec<String>, candidate: String) {
@@ -353,6 +386,9 @@ pub async fn discover_oauth_metadata(
             scopes_supported: override_scopes,
             grant_types_supported: Vec::new(),
             resource: Some(server_url.to_string()),
+            issuer: None,
+            authorization_response_iss_parameter_supported: false,
+            client_id_metadata_document_supported: false,
         });
     }
 
@@ -442,6 +478,10 @@ pub async fn discover_oauth_metadata(
                 if scopes.is_empty() {
                     scopes = resource_scopes.clone();
                 }
+                let issuer = meta
+                    .issuer
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty());
                 return Ok(OAuthMetadata {
                     authorization_endpoint: auth,
                     token_endpoint: token,
@@ -449,6 +489,13 @@ pub async fn discover_oauth_metadata(
                     scopes_supported: scopes,
                     grant_types_supported: meta.grant_types_supported,
                     resource: resource_id.or_else(|| Some(server_url.to_string())),
+                    issuer,
+                    authorization_response_iss_parameter_supported: meta
+                        .authorization_response_iss_parameter_supported
+                        .unwrap_or(false),
+                    client_id_metadata_document_supported: meta
+                        .client_id_metadata_document_supported
+                        .unwrap_or(false),
                 });
             }
         }
@@ -570,7 +617,46 @@ pub struct PendingMcpOAuth {
     pub token_endpoint: String,
     pub scopes: Vec<String>,
     pub resource: String,
+    pub issuer: Option<String>,
+    pub require_iss: bool,
     pub listener: Option<OAuthCallbackListener>,
+}
+
+pub fn validate_cimd_client_id_url(candidate: &str) -> McpResult<()> {
+    let parsed = url::Url::parse(candidate).map_err(|error| {
+        McpError::Config(format!("invalid CIMD client_id URL '{candidate}': {error}"))
+    })?;
+    if parsed.scheme() != "https" {
+        return Err(McpError::Config(format!(
+            "CIMD client_id URL '{candidate}' must use https"
+        )));
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(McpError::Config(format!(
+            "CIMD client_id URL '{candidate}' must include a host"
+        )));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpError::Config(format!(
+            "CIMD client_id URL '{candidate}' must not contain userinfo"
+        )));
+    }
+    if parsed.fragment().is_some() {
+        return Err(McpError::Config(format!(
+            "CIMD client_id URL '{candidate}' must not contain a fragment"
+        )));
+    }
+    if parsed.path().len() <= 1 {
+        return Err(McpError::Config(format!(
+            "CIMD client_id URL '{candidate}' must include a non-root path"
+        )));
+    }
+    Ok(())
+}
+
+fn is_url_client_id(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 async fn bind_oauth_redirect(
@@ -720,23 +806,49 @@ pub async fn start_oauth_flow_with_probe_scopes(
         _ => None,
     };
 
+    let env_cimd_url =
+        if configured_client_id.is_none() && metadata.client_id_metadata_document_supported {
+            std::env::var(OAUTH_CLIENT_METADATA_URL_ENV)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        } else {
+            None
+        };
+
     let client_id = match configured_client_id {
-        Some(cid) => cid,
-        None => match metadata.registration_endpoint.as_deref() {
-            Some(reg_url) => {
-                register_dynamic_client_with_grants(
-                    reg_url,
-                    &redirect_uri,
-                    &metadata.grant_types_supported,
-                )
-                .await?
+        Some(cid) => {
+            if is_url_client_id(&cid) {
+                validate_cimd_client_id_url(&cid)?;
             }
-            None => {
-                return Err(McpError::Config(
-                    "MCP server does not support dynamic client registration; configure OAuth client_id"
-                        .to_string(),
-                ));
+            cid
+        }
+        None => match env_cimd_url {
+            Some(cimd_url) => {
+                validate_cimd_client_id_url(&cimd_url)?;
+                cimd_url
             }
+            None => match metadata.registration_endpoint.as_deref() {
+                Some(reg_url) => {
+                    register_dynamic_client_with_grants(
+                        reg_url,
+                        &redirect_uri,
+                        &metadata.grant_types_supported,
+                    )
+                    .await?
+                }
+                None if metadata.client_id_metadata_document_supported => {
+                    return Err(McpError::Config(format!(
+                        "MCP server uses Client ID Metadata Documents (CIMD); configure an HTTPS client_id metadata document URL or set {OAUTH_CLIENT_METADATA_URL_ENV}"
+                    )));
+                }
+                None => {
+                    return Err(McpError::Config(
+                        "MCP server does not support dynamic client registration; configure OAuth client_id"
+                            .to_string(),
+                    ));
+                }
+            },
         },
     };
 
@@ -780,6 +892,9 @@ pub async fn start_oauth_flow_with_probe_scopes(
         }
     }
 
+    let require_iss =
+        metadata.authorization_response_iss_parameter_supported && metadata.issuer.is_some();
+
     Ok(PendingMcpOAuth {
         authorize_url: auth_url.to_string(),
         state,
@@ -789,6 +904,8 @@ pub async fn start_oauth_flow_with_probe_scopes(
         token_endpoint: metadata.token_endpoint,
         scopes,
         resource,
+        issuer: metadata.issuer,
+        require_iss,
         listener,
     })
 }
@@ -988,16 +1105,80 @@ async fn parse_token_response(
 pub struct OAuthCallbackQuery {
     pub code: String,
     pub state: Option<String>,
+    pub iss: Option<String>,
+}
+
+pub fn callback_input_is_bare_code(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    !trimmed.is_empty() && !trimmed.contains('?') && !trimmed.contains('=')
+}
+
+pub fn validate_oauth_callback(
+    query: &OAuthCallbackQuery,
+    expected_state: &str,
+    expected_issuer: Option<&str>,
+    require_state: bool,
+    require_iss: bool,
+) -> McpResult<()> {
+    match query.state.as_deref() {
+        Some(actual) if actual == expected_state => {}
+        Some(_) => {
+            return Err(McpError::Protocol(
+                "OAuth callback state does not match".to_string(),
+            ));
+        }
+        None if require_state => {
+            return Err(McpError::Protocol(
+                "OAuth callback is missing required state".to_string(),
+            ));
+        }
+        None => {}
+    }
+
+    match query.iss.as_deref() {
+        Some(actual_iss) => {
+            if let Some(expected) = expected_issuer
+                && actual_iss != expected
+            {
+                return Err(McpError::Protocol(format!(
+                    "OAuth callback issuer mismatch: expected '{expected}', got '{actual_iss}'"
+                )));
+            }
+        }
+        None if require_iss => {
+            return Err(McpError::Protocol(
+                "OAuth callback is missing required iss parameter".to_string(),
+            ));
+        }
+        None => {}
+    }
+
+    Ok(())
 }
 
 pub async fn wait_for_oauth_callback(
     listener: &OAuthCallbackListener,
     expected_state: &str,
 ) -> McpResult<OAuthCallbackQuery> {
+    wait_for_oauth_callback_verified(listener, expected_state, None, false).await
+}
+
+pub async fn wait_for_oauth_callback_verified(
+    listener: &OAuthCallbackListener,
+    expected_state: &str,
+    expected_issuer: Option<&str>,
+    require_iss: bool,
+) -> McpResult<OAuthCallbackQuery> {
     loop {
         let socket = listener.accept().await?;
-        if let Some(result) =
-            handle_callback_connection(socket, &listener.callback_path, expected_state).await
+        if let Some(result) = handle_callback_connection(
+            socket,
+            &listener.callback_path,
+            expected_state,
+            expected_issuer,
+            require_iss,
+        )
+        .await
         {
             return result;
         }
@@ -1008,6 +1189,8 @@ async fn handle_callback_connection<S>(
     mut socket: S,
     expected_path: &str,
     expected_state: &str,
+    expected_issuer: Option<&str>,
+    require_iss: bool,
 ) -> Option<McpResult<OAuthCallbackQuery>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -1036,20 +1219,10 @@ where
     }
 
     let parsed = parse_oauth_callback_input(query);
-    let outcome = match parsed {
-        Ok(cb) => {
-            if let Some(actual) = cb.state.as_deref()
-                && actual != expected_state
-            {
-                Err(McpError::Protocol(
-                    "OAuth callback state does not match".to_string(),
-                ))
-            } else {
-                Ok(cb)
-            }
-        }
-        Err(err) => Err(err),
-    };
+    let outcome = parsed.and_then(|cb| {
+        validate_oauth_callback(&cb, expected_state, expected_issuer, true, require_iss)?;
+        Ok(cb)
+    });
 
     let reply = match &outcome {
         Ok(_) => format!(
@@ -1088,6 +1261,7 @@ pub fn parse_oauth_callback_input(raw: &str) -> McpResult<OAuthCallbackQuery> {
         return Ok(OAuthCallbackQuery {
             code: trimmed.to_string(),
             state: None,
+            iss: None,
         });
     };
 
@@ -1109,6 +1283,7 @@ pub fn parse_oauth_callback_input(raw: &str) -> McpResult<OAuthCallbackQuery> {
     Ok(OAuthCallbackQuery {
         code,
         state: params.get("state").cloned(),
+        iss: params.get("iss").cloned(),
     })
 }
 
