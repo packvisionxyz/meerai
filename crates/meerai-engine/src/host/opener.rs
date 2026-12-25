@@ -2180,18 +2180,34 @@ impl SessionOpener for SessionHost {
     }
 
     async fn mcp_trust_project(&self, project_root: &Path) -> Result<String> {
-        let (has_project, hash, warnings) = meerai_mcp::load_project_config(project_root);
-        if has_project.is_none() {
-            if !warnings.is_empty() {
-                bail!("{}", warnings.join("; "));
+        let hash = if self.paths.profile.is_workspace_agnostic() {
+            let (_config, hash, warnings, sources) =
+                meerai_mcp::load_workspace_only_config(project_root);
+            if sources.is_empty() {
+                if !warnings.is_empty() {
+                    bail!("{}", warnings.join("; "));
+                }
+                bail!(
+                    "no {} in {}",
+                    meerai_mcp::WORKSPACE_MCP_CONFIG_FILE,
+                    project_root.display()
+                );
             }
-            bail!(
-                "no {} in {}",
-                meerai_mcp::MCP_CONFIG_FILE,
-                project_root.display()
-            );
-        }
-        let hash = hash.context("could not hash the project mcp config")?;
+            hash.context("could not hash the project mcp config")?
+        } else {
+            let (has_project, hash, warnings) = meerai_mcp::load_project_config(project_root);
+            if has_project.is_none() {
+                if !warnings.is_empty() {
+                    bail!("{}", warnings.join("; "));
+                }
+                bail!(
+                    "no {} in {}",
+                    meerai_mcp::MCP_CONFIG_FILE,
+                    project_root.display()
+                );
+            }
+            hash.context("could not hash the project mcp config")?
+        };
 
         let mut user = self.load_merged_settings().0;
         user.mcp

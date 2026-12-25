@@ -55,10 +55,13 @@ pub use memory::{
 pub use packs::{InstalledPack, PackRepo, PackSourceKind};
 pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};
 pub use studio::{
-    NewStudioProject, StudioAnchorKind, StudioAssetKind, StudioAuthorKind, StudioEdgeRelation,
-    StudioEvalStatus, StudioJobKind, StudioJobStatus, StudioKind, StudioModule, StudioParseState,
-    StudioPlaytestState, StudioProject, StudioProjectPatch, StudioRepo, StudioReviewSeverity,
-    StudioReviewStatus, StudioSnapshotSource,
+    NewStudioGenerationJob, NewStudioProject, StudioAnchorKind, StudioApprovalMode,
+    StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioAuthorKind, StudioEdgeRelation,
+    StudioEvalStatus, StudioGenerationJob, StudioGenerationJobPatch, StudioJobKind,
+    StudioJobStatus, StudioKind, StudioModule, StudioParseState, StudioPlaytestState,
+    StudioProject, StudioProjectPatch, StudioRepo, StudioReviewSeverity, StudioReviewStatus,
+    StudioSnapshotSource, StudioToolProfile, StudioWorkerConfig, UpsertStudioAsset,
+    UpsertStudioWorkerConfig,
 };
 pub use usage::{UsageEntry, UsageRepo};
 pub use workspace::{

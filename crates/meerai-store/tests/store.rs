@@ -50,7 +50,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 20),
+            ("user_version", 21),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -64,7 +64,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "20");
+        assert_eq!(version, "21");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -120,7 +120,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -173,7 +173,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -220,7 +220,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -1122,7 +1122,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1631,7 +1631,7 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
         conn.execute("SELECT id FROM hub_audit LIMIT 0", [])?;
         Ok(())
     })?;
@@ -2628,7 +2628,7 @@ fn v18_to_v19_migration_preserves_rows_and_foreign_keys() -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
     assert!(fk_rows.is_empty(), "foreign_key_check failed: {fk_rows:?}");
     let version: i64 = verify_conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    assert_eq!(version, 20);
+    assert_eq!(version, 21);
 
     let hub = store.hub();
     let orch = hub.get_agent("orch-1")?.unwrap();

@@ -18,6 +18,7 @@ import '../config/server_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../features/agent/agent_mode_view.dart';
 import '../features/hub/hub_mode_view.dart';
+import '../features/studio/studio_mcp_vault_panel.dart';
 import '../features/studio/studio_mode_view.dart';
 import '../plugins/desktop_plugin.dart';
 import '../plugins/plugin_manager.dart';
@@ -141,6 +142,7 @@ enum _SettingsSection {
   hubProviders,
   hubVault,
   studioProviders,
+  studioMcpVault,
   hfModels,
   access,
   plugins,
@@ -2236,6 +2238,14 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
                 section: _SettingsSection.studioProviders,
                 badgeColor: null,
               ),
+              (
+                key: const Key('settings-nav-studio-mcp-vault'),
+                icon: Icons.extension_outlined,
+                label: 'Studio MCP Vault',
+                keywords: 'studio mcp vault comfyui blender wan trellis kokoro',
+                section: _SettingsSection.studioMcpVault,
+                badgeColor: null,
+              ),
             ],
           ),
           (
@@ -2566,6 +2576,11 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
             adapter: ProviderVaultAdapter.studio(_studioClient),
             daemonRunning: controller.isRunning,
             pickDirectory: pickDir,
+          ),
+          _SettingsSection.studioMcpVault => StudioMcpVaultPanel(
+            key: const ValueKey('studio-mcp-vault-view'),
+            client: _studioClient,
+            daemonRunning: controller.isRunning,
           ),
         },
       ),

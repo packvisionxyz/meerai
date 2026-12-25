@@ -31,8 +31,24 @@ pub struct StudioEngineConfig {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioEvent {
-    ProjectUpdated { project_id: String },
-    ProjectRemoved { project_id: String },
+    ProjectUpdated {
+        project_id: String,
+    },
+    ProjectRemoved {
+        project_id: String,
+    },
+    WorkerConfigUpdated {
+        project_id: String,
+        role_id: String,
+    },
+    McpConfigUpdated {
+        server: String,
+    },
+    JobUpdated {
+        project_id: String,
+        job_id: String,
+        status: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,7 +74,7 @@ pub struct StudioManifestDocument {
 struct StudioEngineInner {
     _config: StudioEngineConfig,
     store: Store,
-    _opener: Arc<dyn SessionOpener>,
+    opener: Arc<dyn SessionOpener>,
     _registry: Arc<SessionRegistry>,
     _secrets: Arc<dyn SecretStore>,
     events: broadcast::Sender<StudioEvent>,
@@ -83,7 +99,7 @@ impl StudioEngine {
             inner: Arc::new(StudioEngineInner {
                 _config: config,
                 store,
-                _opener: opener,
+                opener,
                 _registry: registry,
                 _secrets: secrets,
                 events,
@@ -93,6 +109,14 @@ impl StudioEngine {
 
     pub fn store(&self) -> &Store {
         &self.inner.store
+    }
+
+    pub(crate) fn opener(&self) -> &Arc<dyn SessionOpener> {
+        &self.inner.opener
+    }
+
+    pub(crate) fn emit(&self, event: StudioEvent) {
+        let _ = self.inner.events.send(event);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StudioEvent> {
@@ -369,7 +393,7 @@ fn id_to_kind(id: StudioKindId) -> StudioKind {
     }
 }
 
-fn module_to_id(module: StudioModule) -> StudioModuleId {
+pub(crate) fn module_to_id(module: StudioModule) -> StudioModuleId {
     match module {
         StudioModule::Game => StudioModuleId::Game,
         StudioModule::Video => StudioModuleId::Video,

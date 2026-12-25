@@ -12,6 +12,8 @@ import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'studio_controller.dart';
 import 'template_gallery_dialog.dart';
+import 'viewports/constitution_view.dart';
+import 'viewports/worker_jobs_view.dart';
 
 typedef StudioClientFactory = StudioApiClient Function(ServerTarget target);
 
@@ -552,69 +554,42 @@ class _StudioStage extends StatelessWidget {
           Divider(height: 1, color: colors.hairline),
           const SizedBox(height: 16),
           Expanded(
-            child: activeCategory.id == 'constitution'
-                ? _ManifestView(manifest: controller.activeManifest)
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        activeCategory.label,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: colors.foregroundStrong,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        activeCategory.phaseLabel == null
-                            ? 'Active modules: ${current.modules.map(studioModuleLabel).join(', ')}.'
-                            : 'Scheduled for ${activeCategory.phaseLabel}. Project manifest and isolated Studio profile are ready.',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
+            child: switch (activeCategory.id) {
+              'overview' => WorkerJobsView(
+                client: controller.client,
+                project: current,
+              ),
+              'constitution' => ConstitutionView(
+                client: controller.client,
+                projectId: current.id,
+                manifest: controller.activeManifest,
+              ),
+              _ => Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    activeCategory.label,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: colors.foregroundStrong,
+                    ),
                   ),
+                  const SizedBox(height: 8),
+                  Text(
+                    activeCategory.phaseLabel == null
+                        ? 'Active modules: ${current.modules.map(studioModuleLabel).join(', ')}.'
+                        : 'Scheduled for ${activeCategory.phaseLabel}. Project manifest and isolated Studio profile are ready.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ],
+              ),
+            },
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _ManifestView extends StatelessWidget {
-  const _ManifestView({required this.manifest});
-
-  final StudioManifestDoc? manifest;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    if (manifest == null) {
-      return Text(
-        'No .meerai/studio.jsonc found for this project.',
-        style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
-      );
-    }
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: colors.card,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colors.hairline),
-      ),
-      child: SingleChildScrollView(
-        child: SelectableText(
-          manifest!.content,
-          style: TextStyle(
-            fontFamily: 'monospace',
-            fontSize: 11.5,
-            color: colors.foreground,
-          ),
-        ),
       ),
     );
   }

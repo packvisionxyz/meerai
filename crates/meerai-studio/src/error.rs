@@ -10,6 +10,10 @@ pub enum StudioError {
     AlreadyExists(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("budget exceeded: {0}")]
+    BudgetExceeded(String),
+    #[error("approval required: {0}")]
+    ApprovalRequired(String),
     #[error("io error: {0}")]
     Io(String),
     #[error("internal error: {0}")]

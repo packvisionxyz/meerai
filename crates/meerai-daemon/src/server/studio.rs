@@ -1,10 +1,21 @@
 use meerai_protocol::studio::{
-    CopyStudioProvidersResponse, CreateStudioProjectRequest, StudioManifestResponse,
-    StudioProjectDto, StudioProjectsResponse, StudioSseEvent, StudioTemplateDto,
-    StudioTemplatesResponse, UpdateStudioManifestRequest, UpdateStudioModulesRequest,
+    CopyStudioProvidersResponse, CreateStudioProjectRequest, DispatchStudioWorkerRequest,
+    StoreStudioMcpCredentialsRequest, StudioConstitutionResponse, StudioJobDto, StudioJobsResponse,
+    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
+    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
+    StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
+    StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
+    UpdateStudioConstitutionRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
+    UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
 };
-use meerai_store::{StudioKind, StudioModule, StudioProject};
-use meerai_studio::{CreateStudioProjectInput, StudioError, StudioEvent, StudioTemplateCategory};
+use meerai_store::{
+    StudioApprovalMode, StudioGenerationJob, StudioJobKind, StudioKind, StudioModule,
+    StudioProject, StudioToolProfile,
+};
+use meerai_studio::{
+    CreateStudioProjectInput, DispatchWorkerInput, StudioError, StudioEvent,
+    StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
+};
 use tokio::sync::{broadcast, mpsc, watch};
 
 use super::*;
@@ -28,9 +39,10 @@ pub(super) async fn dispatch_studio_api(
 async fn dispatch_get(
     state: &Arc<AppState>,
     mount: &Arc<StudioMount>,
-    _req: Request<Incoming>,
+    req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    let query = parse_query_params(req.uri().query());
     match path {
         "/api/studio/templates" => {
             let templates = mount
@@ -70,8 +82,90 @@ async fn dispatch_get(
             Err(err) => studio_err_response(err),
         },
         "/api/studio/providers" => providers::handle_get_providers_with(&mount.opener).await,
+        "/api/studio/mcp/catalog" => {
+            let project_id = query.get("projectId").map(String::as_str);
+            match mount.engine.list_mcp_catalog(project_id).await {
+                Ok(entries) => json_response(
+                    StatusCode::OK,
+                    &StudioMcpCatalogResponse {
+                        presets: entries
+                            .into_iter()
+                            .map(|e| StudioMcpPresetDto {
+                                id: e.preset.id,
+                                name: e.preset.name,
+                                category: e.preset.category.as_str().to_string(),
+                                kind: e.preset.kind.as_str().to_string(),
+                                transports: e
+                                    .preset
+                                    .transports
+                                    .into_iter()
+                                    .map(|t| t.as_str().to_string())
+                                    .collect(),
+                                auth_modes: e
+                                    .preset
+                                    .auth_modes
+                                    .into_iter()
+                                    .map(|a| a.as_str().to_string())
+                                    .collect(),
+                                default_approval_mode: e.preset.default_approval_mode,
+                                is_open_weights: e.preset.is_open_weights,
+                                estimated_unit_cost_usd: e.preset.estimated_unit_cost_usd,
+                                requires_explicit_approval: e.preset.requires_explicit_approval,
+                                enabled: e.enabled,
+                                configured: e.configured,
+                                trusted: e.trusted,
+                                status: e.status,
+                                has_credentials: e.has_credentials,
+                                detail: e.detail,
+                            })
+                            .collect(),
+                    },
+                ),
+                Err(err) => studio_err_response(err),
+            }
+        }
         "/api/studio/events" => handle_events(state, mount),
         _ => {
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/constitution") {
+                return match mount.engine.read_constitution(id) {
+                    Ok(doc) => json_response(
+                        StatusCode::OK,
+                        &StudioConstitutionResponse {
+                            project_id: doc.project_id,
+                            rel_path: doc.rel_path,
+                            content: doc.content,
+                            sha256: doc.sha256,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/workers") {
+                return match mount.engine.list_workers(id) {
+                    Ok(workers) => json_response(
+                        StatusCode::OK,
+                        &StudioWorkersResponse {
+                            workers: workers.into_iter().map(map_worker).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/jobs") {
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(100);
+                return match mount.engine.list_jobs(id, limit) {
+                    Ok(jobs) => json_response(
+                        StatusCode::OK,
+                        &StudioJobsResponse {
+                            jobs: jobs.into_iter().map(map_job).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/manifest") {
                 return match mount.engine.read_manifest(id) {
                     Ok(doc) => json_response(
@@ -204,6 +298,152 @@ async fn dispatch_post(
                 super::drain_body(req.into_body()).await;
                 return providers::handle_chatgpt_cancel(state, provider_id, attempt_id);
             }
+            if let Some((project_id, role_id)) =
+                extract_project_pair(path, "/workers/", "/dispatch")
+            {
+                let body: DispatchStudioWorkerRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let job_kind = match StudioJobKind::parse(&body.job_kind) {
+                    Ok(kind) => kind,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.dispatch_worker(
+                    project_id,
+                    DispatchWorkerInput {
+                        role_id: role_id.to_string(),
+                        job_kind,
+                        mcp_server: body.mcp_server,
+                        mcp_tool: body.mcp_tool,
+                        prompt_text: body.prompt_text,
+                        seed: body.seed,
+                        source_rel_path: body.source_rel_path,
+                        output_rel_path: body.output_rel_path,
+                        estimated_cost_usd: body.estimated_cost_usd,
+                        approved_by_operator: body.approved_by_operator,
+                    },
+                ) {
+                    Ok(job) => json_response(StatusCode::CREATED, &map_job(job)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, job_id)) = extract_project_pair(path, "/jobs/", "/cancel") {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.cancel_job(project_id, job_id) {
+                    Ok(job) => json_response(StatusCode::OK, &map_job(job)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/mcp/trust") {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.trust_project_mcp(project_id).await {
+                    Ok(hash) => json_response(StatusCode::OK, &serde_json::json!({ "hash": hash })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/mcp/revoke")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.revoke_project_mcp(project_id).await {
+                    Ok(hash) => json_response(StatusCode::OK, &serde_json::json!({ "hash": hash })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/credentials") {
+                let body: StoreStudioMcpCredentialsRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let res = if let Some(token) = body.bearer_token.as_deref() {
+                    mount
+                        .engine
+                        .store_mcp_bearer(&body.project_id, server, token)
+                        .await
+                } else {
+                    mount
+                        .engine
+                        .store_mcp_env(&body.project_id, server, body.env)
+                        .await
+                };
+                return match res {
+                    Ok(status) => json_response(
+                        StatusCode::OK,
+                        &StudioMcpAuthStatusDto {
+                            server: status.server,
+                            has_credential: status.has_token || !status.env_keys.is_empty(),
+                            status: format!("{:?}", status.status).to_ascii_lowercase(),
+                            detail: status.detail,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/oauth/start") {
+                let body: StudioMcpProjectRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.start_mcp_oauth(&body.project_id, server).await {
+                    Ok(started) => json_response(
+                        StatusCode::OK,
+                        &StudioMcpOAuthStartDto {
+                            server: started.server,
+                            authorize_url: started.authorize_url,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/oauth/complete") {
+                let body: StudioMcpOAuthCompleteRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .complete_mcp_oauth(&body.project_id, server, &body.callback_input)
+                    .await
+                {
+                    Ok(status) => json_response(
+                        StatusCode::OK,
+                        &StudioMcpAuthStatusDto {
+                            server: status.server,
+                            has_credential: status.has_token || !status.env_keys.is_empty(),
+                            status: format!("{:?}", status.status).to_ascii_lowercase(),
+                            detail: status.detail,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/test") {
+                let body: StudioMcpProjectRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.test_mcp_server(&body.project_id, server).await {
+                    Ok(statuses) => json_response(
+                        StatusCode::OK,
+                        &statuses
+                            .into_iter()
+                            .map(|status| StudioMcpAuthStatusDto {
+                                server: status.server,
+                                has_credential: status.has_token || !status.env_keys.is_empty(),
+                                status: format!("{:?}", status.status).to_ascii_lowercase(),
+                                detail: status.detail,
+                            })
+                            .collect::<Vec<_>>(),
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             not_found()
         }
     }
@@ -214,6 +454,95 @@ async fn dispatch_put(
     req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/constitution") {
+        let body: UpdateStudioConstitutionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.update_constitution(
+            id,
+            &body.content,
+            body.base_sha256.as_deref(),
+        ) {
+            Ok(doc) => json_response(
+                StatusCode::OK,
+                &StudioConstitutionResponse {
+                    project_id: doc.project_id,
+                    rel_path: doc.rel_path,
+                    content: doc.content,
+                    sha256: doc.sha256,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, role_id)) = extract_project_pair(path, "/workers/", "") {
+        let body: UpdateStudioWorkerRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let tool_profile = match StudioToolProfile::parse(&body.tool_profile) {
+            Ok(p) => p,
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    ApiErrorCode::BadRequest,
+                    &err.to_string(),
+                );
+            }
+        };
+        let approval_mode = match StudioApprovalMode::parse(&body.approval_mode) {
+            Ok(m) => m,
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    ApiErrorCode::BadRequest,
+                    &err.to_string(),
+                );
+            }
+        };
+        return match mount.engine.upsert_worker_config(
+            project_id,
+            role_id,
+            UpdateStudioWorkerInput {
+                provider: body.provider,
+                model: body.model,
+                effort: body.effort,
+                mcp_servers: body.mcp_servers,
+                tool_profile,
+                approval_mode,
+                max_cost_usd: body.max_cost_usd,
+            },
+        ) {
+            Ok(worker) => json_response(StatusCode::OK, &map_worker(worker)),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/config") {
+        let body: UpdateStudioMcpConfigRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount
+            .engine
+            .upsert_mcp_server_config(
+                server,
+                UpdateStudioMcpConfigInput {
+                    project_id: body.project_id,
+                    enabled: body.enabled,
+                    transport: body.transport,
+                    command: body.command,
+                    args: body.args,
+                    url: body.url,
+                    env: body.env,
+                },
+            )
+            .await
+        {
+            Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(id) = extract_segment(path, "/api/studio/projects/", "/manifest") {
         let body: UpdateStudioManifestRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -294,9 +623,31 @@ async fn dispatch_put(
 
 async fn dispatch_delete(
     mount: &Arc<StudioMount>,
-    _req: Request<Incoming>,
+    req: Request<Incoming>,
     path: &str,
 ) -> Response<RespBody> {
+    if let Some(server) = extract_segment(path, "/api/studio/mcp/", "/credentials") {
+        let query = parse_query_params(req.uri().query());
+        let Some(project_id) = query.get("projectId").map(String::as_str) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                "missing projectId query parameter",
+            );
+        };
+        return match mount.engine.clear_mcp_credentials(project_id, server).await {
+            Ok(status) => json_response(
+                StatusCode::OK,
+                &StudioMcpAuthStatusDto {
+                    server: status.server,
+                    has_credential: status.has_token || !status.env_keys.is_empty(),
+                    status: format!("{:?}", status.status).to_ascii_lowercase(),
+                    detail: status.detail,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(id) = extract_single_id(path, "/api/studio/projects/") {
         return match mount.engine.delete_project(id) {
             Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "deleted": true })),
@@ -351,6 +702,25 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                 StudioEvent::ProjectRemoved { project_id } => {
                                     StudioSseEvent::ProjectRemoved { project_id }
                                 }
+                                StudioEvent::WorkerConfigUpdated {
+                                    project_id,
+                                    role_id,
+                                } => StudioSseEvent::WorkerConfigUpdated {
+                                    project_id,
+                                    role_id,
+                                },
+                                StudioEvent::McpConfigUpdated { server } => {
+                                    StudioSseEvent::McpConfigUpdated { server }
+                                }
+                                StudioEvent::JobUpdated {
+                                    project_id,
+                                    job_id,
+                                    status,
+                                } => StudioSseEvent::JobUpdated {
+                                    project_id,
+                                    job_id,
+                                    status,
+                                },
                             };
                             let Ok(json) = serde_json::to_string(&dto) else {
                                 continue;
@@ -407,13 +777,53 @@ fn parse_modules(raw_list: &[String]) -> Result<Vec<StudioModule>, String> {
         .collect()
 }
 
+fn map_worker(worker: StudioWorkerView) -> StudioWorkerDto {
+    StudioWorkerDto {
+        project_id: worker.project_id,
+        role_id: worker.role_id,
+        label: worker.label,
+        discipline_group: worker.discipline_group,
+        provider: worker.provider,
+        model: worker.model,
+        effort: worker.effort,
+        mcp_servers: worker.mcp_servers,
+        tool_profile: worker.tool_profile.as_str().to_string(),
+        approval_mode: worker.approval_mode.as_str().to_string(),
+        max_cost_usd: worker.max_cost_usd,
+        spent_usd: worker.spent_usd,
+        updated_at_ms: worker.updated_at_ms,
+    }
+}
+
+fn map_job(job: StudioGenerationJob) -> StudioJobDto {
+    StudioJobDto {
+        id: job.id,
+        project_id: job.project_id,
+        job_kind: job.job_kind.as_str().to_string(),
+        worker_role: job.worker_role,
+        mcp_server: job.mcp_server,
+        mcp_tool: job.mcp_tool,
+        status: job.status.as_str().to_string(),
+        prompt_text: job.prompt_text,
+        params_json: job.params_json,
+        seed: job.seed,
+        source_asset_id: job.source_asset_id,
+        output_asset_id: job.output_asset_id,
+        cost_usd: job.cost_usd,
+        error_message: job.error_message,
+        created_at_ms: job.created_at_ms,
+        completed_at_ms: job.completed_at_ms,
+    }
+}
+
 fn studio_err_response(err: StudioError) -> Response<RespBody> {
     let (status, code) = match &err {
         StudioError::NotFound(_) => (StatusCode::NOT_FOUND, ApiErrorCode::NotFound),
         StudioError::InvalidInput(_) => (StatusCode::BAD_REQUEST, ApiErrorCode::BadRequest),
-        StudioError::AlreadyExists(_) | StudioError::Conflict(_) => {
-            (StatusCode::CONFLICT, ApiErrorCode::ConflictStale)
-        }
+        StudioError::AlreadyExists(_)
+        | StudioError::Conflict(_)
+        | StudioError::ApprovalRequired(_) => (StatusCode::CONFLICT, ApiErrorCode::ConflictStale),
+        StudioError::BudgetExceeded(_) => (StatusCode::PAYMENT_REQUIRED, ApiErrorCode::BadRequest),
         StudioError::Io(_) | StudioError::Internal(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, ApiErrorCode::Internal)
         }
@@ -423,6 +833,25 @@ fn studio_err_response(err: StudioError) -> Response<RespBody> {
         other => other.to_string(),
     };
     json_error(status, code, &message)
+}
+
+fn extract_project_pair<'a>(path: &'a str, mid: &str, suffix: &str) -> Option<(&'a str, &'a str)> {
+    let rest = path.strip_prefix("/api/studio/projects/")?;
+    let trimmed = if suffix.is_empty() {
+        rest
+    } else {
+        rest.strip_suffix(suffix)?
+    };
+    let (project_id, item_id) = trimmed.split_once(mid)?;
+    if project_id.is_empty()
+        || item_id.is_empty()
+        || project_id.contains('/')
+        || item_id.contains('/')
+    {
+        None
+    } else {
+        Some((project_id, item_id))
+    }
 }
 
 fn extract_segment<'a>(path: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
@@ -625,6 +1054,91 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(copied.copied, 1);
+
+        let catalog: StudioMcpCatalogResponse = client
+            .get(format!("{base}/api/studio/mcp/catalog"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(catalog.presets.len(), 29);
+        assert!(catalog.presets.iter().all(|p| !p.enabled));
+
+        let workers: StudioWorkersResponse = client
+            .get(format!("{base}/api/studio/projects/{}/workers", project.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(workers.workers.iter().any(|w| w.role_id == "artist-2d"));
+
+        let update_worker = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: Some("openai".to_string()),
+                model: Some("gpt-5".to_string()),
+                effort: None,
+                mcp_servers: vec!["image-gen".to_string()],
+                tool_profile: "creative".to_string(),
+                approval_mode: "ask".to_string(),
+                max_cost_usd: Some(0.10),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(update_worker.status(), StatusCode::OK);
+
+        let editor_blocked = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/workers/tech-artist-3d/dispatch",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&DispatchStudioWorkerRequest {
+                job_kind: "convert".to_string(),
+                mcp_server: Some("blender".to_string()),
+                mcp_tool: Some("exec".to_string()),
+                prompt_text: "cleanup".to_string(),
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: Some(0.0),
+                approved_by_operator: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(editor_blocked.status(), StatusCode::CONFLICT);
+
+        let budget_blocked = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d/dispatch",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&DispatchStudioWorkerRequest {
+                job_kind: "generate".to_string(),
+                mcp_server: Some("image-gen".to_string()),
+                mcp_tool: Some("gen".to_string()),
+                prompt_text: "expensive".to_string(),
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: Some(5.0),
+                approved_by_operator: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(budget_blocked.status(), StatusCode::PAYMENT_REQUIRED);
 
         let del = client
             .delete(format!("{base}/api/studio/projects/{}", project.id))

@@ -1,8 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
+import 'package:meerai_desktop/features/studio/studio_mcp_vault_panel.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 
 void main() {
@@ -98,5 +101,87 @@ void main() {
     expect(result!.name, 'Voice Eval Lab');
     expect(result!.rootPath, '/tmp/voice-eval-lab');
     expect(result!.modules, containsAll(['ai_dev', 'audio']));
+  });
+
+  testWidgets('WorkerJobsView displays worker spend caps and jobs', (
+    tester,
+  ) async {
+    const project = StudioProjectInfo(
+      id: 'stu_1',
+      rootPath: '/tmp/nebula',
+      name: 'Nebula',
+      studioKind: 'game',
+      modules: ['game'],
+      createdAtMs: 1,
+      updatedAtMs: 1,
+    );
+    const workers = [
+      StudioWorkerInfo(
+        projectId: 'stu_1',
+        roleId: 'artist-2d',
+        label: '2D Artist',
+        disciplineGroup: 'game',
+        mcpServers: ['image-gen'],
+        toolProfile: 'creative',
+        approvalMode: 'ask',
+        maxCostUsd: 3.0,
+        spentUsd: 0.45,
+      ),
+    ];
+    const jobs = [
+      StudioJobInfo(
+        id: 'sjob_1',
+        projectId: 'stu_1',
+        jobKind: 'generate',
+        workerRole: 'artist-2d',
+        status: 'queued',
+        promptText: 'hero turnaround',
+        paramsJson: '{}',
+        seed: '42',
+        costUsd: 0.04,
+        createdAtMs: 1,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: WorkerJobsView(
+            client: null,
+            project: project,
+            initialWorkers: workers,
+            initialJobs: jobs,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('studio-worker-artist-2d')), findsOneWidget);
+    expect(find.text('Spend: \$0.45 / \$3.00'), findsOneWidget);
+    expect(find.byKey(const Key('studio-job-sjob_1')), findsOneWidget);
+    expect(find.text('hero turnaround'), findsOneWidget);
+  });
+
+  testWidgets('StudioMcpVaultPanel renders header and refresh when offline', (
+    tester,
+  ) async {
+    final client = StudioApiClient(target: ServerTarget.local(port: 19999));
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: Scaffold(
+          body: StudioMcpVaultPanel(
+            client: client,
+            daemonRunning: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Studio MCP Vault'), findsOneWidget);
+    expect(find.text('Refresh'), findsOneWidget);
   });
 }

@@ -2759,6 +2759,7 @@ dependencies = [
  "meerai-common",
  "meerai-core",
  "meerai-host",
+ "meerai-mcp",
  "meerai-session",
  "meerai-store",
  "meerai-studio-core",

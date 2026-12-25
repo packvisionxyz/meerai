@@ -125,6 +125,41 @@ pub const CONTENT_INSTRUCTIONS: &str = "Research, draft, and edit workspace docu
                                         tools, web tools, and granted MCPs. Cite verified sources \
                                         and follow workspace style.";
 
+pub const STUDIO_DIRECTOR_INSTRUCTIONS: &str = "Coordinate Studio specialists against the \
+                                                project constitution. Enforce budgets, track \
+                                                asset lineage, and verify outputs before closing.";
+
+pub const STUDIO_CRITIC_QA_INSTRUCTIONS: &str = "Multimodal Studio QA gate. Inspect snapshots, \
+                                                 audio, or eval deltas against the constitution \
+                                                 and emit anchored review pins without mutating \
+                                                 sources.";
+
+pub const STUDIO_GAME_SPECIALIST_INSTRUCTIONS: &str = "Author Game Studio sidecars and assets \
+                                                       for Three.js WebGPU, Rapier, Spine, and \
+                                                       Canvas UI. Preserve deterministic seeds \
+                                                       and budgets.";
+
+pub const STUDIO_VIDEO_SPECIALIST_INSTRUCTIONS: &str = "Author Video and Motion Studio timelines, \
+                                                        storyboards, captions, and OTIO exports. \
+                                                        Keep source clips immutable on disk.";
+
+pub const STUDIO_AUDIO_SPECIALIST_INSTRUCTIONS: &str = "Author Audio Studio DAW mixes, stems, SFX \
+                                                        banks, and transcript edits. Preserve dry \
+                                                        stems and meet target LUFS and true peak.";
+
+pub const STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS: &str = "Author Design Studio artboards, DTCG \
+                                                         2025.10 tokens, and UI codegen. Enforce \
+                                                         WCAG contrast and touch targets.";
+
+pub const STUDIO_AI_DEV_SPECIALIST_INSTRUCTIONS: &str = "Author AI Dev prompts, Promptfoo-style \
+                                                         evals, OTel traces, A2A cards, and MCP \
+                                                         specs. Respect eval cost ceilings.";
+
+pub const STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS: &str = "Author extended Studio blueprints for \
+                                                           3D staging, comics, and interactive \
+                                                           courses. Keep sidecars deterministic \
+                                                           and valid.";
+
 pub const SUBAGENT_EXPLORE_PROMPT: &str = "Read-only codebase search. Return exact \
                                            file:start-end spans and one paragraph of synthesis.";
 
@@ -504,6 +539,46 @@ mod lint {
             ("INTEGRATOR_INSTRUCTIONS", INTEGRATOR_INSTRUCTIONS, 240),
             ("SUPPORT_INSTRUCTIONS", SUPPORT_INSTRUCTIONS, 240),
             ("CONTENT_INSTRUCTIONS", CONTENT_INSTRUCTIONS, 240),
+            (
+                "STUDIO_DIRECTOR_INSTRUCTIONS",
+                STUDIO_DIRECTOR_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_CRITIC_QA_INSTRUCTIONS",
+                STUDIO_CRITIC_QA_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_GAME_SPECIALIST_INSTRUCTIONS",
+                STUDIO_GAME_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_VIDEO_SPECIALIST_INSTRUCTIONS",
+                STUDIO_VIDEO_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_AUDIO_SPECIALIST_INSTRUCTIONS",
+                STUDIO_AUDIO_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS",
+                STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_AI_DEV_SPECIALIST_INSTRUCTIONS",
+                STUDIO_AI_DEV_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS",
+                STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
             ("SUBAGENT_EXPLORE_PROMPT", SUBAGENT_EXPLORE_PROMPT, 160),
             ("SUBAGENT_PLAN_PROMPT", SUBAGENT_PLAN_PROMPT, 160),
             ("SUBAGENT_BUILD_PROMPT", SUBAGENT_BUILD_PROMPT, 180),

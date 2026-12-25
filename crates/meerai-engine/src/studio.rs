@@ -164,4 +164,270 @@ mod tests {
             .unwrap();
         assert_eq!(version, 21);
     }
+
+    #[tokio::test]
+    async fn phase2_workers_lineage_cost_cap_editor_gate_and_mcp_trust_drop() {
+        use meerai_store::{
+            NewStudioGenerationJob, StudioApprovalMode, StudioJobKind, StudioJobStatus,
+            StudioToolProfile,
+        };
+        use meerai_studio::{
+            CreateStudioProjectInput, DispatchWorkerInput, StudioError, UpdateStudioMcpConfigInput,
+            UpdateStudioWorkerInput,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let studio_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Studio,
+            Some(tmp.path().join("cfg/studio")),
+            Some(tmp.path().join("data/studio")),
+            Some(tmp.path().join("data/studio/meerai.db")),
+        );
+        let studio = boot_studio_runtime(StudioBootConfig {
+            paths: Some(studio_paths.clone()),
+            cli_provider: None,
+            cli_model: None,
+        })
+        .await
+        .unwrap();
+
+        let project = studio
+            .engine
+            .create_project(CreateStudioProjectInput {
+                name: "Nebula".to_string(),
+                root_path: tmp.path().join("nebula"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let catalog = studio
+            .engine
+            .list_mcp_catalog(Some(&project.id))
+            .await
+            .unwrap();
+        assert_eq!(catalog.len(), 29);
+        assert!(catalog.iter().all(|entry| !entry.enabled));
+
+        studio
+            .engine
+            .upsert_worker_config(
+                &project.id,
+                "artist-2d",
+                UpdateStudioWorkerInput {
+                    provider: Some("openai".to_string()),
+                    model: Some("model-2d".to_string()),
+                    effort: None,
+                    mcp_servers: vec!["image-gen".to_string()],
+                    tool_profile: StudioToolProfile::Creative,
+                    approval_mode: StudioApprovalMode::Ask,
+                    max_cost_usd: Some(0.10),
+                },
+            )
+            .unwrap();
+        studio
+            .engine
+            .upsert_worker_config(
+                &project.id,
+                "tech-artist-3d",
+                UpdateStudioWorkerInput {
+                    provider: Some("anthropic".to_string()),
+                    model: Some("model-3d".to_string()),
+                    effort: None,
+                    mcp_servers: vec!["blender".to_string()],
+                    tool_profile: StudioToolProfile::Creative,
+                    approval_mode: StudioApprovalMode::Ask,
+                    max_cost_usd: Some(2.0),
+                },
+            )
+            .unwrap();
+
+        let j1 = studio
+            .engine
+            .dispatch_worker(
+                &project.id,
+                DispatchWorkerInput {
+                    role_id: "artist-2d".to_string(),
+                    job_kind: StudioJobKind::Generate,
+                    mcp_server: Some("image-gen".to_string()),
+                    mcp_tool: Some("generate".to_string()),
+                    prompt_text: "hero concept turnaround".to_string(),
+                    seed: Some("101".to_string()),
+                    source_rel_path: Some("assets/concepts/brief.png".to_string()),
+                    output_rel_path: Some("assets/concepts/hero.png".to_string()),
+                    estimated_cost_usd: Some(0.06),
+                    approved_by_operator: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(j1.status, StudioJobStatus::Queued);
+        assert_eq!(
+            studio
+                .engine
+                .store()
+                .studio()
+                .list_edges_for_project(&project.id)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let over_cap = studio.engine.dispatch_worker(
+            &project.id,
+            DispatchWorkerInput {
+                role_id: "artist-2d".to_string(),
+                job_kind: StudioJobKind::Generate,
+                mcp_server: Some("image-gen".to_string()),
+                mcp_tool: Some("generate".to_string()),
+                prompt_text: "second turnaround".to_string(),
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: Some(0.06),
+                approved_by_operator: false,
+            },
+        );
+        assert!(matches!(over_cap, Err(StudioError::BudgetExceeded(_))));
+
+        let editor_blocked = studio.engine.dispatch_worker(
+            &project.id,
+            DispatchWorkerInput {
+                role_id: "tech-artist-3d".to_string(),
+                job_kind: StudioJobKind::Convert,
+                mcp_server: Some("blender".to_string()),
+                mcp_tool: Some("run_script".to_string()),
+                prompt_text: "retopo hero".to_string(),
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: Some(0.0),
+                approved_by_operator: false,
+            },
+        );
+        assert!(matches!(
+            editor_blocked,
+            Err(StudioError::ApprovalRequired(_))
+        ));
+
+        let editor_ok = studio.engine.dispatch_worker(
+            &project.id,
+            DispatchWorkerInput {
+                role_id: "tech-artist-3d".to_string(),
+                job_kind: StudioJobKind::Convert,
+                mcp_server: Some("blender".to_string()),
+                mcp_tool: Some("run_script".to_string()),
+                prompt_text: "retopo hero".to_string(),
+                seed: None,
+                source_rel_path: None,
+                output_rel_path: None,
+                estimated_cost_usd: Some(0.0),
+                approved_by_operator: true,
+            },
+        );
+        assert!(editor_ok.is_ok());
+
+        studio
+            .engine
+            .upsert_mcp_server_config(
+                "comfyui",
+                UpdateStudioMcpConfigInput {
+                    project_id: project.id.clone(),
+                    enabled: true,
+                    transport: "http".to_string(),
+                    command: None,
+                    args: Vec::new(),
+                    url: Some("http://127.0.0.1:8188/mcp".to_string()),
+                    env: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        let reserved = studio
+            .engine
+            .upsert_mcp_server_config(
+                "studio",
+                UpdateStudioMcpConfigInput {
+                    project_id: project.id.clone(),
+                    enabled: true,
+                    transport: "http".to_string(),
+                    command: None,
+                    args: Vec::new(),
+                    url: Some("http://127.0.0.1:9999/mcp".to_string()),
+                    env: Default::default(),
+                },
+            )
+            .await;
+        assert!(matches!(reserved, Err(StudioError::InvalidInput(_))));
+
+        let _ = studio.engine.trust_project_mcp(&project.id).await.unwrap();
+        let trusted_list = studio
+            .engine
+            .list_mcp_catalog(Some(&project.id))
+            .await
+            .unwrap();
+        let comfy_before = trusted_list
+            .iter()
+            .find(|e| e.preset.id == "comfyui")
+            .unwrap();
+        assert!(comfy_before.trusted);
+
+        let mcp_path = std::path::PathBuf::from(&project.root_path).join(".meerai/mcp.json");
+        let mut raw = std::fs::read_to_string(&mcp_path).unwrap();
+        raw.push(' ');
+        std::fs::write(&mcp_path, raw).unwrap();
+        let after_tamper = studio
+            .engine
+            .list_mcp_catalog(Some(&project.id))
+            .await
+            .unwrap();
+        let comfy_after = after_tamper
+            .iter()
+            .find(|e| e.preset.id == "comfyui")
+            .unwrap();
+        assert!(!comfy_after.trusted);
+
+        studio
+            .engine
+            .store()
+            .studio()
+            .create_job(NewStudioGenerationJob {
+                id: "sjob_stale".to_string(),
+                project_id: project.id.clone(),
+                job_kind: StudioJobKind::Generate,
+                worker_role: "artist-2d".to_string(),
+                mcp_server: None,
+                mcp_tool: None,
+                status: StudioJobStatus::Running,
+                prompt_text: "in flight".to_string(),
+                params_json: "{}".to_string(),
+                seed: None,
+                source_asset_id: None,
+                output_asset_id: None,
+                cost_usd: Some(0.0),
+            })
+            .unwrap();
+        drop(studio);
+
+        let rebooted = boot_studio_runtime(StudioBootConfig {
+            paths: Some(studio_paths),
+            cli_provider: None,
+            cli_model: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            rebooted
+                .engine
+                .store()
+                .studio()
+                .get_job("sjob_stale")
+                .unwrap()
+                .unwrap()
+                .status,
+            StudioJobStatus::Interrupted
+        );
+    }
 }

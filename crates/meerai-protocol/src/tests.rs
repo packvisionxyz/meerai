@@ -614,6 +614,18 @@ fn daemon_and_auth_dtos_round_trip() {
         ev
     );
 
+    let job_ev = crate::studio::StudioSseEvent::JobUpdated {
+        project_id: "stu_1".to_string(),
+        job_id: "sjob_1".to_string(),
+        status: "queued".to_string(),
+    };
+    let job_json = serde_json::to_value(&job_ev).unwrap();
+    assert_eq!(job_json["type"], "job_updated");
+    assert_eq!(
+        serde_json::from_value::<crate::studio::StudioSseEvent>(job_json).unwrap(),
+        job_ev
+    );
+
     let login = AuthLoginRequest {
         username: None,
         password: "secret-password".to_string(),

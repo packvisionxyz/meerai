@@ -284,6 +284,10 @@ void main() {
         findsOneWidget,
       );
       expect(
+        find.byKey(const Key('settings-nav-studio-mcp-vault')),
+        findsOneWidget,
+      );
+      expect(
         find.byKey(const Key('settings-nav-hf-models')),
         findsOneWidget,
       );

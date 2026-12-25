@@ -201,6 +201,18 @@ studio_enum!(StudioPlaytestState {
     Cancelled => "cancelled",
 });
 
+studio_enum!(StudioApprovalMode {
+    Plan => "plan",
+    Ask => "ask",
+    Auto => "auto",
+});
+
+studio_enum!(StudioToolProfile {
+    Readonly => "readonly",
+    Creative => "creative",
+    Full => "full",
+});
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioProject {
     pub id: String,
@@ -234,6 +246,117 @@ pub struct StudioProjectPatch {
     pub target_runtime: Option<Option<String>>,
     pub manifest_sha256: Option<Option<String>>,
     pub last_indexed_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioWorkerConfig {
+    pub project_id: String,
+    pub role_id: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mcp_servers: Vec<String>,
+    pub tool_profile: StudioToolProfile,
+    pub approval_mode: StudioApprovalMode,
+    pub max_cost_usd: Option<f64>,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpsertStudioWorkerConfig {
+    pub project_id: String,
+    pub role_id: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub mcp_servers: Vec<String>,
+    pub tool_profile: StudioToolProfile,
+    pub approval_mode: StudioApprovalMode,
+    pub max_cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioAssetRecord {
+    pub id: String,
+    pub project_id: String,
+    pub rel_path: String,
+    pub kind: StudioAssetKind,
+    pub content_sha256: String,
+    pub size_bytes: i64,
+    pub metadata_json: String,
+    pub diagnostics_json: String,
+    pub thumbnail_rel_path: Option<String>,
+    pub parse_state: StudioParseState,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpsertStudioAsset {
+    pub id: String,
+    pub project_id: String,
+    pub rel_path: String,
+    pub kind: StudioAssetKind,
+    pub content_sha256: String,
+    pub size_bytes: i64,
+    pub metadata_json: String,
+    pub diagnostics_json: String,
+    pub thumbnail_rel_path: Option<String>,
+    pub parse_state: StudioParseState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioGenerationJob {
+    pub id: String,
+    pub project_id: String,
+    pub job_kind: StudioJobKind,
+    pub worker_role: String,
+    pub mcp_server: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub status: StudioJobStatus,
+    pub prompt_text: String,
+    pub params_json: String,
+    pub seed: Option<String>,
+    pub source_asset_id: Option<String>,
+    pub output_asset_id: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub error_message: Option<String>,
+    pub created_at_ms: i64,
+    pub completed_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewStudioGenerationJob {
+    pub id: String,
+    pub project_id: String,
+    pub job_kind: StudioJobKind,
+    pub worker_role: String,
+    pub mcp_server: Option<String>,
+    pub mcp_tool: Option<String>,
+    pub status: StudioJobStatus,
+    pub prompt_text: String,
+    pub params_json: String,
+    pub seed: Option<String>,
+    pub source_asset_id: Option<String>,
+    pub output_asset_id: Option<String>,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudioGenerationJobPatch {
+    pub status: Option<StudioJobStatus>,
+    pub output_asset_id: Option<Option<String>>,
+    pub cost_usd: Option<Option<f64>>,
+    pub error_message: Option<Option<String>>,
+    pub completed_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioAssetEdge {
+    pub project_id: String,
+    pub from_asset_id: String,
+    pub to_rel_path: String,
+    pub to_asset_id: Option<String>,
+    pub relation: StudioEdgeRelation,
 }
 
 pub struct StudioRepo<'a> {
@@ -417,6 +540,390 @@ impl StudioRepo<'_> {
             Ok(count)
         })
     }
+
+    pub fn upsert_worker_config(
+        &self,
+        input: UpsertStudioWorkerConfig,
+    ) -> Result<StudioWorkerConfig> {
+        let now = now_millis() as i64;
+        let mcp_servers_json = serde_json::to_string(&input.mcp_servers)
+            .context("serialize studio worker mcp_servers")?;
+        let config = StudioWorkerConfig {
+            project_id: input.project_id,
+            role_id: input.role_id,
+            provider: input.provider,
+            model: input.model,
+            effort: input.effort,
+            mcp_servers: input.mcp_servers,
+            tool_profile: input.tool_profile,
+            approval_mode: input.approval_mode,
+            max_cost_usd: input.max_cost_usd,
+            updated_at_ms: now,
+        };
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_worker_configs (
+                    project_id, role_id, provider, model, effort, mcp_servers_json,
+                    tool_profile, approval_mode, max_cost_usd, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(project_id, role_id) DO UPDATE SET
+                    provider = excluded.provider,
+                    model = excluded.model,
+                    effort = excluded.effort,
+                    mcp_servers_json = excluded.mcp_servers_json,
+                    tool_profile = excluded.tool_profile,
+                    approval_mode = excluded.approval_mode,
+                    max_cost_usd = excluded.max_cost_usd,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![
+                    config.project_id,
+                    config.role_id,
+                    config.provider,
+                    config.model,
+                    config.effort,
+                    mcp_servers_json,
+                    config.tool_profile.as_str(),
+                    config.approval_mode.as_str(),
+                    config.max_cost_usd,
+                    config.updated_at_ms,
+                ],
+            )
+            .context("upsert studio_worker_configs row")?;
+            Ok(config)
+        })
+    }
+
+    pub fn get_worker_config(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<StudioWorkerConfig>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT project_id, role_id, provider, model, effort, mcp_servers_json,
+                        tool_profile, approval_mode, max_cost_usd, updated_at_ms
+                 FROM studio_worker_configs
+                 WHERE project_id = ?1 AND role_id = ?2",
+                params![project_id, role_id],
+                row_to_worker_config,
+            )
+            .optional()
+            .context("select studio_worker_configs row")
+        })
+    }
+
+    pub fn list_worker_configs(&self, project_id: &str) -> Result<Vec<StudioWorkerConfig>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT project_id, role_id, provider, model, effort, mcp_servers_json,
+                        tool_profile, approval_mode, max_cost_usd, updated_at_ms
+                 FROM studio_worker_configs
+                 WHERE project_id = ?1
+                 ORDER BY role_id ASC",
+            )?;
+            let rows = stmt.query_map(params![project_id], row_to_worker_config)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_worker_configs")
+        })
+    }
+
+    pub fn delete_worker_config(&self, project_id: &str, role_id: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM studio_worker_configs WHERE project_id = ?1 AND role_id = ?2",
+                    params![project_id, role_id],
+                )
+                .context("delete studio_worker_configs row")?;
+            Ok(deleted > 0)
+        })
+    }
+
+    pub fn upsert_asset(&self, input: UpsertStudioAsset) -> Result<StudioAssetRecord> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_assets (
+                    id, project_id, rel_path, kind, content_sha256, size_bytes,
+                    metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(project_id, rel_path) DO UPDATE SET
+                    kind = excluded.kind,
+                    content_sha256 = excluded.content_sha256,
+                    size_bytes = excluded.size_bytes,
+                    metadata_json = excluded.metadata_json,
+                    diagnostics_json = excluded.diagnostics_json,
+                    thumbnail_rel_path = excluded.thumbnail_rel_path,
+                    parse_state = excluded.parse_state,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![
+                    input.id,
+                    input.project_id,
+                    input.rel_path,
+                    input.kind.as_str(),
+                    input.content_sha256,
+                    input.size_bytes,
+                    input.metadata_json,
+                    input.diagnostics_json,
+                    input.thumbnail_rel_path,
+                    input.parse_state.as_str(),
+                    now,
+                ],
+            )
+            .context("upsert studio_assets row")?;
+            tx.query_row(
+                "SELECT id, project_id, rel_path, kind, content_sha256, size_bytes,
+                        metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                 FROM studio_assets
+                 WHERE project_id = ?1 AND rel_path = ?2",
+                params![input.project_id, input.rel_path],
+                row_to_asset,
+            )
+            .context("reload studio_assets row")
+        })
+    }
+
+    pub fn get_asset(&self, id: &str) -> Result<Option<StudioAssetRecord>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, rel_path, kind, content_sha256, size_bytes,
+                        metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                 FROM studio_assets WHERE id = ?1",
+                params![id],
+                row_to_asset,
+            )
+            .optional()
+            .context("select studio_assets by id")
+        })
+    }
+
+    pub fn get_asset_by_path(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+    ) -> Result<Option<StudioAssetRecord>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, rel_path, kind, content_sha256, size_bytes,
+                        metadata_json, diagnostics_json, thumbnail_rel_path, parse_state, updated_at_ms
+                 FROM studio_assets WHERE project_id = ?1 AND rel_path = ?2",
+                params![project_id, rel_path],
+                row_to_asset,
+            )
+            .optional()
+            .context("select studio_assets by path")
+        })
+    }
+
+    pub fn create_job(&self, input: NewStudioGenerationJob) -> Result<StudioGenerationJob> {
+        let now = now_millis() as i64;
+        let completed_at_ms = matches!(
+            input.status,
+            StudioJobStatus::Completed
+                | StudioJobStatus::Failed
+                | StudioJobStatus::Cancelled
+                | StudioJobStatus::Interrupted
+        )
+        .then_some(now);
+        let job = StudioGenerationJob {
+            id: input.id,
+            project_id: input.project_id,
+            job_kind: input.job_kind,
+            worker_role: input.worker_role,
+            mcp_server: input.mcp_server,
+            mcp_tool: input.mcp_tool,
+            status: input.status,
+            prompt_text: input.prompt_text,
+            params_json: input.params_json,
+            seed: input.seed,
+            source_asset_id: input.source_asset_id,
+            output_asset_id: input.output_asset_id,
+            cost_usd: input.cost_usd,
+            error_message: None,
+            created_at_ms: now,
+            completed_at_ms,
+        };
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_generation_jobs (
+                    id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                    prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                    cost_usd, error_message, created_at_ms, completed_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                params![
+                    job.id,
+                    job.project_id,
+                    job.job_kind.as_str(),
+                    job.worker_role,
+                    job.mcp_server,
+                    job.mcp_tool,
+                    job.status.as_str(),
+                    job.prompt_text,
+                    job.params_json,
+                    job.seed,
+                    job.source_asset_id,
+                    job.output_asset_id,
+                    job.cost_usd,
+                    job.error_message,
+                    job.created_at_ms,
+                    job.completed_at_ms,
+                ],
+            )
+            .context("insert studio_generation_jobs row")?;
+            Ok(job)
+        })
+    }
+
+    pub fn get_job(&self, id: &str) -> Result<Option<StudioGenerationJob>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                        prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                        cost_usd, error_message, created_at_ms, completed_at_ms
+                 FROM studio_generation_jobs WHERE id = ?1",
+                params![id],
+                row_to_job,
+            )
+            .optional()
+            .context("select studio_generation_jobs by id")
+        })
+    }
+
+    pub fn list_jobs(&self, project_id: &str, limit: usize) -> Result<Vec<StudioGenerationJob>> {
+        let cap = limit.clamp(1, 500) as i64;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                        prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                        cost_usd, error_message, created_at_ms, completed_at_ms
+                 FROM studio_generation_jobs
+                 WHERE project_id = ?1
+                 ORDER BY created_at_ms DESC, id DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![project_id, cap], row_to_job)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_generation_jobs")
+        })
+    }
+
+    pub fn update_job(
+        &self,
+        id: &str,
+        patch: StudioGenerationJobPatch,
+    ) -> Result<Option<StudioGenerationJob>> {
+        self.store.immediate(|tx| {
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                            prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                            cost_usd, error_message, created_at_ms, completed_at_ms
+                     FROM studio_generation_jobs WHERE id = ?1",
+                    params![id],
+                    row_to_job,
+                )
+                .optional()
+                .context("load studio_generation_jobs row for update")?;
+            let Some(mut job) = existing else {
+                return Ok(None);
+            };
+            if let Some(status) = patch.status {
+                job.status = status;
+            }
+            if let Some(output_asset_id) = patch.output_asset_id {
+                job.output_asset_id = output_asset_id;
+            }
+            if let Some(cost_usd) = patch.cost_usd {
+                job.cost_usd = cost_usd;
+            }
+            if let Some(error_message) = patch.error_message {
+                job.error_message = error_message;
+            }
+            if let Some(completed_at_ms) = patch.completed_at_ms {
+                job.completed_at_ms = completed_at_ms;
+            }
+            tx.execute(
+                "UPDATE studio_generation_jobs
+                 SET status = ?1, output_asset_id = ?2, cost_usd = ?3,
+                     error_message = ?4, completed_at_ms = ?5
+                 WHERE id = ?6",
+                params![
+                    job.status.as_str(),
+                    job.output_asset_id,
+                    job.cost_usd,
+                    job.error_message,
+                    job.completed_at_ms,
+                    job.id,
+                ],
+            )
+            .context("update studio_generation_jobs row")?;
+            Ok(Some(job))
+        })
+    }
+
+    pub fn sum_role_cost_usd(&self, project_id: &str, role_id: &str) -> Result<f64> {
+        self.store.read(|conn| {
+            let total: f64 = conn
+                .query_row(
+                    "SELECT COALESCE(SUM(cost_usd), 0.0)
+                     FROM studio_generation_jobs
+                     WHERE project_id = ?1 AND worker_role = ?2 AND status != ?3",
+                    params![project_id, role_id, StudioJobStatus::Cancelled.as_str()],
+                    |row| row.get(0),
+                )
+                .context("sum studio job costs")?;
+            Ok(total)
+        })
+    }
+
+    pub fn upsert_edge(&self, edge: StudioAssetEdge) -> Result<()> {
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_asset_edges (
+                    project_id, from_asset_id, to_rel_path, to_asset_id, relation
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(from_asset_id, to_rel_path, relation) DO UPDATE SET
+                    to_asset_id = excluded.to_asset_id",
+                params![
+                    edge.project_id,
+                    edge.from_asset_id,
+                    edge.to_rel_path,
+                    edge.to_asset_id,
+                    edge.relation.as_str(),
+                ],
+            )
+            .context("upsert studio_asset_edges row")?;
+            Ok(())
+        })
+    }
+
+    pub fn list_edges_for_project(&self, project_id: &str) -> Result<Vec<StudioAssetEdge>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT project_id, from_asset_id, to_rel_path, to_asset_id, relation
+                 FROM studio_asset_edges
+                 WHERE project_id = ?1
+                 ORDER BY from_asset_id ASC, relation ASC, to_rel_path ASC",
+            )?;
+            let rows = stmt.query_map(params![project_id], row_to_edge)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_asset_edges")
+        })
+    }
+
+    pub fn list_edges_from_asset(&self, from_asset_id: &str) -> Result<Vec<StudioAssetEdge>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT project_id, from_asset_id, to_rel_path, to_asset_id, relation
+                 FROM studio_asset_edges
+                 WHERE from_asset_id = ?1
+                 ORDER BY relation ASC, to_rel_path ASC",
+            )?;
+            let rows = stmt.query_map(params![from_asset_id], row_to_edge)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_asset_edges by asset")
+        })
+    }
 }
 
 fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
@@ -447,6 +954,88 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         last_indexed_at_ms: row.get(7)?,
         created_at_ms: row.get(8)?,
         updated_at_ms: row.get(9)?,
+    })
+}
+
+fn row_to_worker_config(row: &Row<'_>) -> rusqlite::Result<StudioWorkerConfig> {
+    let mcp_raw: String = row.get(5)?;
+    let profile_raw: String = row.get(6)?;
+    let approval_raw: String = row.get(7)?;
+    let mcp_servers: Vec<String> = serde_json::from_str(&mcp_raw)
+        .map_err(|err| sql_conv_error(5, anyhow::anyhow!("invalid mcp_servers_json: {err}")))?;
+    let tool_profile =
+        StudioToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(6, err))?;
+    let approval_mode =
+        StudioApprovalMode::parse(&approval_raw).map_err(|err| sql_conv_error(7, err))?;
+    Ok(StudioWorkerConfig {
+        project_id: row.get(0)?,
+        role_id: row.get(1)?,
+        provider: row.get(2)?,
+        model: row.get(3)?,
+        effort: row.get(4)?,
+        mcp_servers,
+        tool_profile,
+        approval_mode,
+        max_cost_usd: row.get(8)?,
+        updated_at_ms: row.get(9)?,
+    })
+}
+
+fn row_to_asset(row: &Row<'_>) -> rusqlite::Result<StudioAssetRecord> {
+    let kind_raw: String = row.get(3)?;
+    let state_raw: String = row.get(9)?;
+    let kind = StudioAssetKind::parse(&kind_raw).map_err(|err| sql_conv_error(3, err))?;
+    let parse_state = StudioParseState::parse(&state_raw).map_err(|err| sql_conv_error(9, err))?;
+    Ok(StudioAssetRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        rel_path: row.get(2)?,
+        kind,
+        content_sha256: row.get(4)?,
+        size_bytes: row.get(5)?,
+        metadata_json: row.get(6)?,
+        diagnostics_json: row.get(7)?,
+        thumbnail_rel_path: row.get(8)?,
+        parse_state,
+        updated_at_ms: row.get(10)?,
+    })
+}
+
+fn row_to_job(row: &Row<'_>) -> rusqlite::Result<StudioGenerationJob> {
+    let kind_raw: String = row.get(2)?;
+    let status_raw: String = row.get(6)?;
+    let job_kind = StudioJobKind::parse(&kind_raw).map_err(|err| sql_conv_error(2, err))?;
+    let status = StudioJobStatus::parse(&status_raw).map_err(|err| sql_conv_error(6, err))?;
+    Ok(StudioGenerationJob {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        job_kind,
+        worker_role: row.get(3)?,
+        mcp_server: row.get(4)?,
+        mcp_tool: row.get(5)?,
+        status,
+        prompt_text: row.get(7)?,
+        params_json: row.get(8)?,
+        seed: row.get(9)?,
+        source_asset_id: row.get(10)?,
+        output_asset_id: row.get(11)?,
+        cost_usd: row.get(12)?,
+        error_message: row.get(13)?,
+        created_at_ms: row.get(14)?,
+        completed_at_ms: row.get(15)?,
+    })
+}
+
+fn row_to_edge(row: &Row<'_>) -> rusqlite::Result<StudioAssetEdge> {
+    let relation_raw: String = row.get(4)?;
+    let relation =
+        StudioEdgeRelation::parse(&relation_raw).map_err(|err| sql_conv_error(4, err))?;
+    Ok(StudioAssetEdge {
+        project_id: row.get(0)?,
+        from_asset_id: row.get(1)?,
+        to_rel_path: row.get(2)?,
+        to_asset_id: row.get(3)?,
+        relation,
     })
 }
 
@@ -605,5 +1194,117 @@ mod tests {
         assert!(store.studio().delete_project("proj-1").unwrap());
         assert!(store.studio().get_project("proj-1").unwrap().is_none());
         assert!(!store.studio().delete_project("proj-1").unwrap());
+    }
+
+    #[test]
+    fn worker_configs_jobs_assets_and_edges_round_trip() {
+        let store = Store::open(":memory:").unwrap();
+        let repo = store.studio();
+        repo.create_project(NewStudioProject {
+            id: "proj-w".to_string(),
+            root_path: "/tmp/studio/w".to_string(),
+            name: "Worker Test".to_string(),
+            studio_kind: StudioKind::Game,
+            modules: vec![StudioModule::Game],
+            target_runtime: Some("threejs_webgpu".to_string()),
+            manifest_sha256: None,
+        })
+        .unwrap();
+
+        let cfg = repo
+            .upsert_worker_config(UpsertStudioWorkerConfig {
+                project_id: "proj-w".to_string(),
+                role_id: "artist-2d".to_string(),
+                provider: Some("openai".to_string()),
+                model: Some("gpt-5".to_string()),
+                effort: Some("high".to_string()),
+                mcp_servers: vec!["image-gen".to_string(), "comfyui".to_string()],
+                tool_profile: StudioToolProfile::Creative,
+                approval_mode: StudioApprovalMode::Ask,
+                max_cost_usd: Some(3.0),
+            })
+            .unwrap();
+        assert_eq!(cfg.mcp_servers.len(), 2);
+        assert_eq!(repo.list_worker_configs("proj-w").unwrap().len(), 1);
+        assert_eq!(
+            repo.get_worker_config("proj-w", "artist-2d")
+                .unwrap()
+                .unwrap()
+                .approval_mode,
+            StudioApprovalMode::Ask
+        );
+
+        let src = repo
+            .upsert_asset(UpsertStudioAsset {
+                id: "asset-src".to_string(),
+                project_id: "proj-w".to_string(),
+                rel_path: "assets/concepts/hero.png".to_string(),
+                kind: StudioAssetKind::Concept,
+                content_sha256: "sha-src".to_string(),
+                size_bytes: 128,
+                metadata_json: "{}".to_string(),
+                diagnostics_json: "[]".to_string(),
+                thumbnail_rel_path: None,
+                parse_state: StudioParseState::Ok,
+            })
+            .unwrap();
+        let out = repo
+            .upsert_asset(UpsertStudioAsset {
+                id: "asset-out".to_string(),
+                project_id: "proj-w".to_string(),
+                rel_path: "assets/models/hero.glb".to_string(),
+                kind: StudioAssetKind::Model3d,
+                content_sha256: "sha-out".to_string(),
+                size_bytes: 512,
+                metadata_json: "{}".to_string(),
+                diagnostics_json: "[]".to_string(),
+                thumbnail_rel_path: None,
+                parse_state: StudioParseState::Ok,
+            })
+            .unwrap();
+
+        let job = repo
+            .create_job(NewStudioGenerationJob {
+                id: "job-a".to_string(),
+                project_id: "proj-w".to_string(),
+                job_kind: StudioJobKind::Generate,
+                worker_role: "artist-2d".to_string(),
+                mcp_server: Some("image-gen".to_string()),
+                mcp_tool: Some("generate".to_string()),
+                status: StudioJobStatus::Completed,
+                prompt_text: "hero turnaround".to_string(),
+                params_json: "{}".to_string(),
+                seed: Some("42".to_string()),
+                source_asset_id: Some(src.id.clone()),
+                output_asset_id: Some(out.id.clone()),
+                cost_usd: Some(0.25),
+            })
+            .unwrap();
+        assert_eq!(job.seed.as_deref(), Some("42"));
+        assert!((repo.sum_role_cost_usd("proj-w", "artist-2d").unwrap() - 0.25).abs() < 1e-6);
+
+        let cancelled = repo
+            .update_job(
+                "job-a",
+                StudioGenerationJobPatch {
+                    status: Some(StudioJobStatus::Cancelled),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled.status, StudioJobStatus::Cancelled);
+        assert_eq!(repo.sum_role_cost_usd("proj-w", "artist-2d").unwrap(), 0.0);
+
+        repo.upsert_edge(StudioAssetEdge {
+            project_id: "proj-w".to_string(),
+            from_asset_id: src.id.clone(),
+            to_rel_path: out.rel_path.clone(),
+            to_asset_id: Some(out.id.clone()),
+            relation: StudioEdgeRelation::ConceptOf,
+        })
+        .unwrap();
+        assert_eq!(repo.list_edges_for_project("proj-w").unwrap().len(), 1);
+        assert_eq!(repo.list_edges_from_asset(&src.id).unwrap().len(), 1);
     }
 }

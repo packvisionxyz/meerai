@@ -14,6 +14,7 @@ publish.workspace = true
 meerai-common = { workspace = true }
 meerai-core = { workspace = true }
 meerai-host = { workspace = true }
+meerai-mcp = { workspace = true }
 meerai-store = { workspace = true }
 meerai-studio-core = { workspace = true }
 
