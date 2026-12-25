@@ -294,6 +294,65 @@ pub extern "C" fn meerai_studio_sprite_slice(
     }))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_design_layout(doc_ptr: *const u8, doc_len: usize) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(doc_ptr, doc_len)?;
+        let doc = meerai_studio_core::design::parse_design_doc(&raw).map_err(|e| e.to_string())?;
+        let layouts = meerai_studio_core::design::compute_design_layout(&doc, None);
+        serde_json::to_string(&layouts).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_design_wcag(
+    doc_ptr: *const u8,
+    doc_len: usize,
+    tokens_ptr: *const u8,
+    tokens_len: usize,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw_doc = read_utf8(doc_ptr, doc_len)?;
+        let doc =
+            meerai_studio_core::design::parse_design_doc(&raw_doc).map_err(|e| e.to_string())?;
+        let tokens = if tokens_len > 0 {
+            let raw_tokens = read_utf8(tokens_ptr, tokens_len)?;
+            Some(
+                meerai_studio_core::design::parse_design_tokens(&raw_tokens)
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let report = meerai_studio_core::design::audit_design(
+            &doc,
+            tokens.as_ref(),
+            meerai_studio_core::design::WcagTarget::Aa,
+        );
+        serde_json::to_string(&report).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_screen_layout(
+    doc_ptr: *const u8,
+    doc_len: usize,
+    viewport_w: f64,
+    viewport_h: f64,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(doc_ptr, doc_len)?;
+        let doc = meerai_studio_core::screen::parse_screen_doc(&raw).map_err(|e| e.to_string())?;
+        let layout = meerai_studio_core::screen::layout_screen(
+            &doc,
+            viewport_w,
+            viewport_h,
+            &std::collections::BTreeMap::new(),
+        );
+        serde_json::to_string(&layout).map_err(|e| e.to_string())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +463,25 @@ mod tests {
         };
         unsafe { meerai_bridge_free_buf(s_buf) };
         assert!(s_str.contains("r0_c1"));
+
+        let d = r#"{"id":"d1","artboards":[{"id":"a1","name":"A","width":400,"height":300,"root":{"id":"btn","kind":"button","interactive":true,"width":24,"height":24}}]}"#;
+        let dl_buf = meerai_studio_design_layout(d.as_ptr(), d.len());
+        assert!(!dl_buf.is_err);
+        unsafe { meerai_bridge_free_buf(dl_buf) };
+
+        let dw_buf = meerai_studio_design_wcag(d.as_ptr(), d.len(), std::ptr::null(), 0);
+        assert!(!dw_buf.is_err);
+        let dw_str = unsafe {
+            std::str::from_utf8(slice::from_raw_parts(dw_buf.ptr, dw_buf.len))
+                .unwrap()
+                .to_string()
+        };
+        unsafe { meerai_bridge_free_buf(dw_buf) };
+        assert!(dw_str.contains("touch_target"));
+
+        let sc = r#"{"id":"hud","widgets":[{"id":"hp","kind":"label","text":"HP","x":0,"y":0,"width":80,"height":24}]}"#;
+        let sc_buf = meerai_studio_screen_layout(sc.as_ptr(), sc.len(), 1280.0, 800.0);
+        assert!(!sc_buf.is_err);
+        unsafe { meerai_bridge_free_buf(sc_buf) };
     }
 }

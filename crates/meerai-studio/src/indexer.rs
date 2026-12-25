@@ -12,8 +12,10 @@ use meerai_studio_core::ai_dev::{
     audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
     parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
 };
+use meerai_studio_core::design::{parse_design_doc, parse_design_tokens};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
 use meerai_studio_core::kernel::{MAX_ASSET_BYTES, parse_manifest, sha256_hex};
+use meerai_studio_core::screen::parse_screen_doc;
 use meerai_studio_core::sprite::{
     AtlasPackOutput, AtlasPackRequest, SpriteSliceRect, inspect_png_header, pack_atlas,
     parse_aseprite_json, slice_uniform_grid,
@@ -779,6 +781,70 @@ fn inspect_asset(
                     edges,
                 )
             }
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::DesignDoc => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_design_doc(s).map_err(|e| e.to_string()))
+        {
+            Ok(doc) => (
+                serde_json::json!({
+                    "id": doc.id,
+                    "artboardCount": doc.artboards.len(),
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::DesignTokens => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_design_tokens(s).map_err(|e| e.to_string()))
+        {
+            Ok(file) => (
+                serde_json::json!({
+                    "specVersion": file.spec_version,
+                    "tokenCount": file.tokens.len(),
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
+        },
+        StudioAssetKind::Screen => match std::str::from_utf8(bytes)
+            .map_err(|_| "invalid UTF-8".to_string())
+            .and_then(|s| parse_screen_doc(s).map_err(|e| e.to_string()))
+        {
+            Ok(doc) => (
+                serde_json::json!({
+                    "id": doc.id,
+                    "widgetCount": doc.widgets.len(),
+                    "transitionCount": doc.transitions.len(),
+                })
+                .to_string(),
+                "[]".to_string(),
+                StudioParseState::Ok,
+                edges,
+            ),
             Err(err) => (
                 "{}".to_string(),
                 serde_json::json!([err]).to_string(),

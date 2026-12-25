@@ -16,9 +16,12 @@ import 'viewports/agent_flow_view.dart';
 import 'viewports/agent_trace_view.dart';
 import 'viewports/asset_preview_tabs.dart';
 import 'viewports/constitution_view.dart';
+import 'viewports/design_canvas_view.dart';
+import 'viewports/design_tokens_view.dart';
 import 'viewports/eval_matrix_view.dart';
 import 'viewports/mcp_lab_view.dart';
 import 'viewports/prompt_arena_view.dart';
+import 'viewports/screen_designer_view.dart';
 import 'viewports/sprite_workshop_view.dart';
 import 'viewports/worker_jobs_view.dart';
 
@@ -627,6 +630,18 @@ class _StudioStage extends StatelessWidget {
                 assets: controller.assets,
               ),
               'ai_mcp_lab' => McpLabView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'design_canvas' => DesignCanvasView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'design_tokens' => DesignTokensView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'game_screens' => ScreenDesignerView(
                 client: controller.client,
                 projectId: current.id,
               ),

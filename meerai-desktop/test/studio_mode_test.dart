@@ -8,9 +8,12 @@ import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_trace_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/asset_preview_tabs.dart';
+import 'package:meerai_desktop/features/studio/viewports/design_canvas_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/design_tokens_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/eval_matrix_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/mcp_lab_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
@@ -458,5 +461,90 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Within Budget'), findsOneWidget);
     expect(find.text('<div>safe</div>'), findsOneWidget);
+  });
+
+  testWidgets('Design and Screen viewports render WCAG audit, DTCG tokens, and zero-HTML Canvas UI', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: DesignCanvasView(
+            client: null,
+            projectId: 'p1',
+            initialAudit: DesignAuditInfo(
+              designId: 'd1',
+              wcagTarget: 'aa',
+              passed: false,
+              issues: [
+                DesignAuditIssueInfo(
+                  artboardId: 'a1',
+                  nodeId: 'btn',
+                  rule: 'touch_target',
+                  severity: 'error',
+                  message: 'too small',
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Audit Issues (1)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: DesignTokensView(
+            client: null,
+            projectId: 'p1',
+            initialExport: 'abstract final class StudioTokens {}',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('abstract final class StudioTokens {}'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: ScreenDesignerView(
+            client: null,
+            projectId: 'p1',
+            initialLayout: ScreenLayoutInfo(
+              screenId: 'hud',
+              viewportWidth: 1280,
+              viewportHeight: 800,
+              safeX: 24,
+              safeY: 24,
+              safeWidth: 1232,
+              safeHeight: 752,
+              widgets: [
+                ComputedRectInfo(
+                  id: 'hp',
+                  kind: 'label',
+                  label: 'HP: 85',
+                  x: 40,
+                  y: 40,
+                  width: 220,
+                  height: 44,
+                  overflows: false,
+                ),
+              ],
+              warnings: [],
+              threejsCanvasUiCode: 'export const hud_MSDF_FONT_ATLAS = "x";',
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Zero HTML/CSS (MSDF Canvas UI)'), findsOneWidget);
+    expect(find.text('export const hud_MSDF_FONT_ATLAS = "x";'), findsOneWidget);
   });
 }

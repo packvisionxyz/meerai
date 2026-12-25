@@ -691,6 +691,123 @@ pub struct AiSdkCodegenResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDesignTokensRequest {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_tokens: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDesignTokensResponse {
+    pub target: String,
+    pub code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditDesignRequest {
+    #[serde(default = "default_wcag_aa")]
+    pub wcag_target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_design: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_tokens: Option<String>,
+}
+
+fn default_wcag_aa() -> String {
+    "aa".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignAuditIssueDto {
+    pub artboard_id: String,
+    pub node_id: String,
+    pub rule: String,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditDesignResponse {
+    pub design_id: String,
+    pub wcag_target: String,
+    pub passed: bool,
+    pub issues: Vec<DesignAuditIssueDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDesignCodeRequest {
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_design: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_tokens: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportDesignCodeResponse {
+    pub target: String,
+    pub code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutScreenRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_screen: Option<String>,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    #[serde(default)]
+    pub mock_vars: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputedRectDto {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub overflows: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutScreenResponse {
+    pub screen_id: String,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub safe_x: f64,
+    pub safe_y: f64,
+    pub safe_width: f64,
+    pub safe_height: f64,
+    pub widgets: Vec<ComputedRectDto>,
+    pub warnings: Vec<String>,
+    pub threejs_canvas_ui_code: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
     ProjectUpdated {

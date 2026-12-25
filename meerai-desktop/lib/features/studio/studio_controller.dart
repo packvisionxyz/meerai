@@ -121,14 +121,12 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Design Canvas',
         section: 'Design',
         moduleId: 'design',
-        phaseLabel: 'Phase 5',
       ),
       StudioNavCategory(
         id: 'design_tokens',
         label: 'Design Tokens',
         section: 'Design',
         moduleId: 'design',
-        phaseLabel: 'Phase 5',
       ),
     ]);
   }
@@ -220,7 +218,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Screens & HUD',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 5',
       ),
       StudioNavCategory(
         id: 'game_narrative',

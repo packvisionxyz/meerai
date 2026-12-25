@@ -917,6 +917,237 @@ class StudioApiClient {
     );
     return AiSdkCodegenInfo.fromJson(json);
   }
+
+  Future<String> exportDesignTokens(
+    String projectId, {
+    required String target,
+    String? assetId,
+    String? rawTokens,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/tokens/export',
+        body: {
+          'target': target,
+          if (assetId != null) 'assetId': assetId,
+          if (rawTokens != null) 'rawTokens': rawTokens,
+        },
+      ),
+      'exportDesignTokens',
+    );
+    return json['code']?.toString() ?? '';
+  }
+
+  Future<DesignAuditInfo> auditDesign(
+    String projectId, {
+    String wcagTarget = 'aa',
+    String? designAssetId,
+    String? rawDesign,
+    String? tokensAssetId,
+    String? rawTokens,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/audit',
+        body: {
+          'wcagTarget': wcagTarget,
+          if (designAssetId != null) 'designAssetId': designAssetId,
+          if (rawDesign != null) 'rawDesign': rawDesign,
+          if (tokensAssetId != null) 'tokensAssetId': tokensAssetId,
+          if (rawTokens != null) 'rawTokens': rawTokens,
+        },
+      ),
+      'auditDesign',
+    );
+    return DesignAuditInfo.fromJson(json);
+  }
+
+  Future<String> exportDesignCode(
+    String projectId, {
+    required String target,
+    String? designAssetId,
+    String? rawDesign,
+    String? tokensAssetId,
+    String? rawTokens,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/export',
+        body: {
+          'target': target,
+          if (designAssetId != null) 'designAssetId': designAssetId,
+          if (rawDesign != null) 'rawDesign': rawDesign,
+          if (tokensAssetId != null) 'tokensAssetId': tokensAssetId,
+          if (rawTokens != null) 'rawTokens': rawTokens,
+        },
+      ),
+      'exportDesignCode',
+    );
+    return json['code']?.toString() ?? '';
+  }
+
+  Future<ScreenLayoutInfo> layoutScreen(
+    String projectId, {
+    String? assetId,
+    String? rawScreen,
+    required double viewportWidth,
+    required double viewportHeight,
+    Map<String, String> mockVars = const {},
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/screen/layout',
+        body: {
+          if (assetId != null) 'assetId': assetId,
+          if (rawScreen != null) 'rawScreen': rawScreen,
+          'viewportWidth': viewportWidth,
+          'viewportHeight': viewportHeight,
+          'mockVars': mockVars,
+        },
+      ),
+      'layoutScreen',
+    );
+    return ScreenLayoutInfo.fromJson(json);
+  }
+}
+
+class DesignAuditIssueInfo {
+  const DesignAuditIssueInfo({
+    required this.artboardId,
+    required this.nodeId,
+    required this.rule,
+    required this.severity,
+    required this.message,
+  });
+
+  final String artboardId;
+  final String nodeId;
+  final String rule;
+  final String severity;
+  final String message;
+
+  factory DesignAuditIssueInfo.fromJson(Map<String, dynamic> json) {
+    return DesignAuditIssueInfo(
+      artboardId: json['artboardId']?.toString() ?? '',
+      nodeId: json['nodeId']?.toString() ?? '',
+      rule: json['rule']?.toString() ?? '',
+      severity: json['severity']?.toString() ?? 'warning',
+      message: json['message']?.toString() ?? '',
+    );
+  }
+}
+
+class DesignAuditInfo {
+  const DesignAuditInfo({
+    required this.designId,
+    required this.wcagTarget,
+    required this.passed,
+    required this.issues,
+  });
+
+  final String designId;
+  final String wcagTarget;
+  final bool passed;
+  final List<DesignAuditIssueInfo> issues;
+
+  factory DesignAuditInfo.fromJson(Map<String, dynamic> json) {
+    return DesignAuditInfo(
+      designId: json['designId']?.toString() ?? '',
+      wcagTarget: json['wcagTarget']?.toString() ?? 'aa',
+      passed: json['passed'] as bool? ?? false,
+      issues: (json['issues'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => DesignAuditIssueInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(growable: false),
+    );
+  }
+}
+
+class ComputedRectInfo {
+  const ComputedRectInfo({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.x,
+    required this.y,
+    required this.width,
+    required this.height,
+    required this.overflows,
+  });
+
+  final String id;
+  final String kind;
+  final String label;
+  final double x;
+  final double y;
+  final double width;
+  final double height;
+  final bool overflows;
+
+  factory ComputedRectInfo.fromJson(Map<String, dynamic> json) {
+    return ComputedRectInfo(
+      id: json['id']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      x: (json['x'] as num?)?.toDouble() ?? 0.0,
+      y: (json['y'] as num?)?.toDouble() ?? 0.0,
+      width: (json['width'] as num?)?.toDouble() ?? 0.0,
+      height: (json['height'] as num?)?.toDouble() ?? 0.0,
+      overflows: json['overflows'] as bool? ?? false,
+    );
+  }
+}
+
+class ScreenLayoutInfo {
+  const ScreenLayoutInfo({
+    required this.screenId,
+    required this.viewportWidth,
+    required this.viewportHeight,
+    required this.safeX,
+    required this.safeY,
+    required this.safeWidth,
+    required this.safeHeight,
+    required this.widgets,
+    required this.warnings,
+    required this.threejsCanvasUiCode,
+  });
+
+  final String screenId;
+  final double viewportWidth;
+  final double viewportHeight;
+  final double safeX;
+  final double safeY;
+  final double safeWidth;
+  final double safeHeight;
+  final List<ComputedRectInfo> widgets;
+  final List<String> warnings;
+  final String threejsCanvasUiCode;
+
+  factory ScreenLayoutInfo.fromJson(Map<String, dynamic> json) {
+    return ScreenLayoutInfo(
+      screenId: json['screenId']?.toString() ?? '',
+      viewportWidth: (json['viewportWidth'] as num?)?.toDouble() ?? 1280.0,
+      viewportHeight: (json['viewportHeight'] as num?)?.toDouble() ?? 800.0,
+      safeX: (json['safeX'] as num?)?.toDouble() ?? 0.0,
+      safeY: (json['safeY'] as num?)?.toDouble() ?? 0.0,
+      safeWidth: (json['safeWidth'] as num?)?.toDouble() ?? 1280.0,
+      safeHeight: (json['safeHeight'] as num?)?.toDouble() ?? 800.0,
+      widgets: (json['widgets'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map((e) => ComputedRectInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      warnings: (json['warnings'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      threejsCanvasUiCode: json['threejsCanvasUiCode']?.toString() ?? '',
+    );
+  }
 }
 
 class ArenaModelOutputInfo {

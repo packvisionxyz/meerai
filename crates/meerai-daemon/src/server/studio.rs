@@ -1,7 +1,10 @@
 use meerai_protocol::studio::{
     AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
-    AtlasPlacementDto, CopyStudioProvidersResponse, CreateStudioProjectRequest,
-    DispatchStudioWorkerRequest, InspectOtelTraceResponse, McpLabProbeRequest, McpLabProbeResponse,
+    AtlasPlacementDto, AuditDesignRequest, AuditDesignResponse, ComputedRectDto,
+    CopyStudioProvidersResponse, CreateStudioProjectRequest, DesignAuditIssueDto,
+    DispatchStudioWorkerRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
+    ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
+    LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
     McpLabToolBudgetDto, OtelSpanDto, PackAtlasRequest, PackAtlasResponse, RunEvalSuiteRequest,
     RunPromptArenaRequest, RunPromptArenaResponse, SliceSpritesheetRequest,
     SliceSpritesheetResponse, SpriteSliceRectDto, StoreStudioMcpCredentialsRequest, StudioAssetDto,
@@ -21,9 +24,9 @@ use meerai_store::{
 };
 use meerai_studio::{
     AiSdkTarget, ArenaModelTarget, ArenaRunInput, AtlasPackRequest, AtlasSpriteInput,
-    CreateStudioProjectInput, DiffLineKind, DispatchWorkerInput, EvalRunInput, McpLabProbeInput,
-    McpToolSpec, StudioError, StudioEvent, StudioTemplateCategory, StudioWorkerView,
-    UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
+    CreateStudioProjectInput, DesignCodegenTarget, DiffLineKind, DispatchWorkerInput, EvalRunInput,
+    McpLabProbeInput, McpToolSpec, StudioError, StudioEvent, StudioTemplateCategory,
+    StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput, WcagTarget,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -640,6 +643,172 @@ async fn dispatch_post(
                             target: preview.target.as_str().to_string(),
                             prompt_id: preview.prompt_id,
                             code: preview.code,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/design/tokens/export")
+            {
+                let body: ExportDesignTokensRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let target = match DesignCodegenTarget::parse(&body.target) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.export_design_tokens(
+                    project_id,
+                    target,
+                    body.asset_id.as_deref(),
+                    body.raw_tokens.as_deref(),
+                ) {
+                    Ok(code) => json_response(
+                        StatusCode::OK,
+                        &ExportDesignTokensResponse {
+                            target: target.as_str().to_string(),
+                            code,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/design/audit")
+            {
+                let body: AuditDesignRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let wcag = match WcagTarget::parse(&body.wcag_target) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.audit_design_doc(
+                    project_id,
+                    wcag,
+                    body.design_asset_id.as_deref(),
+                    body.raw_design.as_deref(),
+                    body.tokens_asset_id.as_deref(),
+                    body.raw_tokens.as_deref(),
+                ) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &AuditDesignResponse {
+                            design_id: report.design_id,
+                            wcag_target: match report.wcag_target {
+                                WcagTarget::Aa => "aa",
+                                WcagTarget::Aaa => "aaa",
+                            }
+                            .to_string(),
+                            passed: report.passed,
+                            issues: report
+                                .issues
+                                .into_iter()
+                                .map(|i| DesignAuditIssueDto {
+                                    artboard_id: i.artboard_id,
+                                    node_id: i.node_id,
+                                    rule: i.rule,
+                                    severity: i.severity,
+                                    message: i.message,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/design/export")
+            {
+                let body: ExportDesignCodeRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let target = match DesignCodegenTarget::parse(&body.target) {
+                    Ok(t) => t,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.export_design_doc(
+                    project_id,
+                    target,
+                    body.design_asset_id.as_deref(),
+                    body.raw_design.as_deref(),
+                    body.tokens_asset_id.as_deref(),
+                    body.raw_tokens.as_deref(),
+                ) {
+                    Ok(code) => json_response(
+                        StatusCode::OK,
+                        &ExportDesignCodeResponse {
+                            target: target.as_str().to_string(),
+                            code,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/screen/layout")
+            {
+                let body: LayoutScreenRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.layout_and_export_screen(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    body.raw_screen.as_deref(),
+                    body.viewport_width,
+                    body.viewport_height,
+                    &body.mock_vars,
+                ) {
+                    Ok(out) => json_response(
+                        StatusCode::OK,
+                        &LayoutScreenResponse {
+                            screen_id: out.layout.screen_id,
+                            viewport_width: out.layout.viewport_width,
+                            viewport_height: out.layout.viewport_height,
+                            safe_x: out.layout.safe_x,
+                            safe_y: out.layout.safe_y,
+                            safe_width: out.layout.safe_width,
+                            safe_height: out.layout.safe_height,
+                            widgets: out
+                                .layout
+                                .widgets
+                                .into_iter()
+                                .map(|w| ComputedRectDto {
+                                    id: w.id,
+                                    kind: w.kind,
+                                    label: w.rendered_text,
+                                    x: w.x,
+                                    y: w.y,
+                                    width: w.width,
+                                    height: w.height,
+                                    overflows: w.overflows,
+                                })
+                                .collect(),
+                            warnings: out.layout.warnings,
+                            threejs_canvas_ui_code: out.threejs_canvas_ui_code,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -2136,6 +2305,114 @@ mod tests {
             .await
             .unwrap();
         assert!(sdk.code.contains("GENERATED BY MEERAI STUDIO"));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn design_and_screen_routes_export_audit_and_resize_zero_html() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Design HTTP".to_string(),
+                root_path: tmp.path().join("design_http"),
+                template_id: "design".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine,
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let tokens_raw =
+            r##"{"color":{"$type":"color","bg":{"$value":"#101418"},"fg":{"$value":"#FFFFFF"}}}"##;
+        let tok: ExportDesignTokensResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/design/tokens/export",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&ExportDesignTokensRequest {
+                target: "tailwind_react".to_string(),
+                asset_id: None,
+                raw_tokens: Some(tokens_raw.to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(tok.code.contains("@theme"));
+
+        let audit: AuditDesignResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/design/audit",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&AuditDesignRequest {
+                wcag_target: "aa".to_string(),
+                design_asset_id: None,
+                raw_design: Some(r#"{"id":"d1","artboards":[{"id":"b1","name":"B","width":390,"height":800,"background":"{color.bg}","root":{"id":"btn","kind":"button","width":32,"height":32,"interactive":true,"foreground":"{color.fg}"}}]}"#.to_string()),
+                tokens_asset_id: None,
+                raw_tokens: Some(tokens_raw.to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!audit.passed);
+        assert!(audit.issues.iter().any(|i| i.rule == "touch_target"));
+
+        let screen: LayoutScreenResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/screen/layout",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&LayoutScreenRequest {
+                asset_id: None,
+                raw_screen: Some(r#"{"id":"hud","widgets":[{"id":"hp","kind":"label","text":"HP {hp}","x":10,"y":10,"width":200,"height":40}]}"#.to_string()),
+                viewport_width: 1280.0,
+                viewport_height: 800.0,
+                mock_vars: [("hp".to_string(), "75".to_string())].into_iter().collect(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(screen.widgets[0].label, "HP 75");
+        assert!(!screen.threejs_canvas_ui_code.contains("<div"));
 
         server.shutdown().await.unwrap();
     }
