@@ -696,7 +696,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         list.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::List,
         })
     );
@@ -710,7 +710,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         hub_before.subcommand,
         Some(CliSubcommand::Auth {
-            hub: true,
+            profile: RuntimeProfile::Hub,
             command: AuthCommand::List,
         })
     );
@@ -724,16 +724,40 @@ fn parses_auth_subcommands() {
     assert_eq!(
         hub_after.subcommand,
         Some(CliSubcommand::Auth {
-            hub: true,
+            profile: RuntimeProfile::Hub,
             command: AuthCommand::List,
         })
+    );
+
+    let studio_list = parse_args(vec![
+        "auth".to_string(),
+        "--studio".to_string(),
+        "list".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        studio_list.subcommand,
+        Some(CliSubcommand::Auth {
+            profile: RuntimeProfile::Studio,
+            command: AuthCommand::List,
+        })
+    );
+
+    assert!(
+        parse_args(vec![
+            "auth".to_string(),
+            "--hub".to_string(),
+            "--studio".to_string(),
+            "list".to_string(),
+        ])
+        .is_err()
     );
 
     let ls = parse_args(vec!["auth".to_string(), "ls".to_string()]).unwrap();
     assert_eq!(
         ls.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::List,
         })
     );
@@ -742,7 +766,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         default_auth.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::List,
         })
     );
@@ -757,7 +781,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         login.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::Login {
                 provider: "openai".to_string(),
                 key: Some("sk-test".to_string()),
@@ -777,7 +801,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         hub_login.subcommand,
         Some(CliSubcommand::Auth {
-            hub: true,
+            profile: RuntimeProfile::Hub,
             command: AuthCommand::Login {
                 provider: "openai".to_string(),
                 key: Some("sk-hub".to_string()),
@@ -795,7 +819,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         login_prompt.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::Login {
                 provider: "anthropic".to_string(),
                 key: None,
@@ -814,7 +838,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         login_chatgpt.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::Login {
                 provider: "openai".to_string(),
                 key: None,
@@ -843,7 +867,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         logout.subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::Logout {
                 provider: "openai".to_string(),
             },
@@ -859,7 +883,21 @@ fn parses_auth_subcommands() {
     assert_eq!(
         hub_config_export.subcommand,
         Some(CliSubcommand::Config {
-            hub: true,
+            profile: RuntimeProfile::Hub,
+            command: crate::cli::ConfigCommand::Export,
+        })
+    );
+
+    let studio_config_export = parse_args(vec![
+        "config".to_string(),
+        "--studio".to_string(),
+        "export".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        studio_config_export.subcommand,
+        Some(CliSubcommand::Config {
+            profile: RuntimeProfile::Studio,
             command: crate::cli::ConfigCommand::Export,
         })
     );
@@ -874,7 +912,7 @@ fn parses_auth_subcommands() {
     assert_eq!(
         hub_config_import.subcommand,
         Some(CliSubcommand::Config {
-            hub: true,
+            profile: RuntimeProfile::Hub,
             command: crate::cli::ConfigCommand::Import(PathBuf::from("hub.yml")),
         })
     );
@@ -3121,7 +3159,7 @@ fn parses_auth_reset_vault_flags() {
             .unwrap()
             .subcommand,
         Some(CliSubcommand::Auth {
-            hub: false,
+            profile: RuntimeProfile::Agent,
             command: AuthCommand::ResetVault { yes: false },
         })
     );
@@ -3135,7 +3173,7 @@ fn parses_auth_reset_vault_flags() {
         .unwrap()
         .subcommand,
         Some(CliSubcommand::Auth {
-            hub: true,
+            profile: RuntimeProfile::Hub,
             command: AuthCommand::ResetVault { yes: true },
         })
     );

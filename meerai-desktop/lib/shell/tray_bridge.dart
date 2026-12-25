@@ -335,6 +335,10 @@ class TrayBridge {
           'Open Hub',
           onClick: () => unawaited(showMainWindow(mode: DesktopAppMode.hub)),
         );
+        add(
+          'Open Studio',
+          onClick: () => unawaited(showMainWindow(mode: DesktopAppMode.studio)),
+        );
         if (controller.config.publicOrigins.isNotEmpty) {
           add(
             'Open Public URL',

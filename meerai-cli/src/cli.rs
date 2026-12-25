@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use anyhow::{Result, bail};
+use meerai_common::profile::RuntimeProfile;
 use meerai_common::server_config::{ExposureMode, PublicOrigin};
 
 struct HelpRow {
@@ -16,35 +17,35 @@ const COMMANDS: &[HelpRow] = &[
         description: "Connect to the agy ACP adapter, print capabilities, exit",
     },
     HelpRow {
-        usage: "auth [--hub] list",
+        usage: "auth [--hub|--studio] list",
         description: "Show credentials across the encrypted vault, config, and env",
     },
     HelpRow {
-        usage: "auth [--hub] login <provider> [key] [--chatgpt]",
+        usage: "auth [--hub|--studio] login <provider> [key] [--chatgpt]",
         description: "Save an API key, or sign in with a ChatGPT plan, in {auth_path}",
     },
     HelpRow {
-        usage: "auth [--hub] logout <provider>",
+        usage: "auth [--hub|--studio] logout <provider>",
         description: "Remove stored credentials for one provider",
     },
     HelpRow {
-        usage: "auth [--hub] reset-vault [--yes]",
+        usage: "auth [--hub|--studio] reset-vault [--yes]",
         description: "Delete every saved credential, reinitialize the vault, and require login",
     },
     HelpRow {
-        usage: "config [--hub] export",
+        usage: "config [--hub|--studio] export",
         description: "Print stored user settings as YAML without resolving environment references",
     },
     HelpRow {
-        usage: "config [--hub] import <PATH>",
+        usage: "config [--hub|--studio] import <PATH>",
         description: "Replace stored user settings from YAML; API keys must be environment references",
     },
     HelpRow {
-        usage: "config [--hub] import-wireguard <PATH> [--replace]",
+        usage: "config [--hub|--studio] import-wireguard <PATH> [--replace]",
         description: "Import a WireGuard .conf into the profile vault and print the client public key",
     },
     HelpRow {
-        usage: "config [--hub] remove-wireguard --yes",
+        usage: "config [--hub|--studio] remove-wireguard --yes",
         description: "Delete the WireGuard configuration from the profile vault",
     },
     HelpRow {
@@ -490,8 +491,14 @@ pub(crate) enum DaemonCommand {
 #[derive(Debug, PartialEq)]
 pub(crate) enum CliSubcommand {
     Acp(AcpCommand),
-    Auth { hub: bool, command: AuthCommand },
-    Config { hub: bool, command: ConfigCommand },
+    Auth {
+        profile: RuntimeProfile,
+        command: AuthCommand,
+    },
+    Config {
+        profile: RuntimeProfile,
+        command: ConfigCommand,
+    },
     Daemon(DaemonCommand),
     Hooks(HooksCommand),
     Memory(MemoryCommand),
@@ -534,6 +541,19 @@ pub(crate) fn parse_count(flag: &str, raw: &str) -> Result<u64> {
     raw.trim()
         .parse::<u64>()
         .map_err(|_| anyhow::anyhow!("invalid value for {flag}: {raw} (expected a number)"))
+}
+
+fn resolve_cli_profile(hub: bool, studio: bool) -> Result<RuntimeProfile> {
+    if hub && studio {
+        bail!("--hub and --studio cannot be used together");
+    }
+    if hub {
+        Ok(RuntimeProfile::Hub)
+    } else if studio {
+        Ok(RuntimeProfile::Studio)
+    } else {
+        Ok(RuntimeProfile::Agent)
+    }
 }
 
 pub(crate) fn parse_keep(raw: &str) -> Result<usize> {
@@ -837,11 +857,16 @@ where
             },
             "auth" if subcommand.is_none() => {
                 let mut hub = false;
+                let mut studio = false;
                 let verb = loop {
                     match iter.peek().map(String::as_str) {
                         Some("--hub") => {
                             iter.next();
                             hub = true;
+                        }
+                        Some("--studio") => {
+                            iter.next();
+                            studio = true;
                         }
                         _ => break iter.next(),
                     }
@@ -851,12 +876,13 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "-h" | "--help" => show_help = true,
                                 _ => bail!("unexpected argument for auth list: {extra}"),
                             }
                         }
                         subcommand = Some(CliSubcommand::Auth {
-                            hub,
+                            profile: resolve_cli_profile(hub, studio)?,
                             command: AuthCommand::List,
                         });
                     }
@@ -870,6 +896,7 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "--chatgpt" => chatgpt = true,
                                 "-h" | "--help" => show_help = true,
                                 other if target_provider.is_none() && !other.starts_with('-') => {
@@ -886,14 +913,14 @@ where
                         if !show_help {
                             let target_provider = target_provider.ok_or_else(|| {
                                 anyhow::anyhow!(
-                                    "usage: meerai auth [--hub] login <provider> [api-key] [--chatgpt]"
+                                    "usage: meerai auth [--hub|--studio] login <provider> [api-key] [--chatgpt]"
                                 )
                             })?;
                             if chatgpt && key.is_some() {
                                 bail!("auth login takes either an API key or --chatgpt, not both");
                             }
                             subcommand = Some(CliSubcommand::Auth {
-                                hub,
+                                profile: resolve_cli_profile(hub, studio)?,
                                 command: AuthCommand::Login {
                                     provider: target_provider,
                                     key,
@@ -907,6 +934,7 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "-h" | "--help" => show_help = true,
                                 other if target_provider.is_none() && !other.starts_with('-') => {
                                     target_provider = Some(other.to_string());
@@ -918,10 +946,12 @@ where
                         }
                         if !show_help {
                             let target_provider = target_provider.ok_or_else(|| {
-                                anyhow::anyhow!("usage: meerai auth [--hub] logout <provider>")
+                                anyhow::anyhow!(
+                                    "usage: meerai auth [--hub|--studio] logout <provider>"
+                                )
                             })?;
                             subcommand = Some(CliSubcommand::Auth {
-                                hub,
+                                profile: resolve_cli_profile(hub, studio)?,
                                 command: AuthCommand::Logout {
                                     provider: target_provider,
                                 },
@@ -933,13 +963,14 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "--yes" => yes = true,
                                 "-h" | "--help" => show_help = true,
                                 other => bail!("unexpected argument for auth reset-vault: {other}"),
                             }
                         }
                         subcommand = Some(CliSubcommand::Auth {
-                            hub,
+                            profile: resolve_cli_profile(hub, studio)?,
                             command: AuthCommand::ResetVault { yes },
                         });
                     }
@@ -952,11 +983,16 @@ where
             }
             "config" if subcommand.is_none() => {
                 let mut hub = false;
+                let mut studio = false;
                 let verb = loop {
                     match iter.peek().map(String::as_str) {
                         Some("--hub") => {
                             iter.next();
                             hub = true;
+                        }
+                        Some("--studio") => {
+                            iter.next();
+                            studio = true;
                         }
                         _ => break iter.next(),
                     }
@@ -967,27 +1003,29 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "-h" | "--help" => show_help = true,
-                                _ => bail!("usage: meerai config [--hub] export"),
+                                _ => bail!("usage: meerai config [--hub|--studio] export"),
                             }
                         }
                         subcommand = Some(CliSubcommand::Config {
-                            hub,
+                            profile: resolve_cli_profile(hub, studio)?,
                             command: ConfigCommand::Export,
                         });
                     }
                     Some(verb @ ("import" | "import-wireguard")) => {
                         let wireguard = verb == "import-wireguard";
                         let usage = if wireguard {
-                            "usage: meerai config [--hub] import-wireguard <PATH> [--replace]"
+                            "usage: meerai config [--hub|--studio] import-wireguard <PATH> [--replace]"
                         } else {
-                            "usage: meerai config [--hub] import <PATH>"
+                            "usage: meerai config [--hub|--studio] import <PATH>"
                         };
                         let mut path = None;
                         let mut mode = WireGuardImport::Create;
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "-h" | "--help" => show_help = true,
                                 "--replace" if wireguard && mode == WireGuardImport::Create => {
                                     mode = WireGuardImport::Replace;
@@ -1005,7 +1043,10 @@ where
                             } else {
                                 ConfigCommand::Import(path)
                             };
-                            subcommand = Some(CliSubcommand::Config { hub, command });
+                            subcommand = Some(CliSubcommand::Config {
+                                profile: resolve_cli_profile(hub, studio)?,
+                                command,
+                            });
                         }
                     }
                     Some("remove-wireguard") => {
@@ -1013,23 +1054,28 @@ where
                         for extra in iter.by_ref() {
                             match extra.as_str() {
                                 "--hub" => hub = true,
+                                "--studio" => studio = true,
                                 "-h" | "--help" => show_help = true,
                                 "--yes" if !confirmed => confirmed = true,
-                                _ => bail!("usage: meerai config [--hub] remove-wireguard --yes"),
+                                _ => bail!(
+                                    "usage: meerai config [--hub|--studio] remove-wireguard --yes"
+                                ),
                             }
                         }
                         if !show_help {
                             if !confirmed {
-                                bail!("usage: meerai config [--hub] remove-wireguard --yes");
+                                bail!(
+                                    "usage: meerai config [--hub|--studio] remove-wireguard --yes"
+                                );
                             }
                             subcommand = Some(CliSubcommand::Config {
-                                hub,
+                                profile: resolve_cli_profile(hub, studio)?,
                                 command: ConfigCommand::RemoveWireGuard,
                             });
                         }
                     }
                     _ => bail!(
-                        "usage: meerai config [--hub] <export|import|import-wireguard|remove-wireguard>"
+                        "usage: meerai config [--hub|--studio] <export|import|import-wireguard|remove-wireguard>"
                     ),
                 }
             }

@@ -17,7 +17,7 @@ path = "src/main.rs"
 [features]
 default = ["tui"]
 tui = ["dep:meerai-tui", "dep:meerai-host", "meerai-engine/host"]
-daemon = ["dep:meerai-daemon", "dep:meerai-hub", "dep:meerai-host", "meerai-engine/hub"]
+daemon = ["dep:meerai-daemon", "dep:meerai-hub", "dep:meerai-studio", "dep:meerai-host", "meerai-engine/hub", "meerai-engine/studio"]
 
 [dependencies]
 meerai-acp = { workspace = true }
@@ -32,6 +32,7 @@ meerai-policy = { workspace = true }
 meerai-providers = { workspace = true }
 meerai-session = { workspace = true }
 meerai-store = { workspace = true }
+meerai-studio = { workspace = true, optional = true }
 meerai-tools = { workspace = true }
 meerai-tui = { workspace = true , optional = true }
 meerai-daemon = { workspace = true, optional = true }

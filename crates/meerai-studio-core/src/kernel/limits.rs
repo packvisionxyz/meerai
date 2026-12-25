@@ -1,0 +1,9 @@
+pub const MAX_MANIFEST_BYTES: usize = 512 * 1024;
+pub const MAX_JSON_DEPTH: usize = 64;
+pub const MAX_TEXTURE_PX: u32 = 4096;
+pub const MAX_TRIANGLES: u32 = 100_000;
+pub const MAX_ATLAS_PAGES: u32 = 4;
+pub const MAX_BONES: u32 = 256;
+pub const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_VIDEO_DURATION_SECS: u32 = 3600;
+pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;

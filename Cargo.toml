@@ -36,6 +36,8 @@ meerai-providers = { path = "crates/meerai-providers" }
 meerai-session = { path = "crates/meerai-session" }
 meerai-skills = { path = "crates/meerai-skills" }
 meerai-store = { path = "crates/meerai-store" }
+meerai-studio = { path = "crates/meerai-studio" }
+meerai-studio-core = { path = "crates/meerai-studio-core" }
 meerai-syntax = { path = "crates/meerai-syntax" }
 meerai-tools = { path = "crates/meerai-tools" }
 meerai-tui = { path = "crates/meerai-tui" }

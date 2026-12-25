@@ -12,9 +12,11 @@ use meerai_common::server_config::{
 use meerai_common::settings::{default_config_dir, default_data_dir};
 use meerai_daemon::{
     BASIC_USERNAME, BearerToken, DEFAULT_SERVE_SECRET, DaemonRuntimeInfo, HubMountConfig,
-    ServeAuth, ServeConfig, ServeSecret, read_lock_status, start_server,
+    ServeAuth, ServeConfig, ServeSecret, StudioMountConfig, read_lock_status, start_server,
 };
-use meerai_engine::{HubBootConfig, SessionHost, boot_hub_runtime};
+use meerai_engine::{
+    HubBootConfig, SessionHost, StudioBootConfig, boot_hub_runtime, boot_studio_runtime,
+};
 use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
 use meerai_hub::HubRuntimeConfig;
 use meerai_providers::secrets::{
@@ -143,14 +145,21 @@ pub(crate) async fn run_daemon_start(
     let auth_mode = derive_auth_mode(&effective, &resolved.auth);
     let hub = boot_hub_runtime(HubBootConfig {
         paths: None,
+        cli_provider: cli_provider.clone(),
+        cli_model: cli_model.clone(),
+        runtime: HubRuntimeConfig::default(),
+    })
+    .await?;
+    let studio = boot_studio_runtime(StudioBootConfig {
+        paths: None,
         cli_provider,
         cli_model,
-        runtime: HubRuntimeConfig::default(),
     })
     .await?;
 
     let agent_vault_mode = Some(inspect_vault_mode(agent_paths));
     let hub_vault_mode = Some(inspect_vault_mode(&hub.profile.paths));
+    let studio_vault_mode = Some(inspect_vault_mode(&studio.profile.paths));
     let runtime_info = Some(DaemonRuntimeInfo {
         config_dir: config_dir.as_ref().map(|p| p.display().to_string()),
         agent_data_dir: agent_paths
@@ -164,8 +173,15 @@ pub(crate) async fn run_daemon_start(
             .data_dir
             .as_ref()
             .map(|p| p.display().to_string()),
+        studio_data_dir: studio
+            .profile
+            .paths
+            .data_dir
+            .as_ref()
+            .map(|p| p.display().to_string()),
         agent_vault_mode,
         hub_vault_mode,
+        studio_vault_mode,
     });
 
     let agent_registry = SessionRegistry::new();
@@ -199,6 +215,11 @@ pub(crate) async fn run_daemon_start(
                     hub.profile.active_model.clone(),
                 )),
             }),
+            studio: Some(StudioMountConfig {
+                engine: studio.engine.clone(),
+                opener: Arc::clone(&studio.profile.host) as Arc<dyn SessionOpener>,
+                registry: Arc::clone(&studio.registry),
+            }),
             runtime_info,
         },
         agent_host,
@@ -211,6 +232,8 @@ pub(crate) async fn run_daemon_start(
             agent_registry.shutdown_all().await;
             hub.registry.shutdown_all().await;
             hub.engine.shutdown_wait().await;
+            studio.registry.shutdown_all().await;
+            studio.engine.shutdown_wait().await;
             return Err(err);
         }
     };
@@ -254,6 +277,8 @@ pub(crate) async fn run_daemon_start(
     agent_registry.shutdown_all().await;
     hub.registry.shutdown_all().await;
     hub.engine.shutdown_wait().await;
+    studio.registry.shutdown_all().await;
+    studio.engine.shutdown_wait().await;
     server.shutdown().await?;
     Ok(())
 }

@@ -324,6 +324,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     assert!(
@@ -347,6 +348,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     let err = start_server(
@@ -374,6 +376,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     assert!(
@@ -397,6 +400,7 @@ async fn ac2_non_local_exposure_fails_closed_before_binding() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     assert!(
@@ -429,6 +433,7 @@ async fn ac6_fail_closed_cors_and_bearer_token_auth() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     assert!(
@@ -449,6 +454,7 @@ async fn ac6_fail_closed_cors_and_bearer_token_auth() {
         cloudflare_certs_url_override: None,
         lock_dir: None,
         hub: None,
+        studio: None,
         runtime_info: None,
     };
     assert!(
@@ -473,6 +479,7 @@ async fn ac6_fail_closed_cors_and_bearer_token_auth() {
             cloudflare_certs_url_override: None,
             lock_dir: None,
             hub: None,
+            studio: None,
             runtime_info: None,
         },
         Arc::clone(&opener) as _,
@@ -659,6 +666,7 @@ async fn ac6_fail_closed_cors_and_bearer_token_auth() {
             cloudflare_certs_url_override: None,
             lock_dir: None,
             hub: None,
+            studio: None,
             runtime_info: None,
         },
         opener,

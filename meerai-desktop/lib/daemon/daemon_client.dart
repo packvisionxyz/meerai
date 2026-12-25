@@ -20,12 +20,14 @@ class HealthInfo {
     required this.exposure,
     required this.port,
     required this.hubEnabled,
+    this.studioEnabled = false,
   });
 
   final String status;
   final String exposure;
   final int port;
   final bool hubEnabled;
+  final bool studioEnabled;
 
   bool get isHealthy => status == 'ok';
 
@@ -35,6 +37,7 @@ class HealthInfo {
       exposure: json['exposure']?.toString() ?? 'local_only',
       port: (json['port'] as num?)?.toInt() ?? 0,
       hubEnabled: json['hubEnabled'] == true,
+      studioEnabled: json['studioEnabled'] == true,
     );
   }
 }
@@ -50,13 +53,16 @@ class DaemonStatusInfo {
     required this.authMode,
     required this.cloudflareAccessEnabled,
     required this.hubEnabled,
+    this.studioEnabled = false,
     required this.startedAtMs,
     this.workspaceRoot,
     this.configDir,
     this.agentDataDir,
     this.hubDataDir,
+    this.studioDataDir,
     this.agentVaultMode,
     this.hubVaultMode,
+    this.studioVaultMode,
   });
 
   final int pid;
@@ -68,13 +74,16 @@ class DaemonStatusInfo {
   final String authMode;
   final bool cloudflareAccessEnabled;
   final bool hubEnabled;
+  final bool studioEnabled;
   final String? workspaceRoot;
   final int startedAtMs;
   final String? configDir;
   final String? agentDataDir;
   final String? hubDataDir;
+  final String? studioDataDir;
   final String? agentVaultMode;
   final String? hubVaultMode;
+  final String? studioVaultMode;
 
   factory DaemonStatusInfo.fromJson(Map<String, dynamic> json) {
     return DaemonStatusInfo(
@@ -89,13 +98,16 @@ class DaemonStatusInfo {
       authMode: json['authMode']?.toString() ?? '',
       cloudflareAccessEnabled: json['cloudflareAccessEnabled'] == true,
       hubEnabled: json['hubEnabled'] == true,
+      studioEnabled: json['studioEnabled'] == true,
       workspaceRoot: json['workspaceRoot']?.toString(),
       startedAtMs: (json['startedAtMs'] as num?)?.toInt() ?? 0,
       configDir: json['configDir']?.toString(),
       agentDataDir: json['agentDataDir']?.toString(),
       hubDataDir: json['hubDataDir']?.toString(),
+      studioDataDir: json['studioDataDir']?.toString(),
       agentVaultMode: json['agentVaultMode']?.toString(),
       hubVaultMode: json['hubVaultMode']?.toString(),
+      studioVaultMode: json['studioVaultMode']?.toString(),
     );
   }
 }

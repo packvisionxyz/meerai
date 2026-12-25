@@ -14,5 +14,6 @@ pub use cloudflare_access::{CF_ACCESS_JWT_HEADER, CloudflareAccessVerifier, Clou
 pub use lock::{DaemonLock, DaemonLockError, DaemonLockInfo, DaemonLockStatus, read_lock_status};
 pub use server::HUB_SESSION_HEADER;
 pub use server::{
-    DaemonRuntimeInfo, HubMountConfig, RunningServer, ServeConfig, is_hub_path, start_server,
+    DaemonRuntimeInfo, HubMountConfig, RunningServer, ServeConfig, StudioMountConfig, is_hub_path,
+    is_studio_path, start_server,
 };

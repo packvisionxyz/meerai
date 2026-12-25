@@ -71,6 +71,18 @@ void main() {
     expect(history.length, 2);
     expect(history.current?.hubWorkspace, '/repo/a');
     expect(history.current?.hubSessionId, 'hs1');
+
+    history.record(const ShellNavEntry(mode: DesktopAppMode.studio));
+    history.record(
+      const ShellNavEntry(
+        mode: DesktopAppMode.studio,
+        studioProjectId: 'stu_1',
+        studioTab: 'overview',
+      ),
+    );
+    expect(history.length, 3);
+    expect(history.current?.studioProjectId, 'stu_1');
+    expect(history.current?.studioTab, 'overview');
   });
 
   test('ShellNavigationHistory suppresses record while restoring and caps size',

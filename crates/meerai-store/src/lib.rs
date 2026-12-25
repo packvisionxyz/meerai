@@ -13,6 +13,7 @@ mod memory;
 mod packs;
 mod routes;
 mod schema;
+mod studio;
 mod usage;
 mod workspace;
 
@@ -53,6 +54,12 @@ pub use memory::{
 };
 pub use packs::{InstalledPack, PackRepo, PackSourceKind};
 pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};
+pub use studio::{
+    NewStudioProject, StudioAnchorKind, StudioAssetKind, StudioAuthorKind, StudioEdgeRelation,
+    StudioEvalStatus, StudioJobKind, StudioJobStatus, StudioKind, StudioModule, StudioParseState,
+    StudioPlaytestState, StudioProject, StudioProjectPatch, StudioRepo, StudioReviewSeverity,
+    StudioReviewStatus, StudioSnapshotSource,
+};
 pub use usage::{UsageEntry, UsageRepo};
 pub use workspace::{
     HubDirPermission, HubWorkspace, HubWorkspaceDir, HubWorkspacePatch, HubWorkspaceState,

@@ -2433,6 +2433,7 @@ dependencies = [
  "meerai-providers",
  "meerai-session",
  "meerai-store",
+ "meerai-studio",
  "meerai-tools",
  "meerai-tui",
  "rusqlite",
@@ -2513,6 +2514,7 @@ dependencies = [
  "meerai-protocol",
  "meerai-session",
  "meerai-store",
+ "meerai-studio",
  "reqwest",
  "serde",
  "serde_json",
@@ -2544,6 +2546,7 @@ dependencies = [
  "meerai-session",
  "meerai-skills",
  "meerai-store",
+ "meerai-studio",
  "meerai-tools",
  "serde",
  "serde_json",
@@ -2744,6 +2747,37 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "meerai-studio"
+version = "0.4.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "getrandom 0.4.4",
+ "meerai-common",
+ "meerai-core",
+ "meerai-host",
+ "meerai-session",
+ "meerai-store",
+ "meerai-studio-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+]
+
+[[package]]
+name = "meerai-studio-core"
+version = "0.4.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

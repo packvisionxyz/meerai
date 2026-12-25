@@ -7,7 +7,7 @@ Compares interactive Agent mode (`RuntimeProfile::Agent`) and autonomous Hub mod
 | **Status** | Verified against the tree on 2026-12-03 |
 | **Audience** | Contributors, operators, security reviewers, and browser/TUI users |
 | **Scope** | `meerai-common/src/profile.rs`, `meerai-engine/src/{runtime,hub,host,host/opener,toolsets,custom_tools}.rs`, `meerai-mcp/src/{setup,workspace_config,auth}.rs`, `meerai-hub/src/{runner,workspace,workspace_catalog,blueprint,discovery,profile}.rs`, `meerai-web/src/server/hub.rs`, `meerai-web/app/` |
-| **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [threat-model.md](threat-model.md) · [harness-internals.md](harness-internals.md) · [AGENTS.md](../AGENTS.md) |
+| **Related** | [hub.md](hub.md) · [browser-ui.md](browser-ui.md) · [studio-mode-plan.md](studio-mode-plan.md) · [threat-model.md](threat-model.md) · [harness-internals.md](harness-internals.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
 
@@ -121,3 +121,10 @@ via `HubParkedReason::Env` until the operator or orchestrator fulfils it.
 1. **Orchestrator mode is locked to `auto`.** Hub normalizes orchestrator `approval_mode` to `"auto"` across creation, registration, updates, blueprint import, startup reconciliation, `set_session_mode`, `amend_run`, and the browser UI (`Auto (fixed)`). An optional **Delegate only** execution preset (also configurable via `orchestrator.delegate_only` in `.meerai/hub.yml`) restricts the Orchestrator's `allowed_tools` to read-only inspection plus `hub-*` coordination tools (and omits `subagent-run`) while keeping its `tool_profile` at `full` so workers are not clamped, and skips the workspace write lock so the Orchestrator wakes immediately while writing departments run in parallel.
 2. **Workers are strictly scoped and clamped.** Every worker's `approval_mode`, `tool_profile`, and capabilities (MCPs, subagents, tools, external dirs) clamp against the active orchestrator ceiling, Hub workspaces isolate worker sessions from mutating Hub routes (`403` in [`check_worker_session_guard`](../meerai-web/src/server/hub.rs)), and worker capability pickers expose only items discovered in the current workspace.
 3. **One active orchestrator per workspace, flat 2-level tree.** Cross-worker communication routes through the orchestrator; cross-workspace messaging is deny-by-default unless explicitly enabled via `hub_workspace_links`.
+
+## 7. Planned Third Profile: Studio Mode
+
+**Status: Planned.** A third strictly isolated profile — **Studio** (`RuntimeProfile::Studio`, `studio/meerai.db`, `MEERAI_STUDIO_*`, `/api/studio/*`, `studio_*`, `meerai-studio*`) — is planned for interactive creative and AI production ([studio-mode-plan.md](studio-mode-plan.md)).
+
+- **Hub vs. Studio boundary:** Hub owns background autonomous operations (persistent orchestrators, schedules, webhooks, channel connectors, inbox approvals). Studio owns interactive production (games, video, audio, design, AI prompts/evals, visual diffs, and exports).
+- **Strict isolation:** Neither profile inherits config, database rows, or vault secrets from the other. `meerai-hub` and `meerai-studio*` carry mutual `FORBID` crate-boundary rules in `scripts/check-crate-boundaries.py`. Put shared plumbing (`SessionHost`, `RoutingCoordinator`, `McpAuthService`, `MemoryScope`, `PolicyEngine`, `ExecutionWorld`, `LazyToolset`) only in neutral lower crates.

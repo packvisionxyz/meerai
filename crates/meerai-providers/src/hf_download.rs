@@ -221,6 +221,7 @@ impl HfDownloadManager {
 
             cmd.env_remove("MEERAI_VAULT_PASSPHRASE")
                 .env_remove("MEERAI_HUB_VAULT_PASSPHRASE")
+                .env_remove("MEERAI_STUDIO_VAULT_PASSPHRASE")
                 .env("HF_HUB_DISABLE_PROGRESS_BARS", "0")
                 .env("PYTHONUNBUFFERED", "1")
                 .stdin(Stdio::null())

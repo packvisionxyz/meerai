@@ -201,6 +201,8 @@ pub struct HealthResponse {
     pub exposure: String,
     pub port: u16,
     pub hub_enabled: bool,
+    #[serde(default)]
+    pub studio_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +218,8 @@ pub struct DaemonStatusResponse {
     pub auth_mode: String,
     pub cloudflare_access_enabled: bool,
     pub hub_enabled: bool,
+    #[serde(default)]
+    pub studio_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_root: Option<String>,
     pub started_at_ms: u64,
@@ -226,9 +230,13 @@ pub struct DaemonStatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_data_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_data_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_vault_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hub_vault_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_vault_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

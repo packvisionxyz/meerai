@@ -5,6 +5,8 @@ pub mod hub;
 pub mod mcp_auth;
 pub mod runtime;
 pub mod streamer;
+#[cfg(feature = "studio")]
+pub mod studio;
 pub mod toolsets;
 
 pub use custom_tools::CustomWorkspaceToolset;
@@ -26,6 +28,8 @@ pub use runtime::{
     ProfileBootConfig, ProfileRuntime, boot_profile_runtime, open_profile_store_and_secrets,
 };
 pub use streamer::ProviderStreamer;
+#[cfg(feature = "studio")]
+pub use studio::{StudioBootConfig, StudioRuntime, boot_studio_runtime};
 pub use toolsets::{
     AllowlistToolset, EngineAcpSpawner, build_policy, build_workspace_toolsets,
     build_workspace_toolsets_for_profile, last_loop_state, load_definitions_for_paths,

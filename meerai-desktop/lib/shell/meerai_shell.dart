@@ -11,12 +11,14 @@ import '../api/agent_api_client.dart';
 import '../api/hub_api_client.dart';
 import '../api/protocol_models.dart';
 import '../api/server_target.dart';
+import '../api/studio_api_client.dart';
 import '../bridge/rust_bridge.dart';
 import '../config/desktop_config.dart';
 import '../config/server_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../features/agent/agent_mode_view.dart';
 import '../features/hub/hub_mode_view.dart';
+import '../features/studio/studio_mode_view.dart';
 import '../plugins/desktop_plugin.dart';
 import '../plugins/plugin_manager.dart';
 import '../theme/app_theme.dart';
@@ -70,6 +72,7 @@ class MeeraiShell extends StatefulWidget {
     this.onRemoteServerUrlChanged,
     this.agentClientFactory,
     this.hubClientFactory,
+    this.studioClientFactory,
     this.ideLauncher,
   });
 
@@ -89,6 +92,7 @@ class MeeraiShell extends StatefulWidget {
   final ValueChanged<String?>? onRemoteServerUrlChanged;
   final AgentClientFactory? agentClientFactory;
   final HubClientFactory? hubClientFactory;
+  final StudioClientFactory? studioClientFactory;
   final IdeLauncher? ideLauncher;
 
   static final ValueNotifier<String?> startupWarning = ValueNotifier<String?>(
@@ -136,6 +140,7 @@ enum _SettingsSection {
   agentProviders,
   hubProviders,
   hubVault,
+  studioProviders,
   hfModels,
   access,
   plugins,
@@ -325,6 +330,13 @@ class _MeeraiShellState extends State<MeeraiShell> {
         agentSessionId: _chrome.agentActiveSession?.id,
       );
     }
+    if (mode == DesktopAppMode.studio) {
+      return ShellNavEntry(
+        mode: DesktopAppMode.studio,
+        studioProjectId: _chrome.studioActiveProjectId,
+        studioTab: _chrome.studioActiveTab,
+      );
+    }
     return ShellNavEntry(
       mode: DesktopAppMode.hub,
       hubWorkspace: _chrome.hubWorkspacePath,
@@ -473,6 +485,11 @@ class _MeeraiShellState extends State<MeeraiShell> {
         if (sid != null && _chrome.agentActiveSession?.id != sid) {
           await _chrome.onAgentNavigateTo?.call(sid);
         }
+      } else if (entry.mode == DesktopAppMode.studio) {
+        final pid = entry.studioProjectId;
+        if (pid != null) {
+          await _chrome.onStudioNavigateTo?.call(pid, tab: entry.studioTab);
+        }
       } else {
         final ws = entry.hubWorkspace;
         if (ws != null) {
@@ -504,6 +521,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
     if (!widget.controller.isRunning) return;
     if (mode == DesktopAppMode.agent) {
       _chrome.onAgentOpenCommandPalette?.call();
+    } else if (mode == DesktopAppMode.studio) {
+      _chrome.onStudioOpenSearch?.call();
     } else {
       _chrome.onHubOpenSearch?.call();
     }
@@ -579,6 +598,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
             onThemeModeChanged: widget.onThemeModeChanged,
             agentClientFactory: widget.agentClientFactory,
             hubClientFactory: widget.hubClientFactory,
+            studioClientFactory: widget.studioClientFactory,
             onAgentSettingsSaved: () => _chrome.onAgentReload?.call(),
             onRemoteServerUrlChanged: widget.onRemoteServerUrlChanged,
             onOpenShortcuts: () => unawaited(_openHelpDialog()),
@@ -676,15 +696,19 @@ class _MeeraiShellState extends State<MeeraiShell> {
   void _toggleLeftSidebar(DesktopAppMode mode) {
     if (mode == DesktopAppMode.hub) {
       _chrome.toggleHubLeftRail();
+    } else if (mode == DesktopAppMode.studio) {
+      _chrome.toggleStudioLeftRail();
     } else {
       _chrome.toggleAgentLeftRail();
     }
   }
 
   void _toggleRightPane(DesktopAppMode mode) {
-    if (!widget.controller.isRunning) return;
+    if (!widget.controller.isRunning && mode != DesktopAppMode.studio) return;
     if (mode == DesktopAppMode.hub) {
       _chrome.toggleHubRightRail();
+    } else if (mode == DesktopAppMode.studio) {
+      _chrome.toggleStudioRightRail();
     } else {
       _chrome.toggleAgentRightRail();
     }
@@ -702,6 +726,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
             _setMode(DesktopAppMode.agent),
         const SingleActivator(LogicalKeyboardKey.digit2, meta: true): () =>
             _setMode(DesktopAppMode.hub),
+        const SingleActivator(LogicalKeyboardKey.digit3, meta: true): () =>
+            _setMode(DesktopAppMode.studio),
         const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () =>
             _toggleLeftSidebar(mode),
         const SingleActivator(
@@ -763,6 +789,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
             _setMode(DesktopAppMode.agent),
         const SingleActivator(LogicalKeyboardKey.digit2, alt: true): () =>
             _setMode(DesktopAppMode.hub),
+        const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
+            _setMode(DesktopAppMode.studio),
         const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
             _toggleLeftSidebar(mode),
         const SingleActivator(LogicalKeyboardKey.keyG, alt: true): () =>
@@ -904,6 +932,14 @@ class _MeeraiShellState extends State<MeeraiShell> {
                 meta: true,
               ),
               onSelected: () => _setMode(DesktopAppMode.hub),
+            ),
+            PlatformMenuItem(
+              label: 'Studio Mode',
+              shortcut: const SingleActivator(
+                LogicalKeyboardKey.digit3,
+                meta: true,
+              ),
+              onSelected: () => _setMode(DesktopAppMode.studio),
             ),
             PlatformMenuItem(
               label: 'Toggle Sidebar',
@@ -1062,9 +1098,13 @@ class _MeeraiShellState extends State<MeeraiShell> {
           builder: (context, _) {
             final leftOpen = mode == DesktopAppMode.hub
                 ? _chrome.hubLeftRailOpen
+                : mode == DesktopAppMode.studio
+                ? _chrome.studioLeftRailOpen
                 : _chrome.agentLeftRailOpen;
             final leftWidth = mode == DesktopAppMode.hub
                 ? _chrome.hubLeftWidth
+                : mode == DesktopAppMode.studio
+                ? _chrome.studioLeftWidth
                 : _chrome.agentLeftWidth;
             final ready = controller.isRunning;
             final dockLeftZone = leftOpen;
@@ -1201,7 +1241,11 @@ class _MeeraiShellState extends State<MeeraiShell> {
                     ),
                     Expanded(
                       child: IndexedStack(
-                        index: mode == DesktopAppMode.agent ? 0 : 1,
+                        index: switch (mode) {
+                          DesktopAppMode.agent => 0,
+                          DesktopAppMode.hub => 1,
+                          DesktopAppMode.studio => 2,
+                        },
                         children: [
                           TickerMode(
                             enabled: mode == DesktopAppMode.agent,
@@ -1276,6 +1320,30 @@ class _MeeraiShellState extends State<MeeraiShell> {
                                   ),
                                 );
                               },
+                            ),
+                          ),
+                          TickerMode(
+                            enabled: mode == DesktopAppMode.studio,
+                            child: StudioModeView(
+                              daemonController: controller,
+                              chrome: _chrome,
+                              sidebarHeader: mode == DesktopAppMode.studio
+                                  ? sidebarHeader
+                                  : null,
+                              clientFactory: widget.studioClientFactory,
+                              pickDirectory: widget.pickDirectory,
+                              onOpenHub: () => _setMode(DesktopAppMode.hub),
+                              onOpenProviders: () => unawaited(
+                                _openSettingsModal(
+                                  initialSection:
+                                      _SettingsSection.studioProviders,
+                                ),
+                              ),
+                              onOpenGlobalSettings: () =>
+                                  unawaited(_openSettingsModal()),
+                              onNavStateChanged: () => _navHistory.record(
+                                _currentNavEntry(_modeNotifier.value),
+                              ),
                             ),
                           ),
                         ],
@@ -1362,6 +1430,8 @@ class _WindowTitleBar extends StatelessWidget {
         : chrome.hubAttentionCount;
     final rightOpen = mode == DesktopAppMode.hub
         ? chrome.hubRightRailOpen
+        : mode == DesktopAppMode.studio
+        ? chrome.studioRightRailOpen
         : chrome.agentRightRailOpen;
     final showTrafficLightPad =
         Platform.isMacOS && !Platform.environment.containsKey('FLUTTER_TEST');
@@ -1381,6 +1451,8 @@ class _WindowTitleBar extends StatelessWidget {
         ? _workspaceBasename(
             chrome.agentActiveSession?.cwd ?? chrome.agentWorkspaceRoot,
           )
+        : mode == DesktopAppMode.studio
+        ? (chrome.studioActiveProjectName ?? 'Studio')
         : (chrome.hubWorkspaceName?.trim().isNotEmpty == true
               ? chrome.hubWorkspaceName!.trim()
               : _workspaceBasename(chrome.hubWorkspacePath));
@@ -1393,6 +1465,8 @@ class _WindowTitleBar extends StatelessWidget {
                   fallback: 'New task',
                 )
               : '')
+        : mode == DesktopAppMode.studio
+        ? (chrome.studioActiveTab ?? '')
         : _cleanSessionTitle(
             chrome.hubActiveChatTitle,
             fallback: chrome.hubActiveAgentName?.trim().isNotEmpty == true
@@ -1407,6 +1481,8 @@ class _WindowTitleBar extends StatelessWidget {
           : (Platform.isMacOS ? 'Show sidebar (⌘B)' : 'Show sidebar (Ctrl+B)'),
       onPressed: mode == DesktopAppMode.hub
           ? chrome.toggleHubLeftRail
+          : mode == DesktopAppMode.studio
+          ? chrome.toggleStudioLeftRail
           : chrome.toggleAgentLeftRail,
       icon: SidebarIcon(
         size: 16,
@@ -1784,6 +1860,7 @@ class _SettingsAndVaultDialog extends StatefulWidget {
     this.onThemeModeChanged,
     this.agentClientFactory,
     this.hubClientFactory,
+    this.studioClientFactory,
     this.onAgentSettingsSaved,
     this.onRemoteServerUrlChanged,
     this.onOpenShortcuts,
@@ -1803,6 +1880,7 @@ class _SettingsAndVaultDialog extends StatefulWidget {
   final ValueChanged<DesktopThemeMode>? onThemeModeChanged;
   final AgentClientFactory? agentClientFactory;
   final HubClientFactory? hubClientFactory;
+  final StudioClientFactory? studioClientFactory;
   final VoidCallback? onAgentSettingsSaved;
   final ValueChanged<String?>? onRemoteServerUrlChanged;
   final VoidCallback? onOpenShortcuts;
@@ -1820,6 +1898,7 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
   late DesktopThemeMode _themeMode;
   late final AgentApiClient _agentClient;
   late final HubApiClient _hubClient;
+  late final StudioApiClient _studioClient;
   bool _dirty = false;
   bool _saving = false;
   bool _confirmingClose = false;
@@ -1860,6 +1939,9 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
     _hubClient = widget.hubClientFactory != null
         ? widget.hubClientFactory!(target)
         : HubApiClient(target: target, bridge: widget.bridge);
+    _studioClient = widget.studioClientFactory != null
+        ? widget.studioClientFactory!(target)
+        : StudioApiClient(target: target);
     widget.requestedTabIndex.addListener(_onRequestedTabChanged);
     widget.openSettingsSignal?.addListener(_onOpenSignalUpdated);
     widget.controller.addListener(_onControllerUpdated);
@@ -1875,6 +1957,7 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
     widget.pluginManager?.removeListener(_onPluginsUpdated);
     _agentClient.close();
     _hubClient.close();
+    _studioClient.dispose();
     super.dispose();
   }
 
@@ -2138,6 +2221,19 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
                 label: 'Secrets Vault',
                 keywords: 'hub secrets env environment variables vault',
                 section: _SettingsSection.hubVault,
+                badgeColor: null,
+              ),
+            ],
+          ),
+          (
+            'STUDIO',
+            [
+              (
+                key: const Key('settings-nav-studio-providers'),
+                icon: Icons.auto_awesome_mosaic_outlined,
+                label: 'Studio Providers',
+                keywords: 'studio providers api key model isolated vault',
+                section: _SettingsSection.studioProviders,
                 badgeColor: null,
               ),
             ],
@@ -2464,6 +2560,12 @@ class _SettingsAndVaultDialogState extends State<_SettingsAndVaultDialog> {
           _SettingsSection.hubVault => _HubEnvVaultView(
             client: _hubClient,
             daemonRunning: controller.isRunning,
+          ),
+          _SettingsSection.studioProviders => ProviderVaultPanel(
+            key: const ValueKey('studio-providers-view'),
+            adapter: ProviderVaultAdapter.studio(_studioClient),
+            daemonRunning: controller.isRunning,
+            pickDirectory: pickDir,
           ),
         },
       ),
@@ -3037,25 +3139,32 @@ class _ModeDropdownButton extends StatelessWidget {
     return PopupMenu<DesktopAppMode>(
       key: buttonKey,
       tooltip: Platform.isMacOS
-          ? 'Switch mode (⌘1 / ⌘2)'
-          : 'Switch mode (Alt+1 / Alt+2)',
+          ? 'Switch mode (⌘1 / ⌘2 / ⌘3)'
+          : 'Switch mode (Alt+1 / Alt+2 / Alt+3)',
       offset: Offset(0, compact ? 4 : 6),
-      menuWidth: 210,
+      menuWidth: 250,
       onSelected: onChanged,
       items: [
         MenuItem<DesktopAppMode>(
           itemKey: const Key('mode-switcher-agent'),
           value: DesktopAppMode.agent,
           label: 'Agent',
-          subtitle: 'Build, debug, and ship',
+          subtitle: 'Code & chat in one workspace',
           selected: mode == DesktopAppMode.agent,
         ),
         MenuItem<DesktopAppMode>(
           itemKey: const Key('mode-switcher-hub'),
           value: DesktopAppMode.hub,
           label: 'Hub',
-          subtitle: 'Coordinate workspaces and teams',
+          subtitle: 'Automate teams, schedules & channels',
           selected: mode == DesktopAppMode.hub,
+        ),
+        MenuItem<DesktopAppMode>(
+          itemKey: const Key('mode-switcher-studio'),
+          value: DesktopAppMode.studio,
+          label: 'Studio',
+          subtitle: 'Create games, video, audio, design & AI',
+          selected: mode == DesktopAppMode.studio,
         ),
       ],
       child: Container(

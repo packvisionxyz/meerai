@@ -70,5 +70,6 @@ void main() {
     expect(DesktopConfig.fromYaml('').activeMode, DesktopAppMode.agent);
     expect(DesktopAppMode.fromWire('unknown'), DesktopAppMode.agent);
     expect(DesktopAppMode.fromWire('hub'), DesktopAppMode.hub);
+    expect(DesktopAppMode.fromWire('studio'), DesktopAppMode.studio);
   });
 }

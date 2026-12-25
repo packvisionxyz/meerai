@@ -283,6 +283,11 @@ Spec: `harness-spec.md`, `harness-internals.md`, `architecture.md`, `token-effic
 - Hub is an integrated mode of `meerai daemon` mounted at `/api/hub/`; no `meerai hub` or
   `meerai serve`. Agent and Hub profiles isolate config dirs, data dirs, vaults, and stores.
   `meerai-tui` keeps zero hub code.
+- Hub vs. planned Studio boundary: Hub (`meerai-hub`, `/api/hub/*`, `hub_*`) owns background
+  autonomous operations (schedules, webhooks, connectors, inbox); planned Studio (`meerai-studio*`,
+  `/api/studio/*`, `studio_*`, see `docs/studio-mode-plan.md`) owns interactive creative and AI
+  production. Enforce mutual `FORBID` between `meerai-hub` and `meerai-studio*`; never add Studio
+  features to Hub or Hub features to Studio. Put shared plumbing in neutral lower crates.
 - Hub settings live in the Hub `Settings` tab (`Workspace`, `Orchestrator`, `Providers & models`,
   `Appearance`); Hub never reads Agent provider state.
 - `validate_state_changing_with_method` requires JSON content type only for `POST`/`PUT`/`PATCH`;

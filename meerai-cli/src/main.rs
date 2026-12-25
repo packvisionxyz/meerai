@@ -341,21 +341,15 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    if let Some(CliSubcommand::Config { hub, ref command }) = cli.subcommand {
-        let profile = if hub {
-            RuntimeProfile::Hub
-        } else {
-            RuntimeProfile::Agent
-        };
+    if let Some(CliSubcommand::Config {
+        profile,
+        ref command,
+    }) = cli.subcommand
+    {
         return config_cmd::run(profile, command);
     }
 
-    if let Some(CliSubcommand::Auth { hub, command }) = cli.subcommand {
-        let profile = if hub {
-            RuntimeProfile::Hub
-        } else {
-            RuntimeProfile::Agent
-        };
+    if let Some(CliSubcommand::Auth { profile, command }) = cli.subcommand {
         return run_auth(profile, command).await;
     }
 

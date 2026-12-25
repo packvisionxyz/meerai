@@ -10,7 +10,6 @@ use meerai_acp::{
 use meerai_agents::spawn_worker;
 use meerai_common::definitions::{DefinitionCatalog, validate_agent_model};
 use meerai_common::hooks::load_hooks_for_run;
-use meerai_common::profile::RuntimeProfile;
 use meerai_common::providers::{
     CustomProviderSpec, ProviderAuthKind, ProviderCatalog, canonical_provider_id, check_key_status,
     is_bundled_provider, normalize_custom_provider_id, tracks_model_history,
@@ -454,7 +453,7 @@ impl SessionHost {
             .mcp
             .as_ref()
             .and_then(|mcp| mcp.trusted_hash(project_root));
-        if self.paths.profile == meerai_common::profile::RuntimeProfile::Hub {
+        if self.paths.profile.is_workspace_agnostic() {
             return meerai_mcp::build_hub_workspace_setup(project_root, trusted).servers;
         }
         meerai_mcp::build_setup(self.paths.config_dir.as_deref(), project_root, trusted).servers
@@ -498,7 +497,7 @@ impl SessionHost {
         merged: &meerai_common::settings::AppSettings,
         hooks_count: usize,
     ) -> HostInfoSnapshot {
-        let has_workspace = self.paths.profile != RuntimeProfile::Hub
+        let has_workspace = !self.paths.profile.is_workspace_agnostic()
             && !self.workspace_root.as_os_str().is_empty();
         let (definitions, git_branch, mcp_servers) = if has_workspace {
             let project_root = find_project_root(&self.workspace_root);
@@ -964,7 +963,7 @@ impl SessionOpener for SessionHost {
     }
 
     fn workspace_root(&self) -> Option<PathBuf> {
-        (self.paths.profile != RuntimeProfile::Hub && !self.workspace_root.as_os_str().is_empty())
+        (!self.paths.profile.is_workspace_agnostic() && !self.workspace_root.as_os_str().is_empty())
             .then(|| self.workspace_root.clone())
     }
 
@@ -1266,7 +1265,7 @@ impl SessionOpener for SessionHost {
                 rt.active_provider = provider_id.clone();
             }
         }
-        let reload = if context_changed && self.paths.profile != RuntimeProfile::Hub {
+        let reload = if context_changed && !self.paths.profile.is_workspace_agnostic() {
             Some(self.reload_config().await?)
         } else {
             None
@@ -1875,7 +1874,7 @@ impl SessionOpener for SessionHost {
     async fn reload_config(&self) -> Result<HostReloadOutcome> {
         let (user, merged, mut warnings) = self.load_merged_settings();
         *self.lock_user_settings() = user.clone();
-        let has_workspace = self.paths.profile != RuntimeProfile::Hub
+        let has_workspace = !self.paths.profile.is_workspace_agnostic()
             && !self.workspace_root.as_os_str().is_empty();
         let (system_prompt, hook_entries) = if has_workspace {
             let project_root = find_project_root(&self.workspace_root);

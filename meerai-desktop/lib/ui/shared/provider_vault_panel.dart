@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/agent_api_client.dart';
 import '../../api/hub_api_client.dart';
+import '../../api/studio_api_client.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
@@ -145,6 +146,44 @@ class ProviderVaultAdapter {
       setLlamaServerCacheDir: client.setLlamaServerCacheDir,
       cleanLlamaServerCache: client.cleanLlamaServerCache,
       loadHfModels: client.fetchHfModels,
+    );
+  }
+
+  factory ProviderVaultAdapter.studio(StudioApiClient client) {
+    return ProviderVaultAdapter(
+      profileLabel: 'Studio',
+      subtitle:
+          'Isolated Studio provider credentials and OAuth tokens. Never shared with Agent or Hub unless copied.',
+      showSampling: false,
+      loadCatalog: client.fetchProvidersCatalog,
+      setApiKey: (id, key) async {
+        await client.setProviderApiKey(id, key);
+        return client.fetchProvidersCatalog();
+      },
+      setBaseUrl: (id, url) async {
+        await client.setProviderBaseUrl(id, url);
+        return client.fetchProvidersCatalog();
+      },
+      removeCredential: (id) async {
+        await client.deleteProviderCredential(id);
+        return client.fetchProvidersCatalog();
+      },
+      saveCustomProvider: (body) async {
+        await client.saveCustomProvider(body);
+        return client.fetchProvidersCatalog();
+      },
+      deleteCustomProvider: (id) async {
+        await client.deleteCustomProvider(id);
+        return client.fetchProvidersCatalog();
+      },
+      startChatGptLogin: client.startChatGptLogin,
+      pasteChatGptLogin: (id, attemptId, input) async {
+        await client.pasteChatGptLogin(id, attemptId, input);
+        return client.fetchProvidersCatalog();
+      },
+      cancelChatGptLogin: client.cancelChatGptLogin,
+      copyFromAgent: client.copyProvidersFromAgent,
+      probeProviderModels: client.probeProviderModels,
     );
   }
 

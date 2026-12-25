@@ -56,6 +56,16 @@ class ShellChromeState extends ChangeNotifier {
   bool hubDiagnoseOpen = false;
   double hubLeftWidth = 240;
   double hubRightWidth = 360;
+
+  bool studioLeftRailOpen = true;
+  bool studioRightRailOpen = true;
+  double studioLeftWidth = 240;
+  double studioRightWidth = 320;
+  String? studioActiveProjectId;
+  String? studioActiveProjectName;
+  String? studioActiveKind;
+  List<String> studioActiveModules = const [];
+  String? studioActiveTab;
   String? hubWorkspacePath;
   String? hubWorkspaceName;
   String? hubActiveAgentId;
@@ -110,6 +120,11 @@ class ShellChromeState extends ChangeNotifier {
   ValueChanged<String>? onHubAckNotification;
   VoidCallback? onHubAckAllNotifications;
   VoidCallback? onHubClearNotifications;
+
+  VoidCallback? onStudioNewProject;
+  VoidCallback? onStudioOpenSearch;
+  VoidCallback? onStudioRefresh;
+  Future<void> Function(String projectId, {String? tab})? onStudioNavigateTo;
 
   void toggleAgentLeftRail() {
     agentLeftRailOpen = !agentLeftRailOpen;
@@ -172,6 +187,45 @@ class ShellChromeState extends ChangeNotifier {
 
   void toggleHubDiagnose({bool? open}) {
     hubDiagnoseOpen = open ?? !hubDiagnoseOpen;
+    _emit();
+  }
+
+  void toggleStudioLeftRail() {
+    studioLeftRailOpen = !studioLeftRailOpen;
+    _emit();
+  }
+
+  void toggleStudioRightRail({bool? open}) {
+    studioRightRailOpen = open ?? !studioRightRailOpen;
+    _emit();
+  }
+
+  void setStudioLeftWidth(double width) {
+    final next = width.clamp(200.0, 420.0);
+    if (studioLeftWidth == next) return;
+    studioLeftWidth = next;
+    _emit();
+  }
+
+  void setStudioRightWidth(double width) {
+    final next = width.clamp(260.0, 540.0);
+    if (studioRightWidth == next) return;
+    studioRightWidth = next;
+    _emit();
+  }
+
+  void updateStudio({
+    required String? activeProjectId,
+    required String? activeProjectName,
+    required String? activeKind,
+    required List<String> activeModules,
+    required String? activeTab,
+  }) {
+    studioActiveProjectId = activeProjectId;
+    studioActiveProjectName = activeProjectName;
+    studioActiveKind = activeKind;
+    studioActiveModules = activeModules;
+    studioActiveTab = activeTab;
     _emit();
   }
 

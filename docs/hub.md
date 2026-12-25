@@ -10,7 +10,7 @@ secretary plus subordinate workers) without a terminal attached.
 | **Status** | Hub v2 is implemented: persistent Assistant (Secretary) orchestrator, on-demand ephemeral and scheduled workers, per-worker-type memory (`worker_type:<id>`), soft termination preserving run history, and a chat-first minimalist Assistant UI in `meerai-desktop` with all workspace management (`General`, `Team & Helpers`, `Tasks & Activity`, `Automations`, `Knowledge`, `Safety & Integrations`) inside the `Workspace & Team` modal. The legacy browser SPA and Hub Flow Board are archived under `archive/`. §2 and §9 record the original design and rollout. |
 | **Audience** | Maintainers of `meerai-hub`, `meerai-cli`, `meerai-host`, `meerai-agents`, `meerai-session`, `meerai-store`, `meerai-mcp`, and security review |
 | **Scope** | `meerai-hub` as the hub **engine** (no socket, no lock, `HubEngine::dispatch`), mounted by `meerai-daemon` under `/api/hub/` on the same port, store schema v20, `"hub"` in `meerai-mcp` `RESERVED_SERVER_NAMES`, and shared-layer hooks in `meerai-agents`, `meerai-session`, `meerai-store`, and `meerai-host`. `meerai web` and `meerai tui` are the two top-level commands; there is no `meerai hub`. `meerai-tui` keeps zero hub code and zero `meerai-hub` dependency. |
-| **Related** | [architecture.md](architecture.md) · [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [threat-model.md](threat-model.md) · [AGENTS.md](../AGENTS.md) |
+| **Related** | [architecture.md](architecture.md) · [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [studio-mode-plan.md](studio-mode-plan.md) · [threat-model.md](threat-model.md) · [AGENTS.md](../AGENTS.md) |
 
 ## 1. Overview
 
@@ -58,6 +58,15 @@ frameworks, and bot integrations". The hub is none of those: it is a standalone 
 in `meerai-hub` (separate from `meerai-web` and [browser-ui.md](browser-ui.md)), staying
 loopback-only, single-operator, in-process over `tokio` tasks and `SessionRegistry`, with no
 built-in chat-bot SDKs (external channels connect via generic keyed webhooks and MCP servers).
+
+**Boundary with planned Studio mode.** Hub (`meerai-hub`, `/api/hub/*`, `hub_*`) owns background
+autonomous operations: persistent orchestrators, scheduled runs, webhooks, channel connectors,
+escalations, and inbox approvals. Interactive creative and AI production workbenches — timelines,
+3D/2D/audio/design canvases, generative asset provenance, and prompt/eval labs — belong to the
+planned isolated **Studio** profile (`meerai-studio*`, `/api/studio/*`, `studio_*`; see
+[studio-mode-plan.md](studio-mode-plan.md)). Keep `meerai-hub` strictly separate from
+`meerai-studio*` (mutual `FORBID` in `scripts/check-crate-boundaries.py`); place shared plumbing
+only in neutral lower crates.
 
 ## 2. Baseline before the hub (evidence)
 

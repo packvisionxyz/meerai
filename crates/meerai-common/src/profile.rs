@@ -8,12 +8,15 @@ use crate::settings::{default_config_dir, default_data_dir};
 pub const AGENT_PASSPHRASE_ENV: &str = "MEERAI_VAULT_PASSPHRASE";
 pub const HUB_PASSPHRASE_ENV: &str = "MEERAI_HUB_VAULT_PASSPHRASE";
 pub const HUB_DB_ENV: &str = "MEERAI_HUB_DB_PATH";
+pub const STUDIO_PASSPHRASE_ENV: &str = "MEERAI_STUDIO_VAULT_PASSPHRASE";
+pub const STUDIO_DB_ENV: &str = "MEERAI_STUDIO_DB_PATH";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RuntimeProfile {
     #[default]
     Agent,
     Hub,
+    Studio,
 }
 
 impl RuntimeProfile {
@@ -21,6 +24,7 @@ impl RuntimeProfile {
         match self {
             Self::Agent => "agent",
             Self::Hub => "hub",
+            Self::Studio => "studio",
         }
     }
 
@@ -28,7 +32,12 @@ impl RuntimeProfile {
         match self {
             Self::Agent => AGENT_PASSPHRASE_ENV,
             Self::Hub => HUB_PASSPHRASE_ENV,
+            Self::Studio => STUDIO_PASSPHRASE_ENV,
         }
+    }
+
+    pub fn is_workspace_agnostic(self) -> bool {
+        matches!(self, Self::Hub | Self::Studio)
     }
 }
 
@@ -59,6 +68,18 @@ impl RuntimePaths {
                 let config_dir = default_config_dir().map(|dir| dir.join("hub"));
                 let data_dir = default_data_dir().map(|dir| dir.join("hub"));
                 let db_path = non_empty_env_path(HUB_DB_ENV)
+                    .or_else(|| data_dir.as_ref().map(|dir| dir.join("meerai.db")));
+                Self {
+                    profile,
+                    config_dir,
+                    data_dir,
+                    db_path,
+                }
+            }
+            RuntimeProfile::Studio => {
+                let config_dir = default_config_dir().map(|dir| dir.join("studio"));
+                let data_dir = default_data_dir().map(|dir| dir.join("studio"));
+                let db_path = non_empty_env_path(STUDIO_DB_ENV)
                     .or_else(|| data_dir.as_ref().map(|dir| dir.join("meerai.db")));
                 Self {
                     profile,
@@ -103,6 +124,12 @@ impl RuntimePaths {
                 )?;
                 Store::open(path)
             }
+            RuntimeProfile::Studio => {
+                let path = self.db_path.as_deref().context(
+                    "no studio database path available (set HOME, XDG_DATA_HOME, or MEERAI_STUDIO_DB_PATH)",
+                )?;
+                Store::open(path)
+            }
         }
     }
 
@@ -117,7 +144,7 @@ impl RuntimePaths {
                     Some(dir.clone())
                 }
             }),
-            RuntimeProfile::Hub => self
+            RuntimeProfile::Hub | RuntimeProfile::Studio => self
                 .db_path
                 .as_deref()
                 .and_then(Path::parent)
@@ -188,5 +215,64 @@ mod tests {
     fn hub_profile_requires_explicit_or_resolved_db_path() {
         let hub = RuntimePaths::for_dirs(RuntimeProfile::Hub, None, None, None);
         assert!(hub.open_store().is_err());
+    }
+
+    #[test]
+    fn studio_profile_is_isolated_and_requires_db_path() {
+        let root =
+            std::env::temp_dir().join(format!("meerai-studio-profile-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let agent = RuntimePaths::for_dirs(
+            RuntimeProfile::Agent,
+            Some(root.join("cfg")),
+            Some(root.join("data")),
+            Some(root.join("data/meerai.db")),
+        );
+        let hub = RuntimePaths::for_dirs(
+            RuntimeProfile::Hub,
+            Some(root.join("cfg/hub")),
+            Some(root.join("data/hub")),
+            Some(root.join("data/hub/meerai.db")),
+        );
+        let studio = RuntimePaths::for_dirs(
+            RuntimeProfile::Studio,
+            Some(root.join("cfg/studio")),
+            Some(root.join("data/studio")),
+            Some(root.join("data/studio/meerai.db")),
+        );
+
+        assert_ne!(agent.config_dir, studio.config_dir);
+        assert_ne!(hub.config_dir, studio.config_dir);
+        assert_ne!(agent.data_dir, studio.data_dir);
+        assert_ne!(hub.data_dir, studio.data_dir);
+        assert_ne!(agent.db_path, studio.db_path);
+        assert_ne!(hub.db_path, studio.db_path);
+        assert_ne!(agent.passphrase_env(), studio.passphrase_env());
+        assert_ne!(hub.passphrase_env(), studio.passphrase_env());
+        assert_eq!(studio.passphrase_env(), STUDIO_PASSPHRASE_ENV);
+        assert!(RuntimeProfile::Studio.is_workspace_agnostic());
+        assert!(RuntimeProfile::Hub.is_workspace_agnostic());
+        assert!(!RuntimeProfile::Agent.is_workspace_agnostic());
+
+        let studio_no_db = RuntimePaths::for_dirs(RuntimeProfile::Studio, None, None, None);
+        assert!(studio_no_db.open_store().is_err());
+
+        let agent_store = agent.open_store().unwrap();
+        let studio_store = studio.open_store().unwrap();
+        crate::settings::save_user_settings(
+            &agent_store,
+            &crate::settings::AppSettings {
+                active_provider: Some("openai".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            crate::settings::load_user_settings(&studio_store)
+                .unwrap()
+                .active_provider,
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

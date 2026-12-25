@@ -15,7 +15,7 @@ use meerai_common::definitions::{
     AgentDefinition, SkillDefinition, load_workspace_only_definitions,
 };
 use meerai_common::hooks::load_hooks_for_run;
-use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+use meerai_common::profile::RuntimePaths;
 use meerai_common::providers::{
     ProviderCatalog, RuntimeProviderState, canonical_provider_id, resolve_credential,
 };
@@ -1725,7 +1725,8 @@ impl SessionHost {
 
     pub fn load_merged_settings(&self) -> (AppSettings, AppSettings, Vec<String>) {
         let user = self.user_settings_snapshot();
-        if self.paths.profile == RuntimeProfile::Hub || self.workspace_root.as_os_str().is_empty() {
+        if self.paths.profile.is_workspace_agnostic() || self.workspace_root.as_os_str().is_empty()
+        {
             return (user.clone(), user, Vec::new());
         }
         let project_root = find_project_root(&self.workspace_root);

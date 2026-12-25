@@ -2,10 +2,11 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
-pub const SENSITIVE_ENV_NAMES: [&str; 56] = [
+pub const SENSITIVE_ENV_NAMES: [&str; 57] = [
     "MEERAI_API_KEY",
     "MEERAI_VAULT_PASSPHRASE",
     "MEERAI_HUB_VAULT_PASSPHRASE",
+    "MEERAI_STUDIO_VAULT_PASSPHRASE",
     "OPENAI_API_KEY",
     "OPENROUTER_API_KEY",
     "OPEN_ROUTER_API_KEY",
@@ -171,6 +172,7 @@ mod tests {
         assert!(is_sensitive_env_with("WEBHOOK_SIGNING_KEY", &[]));
         assert!(is_sensitive_env_with("MEERAI_VAULT_PASSPHRASE", &[]));
         assert!(is_sensitive_env_with("MEERAI_HUB_VAULT_PASSPHRASE", &[]));
+        assert!(is_sensitive_env_with("MEERAI_STUDIO_VAULT_PASSPHRASE", &[]));
         assert!(is_sensitive_env_with("SOME_PASSPHRASE", &[]));
         assert!(is_sensitive_env_with("AWS_SHARED_CREDENTIALS_FILE", &[]));
         assert!(is_sensitive_env_with("DOCKER_CONFIG", &[]));

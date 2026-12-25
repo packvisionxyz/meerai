@@ -344,6 +344,15 @@ class _SettingsWindowState extends State<SettingsWindow> {
                       label: const Text('Open Hub'),
                     ),
                     const SizedBox(width: 6),
+                    OutlinedButton.icon(
+                      style: AppButtonStyles.compactOutlined(context),
+                      onPressed: widget.onSwitchMode == null
+                          ? null
+                          : () => widget.onSwitchMode!(DesktopAppMode.studio),
+                      icon: const Icon(Icons.auto_awesome_mosaic_outlined, size: 13.5),
+                      label: const Text('Open Studio'),
+                    ),
+                    const SizedBox(width: 6),
                     if (controller.ownership == DaemonOwnership.managed)
                       OutlinedButton(
                         style: AppButtonStyles.compactOutlined(context),

@@ -80,6 +80,7 @@ mod providers;
 mod respond;
 mod sessions;
 mod settings;
+mod studio;
 mod workspace;
 
 use crate::lock::DaemonLock;
@@ -106,8 +107,10 @@ pub struct DaemonRuntimeInfo {
     pub config_dir: Option<String>,
     pub agent_data_dir: Option<String>,
     pub hub_data_dir: Option<String>,
+    pub studio_data_dir: Option<String>,
     pub agent_vault_mode: Option<String>,
     pub hub_vault_mode: Option<String>,
+    pub studio_vault_mode: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -123,6 +126,7 @@ pub struct ServeConfig {
     pub cloudflare_certs_url_override: Option<String>,
     pub lock_dir: Option<PathBuf>,
     pub hub: Option<HubMountConfig>,
+    pub studio: Option<StudioMountConfig>,
     pub runtime_info: Option<DaemonRuntimeInfo>,
 }
 
@@ -140,8 +144,22 @@ impl ServeConfig {
             cloudflare_certs_url_override: None,
             lock_dir: None,
             hub: None,
+            studio: None,
             runtime_info: None,
         }
+    }
+}
+
+#[derive(Clone)]
+pub struct StudioMountConfig {
+    pub engine: meerai_studio::StudioEngine,
+    pub opener: Arc<dyn SessionOpener>,
+    pub registry: Arc<SessionRegistry>,
+}
+
+impl std::fmt::Debug for StudioMountConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StudioMountConfig").finish_non_exhaustive()
     }
 }
 
@@ -209,6 +227,7 @@ struct AppState {
     oauth_seq: AtomicU64,
     oauth_attempts: Mutex<HashMap<String, ActiveOAuthAttempt>>,
     hub: Option<Arc<HubMount>>,
+    studio: Option<Arc<StudioMount>>,
 }
 
 impl AppState {
@@ -224,8 +243,18 @@ struct HubMount {
     instructions: Arc<dyn crate::server::hub_instructions::OrchestratorInstructionWriter>,
 }
 
+struct StudioMount {
+    engine: meerai_studio::StudioEngine,
+    opener: Arc<dyn SessionOpener>,
+    registry: Arc<SessionRegistry>,
+}
+
 pub fn is_hub_path(path: &str) -> bool {
     path == "/api/hub" || path.starts_with("/api/hub/")
+}
+
+pub fn is_studio_path(path: &str) -> bool {
+    path == "/api/studio" || path.starts_with("/api/studio/")
 }
 
 fn validate_serve_config(config: &ServeConfig) -> anyhow::Result<Option<CloudflareAccessVerifier>> {
@@ -347,6 +376,13 @@ pub async fn start_server(
             instructions: mount.instructions,
         })
     });
+    let studio = config.studio.map(|mount| {
+        Arc::new(StudioMount {
+            engine: mount.engine,
+            opener: mount.opener,
+            registry: mount.registry,
+        })
+    });
 
     let origin_policy = OriginPolicy::for_exposure(
         config.exposure,
@@ -378,6 +414,7 @@ pub async fn start_server(
         oauth_seq: AtomicU64::new(0),
         oauth_attempts: Mutex::new(HashMap::new()),
         hub,
+        studio,
     });
 
     spawn_file_changes_watcher(&state, stop_rx.clone());
@@ -422,6 +459,9 @@ pub async fn start_server(
         while conns.join_next().await.is_some() {}
         if let Some(hub) = state.hub.as_ref() {
             hub.engine.shutdown_wait().await;
+        }
+        if let Some(studio) = state.studio.as_ref() {
+            studio.engine.shutdown_wait().await;
         }
         Ok(())
     });
@@ -530,6 +570,14 @@ fn hub_not_mounted() -> Response<RespBody> {
         StatusCode::NOT_FOUND,
         ApiErrorCode::NotFound,
         "hub mode is not enabled on this server",
+    )
+}
+
+fn studio_not_mounted() -> Response<RespBody> {
+    json_error(
+        StatusCode::NOT_FOUND,
+        ApiErrorCode::NotFound,
+        "studio mode is not enabled on this server",
     )
 }
 
@@ -769,6 +817,13 @@ async fn dispatch_request_inner(
         return hub::dispatch_hub_api(&state, mount, req, method, path).await;
     }
 
+    if is_studio_path(path) {
+        let Some(mount) = state.studio.as_ref() else {
+            return studio_not_mounted();
+        };
+        return studio::dispatch_studio_api(&state, mount, req, method, path).await;
+    }
+
     match *method {
         Method::GET => match path {
             "/api/commands" => handle_commands(),
@@ -932,6 +987,7 @@ fn handle_health(state: &AppState) -> Response<RespBody> {
             exposure: state.exposure.as_str().to_string(),
             port: state.bind_addr.port(),
             hub_enabled: state.hub.is_some(),
+            studio_enabled: state.studio.is_some(),
         },
     )
 }
@@ -1117,13 +1173,16 @@ async fn handle_daemon_status(state: &AppState) -> Response<RespBody> {
             auth_mode: state.auth_mode.as_str().to_string(),
             cloudflare_access_enabled: state.cloudflare.is_some(),
             hub_enabled: state.hub.is_some(),
+            studio_enabled: state.studio.is_some(),
             workspace_root,
             started_at_ms: state.started_at_ms,
             config_dir: runtime.and_then(|r| r.config_dir.clone()),
             agent_data_dir: runtime.and_then(|r| r.agent_data_dir.clone()),
             hub_data_dir: runtime.and_then(|r| r.hub_data_dir.clone()),
+            studio_data_dir: runtime.and_then(|r| r.studio_data_dir.clone()),
             agent_vault_mode: runtime.and_then(|r| r.agent_vault_mode.clone()),
             hub_vault_mode: runtime.and_then(|r| r.hub_vault_mode.clone()),
+            studio_vault_mode: runtime.and_then(|r| r.studio_vault_mode.clone()),
         },
     )
 }

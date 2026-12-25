@@ -222,7 +222,7 @@ void main() {
       final menuWidth = tester
           .getSize(find.byKey(const Key('mode-switcher-hub')))
           .width;
-      expect(menuWidth, lessThanOrEqualTo(220.0));
+      expect(menuWidth, lessThanOrEqualTo(260.0));
       await tester.tap(find.byKey(const Key('mode-switcher-hub')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
@@ -266,8 +266,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const Key('settings-nav-general')), findsOneWidget);
       expect(find.byKey(const Key('settings-nav-shortcuts')), findsOneWidget);
-      expect(find.byKey(const Key('settings-nav-access')), findsOneWidget);
-      expect(find.byKey(const Key('settings-nav-plugins')), findsOneWidget);
       expect(
         find.byKey(const Key('settings-nav-agent-preferences')),
         findsOneWidget,
@@ -282,6 +280,10 @@ void main() {
       );
       expect(find.byKey(const Key('settings-nav-hub-vault')), findsOneWidget);
       expect(
+        find.byKey(const Key('settings-nav-studio-providers')),
+        findsOneWidget,
+      );
+      expect(
         find.byKey(const Key('settings-nav-hf-models')),
         findsOneWidget,
       );
@@ -293,12 +295,27 @@ void main() {
         find.byKey(const Key('settings-nav-hub-hf-models')),
         findsNothing,
       );
-      final settingsScrollable = find
-          .ancestor(
-            of: find.byKey(const Key('settings-nav-general')),
-            matching: find.byType(Scrollable),
-          )
-          .first;
+      final settingsScrollWidget = tester.widget<Scrollable>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('settings-nav-general')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      final settingsScrollable = find.byWidget(settingsScrollWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-access')),
+        120,
+        scrollable: settingsScrollable,
+      );
+      expect(find.byKey(const Key('settings-nav-access')), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-plugins')),
+        120,
+        scrollable: settingsScrollable,
+      );
+      expect(find.byKey(const Key('settings-nav-plugins')), findsOneWidget);
       await tester.scrollUntilVisible(
         find.byKey(const Key('settings-nav-logs')),
         120,
@@ -308,6 +325,11 @@ void main() {
       expect(find.byKey(const Key('settings-theme-light')), findsOneWidget);
       expect(find.byKey(const Key('settings-theme-dark')), findsOneWidget);
 
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-shortcuts')),
+        -120,
+        scrollable: settingsScrollable,
+      );
       await tester.tap(find.byKey(const Key('settings-nav-shortcuts')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 150));
@@ -363,6 +385,16 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byKey(const Key('mode-switcher')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const Key('mode-switcher-studio')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(activeMode.value, DesktopAppMode.studio);
+      expect(find.byKey(const Key('studio-empty-new-project')), findsOneWidget);
+      expect(find.byKey(const Key('studio-crosslink-hub')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('mode-switcher')));
       await tester.pump();

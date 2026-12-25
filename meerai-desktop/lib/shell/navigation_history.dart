@@ -9,6 +9,9 @@ class ShellNavEntry {
     this.hubWorkspace,
     this.hubAgentId,
     this.hubSessionId,
+    this.studioProjectId,
+    this.studioAssetId,
+    this.studioTab,
   });
 
   final DesktopAppMode mode;
@@ -16,6 +19,9 @@ class ShellNavEntry {
   final String? hubWorkspace;
   final String? hubAgentId;
   final String? hubSessionId;
+  final String? studioProjectId;
+  final String? studioAssetId;
+  final String? studioTab;
 
   @override
   bool operator ==(Object other) {
@@ -25,7 +31,10 @@ class ShellNavEntry {
         other.agentSessionId == agentSessionId &&
         other.hubWorkspace == hubWorkspace &&
         other.hubAgentId == hubAgentId &&
-        other.hubSessionId == hubSessionId;
+        other.hubSessionId == hubSessionId &&
+        other.studioProjectId == studioProjectId &&
+        other.studioAssetId == studioAssetId &&
+        other.studioTab == studioTab;
   }
 
   @override
@@ -35,6 +44,9 @@ class ShellNavEntry {
     hubWorkspace,
     hubAgentId,
     hubSessionId,
+    studioProjectId,
+    studioAssetId,
+    studioTab,
   );
 }
 
@@ -68,7 +80,11 @@ class ShellNavigationHistory extends ChangeNotifier {
               (active.hubWorkspace == entry.hubWorkspace &&
                   active.hubSessionId == null &&
                   entry.hubSessionId != null));
-      if (agentBootstrap || hubBootstrap) {
+      final studioBootstrap =
+          entry.mode == DesktopAppMode.studio &&
+          active.studioProjectId == null &&
+          entry.studioProjectId != null;
+      if (agentBootstrap || hubBootstrap || studioBootstrap) {
         _entries[_index] = entry;
         notifyListeners();
         return;

@@ -15,7 +15,7 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 pub const MIN_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
-const RESERVED_SERVER_NAMES: [&str; 11] = [
+const RESERVED_SERVER_NAMES: [&str; 12] = [
     "code",
     "lsp",
     "sac",
@@ -27,6 +27,7 @@ const RESERVED_SERVER_NAMES: [&str; 11] = [
     "subagent",
     "workspace",
     "hub",
+    "studio",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,4 +409,19 @@ struct RawTools {
 pub struct TrustedProject {
     pub project_root: PathBuf,
     pub hash: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserves_studio_server_name() {
+        assert!(validate_server_name("studio").is_err());
+        let parsed =
+            parse_config(br#"{"mcpServers":{"studio":{"command":"echo","args":["hi"]}}}"#).unwrap();
+        assert!(parsed.servers.is_empty());
+        assert_eq!(parsed.warnings.len(), 1);
+        assert!(parsed.warnings[0].contains("studio"));
+    }
 }

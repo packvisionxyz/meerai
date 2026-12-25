@@ -554,9 +554,11 @@ fn daemon_and_auth_dtos_round_trip() {
         exposure: "local_only".to_string(),
         port: 28860,
         hub_enabled: true,
+        studio_enabled: true,
     };
     let health_json = serde_json::to_value(&health).unwrap();
     assert_eq!(health_json["hubEnabled"], true);
+    assert_eq!(health_json["studioEnabled"], true);
     assert_eq!(
         serde_json::from_value::<HealthResponse>(health_json).unwrap(),
         health
@@ -572,13 +574,16 @@ fn daemon_and_auth_dtos_round_trip() {
         auth_mode: "cloudflare_access_or_secret".to_string(),
         cloudflare_access_enabled: true,
         hub_enabled: true,
+        studio_enabled: true,
         workspace_root: Some("/tmp/ws".to_string()),
         started_at_ms: 1_700_000_000_000,
         config_dir: Some("/tmp/cfg".to_string()),
         agent_data_dir: Some("/tmp/data".to_string()),
         hub_data_dir: Some("/tmp/data/hub".to_string()),
+        studio_data_dir: Some("/tmp/data/studio".to_string()),
         agent_vault_mode: Some("keychain".to_string()),
         hub_vault_mode: Some("passphrase".to_string()),
+        studio_vault_mode: Some("passphrase".to_string()),
     };
     let daemon_json = serde_json::to_value(&daemon).unwrap();
     assert_eq!(daemon_json["cloudflareAccessEnabled"], true);
@@ -596,6 +601,17 @@ fn daemon_and_auth_dtos_round_trip() {
     assert_eq!(
         serde_json::from_value::<BootstrapTokenResponse>(bootstrap_json).unwrap(),
         bootstrap
+    );
+
+    let ev = crate::studio::StudioSseEvent::ProjectUpdated {
+        project_id: "stu_1".to_string(),
+    };
+    let ev_json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(ev_json["type"], "project_updated");
+    assert_eq!(ev_json["data"]["project_id"], "stu_1");
+    assert_eq!(
+        serde_json::from_value::<crate::studio::StudioSseEvent>(ev_json).unwrap(),
+        ev
     );
 
     let login = AuthLoginRequest {

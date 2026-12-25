@@ -80,7 +80,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
     let paths = cfg
         .paths
         .unwrap_or_else(|| RuntimePaths::resolve(cfg.profile));
-    let project_workspace = (cfg.profile != RuntimeProfile::Hub)
+    let project_workspace = (!cfg.profile.is_workspace_agnostic())
         .then_some(cfg.workspace_root.as_deref())
         .flatten();
     let project_root = project_workspace.map(find_project_root);
@@ -126,6 +126,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
     let (provider_env_key, model_env_key) = match paths.profile {
         RuntimeProfile::Agent => ("MEERAI_PROVIDER", "MEERAI_MODEL"),
         RuntimeProfile::Hub => ("MEERAI_HUB_PROVIDER", "MEERAI_HUB_MODEL"),
+        RuntimeProfile::Studio => ("MEERAI_STUDIO_PROVIDER", "MEERAI_STUDIO_MODEL"),
     };
     let env_provider = non_empty_env(provider_env_key);
     let active_provider = cfg
@@ -224,7 +225,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         Arc::new(HookEngine::default())
     };
 
-    let host_workspace_root = if cfg.profile == RuntimeProfile::Hub {
+    let host_workspace_root = if cfg.profile.is_workspace_agnostic() {
         PathBuf::new()
     } else {
         cfg.workspace_root.unwrap_or_default()

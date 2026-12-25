@@ -19,6 +19,7 @@ meerai-hub = { workspace = true }
 meerai-policy = { workspace = true }
 meerai-session = { workspace = true }
 meerai-store = { workspace = true }
+meerai-studio = { workspace = true }
 meerai-protocol = { workspace = true }
 
 anyhow = { workspace = true }

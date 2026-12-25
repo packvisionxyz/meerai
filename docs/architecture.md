@@ -7,7 +7,7 @@ Crate layout, dependency direction, and build surfaces for the meerai workspace.
 | **Status** | Verified against the tree on 2026-12-07 |
 | **Audience** | Contributors and reviewers |
 | **Scope** | Workspace crates, dependency direction, build surfaces, design boundaries |
-| **Related** | [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [agent-vs-hub.md](agent-vs-hub.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) · [AGENTS.md](../AGENTS.md) |
+| **Related** | [harness-spec.md](harness-spec.md) · [harness-internals.md](harness-internals.md) · [agent-vs-hub.md](agent-vs-hub.md) · [studio-mode-plan.md](studio-mode-plan.md) · [desktop-and-remote-access.md](desktop-and-remote-access.md) · [AGENTS.md](../AGENTS.md) |
 
 Agent mode serves the terminal, headless CLI, and the standalone Flutter desktop app (`meerai-desktop`). These surfaces share runtime composition in `meerai-engine` and the host interface in `meerai-host`. Session history is the source of truth; clients render projections of that history.
 
@@ -22,6 +22,8 @@ Hub mode is served through the headless `meerai daemon` HTTP/SSE API and rendere
 ## 2. Planned
 
 Defer a new provider trait until a backend needs an abstraction beyond genai. The [harness specification](harness-spec.md) owns milestones; the [browser UI](browser-ui.md) and [ACP](acp.md) documents own their follow-ups.
+
+A third isolated profile, **Studio** (`RuntimeProfile::Studio`), is in progress (see [studio-mode-plan.md](studio-mode-plan.md)): Phase 1 kernel crates (`meerai-studio-core`, `meerai-studio`), SQLite v21, `/api/studio/*`, and the `meerai-desktop` Studio shell/template gallery are implemented, while `meerai-studio-physics`, `meerai-studio-render`, and Studio Phases 2–9 remain Planned. `scripts/check-crate-boundaries.py` enforces mutual `FORBID` edges between `meerai-hub` and `meerai-studio*` and forbids `meerai-studio*` in `meerai-tui`. Shared plumbing stays in neutral lower crates.
 
 ## 3. Design boundaries
 

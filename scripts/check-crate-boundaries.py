@@ -12,12 +12,20 @@ ONLY = {
     "meerai-commands": frozenset(),
     "meerai-protocol": frozenset({"serde"}),
     "meerai-client-core": frozenset({"comrak", "meerai-commands", "serde", "serde_json"}),
+    "meerai-studio-core": frozenset({"serde", "serde_json", "thiserror", "sha2"}),
 }
 FORBID = {
     "meerai-tui": frozenset({
         "meerai-acp", "meerai-hub", "meerai-mcp", "meerai-providers", "meerai-tools", "meerai-daemon",
+        "meerai-studio", "meerai-studio-core", "meerai-studio-render", "meerai-studio-physics",
     }),
-    "meerai-hub": frozenset({"meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm"}),
+    "meerai-hub": frozenset({
+        "meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm",
+        "meerai-studio", "meerai-studio-core", "meerai-studio-render", "meerai-studio-physics",
+    }),
+    "meerai-studio": frozenset({
+        "meerai-hub", "meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm",
+    }),
 }
 
 

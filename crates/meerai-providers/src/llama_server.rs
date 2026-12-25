@@ -385,6 +385,7 @@ impl LlamaServerManager {
                 .arg(port.to_string())
                 .env_remove("MEERAI_VAULT_PASSPHRASE")
                 .env_remove("MEERAI_HUB_VAULT_PASSPHRASE")
+                .env_remove("MEERAI_STUDIO_VAULT_PASSPHRASE")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())

@@ -9,6 +9,7 @@ pub mod providers;
 pub mod requests;
 pub mod session;
 pub mod settings;
+pub mod studio;
 pub mod transcript;
 pub mod workspace;
 

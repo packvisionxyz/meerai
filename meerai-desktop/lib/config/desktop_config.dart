@@ -6,7 +6,8 @@ import 'package:yaml/yaml.dart';
 
 enum DesktopAppMode {
   agent('agent', 'Agent'),
-  hub('hub', 'Hub');
+  hub('hub', 'Hub'),
+  studio('studio', 'Studio');
 
   const DesktopAppMode(this.wireName, this.label);
   final String wireName;
@@ -16,6 +17,8 @@ enum DesktopAppMode {
     switch (raw?.trim().toLowerCase()) {
       case 'hub':
         return DesktopAppMode.hub;
+      case 'studio':
+        return DesktopAppMode.studio;
       default:
         return DesktopAppMode.agent;
     }

@@ -469,7 +469,7 @@ pub struct McpAuthService {
 impl McpAuthService {
     pub fn vault_scope(&self, project_root: &Path) -> String {
         match self.paths.profile {
-            RuntimeProfile::Hub => canonical_path_string(project_root),
+            RuntimeProfile::Hub | RuntimeProfile::Studio => canonical_path_string(project_root),
             RuntimeProfile::Agent => self
                 .paths
                 .config_dir
@@ -546,7 +546,7 @@ impl McpAuthService {
 
     pub fn setup_report(&self, project_root: &Path) -> McpSetupReport {
         let trusted = self.trusted_hash(project_root);
-        if self.paths.profile == RuntimeProfile::Hub {
+        if self.paths.profile.is_workspace_agnostic() {
             build_hub_workspace_setup(project_root, trusted.as_deref())
         } else {
             build_setup(
