@@ -966,6 +966,162 @@ pub struct DotLottieStepResponse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSnapshotDto {
+    pub id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+    pub image_rel_path: String,
+    pub width_px: i64,
+    pub height_px: i64,
+    pub content_sha256: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadSnapshotRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub png_bytes_len_hint: Option<usize>,
+    pub png_hex: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurntableCaptureRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub scene_id: String,
+    #[serde(default)]
+    pub colorway: String,
+    #[serde(default = "default_snap_size")]
+    pub width: u32,
+    #[serde(default = "default_snap_size")]
+    pub height: u32,
+}
+
+fn default_snap_size() -> u32 {
+    64
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurntableCaptureResponse {
+    pub snapshots: Vec<StudioSnapshotDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicsSimulateRequest {
+    pub raw_physics: String,
+    #[serde(default = "default_ticks")]
+    pub ticks: u32,
+    #[serde(default = "default_dt")]
+    pub dt: f32,
+}
+
+fn default_ticks() -> u32 {
+    120
+}
+fn default_dt() -> f32 {
+    1.0 / 60.0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicsBodyStateDto {
+    pub id: String,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub resting: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicsSimulateResponse {
+    pub world_id: String,
+    pub ticks: u32,
+    pub dt: f32,
+    pub bodies: Vec<PhysicsBodyStateDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpineEvalRequest {
+    pub raw_spine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<String>,
+    #[serde(default)]
+    pub time_s: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpineEvalResponse {
+    pub license_notice: String,
+    pub bone_count: usize,
+    pub path_constraints_evaluated: usize,
+    pub physics_constraints_evaluated: usize,
+    pub clipping_attachments_preserved: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodegenPreviewRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_runtime: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodegenFileDto {
+    pub rel_path: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodegenPreviewResponse {
+    pub files: Vec<CodegenFileDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartPlaytestRequest {
+    pub command_display: String,
+    #[serde(default)]
+    pub operator_confirmed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopPlaytestRequest {
+    pub run_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioPlaytestRunDto {
+    pub id: String,
+    pub project_id: String,
+    pub command_display: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    pub started_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at_ms: Option<i64>,
+    pub non_sandboxed_disclosure: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum StudioSseEvent {
     ProjectUpdated {

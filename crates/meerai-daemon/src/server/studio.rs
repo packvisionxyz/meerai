@@ -1,37 +1,42 @@
 use meerai_protocol::studio::{
     AiSdkCodegenRequest, AiSdkCodegenResponse, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
     AtlasPlacementDto, AudioBounceRequest, AudioBounceResponse, AudioWaveformResponse,
-    AuditDesignRequest, AuditDesignResponse, ComputedRectDto, ConvertSubtitlesRequest,
-    ConvertSubtitlesResponse, CopyStudioProvidersResponse, CreateStudioProjectRequest,
-    DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
+    AuditDesignRequest, AuditDesignResponse, CodegenFileDto, CodegenPreviewRequest,
+    CodegenPreviewResponse, ComputedRectDto, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
+    CopyStudioProvidersResponse, CreateStudioProjectRequest, DesignAuditIssueDto,
+    DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
     ExportDesignCodeRequest, ExportDesignCodeResponse, ExportDesignTokensRequest,
     ExportDesignTokensResponse, InspectOtelTraceResponse, LayoutScreenRequest,
     LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse, McpLabToolBudgetDto,
     MotionReframeRequest, MotionReframeResponse, OtelSpanDto, PackAtlasRequest, PackAtlasResponse,
-    ReframedElementDto, RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse,
-    SliceSpritesheetRequest, SliceSpritesheetResponse, SpriteSliceRectDto,
-    StoreStudioMcpCredentialsRequest, StudioAssetDto, StudioAssetEdgeDto, StudioAssetsResponse,
-    StudioConstitutionResponse, StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse,
-    StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse,
-    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
-    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
-    StudioMcpProjectRequest, StudioProjectDto, StudioProjectsResponse, StudioSseEvent,
-    StudioTemplateDto, StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse,
-    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
-    TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
+    PhysicsBodyStateDto, PhysicsSimulateRequest, PhysicsSimulateResponse, ReframedElementDto,
+    RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse, SliceSpritesheetRequest,
+    SliceSpritesheetResponse, SpineEvalRequest, SpineEvalResponse, SpriteSliceRectDto,
+    StartPlaytestRequest, StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto,
+    StudioAssetEdgeDto, StudioAssetsResponse, StudioConstitutionResponse, StudioDocumentResponse,
+    StudioEvalRunDto, StudioEvalRunsResponse, StudioGraphResponse, StudioIndexSummaryDto,
+    StudioJobDto, StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto,
+    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
+    StudioMcpPresetDto, StudioMcpProjectRequest, StudioPlaytestRunDto, StudioProjectDto,
+    StudioProjectsResponse, StudioSnapshotDto, StudioSseEvent, StudioTemplateDto,
+    StudioTemplatesResponse, StudioWorkerDto, StudioWorkersResponse, TimelineOtioRequest,
+    TimelineOtioResponse, TimelineRenderPlanRequest, TimelineRenderPlanResponse,
+    TranscriptCutRequest, TranscriptCutResponse, TurntableCaptureRequest, TurntableCaptureResponse,
     UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
     UpdateStudioMcpConfigRequest, UpdateStudioModulesRequest, UpdateStudioWorkerRequest,
-    ValidateA2aCardRequest, ValidateA2aCardResponse,
+    UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
-    StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioProject, StudioToolProfile,
+    StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioPlaytestRun, StudioProject,
+    StudioSnapshotRecord, StudioSnapshotSource, StudioToolProfile,
 };
 use meerai_studio::{
     AiSdkTarget, ArenaModelTarget, ArenaRunInput, AtlasPackRequest, AtlasSpriteInput,
     CreateStudioProjectInput, DesignCodegenTarget, DiffLineKind, DispatchWorkerInput, EvalRunInput,
-    McpLabProbeInput, McpToolSpec, StudioError, StudioEvent, StudioTemplateCategory,
-    StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput, WcagTarget,
+    McpLabProbeInput, McpToolSpec, PLAYTEST_NON_SANDBOXED_DISCLOSURE, Scene3dNode, Scene3dSpec,
+    StudioError, StudioEvent, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
+    UpdateStudioWorkerInput, WcagTarget,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -1009,6 +1014,204 @@ async fn dispatch_post(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/snapshots/turntable")
+            {
+                let body: TurntableCaptureRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let spec = Scene3dSpec {
+                    id: body.scene_id,
+                    background: [14, 18, 26],
+                    colorway: body.colorway,
+                    nodes: vec![Scene3dNode {
+                        id: "root_mesh".to_string(),
+                        center: [0.0, 0.0, 0.0],
+                        radius: 1.0,
+                        color: [72, 132, 255],
+                    }],
+                };
+                return match mount.engine.capture_turntable_snapshots(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    &spec,
+                    body.width,
+                    body.height,
+                ) {
+                    Ok(snaps) => json_response(
+                        StatusCode::CREATED,
+                        &TurntableCaptureResponse {
+                            snapshots: snaps.into_iter().map(map_snapshot).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/snapshots") {
+                let body: UploadSnapshotRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let Ok(png_bytes) = decode_hex_bytes(&body.png_hex) else {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        "invalid pngHex payload",
+                    );
+                };
+                return match mount.engine.upload_desktop_snapshot(
+                    project_id,
+                    body.asset_id.as_deref(),
+                    StudioSnapshotSource::WorkingTree,
+                    body.width_px,
+                    body.height_px,
+                    &png_bytes,
+                ) {
+                    Ok(snap) => json_response(StatusCode::CREATED, &map_snapshot(snap)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/physics/simulate-step")
+            {
+                let body: PhysicsSimulateRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.simulate_project_physics(
+                    project_id,
+                    &body.raw_physics,
+                    body.ticks,
+                    body.dt,
+                ) {
+                    Ok(res) => json_response(
+                        StatusCode::OK,
+                        &PhysicsSimulateResponse {
+                            world_id: res.world_id,
+                            ticks: res.ticks,
+                            dt: res.dt,
+                            bodies: res
+                                .bodies
+                                .into_iter()
+                                .map(|b| PhysicsBodyStateDto {
+                                    id: b.id,
+                                    position: b.position,
+                                    velocity: b.velocity,
+                                    resting: b.resting,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/spine/evaluate")
+            {
+                let body: SpineEvalRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.evaluate_project_spine(
+                    project_id,
+                    &body.raw_spine,
+                    body.animation.as_deref(),
+                    body.time_s,
+                ) {
+                    Ok(res) => json_response(
+                        StatusCode::OK,
+                        &SpineEvalResponse {
+                            license_notice: res.license_notice,
+                            bone_count: res.bones.len(),
+                            path_constraints_evaluated: res.path_constraints_evaluated,
+                            physics_constraints_evaluated: res.physics_constraints_evaluated,
+                            clipping_attachments_preserved: res.clipping_attachments_preserved,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/codegen/preview")
+            {
+                let body: CodegenPreviewRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .preview_game_codegen(project_id, body.target_runtime.as_deref())
+                {
+                    Ok(files) => json_response(
+                        StatusCode::OK,
+                        &CodegenPreviewResponse {
+                            files: files
+                                .into_iter()
+                                .map(|f| CodegenFileDto {
+                                    rel_path: f.rel_path,
+                                    content: f.content,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/codegen/apply")
+            {
+                let body: CodegenPreviewRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .apply_game_codegen(project_id, body.target_runtime.as_deref())
+                {
+                    Ok(files) => json_response(
+                        StatusCode::OK,
+                        &CodegenPreviewResponse {
+                            files: files
+                                .into_iter()
+                                .map(|f| CodegenFileDto {
+                                    rel_path: f.rel_path,
+                                    content: f.content,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/playtest/start")
+            {
+                let body: StartPlaytestRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.start_playtest_run(
+                    project_id,
+                    &body.command_display,
+                    body.operator_confirmed,
+                ) {
+                    Ok(run) => json_response(StatusCode::CREATED, &map_playtest(run)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/playtest/stop")
+            {
+                let body: StopPlaytestRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.stop_playtest_run(project_id, &body.run_id) {
+                    Ok(run) => json_response(StatusCode::OK, &map_playtest(run)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/reindex") {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.reindex_project(project_id) {
@@ -1731,6 +1934,45 @@ fn handle_get_asset_file(
         .header(http::header::CONTENT_SECURITY_POLICY, "default-src 'none'")
         .body(Full::new(Bytes::from(bytes)).boxed())
         .unwrap_or_else(|_| internal_error("failed to build asset file response"))
+}
+
+fn map_snapshot(s: StudioSnapshotRecord) -> StudioSnapshotDto {
+    StudioSnapshotDto {
+        id: s.id,
+        project_id: s.project_id,
+        asset_id: s.asset_id,
+        source_kind: s.source_kind.as_str().to_string(),
+        source_ref: s.source_ref,
+        image_rel_path: s.image_rel_path,
+        width_px: s.width_px,
+        height_px: s.height_px,
+        content_sha256: s.content_sha256,
+        created_at_ms: s.created_at_ms,
+    }
+}
+
+fn map_playtest(r: StudioPlaytestRun) -> StudioPlaytestRunDto {
+    StudioPlaytestRunDto {
+        id: r.id,
+        project_id: r.project_id,
+        command_display: r.command_display,
+        state: r.state.as_str().to_string(),
+        exit_code: r.exit_code,
+        started_at_ms: r.started_at_ms,
+        ended_at_ms: r.ended_at_ms,
+        non_sandboxed_disclosure: PLAYTEST_NON_SANDBOXED_DISCLOSURE.to_string(),
+    }
+}
+
+fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, ()> {
+    let trimmed = hex.trim();
+    if trimmed.len() % 2 != 0 {
+        return Err(());
+    }
+    (0..trimmed.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&trimmed[i..i + 2], 16).map_err(|_| ()))
+        .collect()
 }
 
 fn map_eval_run(run: StudioEvalRun) -> StudioEvalRunDto {
@@ -2854,6 +3096,168 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(step.next_state, "play");
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn phase8_game_routes_serve_turntable_physics_spine_codegen_and_playtest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Game P8".to_string(),
+                root_path: tmp.path().join("game_p8_http"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: Some("threejs_webgpu".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine,
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let tt: TurntableCaptureResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/snapshots/turntable",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&TurntableCaptureRequest {
+                asset_id: None,
+                scene_id: "hero".to_string(),
+                colorway: "cobalt".to_string(),
+                width: 32,
+                height: 32,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tt.snapshots.len(), 6);
+
+        let phys: PhysicsSimulateResponse = client
+            .post(format!("{base}/api/studio/projects/{}/physics/simulate-step", project.id))
+            .header("Origin", &origin)
+            .json(&PhysicsSimulateRequest {
+                raw_physics: r#"{"id":"w","ground_y":0.0,"bodies":[{"id":"b","position":[0,4,0],"collider":{"type":"box","half_extents":[0.5,0.5,0.5]}}]}"#.to_string(),
+                ticks: 120,
+                dt: 1.0 / 60.0,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(phys.bodies[0].resting);
+
+        let spine: SpineEvalResponse = client
+            .post(format!("{base}/api/studio/projects/{}/spine/evaluate", project.id))
+            .header("Origin", &origin)
+            .json(&SpineEvalRequest {
+                raw_spine: r#"{"version":"4.2","bones":[{"name":"root"}],"path":[{"name":"p","bones":["root"]}],"physics":[{"name":"ph","bone":"root"}],"clipping":[{"name":"c"}]}"#.to_string(),
+                animation: Some("idle".to_string()),
+                time_s: 0.2,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(spine.license_notice.contains("Clean-room"));
+        assert_eq!(spine.path_constraints_evaluated, 1);
+
+        let cg: CodegenPreviewResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/codegen/apply",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&CodegenPreviewRequest {
+                target_runtime: Some("threejs_webgpu".to_string()),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cg.files.len(), 9);
+
+        let unconfirmed = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/playtest/start",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&StartPlaytestRequest {
+                command_display: "pnpm dev".to_string(),
+                operator_confirmed: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unconfirmed.status(), StatusCode::CONFLICT);
+
+        let started: StudioPlaytestRunDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/playtest/start",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&StartPlaytestRequest {
+                command_display: "pnpm dev".to_string(),
+                operator_confirmed: true,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(started.non_sandboxed_disclosure.contains("NOT a sandbox"));
+
+        let stopped: StudioPlaytestRunDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/playtest/stop",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&StopPlaytestRequest { run_id: started.id })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(stopped.state, "exited");
 
         server.shutdown().await.unwrap();
     }

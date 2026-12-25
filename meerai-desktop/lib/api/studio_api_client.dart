@@ -1166,6 +1166,105 @@ class StudioApiClient {
     );
     return json['nextState']?.toString() ?? currentState;
   }
+
+  Future<int> captureTurntable(
+    String projectId, {
+    required String sceneId,
+    String colorway = 'cobalt',
+    int width = 64,
+    int height = 64,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/snapshots/turntable',
+        body: {
+          'sceneId': sceneId,
+          'colorway': colorway,
+          'width': width,
+          'height': height,
+        },
+      ),
+      'captureTurntable',
+    );
+    final list = json['snapshots'] as List<dynamic>? ?? const [];
+    return list.length;
+  }
+
+  Future<String> simulatePhysics(
+    String projectId, {
+    required String rawPhysics,
+    int ticks = 120,
+    double dt = 1.0 / 60.0,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/physics/simulate-step',
+        body: {'rawPhysics': rawPhysics, 'ticks': ticks, 'dt': dt},
+      ),
+      'simulatePhysics',
+    );
+    return jsonEncode(json);
+  }
+
+  Future<String> evaluateSpine(
+    String projectId, {
+    required String rawSpine,
+    String? animation,
+    double timeS = 0.0,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
+        body: {
+          'rawSpine': rawSpine,
+          if (animation != null) 'animation': animation,
+          'timeS': timeS,
+        },
+      ),
+      'evaluateSpine',
+    );
+    return '${json['licenseNotice']} (bones: ${json['boneCount']}, path: ${json['pathConstraintsEvaluated']}, physics: ${json['physicsConstraintsEvaluated']})';
+  }
+
+  Future<int> applyGameCodegen(
+    String projectId, {
+    String? targetRuntime,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/codegen/apply',
+        body: {
+          if (targetRuntime != null) 'targetRuntime': targetRuntime,
+        },
+      ),
+      'applyGameCodegen',
+    );
+    final list = json['files'] as List<dynamic>? ?? const [];
+    return list.length;
+  }
+
+  Future<String> startPlaytest(
+    String projectId, {
+    required String commandDisplay,
+    required bool operatorConfirmed,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/playtest/start',
+        body: {
+          'commandDisplay': commandDisplay,
+          'operatorConfirmed': operatorConfirmed,
+        },
+      ),
+      'startPlaytest',
+    );
+    return json['id']?.toString() ?? '';
+  }
 }
 
 class TimelineRenderPlanInfo {

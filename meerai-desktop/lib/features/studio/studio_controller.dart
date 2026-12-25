@@ -75,7 +75,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
       id: 'exports',
       label: 'Exports',
       section: 'Workspace',
-      phaseLabel: 'Phase 5-8',
     ),
   ];
 
@@ -179,7 +178,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: '3D Models & Splats',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
       StudioNavCategory(
         id: 'game_2d',
@@ -192,21 +190,18 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Spine & AnimSM',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
       StudioNavCategory(
         id: 'game_vfx',
         label: 'VFX & Shaders',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
       StudioNavCategory(
         id: 'game_maps',
         label: 'Maps & Levels',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
       StudioNavCategory(
         id: 'game_screens',
@@ -219,14 +214,12 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Narrative',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
       StudioNavCategory(
         id: 'game_physics',
         label: 'Physics',
         section: 'Game',
         moduleId: 'game',
-        phaseLabel: 'Phase 8',
       ),
     ]);
   }
@@ -237,7 +230,6 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: '3D Staging',
         section: '3D Stage',
         moduleId: 'spatial_3d',
-        phaseLabel: 'Phase 8',
       ),
     );
   }

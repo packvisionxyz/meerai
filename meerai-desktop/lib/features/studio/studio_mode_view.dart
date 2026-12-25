@@ -21,10 +21,14 @@ import 'viewports/constitution_view.dart';
 import 'viewports/design_canvas_view.dart';
 import 'viewports/design_tokens_view.dart';
 import 'viewports/eval_matrix_view.dart';
+import 'viewports/game_workbench_views.dart';
 import 'viewports/mcp_lab_view.dart';
+import 'viewports/model_3d_viewport.dart';
 import 'viewports/motion_editor_view.dart';
+import 'viewports/physics_sandbox_view.dart';
 import 'viewports/prompt_arena_view.dart';
 import 'viewports/screen_designer_view.dart';
+import 'viewports/spine_editor_view.dart';
 import 'viewports/sprite_workshop_view.dart';
 import 'viewports/video_nle_view.dart';
 import 'viewports/worker_jobs_view.dart';
@@ -663,6 +667,42 @@ class _StudioStage extends StatelessWidget {
                 projectId: current.id,
               ),
               'motion_graphics' => MotionEditorView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'game_3d' => Model3DViewport(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'spatial_staging' => Model3DViewport(
+                client: controller.client,
+                projectId: current.id,
+                spatialMode: true,
+              ),
+              'game_spine' => SpineEditorView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'game_physics' => PhysicsSandboxView(
+                client: controller.client,
+                projectId: current.id,
+              ),
+              'game_vfx' => const SimpleGameToolView(
+                title: 'GFX / VFX & Shaders',
+                subtitle: 'Validates .vfx.json emitters, .wgsl/.glsl shaders, and *.tsl.ts schemas.',
+                badge: 'VFX / TSL',
+              ),
+              'game_maps' => const SimpleGameToolView(
+                title: 'Maps & Levels',
+                subtitle: 'Inspects .map3d.json modular placements, Gaussian splats, and .map2d.json/.tmj/.ldtk tilemaps.',
+                badge: 'Maps 2D/3D',
+              ),
+              'game_narrative' => const SimpleGameToolView(
+                title: 'Narrative & Dialogue Graph',
+                subtitle: 'Simulates branching choices and audits dead-end nodes and missing locale keys.',
+                badge: 'Narrative',
+              ),
+              'exports' => CodeWiringView(
                 client: controller.client,
                 projectId: current.id,
               ),

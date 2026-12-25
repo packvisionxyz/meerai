@@ -38,6 +38,8 @@ meerai-skills = { path = "crates/meerai-skills" }
 meerai-store = { path = "crates/meerai-store" }
 meerai-studio = { path = "crates/meerai-studio" }
 meerai-studio-core = { path = "crates/meerai-studio-core" }
+meerai-studio-physics = { path = "crates/meerai-studio-physics" }
+meerai-studio-render = { path = "crates/meerai-studio-render" }
 meerai-syntax = { path = "crates/meerai-syntax" }
 meerai-tools = { path = "crates/meerai-tools" }
 meerai-tui = { path = "crates/meerai-tui" }

@@ -3,6 +3,7 @@ pub mod audio;
 pub mod design;
 pub mod engine;
 pub mod error;
+pub mod game;
 pub mod indexer;
 pub mod mcp;
 pub mod scaffold;
@@ -28,11 +29,13 @@ pub use engine::{
     CreateStudioProjectInput, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
 };
 pub use error::StudioError;
+pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;
 pub use indexer::{
     SafeAssetFile, StudioDocumentData, StudioGraphData, StudioIndexSummary, is_sensitive_rel_path,
     resolve_safe_path,
 };
 pub use mcp::{StudioMcpCatalogEntry, UpdateStudioMcpConfigInput};
+pub use meerai_studio_core::game::{SPINE_LICENSE_NOTICE, SpinePoseResult};
 pub use meerai_studio_core::kernel::{
     STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, StudioKindId, StudioManifest,
     StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,
@@ -43,6 +46,7 @@ pub use meerai_studio_core::kernel::{
 pub use meerai_studio_core::sprite::{
     AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput, SpriteSliceRect,
 };
+pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
 pub use workers::{
     DispatchWorkerInput, StudioConstitutionDocument, StudioWorkerView, UpdateStudioWorkerInput,
 };

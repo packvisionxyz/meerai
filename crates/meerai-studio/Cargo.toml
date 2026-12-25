@@ -17,6 +17,8 @@ meerai-host = { workspace = true }
 meerai-mcp = { workspace = true }
 meerai-store = { workspace = true }
 meerai-studio-core = { workspace = true }
+meerai-studio-physics = { workspace = true }
+meerai-studio-render = { workspace = true }
 
 anyhow = { workspace = true }
 getrandom = { workspace = true }

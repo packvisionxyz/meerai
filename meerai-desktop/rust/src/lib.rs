@@ -381,6 +381,88 @@ pub extern "C" fn meerai_studio_audio_mix_bounce(daw_ptr: *const u8, daw_len: us
     }))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_spine_pose(
+    skel_ptr: *const u8,
+    skel_len: usize,
+    time_s: f64,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(skel_ptr, skel_len)?;
+        let skel =
+            meerai_studio_core::game::parse_spine_skeleton(&raw).map_err(|e| e.to_string())?;
+        let pose = meerai_studio_core::game::evaluate_spine_pose(&skel, None, time_s);
+        serde_json::to_string(&pose).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_physics_world_step(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    ticks: u32,
+    dt: f32,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(spec_ptr, spec_len)?;
+        let spec =
+            meerai_studio_physics::parse_physics_world(&raw).map_err(|e| e.to_string())?;
+        let res = meerai_studio_physics::simulate_physics_ticks(&spec, ticks, dt);
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_scene3d_render(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    width: u32,
+    height: u32,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(spec_ptr, spec_len)?;
+        let spec: meerai_studio_render::Scene3dSpec =
+            serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let frame = meerai_studio_render::render_scene3d_rgba8(
+            &spec,
+            meerai_studio_render::CameraOrbit::default(),
+            width,
+            height,
+        );
+        serde_json::to_string(&serde_json::json!({
+            "width": frame.width,
+            "height": frame.height,
+            "byteLen": frame.rgba8.len(),
+        }))
+        .map_err(|e| e.to_string())
+    }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_studio_scene3d_pick(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    width: u32,
+    height: u32,
+    x: u32,
+    y: u32,
+) -> BridgeBuf {
+    guard_bridge(std::panic::AssertUnwindSafe(|| {
+        let raw = read_utf8(spec_ptr, spec_len)?;
+        let spec: meerai_studio_render::Scene3dSpec =
+            serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let hit = meerai_studio_render::pick_scene3d_node(
+            &spec,
+            meerai_studio_render::CameraOrbit::default(),
+            width,
+            height,
+            x,
+            y,
+        );
+        serde_json::to_string(&hit).map_err(|e| e.to_string())
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +604,18 @@ mod tests {
         };
         unsafe { meerai_bridge_free_buf(ab_buf) };
         assert!(ab_str.contains("wavSizeBytes"));
+
+        let ph = r#"{"id":"p","bones":[],"bodies":[{"id":"b","position":[0,2,0],"collider":{"type":"box","half_extents":[0.5,0.5,0.5]}}]}"#;
+        let ph_buf = meerai_studio_physics_world_step(ph.as_ptr(), ph.len(), 60, 1.0 / 60.0);
+        assert!(!ph_buf.is_err);
+        unsafe { meerai_bridge_free_buf(ph_buf) };
+
+        let sc3 = r#"{"id":"s","nodes":[{"id":"n1","center":[0,0,0],"radius":1.0,"color":[255,0,0]}]}"#;
+        let r_buf = meerai_studio_scene3d_render(sc3.as_ptr(), sc3.len(), 32, 32);
+        assert!(!r_buf.is_err);
+        unsafe { meerai_bridge_free_buf(r_buf) };
+        let pk_buf = meerai_studio_scene3d_pick(sc3.as_ptr(), sc3.len(), 32, 32, 16, 16);
+        assert!(!pk_buf.is_err);
+        unsafe { meerai_bridge_free_buf(pk_buf) };
     }
 }

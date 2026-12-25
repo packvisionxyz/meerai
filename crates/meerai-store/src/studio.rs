@@ -1089,6 +1089,144 @@ impl StudioRepo<'_> {
         })?;
         self.get_eval_run(id)
     }
+
+    pub fn create_snapshot(&self, input: NewStudioSnapshot) -> Result<StudioSnapshotRecord> {
+        let now = now_millis() as i64;
+        let id = input.id.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_snapshots (
+                    id, project_id, asset_id, source_kind, source_ref, image_rel_path,
+                    width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                    image_rel_path = excluded.image_rel_path,
+                    created_at_ms = excluded.created_at_ms",
+                params![
+                    input.id,
+                    input.project_id,
+                    input.asset_id,
+                    input.source_kind.as_str(),
+                    input.source_ref,
+                    input.image_rel_path,
+                    input.width_px,
+                    input.height_px,
+                    input.camera_json,
+                    input.anim_state_json,
+                    input.content_sha256,
+                    now,
+                ],
+            )
+            .context("insert studio_snapshots row")?;
+            Ok(())
+        })?;
+        self.store
+            .read(|conn| {
+                conn.query_row(
+                    "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
+                            width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                     FROM studio_snapshots WHERE id = ?1",
+                    params![id],
+                    row_to_snapshot,
+                )
+                .map_err(Into::into)
+            })
+    }
+
+    pub fn list_snapshots(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<StudioSnapshotRecord>> {
+        let cap = limit.clamp(1, 200) as i64;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, project_id, asset_id, source_kind, source_ref, image_rel_path,
+                        width_px, height_px, camera_json, anim_state_json, content_sha256, created_at_ms
+                 FROM studio_snapshots
+                 WHERE project_id = ?1
+                 ORDER BY created_at_ms DESC, rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![project_id, cap], row_to_snapshot)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
+
+    pub fn create_playtest_run(&self, input: NewStudioPlaytestRun) -> Result<StudioPlaytestRun> {
+        let now = now_millis() as i64;
+        let id = input.id.clone();
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_playtest_runs (
+                    id, project_id, command_display, state, started_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    input.id,
+                    input.project_id,
+                    input.command_display,
+                    input.state.as_str(),
+                    now,
+                ],
+            )
+            .context("insert studio_playtest_runs row")?;
+            Ok(())
+        })?;
+        self.get_playtest_run(&id)?
+            .context("playtest run missing after insert")
+    }
+
+    pub fn get_playtest_run(&self, id: &str) -> Result<Option<StudioPlaytestRun>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT id, project_id, command_display, state, exit_code, started_at_ms, ended_at_ms
+                 FROM studio_playtest_runs WHERE id = ?1",
+                params![id],
+                row_to_playtest,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn finish_playtest_run(
+        &self,
+        id: &str,
+        state: StudioPlaytestState,
+        exit_code: Option<i64>,
+    ) -> Result<Option<StudioPlaytestRun>> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "UPDATE studio_playtest_runs
+                 SET state = ?2, exit_code = ?3, ended_at_ms = ?4
+                 WHERE id = ?1",
+                params![id, state.as_str(), exit_code, now],
+            )
+            .context("update studio_playtest_runs row")?;
+            Ok(())
+        })?;
+        self.get_playtest_run(id)
+    }
+
+    pub fn list_playtest_runs(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<StudioPlaytestRun>> {
+        let cap = limit.clamp(1, 100) as i64;
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, project_id, command_display, state, exit_code, started_at_ms, ended_at_ms
+                 FROM studio_playtest_runs
+                 WHERE project_id = ?1
+                 ORDER BY started_at_ms DESC, rowid DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![project_id, cap], row_to_playtest)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        })
+    }
 }
 
 fn sql_conv_error(col: usize, err: anyhow::Error) -> rusqlite::Error {
@@ -1223,6 +1361,40 @@ fn row_to_eval_run(row: &Row<'_>) -> rusqlite::Result<StudioEvalRun> {
     })
 }
 
+fn row_to_snapshot(row: &Row<'_>) -> rusqlite::Result<StudioSnapshotRecord> {
+    let source_raw: String = row.get(3)?;
+    let source_kind =
+        StudioSnapshotSource::parse(&source_raw).map_err(|err| sql_conv_error(3, err))?;
+    Ok(StudioSnapshotRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        asset_id: row.get(2)?,
+        source_kind,
+        source_ref: row.get(4)?,
+        image_rel_path: row.get(5)?,
+        width_px: row.get(6)?,
+        height_px: row.get(7)?,
+        camera_json: row.get(8)?,
+        anim_state_json: row.get(9)?,
+        content_sha256: row.get(10)?,
+        created_at_ms: row.get(11)?,
+    })
+}
+
+fn row_to_playtest(row: &Row<'_>) -> rusqlite::Result<StudioPlaytestRun> {
+    let state_raw: String = row.get(3)?;
+    let state = StudioPlaytestState::parse(&state_raw).map_err(|err| sql_conv_error(3, err))?;
+    Ok(StudioPlaytestRun {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        command_display: row.get(2)?,
+        state,
+        exit_code: row.get(4)?,
+        started_at_ms: row.get(5)?,
+        ended_at_ms: row.get(6)?,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioEvalRun {
     pub id: String,
@@ -1256,6 +1428,56 @@ pub struct UpdateStudioEvalRun {
     pub summary_json: Option<String>,
     pub total_cost_usd: Option<Option<f64>>,
     pub completed_at_ms: Option<Option<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioSnapshotRecord {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: Option<String>,
+    pub source_kind: StudioSnapshotSource,
+    pub source_ref: Option<String>,
+    pub image_rel_path: String,
+    pub width_px: i64,
+    pub height_px: i64,
+    pub camera_json: Option<String>,
+    pub anim_state_json: Option<String>,
+    pub content_sha256: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioSnapshot {
+    pub id: String,
+    pub project_id: String,
+    pub asset_id: Option<String>,
+    pub source_kind: StudioSnapshotSource,
+    pub source_ref: Option<String>,
+    pub image_rel_path: String,
+    pub width_px: i64,
+    pub height_px: i64,
+    pub camera_json: Option<String>,
+    pub anim_state_json: Option<String>,
+    pub content_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioPlaytestRun {
+    pub id: String,
+    pub project_id: String,
+    pub command_display: String,
+    pub state: StudioPlaytestState,
+    pub exit_code: Option<i64>,
+    pub started_at_ms: i64,
+    pub ended_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioPlaytestRun {
+    pub id: String,
+    pub project_id: String,
+    pub command_display: String,
+    pub state: StudioPlaytestState,
 }
 
 #[cfg(test)]

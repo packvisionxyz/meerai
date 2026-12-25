@@ -13,10 +13,14 @@ import 'package:meerai_desktop/features/studio/viewports/audio_preview_view.dart
 import 'package:meerai_desktop/features/studio/viewports/design_canvas_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/design_tokens_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/eval_matrix_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/game_workbench_views.dart';
 import 'package:meerai_desktop/features/studio/viewports/mcp_lab_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/model_3d_viewport.dart';
 import 'package:meerai_desktop/features/studio/viewports/motion_editor_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/physics_sandbox_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/spine_editor_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/video_nle_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
@@ -635,5 +639,54 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Clipped safe-area elements: headline'), findsOneWidget);
+  });
+
+  testWidgets('Phase 8 Game/3D viewports render Spine license notice, 3DGS, Physics, and Playtest disclosure', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: Model3DViewport(client: null, projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Capture 6-Angle Turntable'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: SpineEditorView(client: null, projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Clean-room Apache-2.0 Spine 4.2 (8a/8b)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: PhysicsSandboxView(client: null, projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Simulate 120 Ticks'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.dark),
+        home: const Scaffold(
+          body: CodeWiringView(client: null, projectId: 'p1'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Three.js Tier-1 (9 Modules)'), findsOneWidget);
+    expect(find.text('Run Playtest (non-sandboxed)'), findsOneWidget);
   });
 }

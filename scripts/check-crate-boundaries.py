@@ -26,6 +26,12 @@ FORBID = {
     "meerai-studio": frozenset({
         "meerai-hub", "meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm",
     }),
+    "meerai-studio-render": frozenset({
+        "meerai-hub", "meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm",
+    }),
+    "meerai-studio-physics": frozenset({
+        "meerai-hub", "meerai-tui", "meerai-daemon", "hyper", "ratatui", "crossterm",
+    }),
 }
 
 
