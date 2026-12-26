@@ -16,6 +16,7 @@ env:
 jobs:
   smoke:
     name: Headless turn against a live provider
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -48,6 +49,7 @@ jobs:
           MEERAI_PROVIDER: openrouter
           MEERAI_MODEL: ${{ vars.MEERAI_SMOKE_MODEL || 'openrouter/auto' }}
         run: |
+          set -euo pipefail
           cargo run -q -p meerai-cli -- \
             --prompt "Reply with exactly: smoke-ok" \
             --mode plan \

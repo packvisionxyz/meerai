@@ -29,6 +29,7 @@ env:
 jobs:
   bump:
     name: Open the version bump pull request
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -52,10 +53,14 @@ jobs:
         id: bump
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          python3 .github/scripts/bump_version.py \
-            --root . --version "$INPUT_VERSION" --message-out bump-title.txt
+          args=(--root . --version "$INPUT_VERSION" --message-out bump-title.txt)
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/bump_version.py "${args[@]}"
 
       - name: Refuse an already released version
         env:
@@ -73,14 +78,15 @@ jobs:
         run: |
           set -euo pipefail
           cargo metadata --locked --no-deps --format-version 1 >/dev/null
-          echo "Cargo.lock is consistent with Cargo.toml."
+          cargo metadata --locked --no-deps --manifest-path meerai-desktop/rust/Cargo.toml --format-version 1 >/dev/null
+          echo "Cargo.lock files are consistent with manifests."
 
       - name: Show the pending change
         if: inputs.dry_run == false
         run: |
           set -euo pipefail
           git diff --stat
-          git diff --unified=1 Cargo.toml
+          git diff --unified=1 Cargo.toml meerai-desktop/rust/Cargo.toml meerai-desktop/pubspec.yaml
           cat bump-title.txt
 
       - name: Open the bump pull request

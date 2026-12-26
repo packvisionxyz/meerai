@@ -1629,10 +1629,11 @@ async fn outside_roots_sync_across_toolsets_and_revoke_on_oneshot_turn_reset_and
     assert_eq!(out, "turn1");
     assert!(primary.extra_write.lock().unwrap().is_empty());
     assert!(sibling.extra_write.lock().unwrap().is_empty());
-    let calls = primary.seen_during_call.lock().unwrap();
-    assert_eq!(calls[0].1, vec![once_file.clone()]);
-    assert_eq!(calls[1].1, vec![turn_file.clone()]);
-    drop(calls);
+    {
+        let calls = primary.seen_during_call.lock().unwrap();
+        assert_eq!(calls[0].1, vec![once_file.clone()]);
+        assert_eq!(calls[1].1, vec![turn_file.clone()]);
+    }
 
     let (cmd_tx2, mut cmd_rx2) = mpsc::unbounded_channel();
     let (ev_tx2, mut ev_rx2) = mpsc::unbounded_channel();

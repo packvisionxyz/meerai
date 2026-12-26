@@ -190,7 +190,7 @@ fn apply_dsp(buf: &mut [f32], sr: u32, node: &DawDspNode) {
             let alpha = dt / (rc + dt);
             let mut prev_l = 0.0f32;
             let mut prev_r = 0.0f32;
-            for frame in buf.chunks_exact_mut(2) {
+            for frame in buf.as_chunks_mut::<2>().0 {
                 prev_l += alpha * (frame[0] - prev_l);
                 prev_r += alpha * (frame[1] - prev_r);
                 frame[0] = prev_l;
@@ -205,7 +205,7 @@ fn apply_dsp(buf: &mut [f32], sr: u32, node: &DawDspNode) {
             let mut prev_xr = 0.0f32;
             let mut prev_yl = 0.0f32;
             let mut prev_yr = 0.0f32;
-            for frame in buf.chunks_exact_mut(2) {
+            for frame in buf.as_chunks_mut::<2>().0 {
                 let yl = alpha * (prev_yl + frame[0] - prev_xl);
                 let yr = alpha * (prev_yr + frame[1] - prev_xr);
                 prev_xl = frame[0];
@@ -243,7 +243,7 @@ fn apply_dsp(buf: &mut [f32], sr: u32, node: &DawDspNode) {
         DawDspNode::SineSynth { freq_hz, amplitude } => {
             let amp = amplitude.clamp(0.0, 1.0);
             let step = 2.0 * PI * freq_hz.max(20.0) / sr.max(1) as f32;
-            for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
+            for (i, frame) in buf.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let s = (i as f32 * step).sin() * amp;
                 frame[0] += s;
                 frame[1] += s;

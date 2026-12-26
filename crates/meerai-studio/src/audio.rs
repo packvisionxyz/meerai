@@ -98,6 +98,7 @@ impl StudioEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_daw_transcript_cut(
         &self,
         project_id: &str,

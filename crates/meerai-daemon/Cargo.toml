@@ -12,6 +12,7 @@ publish.workspace = true
 
 [dependencies]
 meerai-agents = { workspace = true }
+meerai-commands = { workspace = true }
 meerai-common = { workspace = true }
 meerai-core = { workspace = true }
 meerai-host = { workspace = true }
@@ -31,7 +32,6 @@ http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 jsonwebtoken = { workspace = true }
-meerai-commands = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -40,10 +40,10 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-stream = { workspace = true }
-url = { workspace = true }
 
 [dev-dependencies]
 async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
 meerai-mcp = { workspace = true }
 tempfile = { workspace = true }
+url = { workspace = true }

@@ -13,9 +13,83 @@ use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
 
 const PORTABLE_SCHEMA_VERSION: u32 = 1;
+const DEFAULT_FIRST_ISSUE_NUMBER: u32 = 101;
+const BUILT_IN_COLUMN_IDS: &[&str] = &["backlog", "todo", "in_progress", "in_review", "done"];
 
 fn default_schema_version() -> u32 {
     PORTABLE_SCHEMA_VERSION
+}
+
+fn default_next_issue_number() -> u32 {
+    DEFAULT_FIRST_ISSUE_NUMBER
+}
+
+pub fn default_board_columns() -> Vec<StudioBoardColumn> {
+    vec![
+        StudioBoardColumn {
+            id: "backlog".to_string(),
+            label: "Backlog".to_string(),
+            sort_order: 0,
+        },
+        StudioBoardColumn {
+            id: "todo".to_string(),
+            label: "To Do".to_string(),
+            sort_order: 1,
+        },
+        StudioBoardColumn {
+            id: "in_progress".to_string(),
+            label: "In Progress".to_string(),
+            sort_order: 2,
+        },
+        StudioBoardColumn {
+            id: "in_review".to_string(),
+            label: "In Review".to_string(),
+            sort_order: 3,
+        },
+        StudioBoardColumn {
+            id: "done".to_string(),
+            label: "Done".to_string(),
+            sort_order: 4,
+        },
+    ]
+}
+
+pub fn is_built_in_board_column(id: &str) -> bool {
+    BUILT_IN_COLUMN_IDS.contains(&id)
+}
+
+fn issue_key_prefix(project_name: &str) -> String {
+    let letters: String = project_name
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.is_empty() {
+        "KAN".to_string()
+    } else {
+        letters
+    }
+}
+
+fn slugify_column_id(label: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in label.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        "column".to_string()
+    } else {
+        trimmed
+    }
 }
 
 macro_rules! board_enum {
@@ -63,6 +137,13 @@ board_enum!(StudioChangeRequestStatus {
     ChangesRequested => "changes_requested",
     Applied => "applied",
     Cancelled => "cancelled",
+});
+
+board_enum!(StudioIssuePriority {
+    Low => "low",
+    Medium => "medium",
+    High => "high",
+    Urgent => "urgent",
 });
 
 board_enum!(StudioExecutionMode {
@@ -146,15 +227,28 @@ pub struct StudioMilestonePatch {
     pub target_date: Option<Option<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioBoardColumn {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub sort_order: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioChangeRequest {
     pub id: String,
     pub project_id: String,
+    pub issue_key: String,
     pub milestone_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
     pub status: StudioChangeRequestStatus,
+    pub priority: StudioIssuePriority,
+    pub assignee: Option<String>,
+    pub column_id: Option<String>,
     pub execution_mode: StudioExecutionMode,
     pub worktree_path: Option<String>,
     pub base_checkpoint_id: Option<String>,
@@ -175,6 +269,9 @@ pub struct NewStudioChangeRequest {
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
     pub status: StudioChangeRequestStatus,
+    pub priority: StudioIssuePriority,
+    pub assignee: Option<String>,
+    pub column_id: Option<String>,
     pub execution_mode: StudioExecutionMode,
     pub worktree_path: Option<String>,
     pub base_checkpoint_id: Option<String>,
@@ -190,6 +287,9 @@ pub struct StudioChangeRequestPatch {
     pub brief: Option<String>,
     pub acceptance_criteria: Option<Vec<String>>,
     pub status: Option<StudioChangeRequestStatus>,
+    pub priority: Option<StudioIssuePriority>,
+    pub assignee: Option<Option<String>>,
+    pub column_id: Option<Option<String>>,
     pub execution_mode: Option<StudioExecutionMode>,
     pub worktree_path: Option<Option<String>>,
     pub base_checkpoint_id: Option<Option<String>>,
@@ -209,6 +309,7 @@ pub struct StudioCrSubtask {
     pub prompt_text: String,
     pub depends_on: Vec<String>,
     pub status: StudioSubtaskStatus,
+    pub sort_order: i64,
     pub job_id: Option<String>,
     pub thread_id: Option<String>,
     pub output_paths: Vec<String>,
@@ -228,6 +329,7 @@ pub struct NewStudioCrSubtask {
     pub prompt_text: String,
     pub depends_on: Vec<String>,
     pub status: StudioSubtaskStatus,
+    pub sort_order: Option<i64>,
     pub job_id: Option<String>,
     pub thread_id: Option<String>,
     pub output_paths: Vec<String>,
@@ -236,7 +338,11 @@ pub struct NewStudioCrSubtask {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StudioCrSubtaskPatch {
+    pub role_id: Option<String>,
+    pub title: Option<String>,
+    pub prompt_text: Option<String>,
     pub status: Option<StudioSubtaskStatus>,
+    pub sort_order: Option<i64>,
     pub job_id: Option<Option<String>>,
     pub thread_id: Option<Option<String>>,
     pub output_paths: Option<Vec<String>>,
@@ -295,6 +401,10 @@ pub struct NewStudioReviewComment {
 struct PlanFile {
     #[serde(default = "default_schema_version")]
     schema_version: u32,
+    #[serde(default = "default_next_issue_number")]
+    next_issue_number: u32,
+    #[serde(default)]
+    columns: Vec<StudioBoardColumn>,
     #[serde(default)]
     milestones: Vec<StoredMilestone>,
     #[serde(default)]
@@ -305,6 +415,8 @@ impl Default for PlanFile {
     fn default() -> Self {
         Self {
             schema_version: PORTABLE_SCHEMA_VERSION,
+            next_issue_number: DEFAULT_FIRST_ISSUE_NUMBER,
+            columns: Vec::new(),
             milestones: Vec::new(),
             change_requests: Vec::new(),
         }
@@ -342,6 +454,10 @@ fn default_exec_mode() -> StudioExecutionMode {
     StudioExecutionMode::CheckpointDirect
 }
 
+fn default_issue_priority() -> StudioIssuePriority {
+    StudioIssuePriority::Medium
+}
+
 fn default_subtask_status() -> StudioSubtaskStatus {
     StudioSubtaskStatus::Pending
 }
@@ -358,6 +474,8 @@ fn default_review_severity() -> StudioReviewSeverity {
 #[serde(rename_all = "camelCase")]
 struct StoredChangeRequest {
     id: String,
+    #[serde(default)]
+    issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     milestone_id: Option<String>,
     title: String,
@@ -367,6 +485,12 @@ struct StoredChangeRequest {
     acceptance_criteria: Vec<String>,
     #[serde(default = "default_cr_status")]
     status: StudioChangeRequestStatus,
+    #[serde(default = "default_issue_priority")]
+    priority: StudioIssuePriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    column_id: Option<String>,
     #[serde(default = "default_exec_mode")]
     execution_mode: StudioExecutionMode,
     #[serde(default)]
@@ -393,6 +517,8 @@ struct StoredSubtask {
     depends_on: Vec<String>,
     #[serde(default = "default_subtask_status")]
     status: StudioSubtaskStatus,
+    #[serde(default)]
+    sort_order: i64,
     #[serde(default)]
     output_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,12 +659,15 @@ fn save_plan_file(root: &Path, plan: &mut PlanFile) -> Result<(), StudioError> {
     plan.milestones.sort_by(|a, b| {
         (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
     });
+    plan.columns
+        .sort_by(|a, b| (a.sort_order, &a.id).cmp(&(b.sort_order, &b.id)));
     plan.change_requests.sort_by(|a, b| {
         (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
     });
     for cr in &mut plan.change_requests {
-        cr.subtasks
-            .sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+        cr.subtasks.sort_by(|a, b| {
+            (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+        });
     }
     let mut json =
         serde_json::to_string_pretty(plan).map_err(|err| StudioError::Internal(err.to_string()))?;
@@ -634,18 +763,28 @@ fn hydrate_milestone(project_id: &str, m: StoredMilestone) -> StudioMilestone {
 
 fn hydrate_cr(
     project_id: &str,
+    fallback_issue_key: String,
     cr: StoredChangeRequest,
     runtime: &BoardRuntimeFile,
 ) -> StudioChangeRequest {
     let rt = runtime.change_requests.get(&cr.id);
+    let issue_key = if cr.issue_key.trim().is_empty() {
+        fallback_issue_key
+    } else {
+        cr.issue_key
+    };
     StudioChangeRequest {
         id: cr.id,
         project_id: project_id.to_string(),
+        issue_key,
         milestone_id: cr.milestone_id,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
         status: cr.status,
+        priority: cr.priority,
+        assignee: cr.assignee,
+        column_id: cr.column_id,
         execution_mode: cr.execution_mode,
         worktree_path: rt.and_then(|r| r.worktree_path.clone()),
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
@@ -656,6 +795,19 @@ fn hydrate_cr(
         created_at_ms: cr.created_at_ms,
         updated_at_ms: cr.updated_at_ms,
     }
+}
+
+fn fallback_issue_keys(plan: &PlanFile, prefix: &str) -> BTreeMap<String, String> {
+    let mut ordered: Vec<&StoredChangeRequest> = plan.change_requests.iter().collect();
+    ordered.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+    let mut out = BTreeMap::new();
+    for (idx, cr) in ordered.into_iter().enumerate() {
+        out.insert(
+            cr.id.clone(),
+            format!("{prefix}-{}", DEFAULT_FIRST_ISSUE_NUMBER + idx as u32),
+        );
+    }
+    out
 }
 
 fn hydrate_subtask(
@@ -674,6 +826,7 @@ fn hydrate_subtask(
         prompt_text: st.prompt_text,
         depends_on: st.depends_on,
         status: st.status,
+        sort_order: st.sort_order,
         job_id: rt.and_then(|r| r.job_id.clone()),
         thread_id: rt.and_then(|r| r.thread_id.clone()),
         output_paths: st.output_paths,
@@ -715,6 +868,122 @@ impl StudioEngine {
     fn project_root_for_board(&self, project_id: &str) -> Result<PathBuf, StudioError> {
         let project = self.get_project(project_id)?;
         Ok(PathBuf::from(project.root_path))
+    }
+
+    fn project_root_and_prefix(&self, project_id: &str) -> Result<(PathBuf, String), StudioError> {
+        let project = self.get_project(project_id)?;
+        Ok((
+            PathBuf::from(project.root_path),
+            issue_key_prefix(&project.name),
+        ))
+    }
+
+    pub(crate) fn store_list_board_columns(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StudioBoardColumn>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            let mut cols = if plan.columns.is_empty() {
+                default_board_columns()
+            } else {
+                plan.columns
+            };
+            cols.sort_by(|a, b| (a.sort_order, &a.id).cmp(&(b.sort_order, &b.id)));
+            Ok(cols)
+        })
+    }
+
+    pub(crate) fn store_create_board_column(
+        &self,
+        project_id: &str,
+        label: &str,
+    ) -> Result<StudioBoardColumn, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            if plan.columns.is_empty() {
+                plan.columns = default_board_columns();
+            }
+            let base_id = slugify_column_id(label);
+            let mut candidate = base_id.clone();
+            let mut n = 2usize;
+            while plan.columns.iter().any(|c| c.id == candidate) {
+                candidate = format!("{base_id}_{n}");
+                n += 1;
+            }
+            let sort_order = plan
+                .columns
+                .iter()
+                .map(|c| c.sort_order)
+                .max()
+                .unwrap_or(-1)
+                + 1;
+            let col = StudioBoardColumn {
+                id: candidate,
+                label: label.trim().to_string(),
+                sort_order,
+            };
+            plan.columns.push(col.clone());
+            save_plan_file(&root, &mut plan)?;
+            Ok(col)
+        })
+    }
+
+    pub(crate) fn store_rename_board_column(
+        &self,
+        project_id: &str,
+        column_id: &str,
+        label: &str,
+    ) -> Result<Option<StudioBoardColumn>, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            if plan.columns.is_empty() {
+                plan.columns = default_board_columns();
+            }
+            let Some(col) = plan.columns.iter_mut().find(|c| c.id == column_id) else {
+                return Ok(None);
+            };
+            col.label = label.trim().to_string();
+            let out = col.clone();
+            save_plan_file(&root, &mut plan)?;
+            Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_delete_board_column(
+        &self,
+        project_id: &str,
+        column_id: &str,
+    ) -> Result<bool, StudioError> {
+        if is_built_in_board_column(column_id) {
+            return Err(StudioError::InvalidInput(format!(
+                "built-in column '{column_id}' cannot be deleted"
+            )));
+        }
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            if plan.columns.is_empty() {
+                return Ok(false);
+            }
+            let before = plan.columns.len();
+            plan.columns.retain(|c| c.id != column_id);
+            if plan.columns.len() == before {
+                return Ok(false);
+            }
+            for cr in &mut plan.change_requests {
+                if cr.column_id.as_deref() == Some(column_id) {
+                    cr.column_id = None;
+                    cr.updated_at_ms = now;
+                }
+            }
+            save_plan_file(&root, &mut plan)?;
+            Ok(true)
+        })
     }
 
     pub(crate) fn store_list_milestones(
@@ -839,10 +1108,11 @@ impl StudioEngine {
         project_id: &str,
         status_filter: Option<StudioChangeRequestStatus>,
     ) -> Result<Vec<StudioChangeRequest>, StudioError> {
-        let root = self.project_root_for_board(project_id)?;
+        let (root, prefix) = self.project_root_and_prefix(project_id)?;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             let runtime = load_runtime_file(&root);
+            let fallbacks = fallback_issue_keys(&plan, &prefix);
             plan.change_requests.sort_by(|a, b| {
                 (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
             });
@@ -850,7 +1120,13 @@ impl StudioEngine {
                 .change_requests
                 .into_iter()
                 .filter(|cr| status_filter.is_none_or(|st| cr.status == st))
-                .map(|cr| hydrate_cr(project_id, cr, &runtime))
+                .map(|cr| {
+                    let fb = fallbacks
+                        .get(&cr.id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{prefix}-101"));
+                    hydrate_cr(project_id, fb, cr, &runtime)
+                })
                 .collect())
         })
     }
@@ -859,7 +1135,7 @@ impl StudioEngine {
         &self,
         input: NewStudioChangeRequest,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let root = self.project_root_for_board(&input.project_id)?;
+        let (root, prefix) = self.project_root_and_prefix(&input.project_id)?;
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
@@ -872,13 +1148,20 @@ impl StudioEngine {
                     .unwrap_or(-1)
                     + 1
             });
+            let next_num = plan.next_issue_number.max(DEFAULT_FIRST_ISSUE_NUMBER);
+            let issue_key = format!("{prefix}-{next_num}");
+            plan.next_issue_number = next_num + 1;
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
+                issue_key: issue_key.clone(),
                 milestone_id: input.milestone_id,
                 title: input.title,
                 brief: input.brief,
                 acceptance_criteria: input.acceptance_criteria,
                 status: input.status,
+                priority: input.priority,
+                assignee: input.assignee,
+                column_id: input.column_id,
                 execution_mode: input.execution_mode,
                 sort_order,
                 total_cost_usd: 0.0,
@@ -895,7 +1178,7 @@ impl StudioEngine {
             if !rt_entry.is_empty() {
                 runtime.change_requests.insert(input.id.clone(), rt_entry);
             }
-            let out = hydrate_cr(&input.project_id, stored.clone(), &runtime);
+            let out = hydrate_cr(&input.project_id, issue_key, stored.clone(), &runtime);
             plan.change_requests.push(stored);
             save_plan_file(&root, &mut plan)?;
             save_runtime_file(&root, &plan, &mut runtime)?;
@@ -908,15 +1191,22 @@ impl StudioEngine {
         project_id: &str,
         id: &str,
     ) -> Result<Option<StudioChangeRequest>, StudioError> {
-        let root = self.project_root_for_board(project_id)?;
+        let (root, prefix) = self.project_root_and_prefix(project_id)?;
         self.with_board_lock(|| {
             let plan = load_plan_file(&root)?;
             let runtime = load_runtime_file(&root);
+            let fallbacks = fallback_issue_keys(&plan, &prefix);
             Ok(plan
                 .change_requests
                 .into_iter()
                 .find(|c| c.id == id)
-                .map(|c| hydrate_cr(project_id, c, &runtime)))
+                .map(|c| {
+                    let fb = fallbacks
+                        .get(&c.id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("{prefix}-101"));
+                    hydrate_cr(project_id, fb, c, &runtime)
+                }))
         })
     }
 
@@ -945,11 +1235,12 @@ impl StudioEngine {
         id: &str,
         patch: StudioChangeRequestPatch,
     ) -> Result<Option<StudioChangeRequest>, StudioError> {
-        let root = self.project_root_for_board(project_id)?;
+        let (root, prefix) = self.project_root_and_prefix(project_id)?;
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             let mut runtime = load_runtime_file(&root);
+            let fallbacks = fallback_issue_keys(&plan, &prefix);
             let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == id) else {
                 return Ok(None);
             };
@@ -973,6 +1264,18 @@ impl StudioEngine {
             }
             if let Some(status) = patch.status {
                 cr.status = status;
+                portable_changed = true;
+            }
+            if let Some(priority) = patch.priority {
+                cr.priority = priority;
+                portable_changed = true;
+            }
+            if let Some(assignee) = patch.assignee {
+                cr.assignee = assignee;
+                portable_changed = true;
+            }
+            if let Some(column_id) = patch.column_id {
+                cr.column_id = column_id;
                 portable_changed = true;
             }
             if let Some(execution_mode) = patch.execution_mode {
@@ -1007,7 +1310,11 @@ impl StudioEngine {
             if portable_changed {
                 cr.updated_at_ms = now;
             }
-            let out = hydrate_cr(project_id, cr.clone(), &runtime);
+            let fb = fallbacks
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| format!("{prefix}-101"));
+            let out = hydrate_cr(project_id, fb, cr.clone(), &runtime);
             if portable_changed {
                 save_plan_file(&root, &mut plan)?;
             }
@@ -1051,7 +1358,9 @@ impl StudioEngine {
                 return Ok(Vec::new());
             };
             let mut subtasks = cr.subtasks;
-            subtasks.sort_by(|a, b| (a.created_at_ms, &a.id).cmp(&(b.created_at_ms, &b.id)));
+            subtasks.sort_by(|a, b| {
+                (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+            });
             Ok(subtasks
                 .into_iter()
                 .map(|st| hydrate_subtask(project_id, cr_id, st, &runtime))
@@ -1097,6 +1406,9 @@ impl StudioEngine {
                     input.change_request_id
                 )));
             };
+            let sort_order = input.sort_order.unwrap_or_else(|| {
+                cr.subtasks.iter().map(|s| s.sort_order).max().unwrap_or(-1) + 1
+            });
             let stored = StoredSubtask {
                 id: input.id.clone(),
                 role_id: input.role_id,
@@ -1104,6 +1416,7 @@ impl StudioEngine {
                 prompt_text: input.prompt_text,
                 depends_on: input.depends_on,
                 status: input.status,
+                sort_order,
                 output_paths: input.output_paths,
                 handoff_note: input.handoff_note,
                 cost_usd: 0.0,
@@ -1142,8 +1455,24 @@ impl StudioEngine {
             let mut runtime_changed = false;
             for cr in &mut plan.change_requests {
                 if let Some(st) = cr.subtasks.iter_mut().find(|s| s.id == subtask_id) {
+                    if let Some(role_id) = patch.role_id {
+                        st.role_id = role_id;
+                        portable_changed = true;
+                    }
+                    if let Some(title) = patch.title {
+                        st.title = title;
+                        portable_changed = true;
+                    }
+                    if let Some(prompt_text) = patch.prompt_text {
+                        st.prompt_text = prompt_text;
+                        portable_changed = true;
+                    }
                     if let Some(status) = patch.status {
                         st.status = status;
+                        portable_changed = true;
+                    }
+                    if let Some(sort_order) = patch.sort_order {
+                        st.sort_order = sort_order;
                         portable_changed = true;
                     }
                     if let Some(output_paths) = patch.output_paths {
@@ -1218,6 +1547,73 @@ impl StudioEngine {
             save_plan_file(&root, &mut plan)?;
             save_runtime_file(&root, &plan, &mut runtime)?;
             Ok(true)
+        })
+    }
+
+    pub(crate) fn store_move_cr_subtask(
+        &self,
+        project_id: &str,
+        subtask_id: &str,
+        target_cr_id: &str,
+        target_index: usize,
+    ) -> Result<(String, StudioCrSubtask), StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let runtime = load_runtime_file(&root);
+            if !plan.change_requests.iter().any(|c| c.id == target_cr_id) {
+                return Err(StudioError::NotFound(format!(
+                    "change request '{target_cr_id}'"
+                )));
+            }
+            let mut extracted: Option<(String, StoredSubtask)> = None;
+            for cr in &mut plan.change_requests {
+                cr.subtasks.sort_by(|a, b| {
+                    (a.sort_order, a.created_at_ms, &a.id).cmp(&(
+                        b.sort_order,
+                        b.created_at_ms,
+                        &b.id,
+                    ))
+                });
+                if let Some(pos) = cr.subtasks.iter().position(|s| s.id == subtask_id) {
+                    let st = cr.subtasks.remove(pos);
+                    for (idx, rem) in cr.subtasks.iter_mut().enumerate() {
+                        rem.sort_order = idx as i64;
+                    }
+                    cr.updated_at_ms = now;
+                    extracted = Some((cr.id.clone(), st));
+                    break;
+                }
+            }
+            let Some((source_cr_id, mut moved)) = extracted else {
+                return Err(StudioError::NotFound(format!("subtask '{subtask_id}'")));
+            };
+            if source_cr_id != target_cr_id {
+                moved.depends_on.clear();
+            }
+            let target_cr = plan
+                .change_requests
+                .iter_mut()
+                .find(|c| c.id == target_cr_id)
+                .expect("target CR checked above");
+            target_cr.subtasks.sort_by(|a, b| {
+                (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
+            });
+            let insert_at = target_index.min(target_cr.subtasks.len());
+            target_cr.subtasks.insert(insert_at, moved);
+            for (idx, st) in target_cr.subtasks.iter_mut().enumerate() {
+                st.sort_order = idx as i64;
+            }
+            target_cr.updated_at_ms = now;
+            let result_subtask = hydrate_subtask(
+                project_id,
+                target_cr_id,
+                target_cr.subtasks[insert_at].clone(),
+                &runtime,
+            );
+            save_plan_file(&root, &mut plan)?;
+            Ok((source_cr_id, result_subtask))
         })
     }
 

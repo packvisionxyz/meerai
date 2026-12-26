@@ -118,12 +118,16 @@ pub fn decode_wav(bytes: &[u8]) -> Result<WavBuffer, KernelError> {
 
     let samples = match (info.audio_format, info.bits_per_sample) {
         (1, 16) => pcm_slice
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
             .collect(),
         (3, 32) => pcm_slice
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]).clamp(-1.0, 1.0))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c).clamp(-1.0, 1.0))
             .collect(),
         (fmt, bits) => {
             return Err(KernelError::Validation(format!(

@@ -300,7 +300,7 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
 }
 
 class StudioController extends ChangeNotifier with AsyncControllerMixin {
-  StudioController({StudioApiClient? client}) : _client = client {
+  StudioController({this._client}) {
     if (_client != null) {
       _subscribeSse();
     }

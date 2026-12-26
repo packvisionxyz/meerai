@@ -20,26 +20,31 @@ Repository knowledge for `.agents/skills/*`. Summary lives in [`profile.md`](pro
 
 ## CI (`ci.yml`)
 
-Triggers: push to `main`, pull request to `main`, `workflow_dispatch` (optional `browser` input).
-Push and PR ignore `**/*.md`, `docs/**`, `site/**`, `.agents/**`, and `LICENSE`, so a docs-only or
-site-only change runs nothing. Concurrency group `ci-${{ github.ref }}` cancels superseded runs.
-Permissions: `contents: read`. Every job skips a `main` push whose subject starts with
-`chore(release): bump version to `.
+Triggers: push to `main`, pull request to `main`, `workflow_dispatch`.
+Push and PR ignore `**/*.md`, `archive/**`, `docs/**`, `site/**`, `.agents/**`, and `LICENSE`, so a
+docs-only or site-only change runs nothing. Concurrency group `ci-${{ github.ref }}` cancels
+superseded runs. Permissions: `contents: read`. Every job skips a `main` push whose subject starts
+with `chore(release): bump version to `.
 
 `verify` on `ubuntu-24.04` (`timeout-minutes: 30`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_DEV_OPT_LEVEL=0`, checkout, Rust `1.100.0` with `rustfmt` and `clippy`, cache):
 
 1. `cargo fmt --all -- --check`.
-2. `cargo clippy --workspace --all-targets`.
-3. `cargo check -p meerai-cli --no-default-features`.
-4. `cargo check -p meerai-tui --no-default-features`.
-5. Browser steps, only on `workflow_dispatch` with `browser: true`: add `wasm32-unknown-unknown`,
-   `cargo check -p meerai-daemon-core --target wasm32-unknown-unknown`, pnpm 12 + Node 24,
-   `python3 scripts/build-web.py`, then `pnpm test` in `crates/archive/web-app`.
-6. Install `cargo-nextest` via `taiki-e/install-action@v2`, build tests (`cargo nextest run --workspace --profile ci --no-run`), run tests (`cargo nextest run --workspace --profile ci`, `.config/nextest.toml` `status-level = "slow"`), then run doctests (`cargo test --workspace --doc`).
+2. `python3 scripts/check-crate-boundaries.py`.
+3. `cargo clippy --workspace --all-targets`.
+4. `cargo check -p meerai-cli --no-default-features`.
+5. `cargo check -p meerai-tui --no-default-features`.
+6. `cargo check -p meerai-cli --features daemon`.
+7. Install `cargo-nextest` via `taiki-e/install-action@v2`, build tests (`cargo nextest run --workspace --profile ci --no-run`), run tests (`cargo nextest run --workspace --profile ci`, `.config/nextest.toml` `status-level = "slow"`), then run doctests (`cargo test --workspace --doc`).
 
-`audit` (`timeout-minutes: 15`) installs `cargo-deny` via `taiki-e/install-action@v2` and runs `cargo deny --all-features check` (`deny.toml`) on every push to `main` and on `workflow_dispatch`. On a PR it lists the PR files with `gh api .../pulls/<n>/files` and skips the audit unless `Cargo.toml` or `Cargo.lock` changed.
+`audit` (`timeout-minutes: 15`) installs `cargo-deny` via `taiki-e/install-action@v2` and runs
+`cargo deny --all-features check` (`deny.toml`) plus
+`cargo deny --manifest-path meerai-desktop/rust/Cargo.toml check licenses` on every push to `main`
+and on `workflow_dispatch`. On a PR it lists the PR files with `gh api .../pulls/<n>/files` and skips
+the audit unless a `Cargo.toml`, `Cargo.lock`, or `deny.toml` changed.
 
-`desktop` (`timeout-minutes: 20`) runs `flutter pub get`, `flutter analyze`, and `flutter test` in `meerai-desktop`.
+`desktop` (`timeout-minutes: 20`) runs `cargo fmt -- --check`, `cargo clippy --all-targets`,
+`cargo test --locked`, and debug/release `cargo build --locked` on `meerai-desktop/rust/Cargo.toml`,
+then runs `flutter pub get`, `flutter analyze`, and `flutter test` in `meerai-desktop`.
 
 `make verify` (alias `make ci`) runs `crate-boundaries`, `fmt-check`, `lint`, `prompt-lint`, `test`.
 CI runs on `ubuntu-24.04` only; Windows `cmd /C` and Windows session-id rules are unit-tested but
@@ -52,15 +57,18 @@ workspace version; the run title is `Bump version <version>`. There is no level 
 permissions are `contents: write` and `pull-requests: write`; concurrency group `version-bump`.
 
 Steps: checkout `main` with full history and tags, set a bot git identity, run
-`bump_version.py --version <version>`, refuse a version whose `v<version>` tag exists, prove
-`Cargo.lock` is consistent with `cargo metadata --locked --no-deps`, show the diff and commit
-message, then `open_bump_pr.py` commits with the PR title, force-with-lease pushes
+`bump_version.py --version <version>` (with `--dry-run` when `inputs.dry_run` is `true`), refuse a
+version whose `v<version>` tag exists, prove both lockfiles (`Cargo.lock` and
+`meerai-desktop/rust/Cargo.lock`) are consistent with `cargo metadata --locked --no-deps`, show the
+diff and commit message, then `open_bump_pr.py` commits with the PR title, force-with-lease pushes
 `release/bump-v<version>`, and opens or updates the PR against `main`.
 
-`bump_version.py` refuses a version that is not strictly greater and fails when a workspace member
-is missing or stale in `Cargo.lock`. The commit subject is exactly
-`chore(release): bump version to <version>`; `release.yml` matches that string. Squash-merge the PR
-and keep its title as the commit message, or the release does not start.
+`bump_version.py` updates `Cargo.toml`, `Cargo.lock`, `meerai-desktop/rust/Cargo.toml`,
+`meerai-desktop/rust/Cargo.lock`, and `meerai-desktop/pubspec.yaml` (incrementing the `+build`
+number). It refuses a version that is not strictly greater (SemVer 2.0.0 pre-release precedence) and
+fails when a workspace member or `meerai-desktop-bridge` is missing or stale in a lockfile. The
+commit subject is exactly `chore(release): bump version to <version>`; `release.yml` matches that
+string. Squash-merge the PR and keep its title as the commit message, or the release does not start.
 
 `bump.yml` needs one repository setting and one optional secret:
 
@@ -85,8 +93,8 @@ Jobs run `detect -> release-notes -> build -> publish`:
 | :--- | :--- |
 | `detect` | Full-history checkout of `github.sha`; `verify_release_version.py` with `TAG_FROM_VERSION=1` when no `tag` input, so the tag is `v<workspace version>`. `Require the bump commit message` compares `git log -1 --format=%s` with the bump subject and fails on a mismatch (warning on dispatch). `verify_bump_commit.py` proves a pure version bump. `gh release view` sets `skip=true` when the release exists. |
 | `release-notes` | `generate_release_notes.py` writes `release-notes.md` and uploads it as the `release-notes` artifact (1 day). |
-| `build` | Matrix, skipped when `skip` is true. Adds `wasm32-unknown-unknown`, pnpm 12 + Node 24, `python3 scripts/build-web.py`, then `cargo build --release --locked -p meerai-cli --features daemon --target <triple>`, so the binary embeds the browser bundle. Conditional macOS `codesign`/`notarytool` (`APPLE_CERTIFICATE` + Apple credentials) and Windows `signtool` (`WINDOWS_CERTIFICATE`), archive plus `.sha256`, `actions/upload-artifact` (1-day retention). |
-| `publish` | Checkout the release commit, download notes and artifacts, build `SHA256SUMS.txt`, then `gh release create <tag> --target <release sha> --title "meerai <tag>" --notes-file notes/release-notes.md` with `--prerelease` for a pre-release version and `--notes-start-tag <previous tag>` when one exists. |
+| `build` | Matrix, skipped when `skip` is true. Runs `cargo build --release --locked -p meerai-cli --features daemon --target <triple>`. Conditional macOS `codesign`/`notarytool` (`APPLE_CERTIFICATE` + Apple credentials) and Windows `signtool` (`WINDOWS_CERTIFICATE`), archive plus `.sha256` (LF-terminated), `actions/upload-artifact` (1-day retention). |
+| `publish` | Checkout the release commit, download notes and artifacts, build `SHA256SUMS.txt` (normalizing line endings), then `gh release create <tag> --target <release sha> --title "meerai <tag>" --notes-file notes/release-notes.md` with `--prerelease` for a pre-release version. |
 
 The run title is `Release from version bump` for the push trigger and `Release <tag>` (or `Release
 from workspace version`) for dispatch. A `run-name` is evaluated before any job starts, so it cannot
@@ -95,10 +103,13 @@ read `detect` outputs; the job names carry the tag instead (`Build release notes
 `run-name`: a squash-merge message carries the PR body, and `run-name` is limited to 256 characters.
 
 `verify_bump_commit.py` diffs `HEAD^..HEAD` with `--unified=0`. It requires the change set to
-contain `Cargo.toml` and `Cargo.lock` and nothing else. Every added and removed line in both files
-must match `version = "<v>"`, the added lines must carry the release version, and `Cargo.toml` must
-contribute exactly one of them. A manual dispatch downgrades every problem to a warning. The release
-needs no CI run of its own: the bump commit cannot change code, and `build` compiles with `--locked`.
+contain `Cargo.toml`, `Cargo.lock`, and any existing desktop manifests
+(`meerai-desktop/rust/Cargo.toml`, `meerai-desktop/rust/Cargo.lock`, `meerai-desktop/pubspec.yaml`),
+and nothing else. Every added and removed line in Cargo files must match `version = "<v>"`, the
+added lines must carry the release version, and each `Cargo.toml` must contribute exactly one
+change. `pubspec.yaml` must change exactly one `version:` line to `<base>+<build>`. A manual
+dispatch downgrades every problem to a warning. The release needs no CI run of its own: the bump
+commit cannot change code, and `build` compiles with `--locked`.
 
 `generate_release_notes.py` picks the base tag from `PREVIOUS_TAG` or the highest `vX.Y.Z*` tag that
 is an ancestor of `HEAD`, then builds the body from `git log`: workspace version transition, release
@@ -133,10 +144,15 @@ becomes a warning there, so verify the commit before dispatch.
 
 - `release-desktop.yml` (`workflow_dispatch`): optional `tag`, `platforms`
   (`all`/`macos`/`windows`/`linux`/`custom`), per-platform booleans for `custom`, and
-  `publish_release`. macOS uses SwiftPM (no CocoaPods) and
+  `publish_release`. `prepare` runs `verify_release_version.py` so root, desktop bridge, and
+  `pubspec.yaml` versions match the tag. Each platform job downloads the prebuilt sidecar archive
+  and verifies its `.sha256` checksum (falling back to a locked source build), builds the native
+  Rust bridge with `--locked`, and packages the installer. macOS uses SwiftPM (no CocoaPods) and
   `meerai-desktop/packaging/macos/package_dmg.sh`; Windows uses
-  `meerai-desktop/packaging/windows/package_msi.ps1`; Linux builds an AppImage. Installers upload to
-  the GitHub Release when `publish_release` is set.
+  `meerai-desktop/packaging/windows/package_msi.ps1`; Linux builds an AppImage with
+  `APPIMAGE_EXTRACT_AND_RUN=1`. When `publish_release` is set, `publish-desktop` merges new
+  checksums into any existing `SHA256SUMS-desktop.txt` so partial-platform runs preserve other
+  platforms' entries, then uploads to the GitHub Release.
 - `smoke.yml` (`workflow_dispatch`): one headless turn against OpenRouter when
   `OPENROUTER_API_KEY` is set (`MEERAI_PROVIDER=openrouter`, `MEERAI_MODEL` from
   `vars.MEERAI_SMOKE_MODEL` or `openrouter/auto`), with `--mode plan --json`, checking for

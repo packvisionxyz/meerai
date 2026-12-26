@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
 """Open or refresh the bump pull request on top of main."""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 API_ROOT = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 BASE_BRANCH = os.environ.get("BASE_BRANCH", "main")
 BRANCH_PREFIX = os.environ.get("BUMP_BRANCH_PREFIX", "release/bump-v")
+BUMP_PATHS = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "meerai-desktop/rust/Cargo.toml",
+    "meerai-desktop/rust/Cargo.lock",
+    "meerai-desktop/pubspec.yaml",
+)
 
 
 def fail(message: str) -> None:
@@ -89,7 +99,7 @@ def write_output(pairs: dict) -> None:
             handle.write(f"{key}={value}\n")
 
 
-def pull_request_body(context: dict) -> str:
+def pull_request_body(context: dict, staged_paths: list[str]) -> str:
     members = context["members"]
     lines = [
         f"Bumps `[workspace.package] version` from `{context['previous']}` to `{context['version']}`.",
@@ -97,6 +107,18 @@ def pull_request_body(context: dict) -> str:
         f"- `Cargo.toml` version becomes `{context['version']}`.",
         f"- All {members} workspace entries in `Cargo.lock` are updated with it, "
         "so `cargo build --locked` keeps working.",
+    ]
+    if "meerai-desktop/rust/Cargo.toml" in staged_paths:
+        lines.append(f"- `meerai-desktop/rust/Cargo.toml` version becomes `{context['version']}`.")
+    if "meerai-desktop/rust/Cargo.lock" in staged_paths:
+        lines.append(
+            "- `meerai-desktop/rust/Cargo.lock` updates `meerai-desktop-bridge` and workspace crate entries."
+        )
+    if "meerai-desktop/pubspec.yaml" in staged_paths:
+        lines.append(
+            f"- `meerai-desktop/pubspec.yaml` version becomes `{context['version']}` with an incremented build number."
+        )
+    lines.extend([
         "",
         "### Release step",
         "",
@@ -104,10 +126,11 @@ def pull_request_body(context: dict) -> str:
         "",
         f"`{context['title']}`",
         "",
-        f"The `Release` workflow matches that subject on the push to `{BASE_BRANCH}`, waits for CI "
-        f"on the squashed commit, and publishes `{context['tag']}`.",
+        f"The `Release` workflow matches that subject on the push to `{BASE_BRANCH}`, "
+        f"verifies the pure version bump on the squashed commit, builds the release binaries, "
+        f"and publishes `{context['tag']}`.",
         "If you edit the title, the release does not start.",
-    ]
+    ])
     return "\n".join(lines) + "\n"
 
 
@@ -126,12 +149,18 @@ def main() -> None:
         fail("GITHUB_REPOSITORY and VERSION are required")
 
     branch = f"{BRANCH_PREFIX}{context['version']}"
+    staged_paths = [path for path in BUMP_PATHS if Path(path).is_file()]
 
-    git("add", "Cargo.toml", "Cargo.lock")
+    git("add", *staged_paths)
     if run("git", "diff", "--cached", "--quiet").returncode == 0:
         notice("The workspace version is already current; no pull request was created.")
-        write_output({"created": "false", "branch": "", "number": "", "url": "",
-                      "title": context["title"]})
+        write_output({
+            "created": "false",
+            "branch": "",
+            "number": "",
+            "url": "",
+            "title": context["title"],
+        })
         return
 
     token()
@@ -140,7 +169,7 @@ def main() -> None:
     git("commit", "--message", context["title"])
     git("push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}")
     head_sha = git("rev-parse", "HEAD").strip()
-    body = pull_request_body(context)
+    body = pull_request_body(context, staged_paths)
 
     existing = existing_pull_request(repository, branch)
     if existing:

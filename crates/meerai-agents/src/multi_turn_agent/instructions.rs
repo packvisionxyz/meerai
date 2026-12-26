@@ -43,9 +43,8 @@ pub(super) fn session_title(prompt: &str) -> Option<String> {
 }
 
 fn hub_provisional_title(prompt: &str) -> Option<String> {
-    let mut words = 0usize;
     let mut title = String::new();
-    for word in prompt.split_whitespace() {
+    for (words, word) in prompt.split_whitespace().enumerate() {
         if words == 8 || title.chars().count() + word.chars().count() > 60 {
             title.push('…');
             break;
@@ -54,7 +53,6 @@ fn hub_provisional_title(prompt: &str) -> Option<String> {
             title.push(' ');
         }
         title.push_str(word);
-        words += 1;
     }
     let trimmed = title.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())

@@ -68,7 +68,7 @@ pub fn render_scene3d_rgba8(
     let w = width.clamp(8, 1024);
     let h = height.clamp(8, 1024);
     let mut rgba8 = vec![0u8; (w * h * 4) as usize];
-    for p in rgba8.chunks_exact_mut(4) {
+    for p in rgba8.as_chunks_mut::<4>().0 {
         p[0] = spec.background[0];
         p[1] = spec.background[1];
         p[2] = spec.background[2];

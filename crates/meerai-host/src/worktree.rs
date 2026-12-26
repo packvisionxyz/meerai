@@ -156,7 +156,6 @@ pub fn ensure_agent_worktree(
     let mut opts = WorktreeAddOptions::new();
     opts.reference(Some(branch.get()));
     let add_res = repo.worktree(&wt_name, &target, Some(&opts));
-    drop(opts);
     drop(branch);
     if let Err(err) = add_res {
         prune_worktree_entry(&repo, &wt_name, &temp_branch);

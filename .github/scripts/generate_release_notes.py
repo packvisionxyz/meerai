@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build a release body from the commits since the previous tag."""
 
+from __future__ import annotations
+
 import os
 import re
 import subprocess
@@ -66,7 +68,7 @@ def is_ancestor(commit: str, ref: str) -> bool:
 def previous_tag(current_tag: str) -> str:
     explicit = os.environ.get("PREVIOUS_TAG", "").strip()
     candidates = [explicit] if explicit else []
-    for tag in git("tag", "--sort=-v:refname").split():
+    for tag in git("-c", "versionsort.suffix=-", "tag", "--sort=-v:refname").split():
         if TAG_PATTERN.match(tag) and tag != current_tag:
             candidates.append(tag)
     for candidate in candidates:

@@ -6,7 +6,6 @@ import 'package:path/path.dart' as p;
 
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
-import '../../ui/settings_window.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/form_dialog.dart';

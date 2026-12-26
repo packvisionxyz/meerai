@@ -7,17 +7,16 @@ import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/status_badge.dart';
 import 'studio_ai_edit_dialog.dart';
+import 'studio_board_widgets.dart';
 
-enum _BoardColumn {
-  backlog('backlog', 'Backlog'),
-  todo('todo', 'To Do'),
-  inProgress('in_progress', 'In Progress'),
-  inReview('in_review', 'In Review'),
-  done('done', 'Done');
+class _DraggedSubtask {
+  const _DraggedSubtask({
+    required this.sourceCrId,
+    required this.subtask,
+  });
 
-  const _BoardColumn(this.id, this.label);
-  final String id;
-  final String label;
+  final String sourceCrId;
+  final StudioCrSubtaskInfo subtask;
 }
 
 class StudioBoardView extends StatefulWidget {
@@ -40,13 +39,29 @@ class StudioBoardView extends StatefulWidget {
 }
 
 class _StudioBoardViewState extends State<StudioBoardView> {
+  List<StudioBoardColumnInfo> _columns = StudioBoardColumnInfo.defaultColumns;
   List<StudioMilestoneInfo> _milestones = const [];
   List<StudioChangeRequestInfo> _changeRequests = const [];
   String? _selectedMilestoneId;
+  String _searchQuery = '';
+  String? _priorityFilter;
+  String? _assigneeFilter;
   bool _loading = false;
   bool _fetching = false;
   bool _reloadPending = false;
   final Set<String> _startingCrIds = <String>{};
+  final Set<String> _collapsedCardIds = <String>{};
+  String? _quickAddColumnId;
+  String _quickAddPriority = 'medium';
+  final TextEditingController _quickAddCtrl = TextEditingController();
+  bool _addingColumn = false;
+  final TextEditingController _newColumnCtrl = TextEditingController();
+  String? _addingSubtaskCrId;
+  final TextEditingController _addSubtaskCtrl = TextEditingController();
+  String? _editingSubtaskId;
+  final TextEditingController _editSubtaskCtrl = TextEditingController();
+  final TextEditingController _searchCtrl = TextEditingController();
+  String? _draggingSubtaskId;
   String? _error;
   String? _notice;
 
@@ -57,10 +72,22 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   }
 
   @override
+  void dispose() {
+    _quickAddCtrl.dispose();
+    _newColumnCtrl.dispose();
+    _addSubtaskCtrl.dispose();
+    _editSubtaskCtrl.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   void didUpdateWidget(covariant StudioBoardView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.projectId != widget.projectId) {
       _selectedMilestoneId = null;
+      _columns = StudioBoardColumnInfo.defaultColumns;
+      _collapsedCardIds.clear();
       unawaited(_load());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
         !identical(oldWidget.client, widget.client)) {
@@ -87,6 +114,15 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final requestedProjectId = widget.projectId;
     final requestedMilestoneId = _selectedMilestoneId;
     try {
+      List<StudioBoardColumnInfo> columns = _columns;
+      try {
+        final fetchedCols = await client.listBoardColumns(requestedProjectId);
+        if (fetchedCols.isNotEmpty) {
+          columns = fetchedCols;
+        }
+      } catch (_) {
+        columns = StudioBoardColumnInfo.defaultColumns;
+      }
       final milestones = await client.listMilestones(requestedProjectId);
       final effectiveMilestoneId =
           requestedMilestoneId != null &&
@@ -99,6 +135,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       );
       if (!mounted || widget.projectId != requestedProjectId) return;
       setState(() {
+        _columns = columns;
         _milestones = milestones;
         _selectedMilestoneId = effectiveMilestoneId;
         _changeRequests = crs;
@@ -120,12 +157,88 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
+  List<String> get _knownAssignees {
+    final set = <String>{};
+    for (final cr in _changeRequests) {
+      final a = cr.assignee?.trim();
+      if (a != null && a.isNotEmpty) set.add(a);
+    }
+    final sorted = set.toList()..sort();
+    return sorted;
+  }
+
+  Map<String, String> get _issueKeyMap {
+    final map = <String, String>{};
+    for (var i = 0; i < _changeRequests.length; i++) {
+      final cr = _changeRequests[i];
+      map[cr.id] = displayIssueKey(cr, i);
+    }
+    return map;
+  }
+
+  bool _matchesFilters(StudioChangeRequestInfo cr, String issueKey) {
+    final q = _searchQuery.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      final inTitle = cr.title.toLowerCase().contains(q);
+      final inKey = issueKey.toLowerCase().contains(q);
+      final inSubtasks = cr.subtasks.any(
+        (s) => s.title.toLowerCase().contains(q),
+      );
+      if (!inTitle && !inKey && !inSubtasks) return false;
+    }
+    if (_priorityFilter != null && _priorityFilter!.isNotEmpty) {
+      if (StudioIssuePriorityOption.fromId(cr.priority).id != _priorityFilter) {
+        return false;
+      }
+    }
+    if (_assigneeFilter != null && _assigneeFilter!.isNotEmpty) {
+      final a = cr.assignee?.trim() ?? '';
+      if (_assigneeFilter == '__unassigned__') {
+        if (a.isNotEmpty) return false;
+      } else if (a != _assigneeFilter) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  String _columnIdForCr(StudioChangeRequestInfo cr) {
+    if (_startingCrIds.contains(cr.id)) return 'todo';
+    if (cr.columnId != null &&
+        cr.columnId!.isNotEmpty &&
+        _columns.any((c) => c.id == cr.columnId)) {
+      return cr.columnId!;
+    }
+    return switch (cr.status) {
+      'queued' || 'paused' => 'todo',
+      'in_progress' => 'in_progress',
+      'in_review' => 'in_review',
+      'applied' || 'cancelled' => 'done',
+      _ => 'backlog',
+    };
+  }
+
+  Color _dotColorForColumn(AppColors colors, String colId) => switch (colId) {
+    'backlog' => colors.mutedForeground,
+    'todo' => colors.info,
+    'in_progress' => colors.warning,
+    'in_review' => colors.primary,
+    'done' => colors.success,
+    _ => colors.info,
+  };
+
+  String _emptyHintForColumn(String colId) => switch (colId) {
+    'backlog' => 'No backlog items yet',
+    'todo' => 'Drop a task here to auto-start',
+    _ => 'Drop a task here',
+  };
+
   Future<void> _newMilestoneDialog() async {
     final client = widget.client;
     if (client == null) return;
     final created = await showDialog<bool>(
       context: context,
-      builder: (_) => _CreateMilestoneDialog(
+      builder: (_) => CreateMilestoneDialog(
         client: client,
         projectId: widget.projectId,
       ),
@@ -135,20 +248,150 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  Future<void> _newCrDialog() async {
+  Future<void> _newCrDialog({String? initialColumnId}) async {
     final client = widget.client;
     if (client == null) return;
     final created = await showDialog<bool>(
       context: context,
-      builder: (_) => _CreateCrDialog(
+      builder: (_) => CreateCrDialog(
         client: client,
         projectId: widget.projectId,
         milestones: _milestones,
         initialMilestoneId: _selectedMilestoneId,
+        initialColumnId: initialColumnId,
+        knownAssignees: _knownAssignees,
       ),
     );
     if (created == true && mounted) {
       await _load();
+    }
+  }
+
+  Future<void> _submitQuickAdd(StudioBoardColumnInfo col) async {
+    final client = widget.client;
+    final title = _quickAddCtrl.text.trim();
+    if (client == null || title.isEmpty) return;
+    String? status;
+    String? columnId;
+    if (col.isBuiltIn) {
+      status = switch (col.id) {
+        'todo' => 'queued',
+        'in_progress' => 'in_progress',
+        'in_review' => 'in_review',
+        'done' => 'applied',
+        _ => 'planned',
+      };
+    } else {
+      columnId = col.id;
+    }
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final created = await client.createChangeRequest(
+        widget.projectId,
+        title: title,
+        milestoneId: _selectedMilestoneId,
+        status: status,
+        priority: _quickAddPriority,
+        columnId: columnId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _changeRequests = [..._changeRequests, created];
+        _quickAddCtrl.clear();
+        _quickAddColumnId = null;
+        _quickAddPriority = 'medium';
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _createColumn() async {
+    final client = widget.client;
+    final label = _newColumnCtrl.text.trim();
+    if (client == null || label.isEmpty) return;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final col = await client.createBoardColumn(
+        widget.projectId,
+        label: label,
+      );
+      if (!mounted) return;
+      setState(() {
+        _columns = [..._columns, col];
+        _newColumnCtrl.clear();
+        _addingColumn = false;
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _renameColumn(StudioBoardColumnInfo col) async {
+    final client = widget.client;
+    if (client == null) return;
+    final nextLabel = await showDialog<String>(
+      context: context,
+      builder: (_) => RenameColumnDialog(initialLabel: col.label),
+    );
+    if (nextLabel == null ||
+        nextLabel.trim().isEmpty ||
+        nextLabel.trim() == col.label ||
+        !mounted) {
+      return;
+    }
+    try {
+      final updated = await client.renameBoardColumn(
+        widget.projectId,
+        col.id,
+        label: nextLabel.trim(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _columns = _columns
+            .map((c) => c.id == col.id ? updated : c)
+            .toList(growable: false);
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _deleteColumn(StudioBoardColumnInfo col) async {
+    final client = widget.client;
+    if (client == null || col.isBuiltIn) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Delete column "${col.label}"?',
+      message:
+          'Tasks in this column will return to their workflow status column.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      await client.deleteBoardColumn(widget.projectId, col.id);
+      if (!mounted) return;
+      setState(() {
+        _columns = _columns
+            .where((c) => c.id != col.id)
+            .toList(growable: false);
+        _changeRequests = _changeRequests
+            .map(
+              (cr) => cr.columnId == col.id
+                  ? cr.copyWith(clearColumnId: true)
+                  : cr,
+            )
+            .toList(growable: false);
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
     }
   }
 
@@ -306,15 +549,210 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
+  Future<void> _createSubtaskInline(StudioChangeRequestInfo cr) async {
+    final client = widget.client;
+    final title = _addSubtaskCtrl.text.trim();
+    if (client == null || title.isEmpty) return;
+    try {
+      final created = await client.createChangeRequestSubtask(
+        widget.projectId,
+        cr.id,
+        title: title,
+      );
+      if (!mounted) return;
+      setState(() {
+        _changeRequests = _changeRequests
+            .map(
+              (c) => c.id == cr.id
+                  ? c.copyWith(subtasks: [...c.subtasks, created])
+                  : c,
+            )
+            .toList(growable: false);
+        _addSubtaskCtrl.clear();
+        _addingSubtaskCrId = null;
+        _collapsedCardIds.remove(cr.id);
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _updateSubtaskInline(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    String? title,
+    String? status,
+  }) async {
+    final client = widget.client;
+    if (client == null) return;
+    final optimistic = st.copyWith(title: title, status: status);
+    setState(() {
+      _editingSubtaskId = null;
+      _changeRequests = _changeRequests
+          .map(
+            (c) => c.id == cr.id
+                ? c.copyWith(
+                    subtasks: c.subtasks
+                        .map((item) => item.id == st.id ? optimistic : item)
+                        .toList(growable: false),
+                  )
+                : c,
+          )
+          .toList(growable: false);
+    });
+    try {
+      final updated = await client.updateChangeRequestSubtask(
+        widget.projectId,
+        cr.id,
+        st.id,
+        title: title,
+        status: status,
+      );
+      if (!mounted) return;
+      setState(() {
+        _changeRequests = _changeRequests
+            .map(
+              (c) => c.id == cr.id
+                  ? c.copyWith(
+                      subtasks: c.subtasks
+                          .map((item) => item.id == st.id ? updated : item)
+                          .toList(growable: false),
+                    )
+                  : c,
+            )
+            .toList(growable: false);
+      });
+    } catch (err) {
+      if (mounted) {
+        setState(() => _error = err.toString());
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
+  Future<void> _deleteSubtaskInline(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st,
+  ) async {
+    final client = widget.client;
+    if (client == null) return;
+    setState(() {
+      _changeRequests = _changeRequests
+          .map(
+            (c) => c.id == cr.id
+                ? c.copyWith(
+                    subtasks: c.subtasks
+                        .where((item) => item.id != st.id)
+                        .toList(growable: false),
+                  )
+                : c,
+          )
+          .toList(growable: false);
+    });
+    try {
+      await client.deleteChangeRequestSubtask(widget.projectId, cr.id, st.id);
+    } catch (err) {
+      if (mounted) {
+        setState(() => _error = err.toString());
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
+  Future<void> _moveSubtask(
+    _DraggedSubtask dragged,
+    String targetCrId,
+    int targetIndex,
+  ) async {
+    final client = widget.client;
+    if (client == null) return;
+    final sourceCrId = dragged.sourceCrId;
+    final subtask = dragged.subtask;
+    if (sourceCrId == targetCrId) {
+      final parent = _changeRequests.where((c) => c.id == targetCrId).firstOrNull;
+      if (parent == null) return;
+      final list = List<StudioCrSubtaskInfo>.from(parent.subtasks);
+      final oldIdx = list.indexWhere((s) => s.id == subtask.id);
+      if (oldIdx < 0) return;
+      final moved = list.removeAt(oldIdx);
+      final insertAt = (targetIndex > oldIdx ? targetIndex - 1 : targetIndex)
+          .clamp(0, list.length);
+      if (insertAt == oldIdx) return;
+      list.insert(insertAt, moved);
+      setState(() {
+        _changeRequests = _changeRequests
+            .map((c) => c.id == targetCrId ? c.copyWith(subtasks: list) : c)
+            .toList(growable: false);
+      });
+      try {
+        await client.moveChangeRequestSubtask(
+          widget.projectId,
+          subtask.id,
+          targetChangeRequestId: targetCrId,
+          targetIndex: insertAt,
+        );
+      } catch (err) {
+        if (mounted) {
+          setState(() => _error = err.toString());
+          unawaited(_load(silent: true));
+        }
+      }
+      return;
+    }
+
+    final targetParent =
+        _changeRequests.where((c) => c.id == targetCrId).firstOrNull;
+    if (targetParent == null) return;
+    final targetList = List<StudioCrSubtaskInfo>.from(targetParent.subtasks);
+    final insertAt = targetIndex.clamp(0, targetList.length);
+    final reassigned = subtask.copyWith(changeRequestId: targetCrId);
+    targetList.insert(insertAt, reassigned);
+    setState(() {
+      _collapsedCardIds.remove(targetCrId);
+      _changeRequests = _changeRequests
+          .map((c) {
+            if (c.id == sourceCrId) {
+              return c.copyWith(
+                subtasks: c.subtasks
+                    .where((s) => s.id != subtask.id)
+                    .toList(growable: false),
+              );
+            }
+            if (c.id == targetCrId) {
+              return c.copyWith(subtasks: targetList);
+            }
+            return c;
+          })
+          .toList(growable: false);
+    });
+    try {
+      await client.moveChangeRequestSubtask(
+        widget.projectId,
+        subtask.id,
+        targetChangeRequestId: targetCrId,
+        targetIndex: insertAt,
+      );
+    } catch (err) {
+      if (mounted) {
+        setState(() => _error = err.toString());
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
   Future<void> _showDetail(StudioChangeRequestInfo cr) async {
     final client = widget.client;
     if (client == null) return;
+    final keyMap = _issueKeyMap;
     await showDialog<void>(
       context: context,
-      builder: (_) => _CrDetailDialog(
+      builder: (_) => CrDetailDialog(
         client: client,
         projectId: widget.projectId,
         initialCr: cr,
+        columns: _columns,
+        knownAssignees: _knownAssignees,
+        fallbackIssueKey: keyMap[cr.id] ?? 'KAN-101',
         onShowDiff: _showDiff,
         onApply: _applyCr,
         onStop: _stopCr,
@@ -352,7 +790,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => _CrDiffDialog(cr: cr, diff: diff),
+        builder: (context) => CrDiffDialog(cr: cr, diff: diff),
       );
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -364,7 +802,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     final feedback = await showDialog<String>(
       context: context,
-      builder: (_) => const _RequestChangesDialog(),
+      builder: (_) => const RequestChangesDialog(),
     );
     if (feedback == null || feedback.trim().isEmpty || !mounted) return;
     try {
@@ -379,33 +817,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  _BoardColumn _columnForCr(StudioChangeRequestInfo cr) {
-    if (_startingCrIds.contains(cr.id)) return _BoardColumn.todo;
-    return switch (cr.status) {
-      'queued' || 'paused' => _BoardColumn.todo,
-      'in_progress' => _BoardColumn.inProgress,
-      'in_review' => _BoardColumn.inReview,
-      'applied' || 'cancelled' => _BoardColumn.done,
-      _ => _BoardColumn.backlog,
-    };
-  }
-
-  Color _dotColorForColumn(AppColors colors, _BoardColumn col) =>
-      switch (col) {
-        _BoardColumn.backlog => colors.mutedForeground,
-        _BoardColumn.todo => colors.info,
-        _BoardColumn.inProgress => colors.warning,
-        _BoardColumn.inReview => colors.accent,
-        _BoardColumn.done => colors.success,
-      };
-
-  String _emptyHintForColumn(_BoardColumn col) => switch (col) {
-    _BoardColumn.backlog => 'No backlog items yet',
-    _BoardColumn.todo => 'Drop a card here to auto-start',
-    _ => 'Drop here',
-  };
-
-  Future<void> _updateCrStatus(StudioChangeRequestInfo cr, String status) async {
+  Future<void> _updateCrStatus(
+    StudioChangeRequestInfo cr,
+    String status, {
+    String? columnId,
+  }) async {
     final client = widget.client;
     if (client == null) return;
     setState(() {
@@ -417,6 +833,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         widget.projectId,
         cr.id,
         status: status,
+        columnId: columnId,
       );
       await _load(silent: true);
     } catch (err) {
@@ -426,25 +843,26 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   Future<void> _reorderIntoColumn(
     StudioChangeRequestInfo dragged,
-    _BoardColumn targetCol,
+    StudioBoardColumnInfo targetCol,
     int insertIndex,
   ) async {
     final client = widget.client;
     if (client == null) return;
+    final sourceColId = _columnIdForCr(dragged);
     final colItems = _changeRequests
-        .where((c) => _columnForCr(c) == targetCol && c.id != dragged.id)
+        .where((c) => _columnIdForCr(c) == targetCol.id && c.id != dragged.id)
         .toList();
     final clampedIndex = insertIndex.clamp(0, colItems.length);
     colItems.insert(clampedIndex, dragged);
 
     final rebuilt = <StudioChangeRequestInfo>[];
-    for (final col in _BoardColumn.values) {
-      if (col == targetCol) {
+    for (final col in _columns) {
+      if (col.id == targetCol.id) {
         rebuilt.addAll(colItems);
       } else {
         rebuilt.addAll(
           _changeRequests.where(
-            (c) => _columnForCr(c) == col && c.id != dragged.id,
+            (c) => _columnIdForCr(c) == col.id && c.id != dragged.id,
           ),
         );
       }
@@ -456,19 +874,31 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
-    if (_columnForCr(dragged) != targetCol) {
+    if (sourceColId != targetCol.id) {
       await _onDropToColumn(dragged, targetCol);
     }
   }
 
   Future<void> _onDropToColumn(
     StudioChangeRequestInfo cr,
-    _BoardColumn targetCol,
+    StudioBoardColumnInfo targetCol,
   ) async {
     if (widget.client == null) return;
-    if (_columnForCr(cr) == targetCol) return;
-    switch (targetCol) {
-      case _BoardColumn.todo:
+    if (_columnIdForCr(cr) == targetCol.id) return;
+    if (!targetCol.isBuiltIn) {
+      setState(() {
+        _changeRequests = _changeRequests
+            .map((c) => c.id == cr.id ? c.copyWith(columnId: targetCol.id) : c)
+            .toList(growable: false);
+      });
+      await _updateCrStatus(cr, cr.status, columnId: targetCol.id);
+      return;
+    }
+    if (cr.columnId != null && cr.columnId!.isNotEmpty) {
+      await _updateCrStatus(cr, cr.status, columnId: '');
+    }
+    switch (targetCol.id) {
+      case 'todo':
         if (cr.status != 'in_progress' &&
             cr.status != 'queued' &&
             cr.status != 'paused') {
@@ -483,27 +913,342 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             }
           }
         }
-      case _BoardColumn.inProgress:
+      case 'in_progress':
         if (cr.status != 'in_progress') {
           await _executeCr(cr, schedule: 'parallel');
         }
-      case _BoardColumn.inReview:
+      case 'in_review':
         await _updateCrStatus(cr, 'in_review');
-      case _BoardColumn.done:
+      case 'done':
         if (cr.status != 'applied') {
           await _applyCr(cr);
         }
-      case _BoardColumn.backlog:
+      case 'backlog':
         if (cr.status != 'planned' && cr.status != 'draft') {
           await _updateCrStatus(cr, 'planned');
         }
     }
   }
 
+  Widget _buildSubtaskDropSlot(
+    AppColors colors,
+    String crId,
+    int insertIndex,
+  ) {
+    return DragTarget<_DraggedSubtask>(
+      onWillAcceptWithDetails: (_) => widget.client != null,
+      onAcceptWithDetails: (details) =>
+          unawaited(_moveSubtask(details.data, crId, insertIndex)),
+      builder: (context, candidateData, _) {
+        final active = candidateData.isNotEmpty;
+        return AnimatedContainer(
+          key: Key('studio-subtask-slot-$crId-$insertIndex'),
+          duration: const Duration(milliseconds: 120),
+          height: active ? 10 : 3,
+          alignment: Alignment.center,
+          child: active
+              ? Container(
+                  height: 2.5,
+                  decoration: BoxDecoration(
+                    color: colors.info,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                )
+              : null,
+        );
+      },
+    );
+  }
+
+  Widget _buildInlineSubtaskRow(
+    BuildContext context,
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    required bool interactive,
+  }) {
+    final colors = AppColors.of(context);
+    final isEditing = interactive && _editingSubtaskId == st.id;
+    final miniStatusValue = switch (st.status) {
+      'completed' => 'completed',
+      'running' => 'running',
+      _ => 'pending',
+    };
+
+    final rowContent = Container(
+      key: Key('studio-subtask-row-${st.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: colors.muted.withValues(alpha: 0.28),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: st.status == 'failed'
+              ? colors.tintBorder(colors.destructive)
+              : colors.hairline.withValues(alpha: 0.7),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (interactive)
+            Padding(
+              padding: const EdgeInsets.only(right: 3),
+              child: Icon(
+                Icons.drag_indicator,
+                size: 12,
+                color: colors.mutedForeground.withValues(alpha: 0.55),
+              ),
+            ),
+          InkWell(
+            key: Key('studio-subtask-toggle-${st.id}'),
+            borderRadius: BorderRadius.circular(10),
+            onTap: interactive
+                ? () => unawaited(
+                    _updateSubtaskInline(
+                      cr,
+                      st,
+                      status: st.status == 'completed' ? 'pending' : 'completed',
+                    ),
+                  )
+                : null,
+            child: Padding(
+              padding: const EdgeInsets.all(1),
+              child: subtaskStatusIcon(colors, st.status, size: 13.5),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Expanded(
+            child: isEditing
+                ? Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: Key('studio-subtask-edit-input-${st.id}'),
+                          controller: _editSubtaskCtrl,
+                          autofocus: true,
+                          style: const TextStyle(fontSize: 11),
+                          onSubmitted: (v) {
+                            final t = v.trim();
+                            if (t.isNotEmpty) {
+                              unawaited(
+                                _updateSubtaskInline(cr, st, title: t),
+                              );
+                            }
+                          },
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      InkWell(
+                        key: Key('studio-subtask-edit-save-${st.id}'),
+                        onTap: () {
+                          final t = _editSubtaskCtrl.text.trim();
+                          if (t.isNotEmpty) {
+                            unawaited(_updateSubtaskInline(cr, st, title: t));
+                          }
+                        },
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.check, size: 13),
+                        ),
+                      ),
+                    ],
+                  )
+                : Text(
+                    st.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: st.status == 'failed'
+                          ? colors.toneTextColor(AppTone.destructive)
+                          : (st.status == 'completed'
+                                ? colors.mutedForeground
+                                : colors.foreground),
+                      decoration: st.status == 'completed'
+                          ? TextDecoration.lineThrough
+                          : null,
+                    ),
+                  ),
+          ),
+          if (!isEditing) ...[
+            const SizedBox(width: 4),
+            if (interactive &&
+                st.status != 'failed' &&
+                st.status != 'cancelled')
+              PopupMenuButton<String>(
+                key: Key('studio-subtask-status-${st.id}'),
+                tooltip: 'Change subtask status',
+                padding: EdgeInsets.zero,
+                onSelected: (next) {
+                  if (next != st.status) {
+                    unawaited(_updateSubtaskInline(cr, st, status: next));
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'pending', child: Text('To Do')),
+                  PopupMenuItem(value: 'running', child: Text('In Progress')),
+                  PopupMenuItem(value: 'completed', child: Text('Done')),
+                ],
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.secondary,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    subtaskMiniStatusLabel(miniStatusValue),
+                    style: TextStyle(
+                      fontSize: 9.2,
+                      color: colors.mutedForeground,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              )
+            else
+              Flexible(
+                fit: FlexFit.loose,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 68),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.secondary,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      st.roleId,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 9.2,
+                        color: colors.mutedForeground,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (interactive) ...[
+              if (st.status == 'failed' || st.status == 'cancelled')
+                Tooltip(
+                  message: 'Retry failed subtask',
+                  child: InkWell(
+                    key: Key('studio-cr-card-subtask-retry-${cr.id}-${st.id}'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () => unawaited(_retrySubtask(cr, st)),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.refresh,
+                        size: 13,
+                        color: colors.toneTextColor(AppTone.destructive),
+                      ),
+                    ),
+                  ),
+                ),
+              InkWell(
+                key: Key('studio-subtask-edit-${st.id}'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () {
+                  _editSubtaskCtrl.text = st.title;
+                  setState(() => _editingSubtaskId = st.id);
+                },
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.edit_outlined,
+                    size: 12,
+                    color: colors.mutedForeground.withValues(alpha: 0.75),
+                  ),
+                ),
+              ),
+              InkWell(
+                key: Key('studio-subtask-delete-${st.id}'),
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => unawaited(_deleteSubtaskInline(cr, st)),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close,
+                    size: 12,
+                    color: colors.mutedForeground.withValues(alpha: 0.75),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+
+    if (!interactive || widget.client == null || isEditing) {
+      return rowContent;
+    }
+    return Draggable<_DraggedSubtask>(
+      data: _DraggedSubtask(sourceCrId: cr.id, subtask: st),
+      onDragStarted: () => setState(() => _draggingSubtaskId = st.id),
+      onDragEnd: (_) {
+        if (mounted) setState(() => _draggingSubtaskId = null);
+      },
+      onDraggableCanceled: (_, _) {
+        if (mounted) setState(() => _draggingSubtaskId = null);
+      },
+      feedback: Material(
+        elevation: 6,
+        color: Colors.transparent,
+        child: Container(
+          width: 240,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            color: colors.card,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: colors.info, width: 1.5),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              subtaskStatusIcon(colors, st.status, size: 13),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  st.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.foregroundStrong,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      childWhenDragging: Opacity(opacity: 0.3, child: rowContent),
+      child: rowContent,
+    );
+  }
+
   Widget _buildCrCardBody(
     BuildContext context,
-    StudioChangeRequestInfo cr, {
+    StudioChangeRequestInfo cr,
+    String issueKey, {
     required bool interactive,
+    bool highlightSubtaskTarget = false,
   }) {
     final colors = AppColors.of(context);
     final isStarting = _startingCrIds.contains(cr.id);
@@ -534,16 +1279,20 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ? colors.info
                     : colors.mutedForeground));
 
+    final isExpanded = !_collapsedCardIds.contains(cr.id);
+    final showSubtaskArea =
+        subtasks.isNotEmpty || _addingSubtaskCrId == cr.id;
+
     final diffButton = OutlinedButton(
       key: Key('studio-cr-diff-${cr.id}'),
       style: OutlinedButton.styleFrom(
         visualDensity: VisualDensity.compact,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         minimumSize: Size.zero,
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
       onPressed: interactive ? () => unawaited(_showDiff(cr)) : null,
-      child: const Text('Diff', style: TextStyle(fontSize: 11.5)),
+      child: const Text('Diff', style: TextStyle(fontSize: 11)),
     );
 
     final actions = <Widget>[];
@@ -552,521 +1301,463 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         final canContinue =
             cr.status == 'paused' || cr.status == 'changes_requested';
         actions.add(
-          Tooltip(
-            message: canContinue
-                ? 'Resume from preserved session and workspace state'
-                : 'Save base checkpoint and dispatch subtasks to workers',
-            child: FilledButton(
-              key: Key(
-                canContinue
-                    ? 'studio-cr-continue-${cr.id}'
-                    : 'studio-cr-execute-${cr.id}',
-              ),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: isStarting
-                  ? null
-                  : () => unawaited(
-                      canContinue ? _continueCr(cr) : _executeCr(cr),
-                    ),
-              child: Text(
-                isStarting
-                    ? 'Starting…'
-                    : (canContinue ? 'Continue' : 'Execute'),
-                style: const TextStyle(fontSize: 11.5),
-              ),
+          FilledButton(
+            key: Key(
+              canContinue
+                  ? 'studio-cr-continue-${cr.id}'
+                  : 'studio-cr-execute-${cr.id}',
+            ),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: isStarting
+                ? null
+                : () => unawaited(
+                    canContinue ? _continueCr(cr) : _executeCr(cr),
+                  ),
+            child: Text(
+              isStarting ? 'Starting…' : (canContinue ? 'Continue' : 'Execute'),
+              style: const TextStyle(fontSize: 11),
             ),
           ),
         );
-        if (hasDiffSource) {
-          actions.add(
-            Tooltip(
-              message:
-                  'Inspect changes from this CR base checkpoint or worktree',
-              child: diffButton,
-            ),
-          );
-        }
+        if (hasDiffSource) actions.add(diffButton);
         if (canContinue && hasDiffSource) {
           actions.add(
-            Tooltip(
-              message: 'Revert to pre-execution baseline',
-              child: TextButton(
-                key: Key('studio-cr-revert-${cr.id}'),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-                child: const Text('Revert', style: TextStyle(fontSize: 11.5)),
+            TextButton(
+              key: Key('studio-cr-revert-${cr.id}'),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
+              onPressed: () => unawaited(_confirmAndRevertCr(cr)),
+              child: const Text('Revert', style: TextStyle(fontSize: 11)),
             ),
           );
         }
       } else if (isRunning) {
         if (hasFailedSubtask) {
           actions.add(
-            Tooltip(
-              message: 'Retry all failed subtasks on this ticket',
-              child: FilledButton(
-                key: Key('studio-cr-retry-failed-${cr.id}'),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  backgroundColor: colors.destructive,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  minimumSize: Size.zero,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                onPressed: () => unawaited(_retryFailedSubtasks(cr)),
-                child: const Text(
-                  'Retry Failed',
-                  style: TextStyle(fontSize: 11.5),
-                ),
+            FilledButton(
+              key: Key('studio-cr-retry-failed-${cr.id}'),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                backgroundColor: colors.destructive,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
+              onPressed: () => unawaited(_retryFailedSubtasks(cr)),
+              child: const Text('Retry Failed', style: TextStyle(fontSize: 11)),
             ),
           );
         }
         actions.addAll([
-          Tooltip(
-            message:
-                'Cancel active turn, snapshot partial work, and keep session for Continue',
-            child: OutlinedButton(
-              key: Key('studio-cr-stop-${cr.id}'),
-              style: OutlinedButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_stopCr(cr)),
-              child: const Text('Stop', style: TextStyle(fontSize: 11.5)),
+          OutlinedButton(
+            key: Key('studio-cr-stop-${cr.id}'),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
+            onPressed: () => unawaited(_stopCr(cr)),
+            child: const Text('Stop', style: TextStyle(fontSize: 11)),
           ),
-          Tooltip(
-            message: 'Inspect changes from this CR base checkpoint or worktree',
-            child: diffButton,
-          ),
-          Tooltip(
-            message:
-                'Save applied checkpoint, merge worktree changes if isolated, and reindex',
-            child: FilledButton.tonal(
-              key: Key('studio-cr-apply-${cr.id}'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_applyCr(cr)),
-              child: const Text('Apply', style: TextStyle(fontSize: 11.5)),
+          diffButton,
+          FilledButton.tonal(
+            key: Key('studio-cr-apply-${cr.id}'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
+            onPressed: () => unawaited(_applyCr(cr)),
+            child: const Text('Apply', style: TextStyle(fontSize: 11)),
           ),
-          Tooltip(
-            message: 'Append feedback to the brief and mark Changes Requested',
-            child: TextButton(
-              key: Key('studio-cr-changes-${cr.id}'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_requestChanges(cr)),
-              child: const Text(
-                'Request Changes',
-                style: TextStyle(fontSize: 11.5),
-              ),
+          TextButton(
+            key: Key('studio-cr-changes-${cr.id}'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => unawaited(_requestChanges(cr)),
+            child: const Text(
+              'Request Changes',
+              style: TextStyle(fontSize: 11),
             ),
           ),
         ]);
       } else if (isInReview) {
         actions.addAll([
-          Tooltip(
-            message:
-                'Save applied checkpoint, merge worktree changes if isolated, and reindex',
-            child: FilledButton(
-              key: Key('studio-cr-apply-${cr.id}'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_applyCr(cr)),
-              child: const Text('Apply', style: TextStyle(fontSize: 11.5)),
+          FilledButton(
+            key: Key('studio-cr-apply-${cr.id}'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => unawaited(_applyCr(cr)),
+            child: const Text('Apply', style: TextStyle(fontSize: 11)),
+          ),
+          diffButton,
+          TextButton(
+            key: Key('studio-cr-changes-${cr.id}'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => unawaited(_requestChanges(cr)),
+            child: const Text(
+              'Request Changes',
+              style: TextStyle(fontSize: 11),
             ),
           ),
-          Tooltip(
-            message: 'Inspect changes from this CR base checkpoint or worktree',
-            child: diffButton,
-          ),
-          Tooltip(
-            message: 'Append feedback to the brief and mark Changes Requested',
-            child: TextButton(
-              key: Key('studio-cr-changes-${cr.id}'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_requestChanges(cr)),
-              child: const Text(
-                'Request Changes',
-                style: TextStyle(fontSize: 11.5),
-              ),
+          TextButton(
+            key: Key('studio-cr-revert-${cr.id}'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-          ),
-          Tooltip(
-            message: 'Revert to pre-execution baseline',
-            child: TextButton(
-              key: Key('studio-cr-revert-${cr.id}'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-              child: const Text('Revert', style: TextStyle(fontSize: 11.5)),
-            ),
+            onPressed: () => unawaited(_confirmAndRevertCr(cr)),
+            child: const Text('Revert', style: TextStyle(fontSize: 11)),
           ),
         ]);
       } else if (hasDiffSource) {
         actions.addAll([
-          Tooltip(
-            message: 'Inspect changes from this CR base checkpoint or worktree',
-            child: diffButton,
-          ),
-          Tooltip(
-            message: 'Revert to pre-execution baseline',
-            child: TextButton(
-              key: Key('studio-cr-revert-${cr.id}'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-              child: const Text('Revert', style: TextStyle(fontSize: 11.5)),
+          diffButton,
+          TextButton(
+            key: Key('studio-cr-revert-${cr.id}'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
+            onPressed: () => unawaited(_confirmAndRevertCr(cr)),
+            child: const Text('Revert', style: TextStyle(fontSize: 11)),
           ),
         ]);
       }
       actions.add(
-        Tooltip(
-          message: 'Inspect ticket status, subtasks, and live activity logs',
-          child: TextButton(
-            key: Key('studio-cr-logs-${cr.id}'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_showDetail(cr)),
-            child: const Text('Logs', style: TextStyle(fontSize: 11.5)),
+        TextButton(
+          key: Key('studio-cr-logs-${cr.id}'),
+          style: TextButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
+          onPressed: () => unawaited(_showDetail(cr)),
+          child: const Text('Logs', style: TextStyle(fontSize: 11)),
         ),
       );
     }
 
-    final borderColor = hasFailedSubtask
-        ? colors.tintBorder(colors.destructive)
-        : (isRunning || runningSubtaskCount > 0
-              ? colors.tintBorder(colors.info)
-              : colors.hairline);
-
-    final visibleSubtasks = subtasks.take(4).toList(growable: false);
-    final hiddenSubtaskCount = subtasks.length - visibleSubtasks.length;
+    final borderColor = highlightSubtaskTarget
+        ? colors.info
+        : (hasFailedSubtask
+              ? colors.tintBorder(colors.destructive)
+              : (isRunning || runningSubtaskCount > 0
+                    ? colors.tintBorder(colors.info)
+                    : colors.hairline));
 
     return InkWell(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(8),
       onTap: interactive ? () => unawaited(_showDetail(cr)) : null,
-      child: Container(
-        padding: const EdgeInsets.all(11),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: colors.card,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: borderColor),
+          color: highlightSubtaskTarget
+              ? colors.info.withValues(alpha: 0.08)
+              : colors.card,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: borderColor,
+            width: highlightSubtaskTarget ? 2 : 1,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            Wrap(
-              spacing: 5,
-              runSpacing: 4,
-              children: [
-                StatusBadge(
-                  label: cr.executionMode == 'git_worktree'
-                      ? 'Worktree'
-                      : 'Checkpoint',
-                ),
-                if (isStarting)
-                  const StatusBadge(
-                    label: 'Starting…',
-                    tone: AppTone.info,
-                  )
-                else if (cr.status == 'queued' ||
-                    cr.status == 'paused' ||
-                    cr.status == 'changes_requested' ||
-                    cr.status == 'draft' ||
-                    cr.status == 'cancelled' ||
-                    cr.status == 'in_progress')
-                  StatusBadge(
-                    label: _statusLabel(cr.status),
-                    tone: _toneForCrStatus(
-                      cr.status,
-                      hasFailedSubtask: hasFailedSubtask,
-                    ),
-                  ),
-                if (hasFailedSubtask)
-                  StatusBadge(
-                    label: '$failedCount failed',
-                    tone: AppTone.destructive,
-                  ),
-              ],
-            ),
-            const SizedBox(height: 8),
             Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 2, right: 4),
-                  child: Icon(
-                    Icons.drag_indicator,
-                    size: 14,
-                    color: colors.mutedForeground.withValues(alpha: 0.65),
-                  ),
-                ),
                 Expanded(
-                  child: Text(
-                    cr.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
-                      color: colors.foregroundStrong,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (cr.brief.isNotEmpty) ...[
-              const SizedBox(height: 5),
-              Text(
-                cr.brief,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.35,
-                  color: colors.mutedForeground,
-                ),
-              ),
-            ],
-            if (subtasks.isNotEmpty) ...[
-              const SizedBox(height: 9),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(3),
-                child: LinearProgressIndicator(
-                  value: progress,
-                  minHeight: 4,
-                  backgroundColor: colors.secondary,
-                  valueColor: AlwaysStoppedAnimation<Color>(progressColor),
-                ),
-              ),
-              const SizedBox(height: 6),
-              for (final st in visibleSubtasks)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 3),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
+                  child: Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      _subtaskStatusIcon(colors, st.status),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        child: Text(
-                          st.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.2,
-                            color: st.status == 'failed'
-                                ? colors.toneTextColor(AppTone.destructive)
-                                : (st.status == 'completed'
-                                      ? colors.mutedForeground
-                                      : colors.foreground),
-                            decoration: st.status == 'completed'
-                                ? TextDecoration.lineThrough
-                                : null,
-                          ),
+                      Text(
+                        issueKey,
+                        key: Key('studio-cr-key-${cr.id}'),
+                        style: AppTypography.monoStyle(
+                          10.5,
+                          color: colors.mutedForeground,
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.secondary,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          st.roleId,
-                          style: TextStyle(
-                            fontSize: 9.5,
-                            color: colors.mutedForeground,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      if (interactive &&
-                          (st.status == 'failed' || st.status == 'cancelled'))
-                        Padding(
-                          padding: const EdgeInsets.only(left: 2),
-                          child: Tooltip(
-                            message: 'Retry failed subtask',
-                            child: InkWell(
-                              key: Key(
-                                'studio-cr-card-subtask-retry-${cr.id}-${st.id}',
-                              ),
-                              borderRadius: BorderRadius.circular(4),
-                              onTap: () => unawaited(_retrySubtask(cr, st)),
-                              child: Padding(
-                                padding: const EdgeInsets.all(2),
-                                child: Icon(
-                                  Icons.refresh,
-                                  size: 13.5,
-                                  color: colors.toneTextColor(
-                                    AppTone.destructive,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+                      PriorityBadge(priority: cr.priority, compact: true),
+                      if (isStarting)
+                        const StatusBadge(
+                          label: 'Starting…',
+                          tone: AppTone.info,
+                        )
+                      else if (hasFailedSubtask)
+                        StatusBadge(
+                          label: '$failedCount failed',
+                          tone: AppTone.destructive,
+                        )
+                      else if (cr.status == 'queued' ||
+                          cr.status == 'paused' ||
+                          cr.status == 'changes_requested' ||
+                          cr.status == 'draft' ||
+                          cr.status == 'cancelled')
+                        StatusBadge(
+                          label: switch (cr.status) {
+                            'queued' => 'Queued',
+                            'paused' => 'Paused',
+                            'changes_requested' => 'Changes Requested',
+                            'draft' => 'Draft',
+                            'cancelled' => 'Cancelled',
+                            _ => cr.status,
+                          },
+                          tone: toneForCrStatus(cr.status),
                         ),
                     ],
                   ),
                 ),
-              if (hiddenSubtaskCount > 0)
-                Padding(
-                  padding: const EdgeInsets.only(top: 1),
-                  child: Text(
-                    '+$hiddenSubtaskCount more subtasks',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: colors.mutedForeground,
-                    ),
+                const SizedBox(width: 6),
+                KeyedSubtree(
+                  key: Key('studio-cr-assignee-${cr.id}'),
+                  child: AssigneeAvatar(assignee: cr.assignee, size: 20),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              cr.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.8,
+                fontWeight: FontWeight.w600,
+                height: 1.3,
+                color: colors.foregroundStrong,
+              ),
+            ),
+            if (highlightSubtaskTarget)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  'Drop to move subtask here',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.info,
                   ),
                 ),
-            ],
-            if (subtasks.isNotEmpty ||
-                cr.acceptanceCriteria.isNotEmpty ||
-                cr.totalCostUsd > 0) ...[
+              ),
+            if (subtasks.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              Row(
                 children: [
-                  if (subtasks.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: hasFailedSubtask
-                            ? colors.tintFill(colors.destructive)
-                            : (doneCount == subtasks.length
-                                  ? colors.tintFill(colors.success)
-                                  : colors.secondary),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.check_box_outlined,
-                            size: 12,
-                            color: hasFailedSubtask
-                                ? colors.toneTextColor(AppTone.destructive)
-                                : (doneCount == subtasks.length
-                                      ? colors.toneTextColor(AppTone.success)
-                                      : colors.mutedForeground),
-                          ),
-                          const SizedBox(width: 3),
-                          Text(
-                            '$doneCount/${subtasks.length}',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
-                              color: hasFailedSubtask
-                                  ? colors.toneTextColor(AppTone.destructive)
-                                  : (doneCount == subtasks.length
-                                        ? colors.toneTextColor(AppTone.success)
-                                        : colors.mutedForeground),
-                            ),
-                          ),
-                        ],
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 4,
+                        backgroundColor: colors.secondary,
+                        valueColor: AlwaysStoppedAnimation<Color>(progressColor),
                       ),
                     ),
-                  if (cr.acceptanceCriteria.isNotEmpty)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.checklist,
-                          size: 12,
+                  ),
+                  const SizedBox(width: 7),
+                  Text(
+                    '$doneCount/${subtasks.length}',
+                    key: Key('studio-cr-progress-${cr.id}'),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: hasFailedSubtask
+                          ? colors.toneTextColor(AppTone.destructive)
+                          : (doneCount == subtasks.length
+                                ? colors.toneTextColor(AppTone.success)
+                                : colors.mutedForeground),
+                    ),
+                  ),
+                  if (interactive)
+                    InkWell(
+                      key: Key('studio-cr-expand-${cr.id}'),
+                      borderRadius: BorderRadius.circular(4),
+                      onTap: () {
+                        setState(() {
+                          if (isExpanded) {
+                            _collapsedCardIds.add(cr.id);
+                          } else {
+                            _collapsedCardIds.remove(cr.id);
+                          }
+                        });
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 3),
+                        child: Icon(
+                          isExpanded ? Icons.expand_less : Icons.expand_more,
+                          size: 16,
                           color: colors.mutedForeground,
                         ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '${cr.acceptanceCriteria.length}',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                      ],
-                    ),
-                  if (cr.totalCostUsd > 0)
-                    Text(
-                      '\$${cr.totalCostUsd.toStringAsFixed(2)}',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w500,
-                        color: colors.mutedForeground,
                       ),
                     ),
                 ],
               ),
             ],
-            if (actions.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: actions,
+            if (showSubtaskArea)
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOut,
+                child: isExpanded
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (var i = 0; i < subtasks.length; i++) ...[
+                              if (interactive)
+                                _buildSubtaskDropSlot(colors, cr.id, i),
+                              _buildInlineSubtaskRow(
+                                context,
+                                cr,
+                                subtasks[i],
+                                interactive: interactive,
+                              ),
+                            ],
+                            if (interactive && subtasks.isNotEmpty)
+                              _buildSubtaskDropSlot(
+                                colors,
+                                cr.id,
+                                subtasks.length,
+                              ),
+                            if (interactive && _addingSubtaskCrId == cr.id)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: TextField(
+                                        key: Key(
+                                          'studio-card-add-subtask-input-${cr.id}',
+                                        ),
+                                        controller: _addSubtaskCtrl,
+                                        autofocus: true,
+                                        style: const TextStyle(fontSize: 11),
+                                        onSubmitted: (_) => unawaited(
+                                          _createSubtaskInline(cr),
+                                        ),
+                                        decoration: const InputDecoration(
+                                          isDense: true,
+                                          hintText: 'Subtask title…',
+                                          contentPadding: EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 6,
+                                          ),
+                                          border: OutlineInputBorder(),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    InkWell(
+                                      key: Key(
+                                        'studio-card-add-subtask-submit-${cr.id}',
+                                      ),
+                                      onTap: () => unawaited(
+                                        _createSubtaskInline(cr),
+                                      ),
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(4),
+                                        child: Icon(Icons.check, size: 15),
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: () {
+                                        _addSubtaskCtrl.clear();
+                                        setState(
+                                          () => _addingSubtaskCrId = null,
+                                        );
+                                      },
+                                      child: const Padding(
+                                        padding: EdgeInsets.all(4),
+                                        child: Icon(Icons.close, size: 15),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
+            if (interactive && _addingSubtaskCrId != cr.id)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: InkWell(
+                    key: Key('studio-card-add-subtask-btn-${cr.id}'),
+                    borderRadius: BorderRadius.circular(4),
+                    onTap: () {
+                      _addSubtaskCtrl.clear();
+                      setState(() {
+                        _collapsedCardIds.remove(cr.id);
+                        _addingSubtaskCrId = cr.id;
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.add,
+                            size: 12,
+                            color: colors.mutedForeground,
+                          ),
+                          const SizedBox(width: 3),
+                          Text(
+                            'Add subtask',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (actions.isNotEmpty) ...[
+              const SizedBox(height: 7),
+              Wrap(spacing: 5, runSpacing: 4, children: actions),
             ],
           ],
         ),
@@ -1074,31 +1765,51 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     );
   }
 
-  Widget _buildBoardCard(BuildContext context, StudioChangeRequestInfo cr) {
-    final card = KeyedSubtree(
-      key: Key('studio-cr-card-${cr.id}'),
-      child: _buildCrCardBody(context, cr, interactive: true),
+  Widget _buildBoardCard(
+    BuildContext context,
+    StudioChangeRequestInfo cr,
+    String issueKey,
+  ) {
+    final targetCard = DragTarget<_DraggedSubtask>(
+      onWillAcceptWithDetails: (details) =>
+          widget.client != null && details.data.sourceCrId != cr.id,
+      onAcceptWithDetails: (details) =>
+          unawaited(_moveSubtask(details.data, cr.id, cr.subtasks.length)),
+      builder: (context, candidateData, _) {
+        final highlight = candidateData.isNotEmpty;
+        return KeyedSubtree(
+          key: Key('studio-cr-card-${cr.id}'),
+          child: _buildCrCardBody(
+            context,
+            cr,
+            issueKey,
+            interactive: true,
+            highlightSubtaskTarget: highlight,
+          ),
+        );
+      },
     );
-    if (widget.client == null) return card;
+    if (widget.client == null) return targetCard;
     return Draggable<StudioChangeRequestInfo>(
       data: cr,
+      maxSimultaneousDrags: _draggingSubtaskId == null ? 1 : 0,
       feedback: Material(
         color: Colors.transparent,
         elevation: 6,
         borderRadius: BorderRadius.circular(8),
         child: SizedBox(
-          width: 240,
-          child: _buildCrCardBody(context, cr, interactive: false),
+          width: 260,
+          child: _buildCrCardBody(context, cr, issueKey, interactive: false),
         ),
       ),
-      childWhenDragging: Opacity(opacity: 0.35, child: card),
-      child: card,
+      childWhenDragging: Opacity(opacity: 0.35, child: targetCard),
+      child: targetCard,
     );
   }
 
   Widget _buildDropSlot(
     BuildContext context,
-    _BoardColumn col,
+    StudioBoardColumnInfo col,
     int insertIndex,
   ) {
     final colors = AppColors.of(context);
@@ -1108,15 +1819,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           unawaited(_reorderIntoColumn(details.data, col, insertIndex)),
       builder: (context, candidateData, _) {
         final active = candidateData.isNotEmpty;
-        return Container(
+        return AnimatedContainer(
           key: Key('studio-board-slot-${col.id}-$insertIndex'),
-          height: active ? 14 : 8,
+          duration: const Duration(milliseconds: 120),
+          height: active ? 14 : 7,
           alignment: Alignment.center,
           child: active
               ? Container(
                   height: 3,
                   decoration: BoxDecoration(
-                    color: colors.accent,
+                    color: colors.info,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 )
@@ -1128,37 +1840,40 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   Widget _buildKanbanColumn(
     BuildContext context,
-    _BoardColumn col,
+    StudioBoardColumnInfo col,
     List<StudioChangeRequestInfo> items,
+    Map<String, String> keyMap,
     double width,
   ) {
     final colors = AppColors.of(context);
-    final dotColor = _dotColorForColumn(colors, col);
+    final dotColor = _dotColorForColumn(colors, col.id);
+    final isQuickAdding = _quickAddColumnId == col.id;
     return DragTarget<StudioChangeRequestInfo>(
       onWillAcceptWithDetails: (details) =>
-          widget.client != null && _columnForCr(details.data) != col,
+          widget.client != null && _columnIdForCr(details.data) != col.id,
       onAcceptWithDetails: (details) =>
           unawaited(_onDropToColumn(details.data, col)),
       builder: (context, candidateData, _) {
         final isHovered = candidateData.isNotEmpty;
-        return Container(
+        return AnimatedContainer(
           key: Key('studio-board-col-${col.id}'),
+          duration: const Duration(milliseconds: 150),
           width: width,
-          padding: const EdgeInsets.all(9),
+          padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: isHovered
-                ? colors.accent.withValues(alpha: 0.08)
-                : colors.muted.withValues(alpha: 0.42),
+                ? colors.info.withValues(alpha: 0.08)
+                : colors.muted.withValues(alpha: 0.45),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: isHovered ? colors.accent : colors.hairline,
+              color: isHovered ? colors.info : colors.hairline,
             ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(4, 2, 4, 8),
+                padding: const EdgeInsets.fromLTRB(4, 2, 2, 8),
                 child: Row(
                   children: [
                     Container(
@@ -1176,16 +1891,18 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.2,
                           color: colors.foregroundStrong,
                         ),
                       ),
                     ),
                     Container(
+                      key: Key('studio-board-col-count-${col.id}'),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
-                        vertical: 1,
+                        vertical: 1.5,
                       ),
                       decoration: BoxDecoration(
                         color: colors.secondary,
@@ -1194,12 +1911,42 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       child: Text(
                         '${items.length}',
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           color: colors.mutedForeground,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
+                    if (widget.client != null) ...[
+                      const SizedBox(width: 2),
+                      InkWell(
+                        key: Key('studio-board-col-rename-${col.id}'),
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => unawaited(_renameColumn(col)),
+                        child: Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: Icon(
+                            Icons.edit_outlined,
+                            size: 13,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ),
+                      if (!col.isBuiltIn)
+                        InkWell(
+                          key: Key('studio-board-col-delete-${col.id}'),
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: () => unawaited(_deleteColumn(col)),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              Icons.delete_outline,
+                              size: 13,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -1207,12 +1954,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 child: items.isEmpty
                     ? Center(
                         child: Text(
-                          _emptyHintForColumn(col),
+                          _emptyHintForColumn(col.id),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 11.5,
                             color: isHovered
-                                ? colors.accent
+                                ? colors.info
                                 : colors.mutedForeground.withValues(alpha: 0.8),
                           ),
                         ),
@@ -1221,34 +1968,121 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         children: [
                           for (var idx = 0; idx < items.length; idx++) ...[
                             _buildDropSlot(context, col, idx),
-                            _buildBoardCard(context, items[idx]),
+                            _buildBoardCard(
+                              context,
+                              items[idx],
+                              keyMap[items[idx].id] ?? 'KAN-${101 + idx}',
+                            ),
                           ],
                           _buildDropSlot(context, col, items.length),
                         ],
                       ),
               ),
-              if (col == _BoardColumn.backlog && widget.client != null) ...[
+              if (widget.client != null) ...[
                 const SizedBox(height: 6),
-                TextButton.icon(
-                  key: const Key('studio-board-add-card-backlog'),
-                  style: TextButton.styleFrom(
-                    alignment: Alignment.centerLeft,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 8,
-                    ),
-                    foregroundColor: colors.mutedForeground,
-                    shape: RoundedRectangleBorder(
+                if (isQuickAdding)
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: colors.card,
                       borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: colors.hairline),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          key: Key('studio-board-quick-add-input-${col.id}'),
+                          controller: _quickAddCtrl,
+                          autofocus: true,
+                          style: const TextStyle(fontSize: 12),
+                          onSubmitted: (_) => unawaited(_submitQuickAdd(col)),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            hintText: 'What needs to be done?',
+                            border: OutlineInputBorder(),
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            PopupMenuButton<String>(
+                              tooltip: 'Priority',
+                              onSelected: (p) =>
+                                  setState(() => _quickAddPriority = p),
+                              itemBuilder: (_) => [
+                                for (final opt
+                                    in StudioIssuePriorityOption.values)
+                                  PopupMenuItem(
+                                    value: opt.id,
+                                    child: Text(opt.label),
+                                  ),
+                              ],
+                              child: PriorityBadge(
+                                priority: _quickAddPriority,
+                              ),
+                            ),
+                            const Spacer(),
+                            TextButton(
+                              onPressed: () {
+                                _quickAddCtrl.clear();
+                                setState(() => _quickAddColumnId = null);
+                              },
+                              child: const Text(
+                                'Cancel',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            FilledButton(
+                              key: Key(
+                                'studio-board-quick-add-submit-${col.id}',
+                              ),
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              onPressed: () => unawaited(_submitQuickAdd(col)),
+                              child: const Text(
+                                'Add',
+                                style: TextStyle(fontSize: 11.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  TextButton.icon(
+                    key: Key('studio-board-add-card-${col.id}'),
+                    style: TextButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 7,
+                      ),
+                      foregroundColor: colors.mutedForeground,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    onPressed: () {
+                      _quickAddCtrl.clear();
+                      setState(() {
+                        _quickAddColumnId = col.id;
+                        _quickAddPriority = 'medium';
+                      });
+                    },
+                    icon: const Icon(Icons.add, size: 15),
+                    label: const Text(
+                      'Add a task',
+                      style: TextStyle(fontSize: 12),
                     ),
                   ),
-                  onPressed: () => unawaited(_newCrDialog()),
-                  icon: const Icon(Icons.add, size: 16),
-                  label: const Text(
-                    'Add a card',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ),
               ],
             ],
           ),
@@ -1257,24 +2091,95 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     );
   }
 
-  String _statusLabel(String status) {
-    return switch (status) {
-      'draft' => 'Draft',
-      'planned' => 'Planned',
-      'queued' => 'Queued',
-      'paused' => 'Paused',
-      'in_progress' => 'In Progress',
-      'in_review' => 'In Review',
-      'changes_requested' => 'Changes Requested',
-      'applied' => 'Applied',
-      'cancelled' => 'Cancelled',
-      _ => status,
-    };
+  Widget _buildAddColumnPanel(AppColors colors) {
+    if (!_addingColumn) {
+      return SizedBox(
+        width: 220,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: OutlinedButton.icon(
+            key: const Key('studio-board-add-column-btn'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(40),
+              foregroundColor: colors.mutedForeground,
+              side: BorderSide(color: colors.hairline),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: widget.client == null
+                ? null
+                : () => setState(() => _addingColumn = true),
+            icon: const Icon(Icons.add, size: 16),
+            label: const Text('Add column'),
+          ),
+        ),
+      );
+    }
+    return Container(
+      width: 240,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: colors.muted.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const Key('studio-board-new-column-input'),
+            controller: _newColumnCtrl,
+            autofocus: true,
+            style: const TextStyle(fontSize: 12.5),
+            onSubmitted: (_) => unawaited(_createColumn()),
+            decoration: const InputDecoration(
+              isDense: true,
+              hintText: 'Column name…',
+              border: OutlineInputBorder(),
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 9,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () {
+                  _newColumnCtrl.clear();
+                  setState(() => _addingColumn = false);
+                },
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: 6),
+              FilledButton(
+                key: const Key('studio-board-new-column-submit'),
+                onPressed: () => unawaited(_createColumn()),
+                child: const Text('Add'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final keyMap = _issueKeyMap;
+    final filteredCrs = _changeRequests
+        .where((cr) => _matchesFilters(cr, keyMap[cr.id] ?? ''))
+        .toList(growable: false);
+    final hasActiveFilters =
+        _searchQuery.trim().isNotEmpty ||
+        _priorityFilter != null ||
+        _assigneeFilter != null;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1287,7 +2192,121 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             Wrap(
               spacing: 6,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                SizedBox(
+                  width: 220,
+                  height: 34,
+                  child: TextField(
+                    key: const Key('studio-board-search-input'),
+                    controller: _searchCtrl,
+                    style: const TextStyle(fontSize: 12),
+                    onChanged: (v) => setState(() => _searchQuery = v),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: 'Search title or key…',
+                      prefixIcon: const Icon(Icons.search, size: 16),
+                      suffixIcon: _searchQuery.isEmpty
+                          ? null
+                          : IconButton(
+                              padding: EdgeInsets.zero,
+                              icon: const Icon(Icons.close, size: 14),
+                              onPressed: () {
+                                _searchCtrl.clear();
+                                setState(() => _searchQuery = '');
+                              },
+                            ),
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 6,
+                      ),
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 34,
+                  child: DropdownButtonHideUnderline(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: colors.border),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: DropdownButton<String>(
+                        key: const Key('studio-board-filter-priority'),
+                        value: _priorityFilter ?? '',
+                        isDense: true,
+                        style: TextStyle(fontSize: 12, color: colors.foreground),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('All priorities'),
+                          ),
+                          for (final opt in StudioIssuePriorityOption.values)
+                            DropdownMenuItem(
+                              value: opt.id,
+                              child: Text(opt.label),
+                            ),
+                        ],
+                        onChanged: (v) => setState(
+                          () => _priorityFilter =
+                              (v == null || v.isEmpty) ? null : v,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 34,
+                  child: DropdownButtonHideUnderline(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: colors.border),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: DropdownButton<String>(
+                        key: const Key('studio-board-filter-assignee'),
+                        value: _assigneeFilter ?? '',
+                        isDense: true,
+                        style: TextStyle(fontSize: 12, color: colors.foreground),
+                        items: [
+                          const DropdownMenuItem(
+                            value: '',
+                            child: Text('All assignees'),
+                          ),
+                          const DropdownMenuItem(
+                            value: '__unassigned__',
+                            child: Text('Unassigned'),
+                          ),
+                          for (final name in _knownAssignees)
+                            DropdownMenuItem(value: name, child: Text(name)),
+                        ],
+                        onChanged: (v) => setState(
+                          () => _assigneeFilter =
+                              (v == null || v.isEmpty) ? null : v,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (hasActiveFilters)
+                  TextButton(
+                    key: const Key('studio-board-clear-filters-btn'),
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      setState(() {
+                        _searchQuery = '';
+                        _priorityFilter = null;
+                        _assigneeFilter = null;
+                      });
+                    },
+                    child: const Text(
+                      'Clear filters',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  ),
                 ChoiceChip(
                   label: const Text('All'),
                   selected: _selectedMilestoneId == null,
@@ -1399,18 +2418,23 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               : LayoutBuilder(
                   builder: (context, constraints) {
                     const gap = 10.0;
-                    const minColWidth = 272.0;
-                    final colCount = _BoardColumn.values.length;
-                    final totalGaps = gap * (colCount - 1);
+                    const minColWidth = 280.0;
+                    const addColWidth = 240.0;
+                    final colCount = _columns.length;
+                    final totalGaps = gap * colCount;
                     final computedWidth =
-                        (constraints.maxWidth - totalGaps) / colCount;
+                        (constraints.maxWidth - totalGaps - 220.0) / colCount;
                     final colWidth = computedWidth > minColWidth
                         ? computedWidth
                         : minColWidth;
+                    final totalWidth =
+                        colWidth * colCount +
+                        totalGaps +
+                        (_addingColumn ? addColWidth : 220.0);
                     return SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: SizedBox(
-                        width: colWidth * colCount + totalGaps,
+                        width: totalWidth,
                         height: constraints.maxHeight,
                         child: Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1419,17 +2443,19 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               if (i > 0) const SizedBox(width: gap),
                               _buildKanbanColumn(
                                 context,
-                                _BoardColumn.values[i],
-                                _changeRequests
+                                _columns[i],
+                                filteredCrs
                                     .where(
                                       (cr) =>
-                                          _columnForCr(cr) ==
-                                          _BoardColumn.values[i],
+                                          _columnIdForCr(cr) == _columns[i].id,
                                     )
                                     .toList(growable: false),
+                                keyMap,
                                 colWidth,
                               ),
                             ],
+                            const SizedBox(width: gap),
+                            _buildAddColumnPanel(colors),
                           ],
                         ),
                       ),
@@ -1438,1500 +2464,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 ),
         ),
       ],
-    );
-  }
-}
-
-class _CreateMilestoneDialog extends StatefulWidget {
-  const _CreateMilestoneDialog({
-    required this.client,
-    required this.projectId,
-  });
-
-  final StudioApiClient client;
-  final String projectId;
-
-  @override
-  State<_CreateMilestoneDialog> createState() => _CreateMilestoneDialogState();
-}
-
-class _CreateMilestoneDialogState extends State<_CreateMilestoneDialog> {
-  final _titleCtrl = TextEditingController();
-  final _descCtrl = TextEditingController();
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _descCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final title = _titleCtrl.text.trim();
-    if (title.isEmpty) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      await widget.client.createMilestone(
-        widget.projectId,
-        title: title,
-        description: _descCtrl.text.trim(),
-      );
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (err) {
-      if (mounted) {
-        setState(() {
-          _error = err.toString();
-          _saving = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('New Milestone'),
-      content: SizedBox(
-        width: 420,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const Key('studio-milestone-title-input'),
-              controller: _titleCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Title',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _descCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Description',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          key: const Key('studio-milestone-submit-btn'),
-          onPressed: _saving ? null : () => unawaited(_submit()),
-          child: const Text('Create'),
-        ),
-      ],
-    );
-  }
-}
-
-class _CreateCrDialog extends StatefulWidget {
-  const _CreateCrDialog({
-    required this.client,
-    required this.projectId,
-    required this.milestones,
-    this.initialMilestoneId,
-  });
-
-  final StudioApiClient client;
-  final String projectId;
-  final List<StudioMilestoneInfo> milestones;
-  final String? initialMilestoneId;
-
-  @override
-  State<_CreateCrDialog> createState() => _CreateCrDialogState();
-}
-
-class _CreateCrDialogState extends State<_CreateCrDialog> {
-  final _titleCtrl = TextEditingController();
-  final _briefCtrl = TextEditingController();
-  String _mode = 'checkpoint_direct';
-  String? _milestoneId;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _milestoneId = widget.initialMilestoneId;
-  }
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _briefCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final title = _titleCtrl.text.trim();
-    if (title.isEmpty) return;
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    try {
-      await widget.client.createChangeRequest(
-        widget.projectId,
-        title: title,
-        brief: _briefCtrl.text.trim(),
-        milestoneId: _milestoneId,
-        executionMode: _mode,
-      );
-      if (mounted) Navigator.of(context).pop(true);
-    } catch (err) {
-      if (mounted) {
-        setState(() {
-          _error = err.toString();
-          _saving = false;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('New Change Request'),
-      content: SizedBox(
-        width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              key: const Key('studio-cr-title-input'),
-              controller: _titleCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Title',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _briefCtrl,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Brief / Goals',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('Checkpoint'),
-                  selected: _mode == 'checkpoint_direct',
-                  onSelected: (_) =>
-                      setState(() => _mode = 'checkpoint_direct'),
-                ),
-                ChoiceChip(
-                  label: const Text('Git Worktree'),
-                  selected: _mode == 'git_worktree',
-                  onSelected: (_) => setState(() => _mode = 'git_worktree'),
-                ),
-              ],
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: _saving ? null : () => Navigator.of(context).pop(false),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          key: const Key('studio-cr-submit-btn'),
-          onPressed: _saving ? null : () => unawaited(_submit()),
-          child: const Text('Create'),
-        ),
-      ],
-    );
-  }
-}
-
-class _CrDiffDialog extends StatelessWidget {
-  const _CrDiffDialog({required this.cr, required this.diff});
-
-  final StudioChangeRequestInfo cr;
-  final StudioCrDiffInfo diff;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return AlertDialog(
-      title: Text('Diff: ${cr.title} (${diff.filesChanged} file(s))'),
-      content: SizedBox(
-        width: 640,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final f in diff.files)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    '[${f.kind}] ${f.path}',
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
-                    ),
-                  ),
-                ),
-              if (diff.patch != null && diff.patch!.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: colors.hairline),
-                  ),
-                  child: SelectableText(
-                    diff.patch!,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
-    );
-  }
-}
-
-class _RequestChangesDialog extends StatefulWidget {
-  const _RequestChangesDialog();
-
-  @override
-  State<_RequestChangesDialog> createState() => _RequestChangesDialogState();
-}
-
-class _RequestChangesDialogState extends State<_RequestChangesDialog> {
-  final _ctrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Request Changes'),
-      content: TextField(
-        controller: _ctrl,
-        maxLines: 3,
-        autofocus: true,
-        decoration: const InputDecoration(
-          labelText: 'Feedback',
-          border: OutlineInputBorder(),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(_ctrl.text),
-          child: const Text('Send Feedback'),
-        ),
-      ],
-    );
-  }
-}
-
-AppTone _toneForCrStatus(String status, {bool hasFailedSubtask = false}) {
-  if (hasFailedSubtask) return AppTone.destructive;
-  return switch (status) {
-    'in_progress' => AppTone.info,
-    'in_review' => AppTone.primary,
-    'applied' => AppTone.success,
-    'paused' || 'changes_requested' || 'queued' => AppTone.warning,
-    _ => AppTone.neutral,
-  };
-}
-
-AppTone _toneForSubtaskStatus(String status) {
-  return switch (status) {
-    'completed' => AppTone.success,
-    'failed' => AppTone.destructive,
-    'running' => AppTone.info,
-    'cancelled' => AppTone.warning,
-    _ => AppTone.neutral,
-  };
-}
-
-AppTone _toneForLogLevel(String level) {
-  return switch (level.toLowerCase()) {
-    'error' => AppTone.destructive,
-    'decision' => AppTone.warning,
-    'tool' => AppTone.info,
-    'output' => AppTone.success,
-    _ => AppTone.neutral,
-  };
-}
-
-Widget _subtaskStatusIcon(AppColors colors, String status, {double size = 14}) {
-  return switch (status) {
-    'completed' => Icon(Icons.check_circle, size: size, color: colors.success),
-    'failed' => Icon(Icons.error, size: size, color: colors.destructive),
-    'running' => Icon(Icons.play_circle_filled, size: size, color: colors.info),
-    'cancelled' => Icon(
-      Icons.pause_circle_filled,
-      size: size,
-      color: colors.warning,
-    ),
-    _ => Icon(
-      Icons.radio_button_unchecked,
-      size: size,
-      color: colors.mutedForeground.withValues(alpha: 0.75),
-    ),
-  };
-}
-
-String _columnLabelForCrStatus(String status) {
-  return switch (status) {
-    'queued' || 'paused' => 'To Do',
-    'in_progress' => 'In Progress',
-    'in_review' => 'In Review',
-    'applied' || 'cancelled' => 'Done',
-    _ => 'Backlog',
-  };
-}
-
-class _CrDetailDialog extends StatefulWidget {
-  const _CrDetailDialog({
-    required this.client,
-    required this.projectId,
-    required this.initialCr,
-    required this.onShowDiff,
-    required this.onApply,
-    required this.onStop,
-    required this.onContinue,
-    required this.onRevert,
-    required this.onRetrySubtask,
-    required this.onRequestChanges,
-    required this.onChanged,
-  });
-
-  final StudioApiClient client;
-  final String projectId;
-  final StudioChangeRequestInfo initialCr;
-  final Future<void> Function(StudioChangeRequestInfo cr) onShowDiff;
-  final Future<void> Function(StudioChangeRequestInfo cr) onApply;
-  final Future<void> Function(StudioChangeRequestInfo cr) onStop;
-  final Future<void> Function(StudioChangeRequestInfo cr, {String? prompt})
-  onContinue;
-  final Future<bool> Function(StudioChangeRequestInfo cr) onRevert;
-  final Future<bool> Function(
-    StudioChangeRequestInfo cr,
-    StudioCrSubtaskInfo st, {
-    String? prompt,
-    bool freshSession,
-  })
-  onRetrySubtask;
-  final Future<void> Function(StudioChangeRequestInfo cr) onRequestChanges;
-  final VoidCallback onChanged;
-
-  @override
-  State<_CrDetailDialog> createState() => _CrDetailDialogState();
-}
-
-class _CrDetailDialogState extends State<_CrDetailDialog> {
-  final _steerCtrl = TextEditingController();
-  final _guidanceCtrl = TextEditingController();
-  StudioChangeRequestDetailInfo? _detail;
-  bool _loading = true;
-  bool _busy = false;
-  String? _error;
-  Timer? _pollTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_loadDetail());
-  }
-
-  @override
-  void dispose() {
-    _pollTimer?.cancel();
-    _steerCtrl.dispose();
-    _guidanceCtrl.dispose();
-    super.dispose();
-  }
-
-  void _syncPolling(StudioChangeRequestDetailInfo? detail) {
-    final hasActive =
-        detail != null &&
-        (detail.changeRequest.status == 'in_progress' ||
-            detail.subtasks.any((s) => s.status == 'running'));
-    if (hasActive) {
-      _pollTimer ??= Timer.periodic(
-        const Duration(seconds: 2),
-        (_) => unawaited(_loadDetail(silent: true)),
-      );
-    } else {
-      _pollTimer?.cancel();
-      _pollTimer = null;
-    }
-  }
-
-  Future<void> _loadDetail({bool silent = false}) async {
-    if (!silent) {
-      setState(() {
-        _loading = true;
-        _error = null;
-      });
-    }
-    try {
-      final fetched = await widget.client.getChangeRequestDetail(
-        widget.projectId,
-        widget.initialCr.id,
-      );
-      if (!mounted) return;
-      setState(() {
-        _detail = fetched;
-        _loading = false;
-      });
-      _syncPolling(fetched);
-    } catch (err) {
-      if (!mounted) return;
-      setState(() {
-        _error = err.toString();
-        _loading = false;
-      });
-    }
-  }
-
-  Future<void> _runSchedule(String schedule) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.client.executeChangeRequest(
-        widget.projectId,
-        widget.initialCr.id,
-        executionMode: (_detail?.changeRequest ?? widget.initialCr).executionMode,
-        schedule: schedule,
-      );
-      widget.onChanged();
-      await _loadDetail(silent: true);
-    } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _steerActive() async {
-    final text = _steerCtrl.text.trim();
-    if (_busy || text.isEmpty) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await widget.client.steerChangeRequest(
-        widget.projectId,
-        widget.initialCr.id,
-        prompt: text,
-      );
-      _steerCtrl.clear();
-      await _loadDetail(silent: true);
-    } catch (err) {
-      if (mounted) setState(() => _error = err.toString());
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _retryOne(
-    StudioChangeRequestInfo cr,
-    StudioCrSubtaskInfo st, {
-    bool freshSession = false,
-  }) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final note = _guidanceCtrl.text.trim();
-      final ok = await widget.onRetrySubtask(
-        cr,
-        st,
-        prompt: note.isEmpty ? null : note,
-        freshSession: freshSession,
-      );
-      if (ok) {
-        _guidanceCtrl.clear();
-        await _loadDetail(silent: true);
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _retryAllFailed(
-    StudioChangeRequestInfo cr,
-    List<StudioCrSubtaskInfo> subtasks,
-  ) async {
-    if (_busy) return;
-    final failed = subtasks
-        .where((s) => s.status == 'failed' || s.status == 'cancelled')
-        .toList(growable: false);
-    if (failed.isEmpty) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final note = _guidanceCtrl.text.trim();
-      for (final st in failed) {
-        final ok = await widget.onRetrySubtask(
-          cr,
-          st,
-          prompt: note.isEmpty ? null : note,
-          freshSession: false,
-        );
-        if (!ok) break;
-      }
-      _guidanceCtrl.clear();
-      await _loadDetail(silent: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  String _formatTime(int ms) {
-    if (ms <= 0) return '--:--:--';
-    final dt = DateTime.fromMillisecondsSinceEpoch(ms);
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-  }
-
-  Widget _sectionHeader(AppColors colors, IconData icon, String title, {Widget? trailing}) {
-    return Row(
-      children: [
-        Icon(icon, size: 16, color: colors.mutedForeground),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: colors.foregroundStrong,
-            ),
-          ),
-        ),
-        ?trailing,
-      ],
-    );
-  }
-
-  Widget _sidebarMetaRow(AppColors colors, String label, Widget value) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 10.5, color: colors.mutedForeground),
-          ),
-          const SizedBox(height: 3),
-          value,
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSidebar(
-    AppColors colors,
-    StudioChangeRequestInfo cr,
-    List<StudioCrSubtaskInfo> subtasks,
-    bool isDone,
-    bool hasFailedSubtask,
-  ) {
-    final doneCount = subtasks.where((s) => s.status == 'completed').length;
-    return Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'DETAILS',
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: colors.mutedForeground,
-            ),
-          ),
-          const SizedBox(height: 8),
-          _sidebarMetaRow(
-            colors,
-            'Status',
-            StatusBadge(
-              label: cr.status.replaceAll('_', ' '),
-              tone: _toneForCrStatus(
-                cr.status,
-                hasFailedSubtask: hasFailedSubtask,
-              ),
-            ),
-          ),
-          _sidebarMetaRow(
-            colors,
-            'Mode',
-            StatusBadge(
-              label: cr.executionMode == 'git_worktree'
-                  ? 'Worktree'
-                  : 'Checkpoint',
-            ),
-          ),
-          if (subtasks.isNotEmpty)
-            _sidebarMetaRow(
-              colors,
-              'Subtasks',
-              Text(
-                '$doneCount / ${subtasks.length} completed',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: colors.foregroundStrong,
-                ),
-              ),
-            ),
-          if (cr.totalCostUsd > 0)
-            _sidebarMetaRow(
-              colors,
-              'Cost',
-              Text(
-                '\$${cr.totalCostUsd.toStringAsFixed(2)}',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: colors.foregroundStrong,
-                ),
-              ),
-            ),
-          const SizedBox(height: 10),
-          Divider(height: 1, color: colors.hairline),
-          const SizedBox(height: 12),
-          Text(
-            'ACTIONS',
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.6,
-              color: colors.mutedForeground,
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (!isDone) ...[
-            if (cr.status == 'in_progress')
-              OutlinedButton.icon(
-                key: Key('studio-cr-detail-stop-${cr.id}'),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await widget.onStop(cr);
-                        await _loadDetail(silent: true);
-                      },
-                icon: const Icon(Icons.pause_outlined, size: 15),
-                label: const Text('Stop'),
-              )
-            else if (cr.status == 'paused' ||
-                cr.status == 'changes_requested')
-              FilledButton.icon(
-                key: Key('studio-cr-detail-continue-${cr.id}'),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        final note = _guidanceCtrl.text.trim();
-                        await widget.onContinue(
-                          cr,
-                          prompt: note.isEmpty ? null : note,
-                        );
-                        _guidanceCtrl.clear();
-                        await _loadDetail(silent: true);
-                      },
-                icon: const Icon(Icons.play_arrow, size: 15),
-                label: const Text('Continue'),
-              )
-            else
-              FilledButton.icon(
-                key: Key('studio-cr-detail-parallel-${cr.id}'),
-                onPressed: _busy
-                    ? null
-                    : () => unawaited(_runSchedule('parallel')),
-                icon: const Icon(Icons.bolt, size: 15),
-                label: const Text('Run Now (Parallel)'),
-              ),
-            const SizedBox(height: 6),
-            if (cr.status != 'in_progress') ...[
-              OutlinedButton.icon(
-                key: Key('studio-cr-detail-queue-${cr.id}'),
-                onPressed: _busy ? null : () => unawaited(_runSchedule('queue')),
-                icon: const Icon(Icons.schedule, size: 15),
-                label: const Text('Queue in To Do'),
-              ),
-              const SizedBox(height: 6),
-            ],
-            OutlinedButton.icon(
-              onPressed: () => unawaited(widget.onShowDiff(cr)),
-              icon: const Icon(Icons.difference_outlined, size: 15),
-              label: const Text('Diff'),
-            ),
-            const SizedBox(height: 6),
-            if (cr.status == 'in_progress' || cr.status == 'in_review') ...[
-              FilledButton.tonalIcon(
-                onPressed: () async {
-                  await widget.onApply(cr);
-                  await _loadDetail(silent: true);
-                },
-                icon: const Icon(Icons.check, size: 15),
-                label: const Text('Apply'),
-              ),
-              const SizedBox(height: 6),
-              TextButton.icon(
-                onPressed: () async {
-                  await widget.onRequestChanges(cr);
-                  await _loadDetail(silent: true);
-                },
-                icon: const Icon(Icons.rate_review_outlined, size: 15),
-                label: const Text('Request Changes'),
-              ),
-              const SizedBox(height: 6),
-            ],
-            if (cr.baseCheckpointId != null ||
-                cr.worktreePath != null ||
-                cr.status == 'paused' ||
-                cr.status == 'in_review') ...[
-              TextButton.icon(
-                key: Key('studio-cr-detail-revert-${cr.id}'),
-                style: TextButton.styleFrom(
-                  foregroundColor: colors.toneTextColor(AppTone.destructive),
-                ),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        final reverted = await widget.onRevert(cr);
-                        if (reverted && mounted) {
-                          await _loadDetail(silent: true);
-                        }
-                      },
-                icon: const Icon(Icons.undo, size: 15),
-                label: const Text('Revert'),
-              ),
-              const SizedBox(height: 6),
-            ],
-          ] else ...[
-            OutlinedButton.icon(
-              onPressed: () => unawaited(widget.onShowDiff(cr)),
-              icon: const Icon(Icons.difference_outlined, size: 15),
-              label: const Text('Diff'),
-            ),
-            const SizedBox(height: 6),
-          ],
-          const SizedBox(height: 8),
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMainContent(
-    AppColors colors,
-    StudioChangeRequestInfo cr,
-    List<StudioCrSubtaskInfo> subtasks,
-    List<StudioCrLogEntryInfo> logs,
-    bool hasFailedSubtask,
-  ) {
-    final completedIds = subtasks
-        .where((s) => s.status == 'completed')
-        .map((s) => s.id)
-        .toSet();
-    final doneCount = completedIds.length;
-    final failedCount = subtasks.where((s) => s.status == 'failed').length;
-    final anyRunning = subtasks.any((s) => s.status == 'running');
-    final progress = subtasks.isEmpty ? 0.0 : doneCount / subtasks.length;
-    final percent = (progress * 100).round();
-    final progressColor = hasFailedSubtask
-        ? colors.destructive
-        : (subtasks.isNotEmpty && doneCount == subtasks.length
-              ? colors.success
-              : (anyRunning || cr.status == 'in_progress'
-                    ? colors.info
-                    : colors.mutedForeground));
-    final showGuidanceInput =
-        cr.status == 'paused' ||
-        cr.status == 'changes_requested' ||
-        hasFailedSubtask;
-
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_error != null) ...[
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.tintFill(colors.destructive),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors.tintBorder(colors.destructive)),
-              ),
-              child: SelectableText(
-                _error!,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colors.toneTextColor(AppTone.destructive),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-          if (cr.status == 'in_progress') ...[
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('studio-cr-steer-input'),
-                    controller: _steerCtrl,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      hintText:
-                          'Steer active worker mid-turn (e.g. keep existing API shape)…',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.tonal(
-                  key: const Key('studio-cr-steer-btn'),
-                  onPressed: _busy ? null : () => unawaited(_steerActive()),
-                  child: const Text('Steer'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-          ],
-          if (showGuidanceInput) ...[
-            TextField(
-              key: const Key('studio-cr-continue-guidance'),
-              controller: _guidanceCtrl,
-              decoration: const InputDecoration(
-                isDense: true,
-                hintText: 'Optional guidance before Continue or Retry…',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
-          if (cr.brief.isNotEmpty) ...[
-            _sectionHeader(colors, Icons.subject, 'Description'),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: colors.muted.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors.hairline),
-              ),
-              child: SelectableText(
-                cr.brief,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.45,
-                  color: colors.foreground,
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-          if (cr.acceptanceCriteria.isNotEmpty) ...[
-            _sectionHeader(
-              colors,
-              Icons.checklist,
-              'Acceptance Criteria (${cr.acceptanceCriteria.length})',
-            ),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.muted.withValues(alpha: 0.28),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors.hairline),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final item in cr.acceptanceCriteria)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 2, right: 8),
-                            child: Icon(
-                              Icons.check_box_outline_blank,
-                              size: 14,
-                              color: colors.mutedForeground,
-                            ),
-                          ),
-                          Expanded(
-                            child: SelectableText(
-                              item,
-                              style: TextStyle(
-                                fontSize: 12,
-                                height: 1.4,
-                                color: colors.foreground,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-          ],
-          _sectionHeader(
-            colors,
-            Icons.task_alt,
-            'Subtasks (${subtasks.length})',
-            trailing: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                if (subtasks.isNotEmpty)
-                  Text(
-                    '$doneCount/${subtasks.length} · $percent%',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                if (failedCount > 0)
-                  FilledButton.tonalIcon(
-                    key: Key('studio-cr-detail-retry-failed-${cr.id}'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      backgroundColor: colors.tintFill(colors.destructive),
-                      foregroundColor: colors.toneTextColor(
-                        AppTone.destructive,
-                      ),
-                    ),
-                    onPressed: _busy
-                        ? null
-                        : () => unawaited(_retryAllFailed(cr, subtasks)),
-                    icon: const Icon(Icons.refresh, size: 14),
-                    label: Text(
-                      'Retry Failed ($failedCount)',
-                      style: const TextStyle(fontSize: 11.5),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          if (subtasks.isNotEmpty) ...[
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 6,
-                backgroundColor: colors.secondary,
-                valueColor: AlwaysStoppedAnimation<Color>(progressColor),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          if (subtasks.isEmpty)
-            Text(
-              _loading
-                  ? 'Loading subtasks…'
-                  : 'No subtasks yet — executing this ticket creates a default Director task.',
-              style: TextStyle(fontSize: 12, color: colors.mutedForeground),
-            )
-          else
-            for (final st in subtasks) ...[
-              () {
-                final blockedDeps = st.dependsOn
-                    .where((dep) => !completedIds.contains(dep))
-                    .toList(growable: false);
-                final canRetry =
-                    st.status == 'failed' || st.status == 'cancelled';
-                final canRunPending =
-                    st.status == 'pending' &&
-                    blockedDeps.isEmpty &&
-                    !anyRunning &&
-                    cr.status != 'applied';
-                final isFailed = st.status == 'failed';
-                return Container(
-                  key: Key('studio-cr-subtask-row-${st.id}'),
-                  margin: const EdgeInsets.only(bottom: 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: isFailed
-                        ? colors.tintFill(colors.destructive).withValues(alpha: 0.4)
-                        : colors.muted.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: isFailed
-                          ? colors.tintBorder(colors.destructive)
-                          : colors.hairline,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          _subtaskStatusIcon(colors, st.status, size: 16),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Wrap(
-                              spacing: 6,
-                              runSpacing: 4,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              children: [
-                                Text(
-                                  st.title,
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: colors.foregroundStrong,
-                                  ),
-                                ),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: colors.secondary,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    st.roleId,
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: colors.mutedForeground,
-                                    ),
-                                  ),
-                                ),
-                                StatusBadge(
-                                  label: st.status.replaceAll('_', ' '),
-                                  tone: _toneForSubtaskStatus(st.status),
-                                ),
-                                if (blockedDeps.isNotEmpty)
-                                  StatusBadge(
-                                    label:
-                                        'Waiting on: ${blockedDeps.join(', ')}',
-                                    tone: AppTone.warning,
-                                  ),
-                                if (st.costUsd > 0)
-                                  StatusBadge(
-                                    label: '\$${st.costUsd.toStringAsFixed(2)}',
-                                  ),
-                              ],
-                            ),
-                          ),
-                          if (canRetry) ...[
-                            const SizedBox(width: 8),
-                            OutlinedButton.icon(
-                              key: Key('studio-cr-subtask-retry-${st.id}'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                foregroundColor: colors.toneTextColor(
-                                  AppTone.destructive,
-                                ),
-                                side: BorderSide(
-                                  color: colors.tintBorder(colors.destructive),
-                                ),
-                              ),
-                              onPressed: _busy
-                                  ? null
-                                  : () => unawaited(_retryOne(cr, st)),
-                              icon: const Icon(Icons.refresh, size: 14),
-                              label: const Text(
-                                'Retry',
-                                style: TextStyle(fontSize: 11.5),
-                              ),
-                            ),
-                          ] else if (canRunPending) ...[
-                            const SizedBox(width: 8),
-                            OutlinedButton.icon(
-                              key: Key('studio-cr-subtask-run-${st.id}'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              onPressed: _busy
-                                  ? null
-                                  : () => unawaited(_retryOne(cr, st)),
-                              icon: const Icon(Icons.play_arrow, size: 14),
-                              label: const Text(
-                                'Run',
-                                style: TextStyle(fontSize: 11.5),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (st.handoffNote != null &&
-                          st.handoffNote!.trim().isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: isFailed
-                                ? colors.tintFill(colors.destructive)
-                                : colors.background,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: isFailed
-                                  ? colors.tintBorder(colors.destructive)
-                                  : colors.hairline,
-                            ),
-                          ),
-                          child: SelectableText(
-                            st.handoffNote!,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              height: 1.4,
-                              color: isFailed
-                                  ? colors.toneTextColor(AppTone.destructive)
-                                  : colors.mutedForeground,
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (st.outputPaths.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 4,
-                          runSpacing: 4,
-                          children: [
-                            for (final path in st.outputPaths)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.background,
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: colors.hairline),
-                                ),
-                                child: Text(
-                                  path,
-                                  style: AppTypography.monoStyle(
-                                    10.5,
-                                    color: colors.mutedForeground,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              }(),
-            ],
-          const SizedBox(height: 12),
-          _sectionHeader(
-            colors,
-            Icons.history,
-            'Activity & Logs (${logs.length})',
-          ),
-          const SizedBox(height: 8),
-          Container(
-            key: const Key('studio-cr-detail-logs'),
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: colors.background,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: colors.hairline),
-            ),
-            child: logs.isEmpty
-                ? Text(
-                    _loading ? 'Loading logs…' : 'No activity logs yet.',
-                    style: AppTypography.monoStyle(
-                      11.5,
-                      color: colors.mutedForeground,
-                    ),
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final e in logs)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _formatTime(e.timestampMs),
-                                style: AppTypography.monoStyle(
-                                  10.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 5,
-                                  vertical: 1,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: colors.tintFill(
-                                    colors.toneColors(_toneForLogLevel(e.level)).$1,
-                                  ),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Text(
-                                  e.level,
-                                  style: AppTypography.monoStyle(
-                                    10,
-                                    color: colors.toneTextColor(
-                                      _toneForLogLevel(e.level),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '${e.source}:',
-                                style: AppTypography.monoStyle(
-                                  11,
-                                  color: colors.foregroundStrong,
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: SelectableText(
-                                  e.message,
-                                  style: AppTypography.monoStyle(11),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final cr = _detail?.changeRequest ?? widget.initialCr;
-    final subtasks = _detail?.subtasks ?? cr.subtasks;
-    final logs = _detail?.logs ?? const [];
-    final isDone = cr.status == 'applied' || cr.status == 'cancelled';
-    final hasFailedSubtask = subtasks.any((s) => s.status == 'failed');
-
-    return Dialog(
-      insetPadding: const EdgeInsets.all(24),
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colors.hairline),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 920, maxHeight: 680),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 14, 12, 12),
-              decoration: BoxDecoration(
-                color: colors.card,
-                border: Border(bottom: BorderSide(color: colors.hairline)),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2, right: 10),
-                    child: Icon(
-                      Icons.view_agenda_outlined,
-                      size: 18,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          cr.title,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.foregroundStrong,
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              'in ${_columnLabelForCrStatus(cr.status)}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                            StatusBadge(
-                              label: cr.status.replaceAll('_', ' '),
-                              tone: _toneForCrStatus(
-                                cr.status,
-                                hasFailedSubtask: hasFailedSubtask,
-                              ),
-                            ),
-                            StatusBadge(
-                              label: cr.executionMode == 'git_worktree'
-                                  ? 'Worktree'
-                                  : 'Checkpoint',
-                            ),
-                            if (cr.totalCostUsd > 0)
-                              StatusBadge(
-                                label:
-                                    '\$${cr.totalCostUsd.toStringAsFixed(2)}',
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Refresh ticket details',
-                    onPressed: _loading ? null : () => unawaited(_loadDetail()),
-                    icon: const Icon(Icons.refresh, size: 18),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(Icons.close, size: 18),
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final main = SingleChildScrollView(
-                    child: _buildMainContent(
-                      colors,
-                      cr,
-                      subtasks,
-                      logs,
-                      hasFailedSubtask,
-                    ),
-                  );
-                  final sidebar = SingleChildScrollView(
-                    child: _buildSidebar(
-                      colors,
-                      cr,
-                      subtasks,
-                      isDone,
-                      hasFailedSubtask,
-                    ),
-                  );
-                  if (constraints.maxWidth >= 680) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(child: main),
-                        VerticalDivider(width: 1, color: colors.hairline),
-                        SizedBox(width: 216, child: sidebar),
-                      ],
-                    );
-                  }
-                  return SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildMainContent(
-                          colors,
-                          cr,
-                          subtasks,
-                          logs,
-                          hasFailedSubtask,
-                        ),
-                        Divider(height: 1, color: colors.hairline),
-                        _buildSidebar(
-                          colors,
-                          cr,
-                          subtasks,
-                          isDone,
-                          hasFailedSubtask,
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

@@ -129,7 +129,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${sp.name} (${dur} ms)',
+                        '${sp.name} ($dur ms)',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,

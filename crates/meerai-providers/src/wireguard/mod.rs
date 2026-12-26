@@ -71,6 +71,7 @@ pub(crate) struct WireGuardTunnel {
 
 impl WireGuardTunnel {
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn proxy_addr(&self) -> SocketAddr {
         self.proxy_addr
     }

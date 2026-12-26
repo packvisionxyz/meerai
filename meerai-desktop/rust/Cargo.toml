@@ -4,6 +4,7 @@
 name = "meerai-desktop-bridge"
 version = "0.4.1"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 [lib]
@@ -11,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 name = "meerai_desktop_bridge"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 meerai-client-core = { path = "../../crates/meerai-client-core" }
 meerai-protocol = { path = "../../crates/meerai-protocol" }
 meerai-studio-core = { path = "../../crates/meerai-studio-core" }

@@ -35,11 +35,11 @@ pub use binaries::{
     studio_project_bin_dir, studio_project_shell_path_env, studio_project_tmp_dir,
 };
 pub use board_store::{
-    NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioChangeRequest,
+    NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
-    StudioExecutionMode, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
-    StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
-    StudioSubtaskStatus,
+    StudioExecutionMode, StudioIssuePriority, StudioMilestone, StudioMilestonePatch,
+    StudioMilestoneStatus, StudioReview, StudioReviewComment, StudioReviewSeverity,
+    StudioReviewStatus, StudioSubtaskStatus,
 };
 pub use browser::{
     StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,

@@ -56,23 +56,34 @@ env:
 jobs:
   prepare:
     name: Resolve tag and target platforms
+    timeout-minutes: 10
     runs-on: ubuntu-24.04
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
-      version: ${{ steps.meta.outputs.version }}
-      prerelease: ${{ steps.meta.outputs.prerelease }}
-      matrix: ${{ steps.meta.outputs.matrix }}
-      platforms_summary: ${{ steps.meta.outputs.platforms_summary }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      platforms_summary: ${{ steps.matrix.outputs.platforms_summary }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
 
-      - name: Compute release metadata and platform matrix
-        id: meta
+      - name: Verify release version and tag
+        id: version
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          TAG_FROM_VERSION: ${{ inputs.tag == '' && '1' || '' }}
+        run: python3 .github/scripts/verify_release_version.py
+
+      - name: Compute platform matrix
+        id: matrix
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
           PLATFORMS: ${{ inputs.platforms }}
           CUSTOM_MACOS: ${{ inputs.macos }}
           CUSTOM_WINDOWS: ${{ inputs.windows }}
@@ -82,39 +93,7 @@ jobs:
           import json
           import os
           import pathlib
-          import re
           import sys
-
-          cargo_text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
-          try:
-              import tomllib
-              workspace_ver = tomllib.loads(cargo_text)["workspace"]["package"]["version"]
-          except ModuleNotFoundError:
-              in_pkg = False
-              workspace_ver = ""
-              for line in cargo_text.splitlines():
-                  s = line.strip()
-                  if s.startswith("[") and s.endswith("]"):
-                      in_pkg = s[1:-1].strip() == "workspace.package"
-                  elif in_pkg:
-                      m = re.fullmatch(r"version\s*=\s*['\"]([^'\"]+)['\"]", s)
-                      if m:
-                          workspace_ver = m.group(1)
-                          break
-
-          raw_tag = os.environ.get("INPUT_TAG", "").strip()
-          if raw_tag:
-              tag = raw_tag if raw_tag.startswith("v") else f"v{raw_tag}"
-              version = tag.removeprefix("v")
-          else:
-              version = workspace_ver
-              tag = f"v{version}"
-
-          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?", version):
-              print(f"::error::Invalid version '{version}' from tag '{tag}'", file=sys.stderr)
-              sys.exit(1)
-
-          prerelease = "true" if "-" in version else "false"
 
           catalog = {
               "macos": {
@@ -165,16 +144,14 @@ jobs:
           matrix = {"include": [catalog[p] for p in selected]}
           out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
           with out_path.open("a", encoding="utf-8") as fh:
-              fh.write(f"tag={tag}\n")
-              fh.write(f"version={version}\n")
-              fh.write(f"prerelease={prerelease}\n")
               fh.write(f"matrix={json.dumps(matrix, separators=(',', ':'))}\n")
               fh.write(f"platforms_summary={', '.join(selected)}\n")
-          print(f"Release Desktop: tag={tag}, version={version}, platforms={selected}")
+          print(f"Release Desktop: tag={os.environ['TAG']}, version={os.environ['VERSION']}, platforms={selected}")
           PY
 
   build-desktop:
     name: Build Desktop ${{ matrix.platform }} (${{ needs.prepare.outputs.tag }})
+    timeout-minutes: 60
     needs: prepare
     strategy:
       fail-fast: false
@@ -197,12 +174,32 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p sidecar-dist sidecar
-          gh release download "${TAG}" -p "${{ matrix.sidecar_archive }}" -D sidecar-dist
+          gh release download "${TAG}" \
+            -p "${{ matrix.sidecar_archive }}" \
+            -p "${{ matrix.sidecar_archive }}.sha256" \
+            -D sidecar-dist
+          expected="$(awk '{print tolower($1)}' "sidecar-dist/${{ matrix.sidecar_archive }}.sha256")"
+          if [ -z "${expected}" ]; then
+            echo "::error::Empty checksum for ${{ matrix.sidecar_archive }}"
+            exit 1
+          fi
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            actual="$(powershell -NoProfile -Command "(Get-FileHash -Path 'sidecar-dist/${{ matrix.sidecar_archive }}' -Algorithm SHA256).Hash.ToLowerInvariant()" | tr -d '\r')"
+          elif command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "sidecar-dist/${{ matrix.sidecar_archive }}" | awk '{print tolower($1)}')"
+          else
+            actual="$(shasum -a 256 "sidecar-dist/${{ matrix.sidecar_archive }}" | awk '{print tolower($1)}')"
+          fi
+          if [ "${actual}" != "${expected}" ]; then
+            echo "::error::SHA-256 mismatch for ${{ matrix.sidecar_archive }} (expected ${expected}, got ${actual})"
+            exit 1
+          fi
           if [ "${{ runner.os }}" = "Windows" ]; then
             powershell -NoProfile -Command "Expand-Archive -Force -Path 'sidecar-dist/${{ matrix.sidecar_archive }}' -DestinationPath 'sidecar'"
           else
@@ -220,14 +217,17 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           key: desktop-${{ matrix.target }}
+          workspaces: |
+            . -> target
+            meerai-desktop/rust -> target
 
       - name: Build native Rust desktop bridge (release)
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo build --release --locked --manifest-path meerai-desktop/rust/Cargo.toml
           if [ "${{ runner.os }}" = "Windows" ]; then
-            bridge_path="${PWD}/meerai-desktop/rust/target/release/meerai_desktop_bridge.dll"
+            bridge_path="$(cygpath -w "${PWD}/meerai-desktop/rust/target/release/meerai_desktop_bridge.dll")"
           elif [ "${{ runner.os }}" = "macOS" ]; then
             bridge_path="${PWD}/meerai-desktop/rust/target/release/libmeerai_desktop_bridge.dylib"
           else
@@ -256,7 +256,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libfuse2 curl
+            clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev curl
           mkdir -p "${RUNNER_TEMP}/bin"
           curl -fsSL -o "${RUNNER_TEMP}/bin/appimagetool" \
             "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
@@ -304,6 +304,10 @@ jobs:
           IDENTITY="${APPLE_SIGNING_IDENTITY}"
           if [ -z "${IDENTITY}" ]; then
             IDENTITY="$(security find-identity -v -p codesigning "${KEYCHAIN_PATH}" | awk -F'"' '/Developer ID Application/{print $2; exit}')"
+          fi
+          if [ -z "${IDENTITY}" ]; then
+            echo "::error::No Developer ID Application signing identity found in imported certificate"
+            exit 1
           fi
           APPLE_SIGNING_IDENTITY="${IDENTITY}" \
             meerai-desktop/packaging/macos/package_dmg.sh "${PWD}/dist" "${PWD}/sidecar/${BIN_NAME}" "${MEERAI_BRIDGE_LIB}"
@@ -363,6 +367,7 @@ jobs:
 
   publish-desktop:
     name: Publish Desktop Installers (${{ needs.prepare.outputs.tag }})
+    timeout-minutes: 15
     needs: [prepare, build-desktop]
     if: inputs.publish_release
     runs-on: ubuntu-24.04
@@ -379,22 +384,50 @@ jobs:
       - name: Upload installers to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           cd artifacts
-          cat *.sha256 | sort -k2 > SHA256SUMS-desktop.txt
           ls -la
           shopt -s nullglob
-          files=(meerai-desktop-* SHA256SUMS-desktop.txt)
-          if [ "${#files[@]}" -eq 0 ]; then
+          installers=(meerai-desktop-*)
+          if [ "${#installers[@]}" -eq 0 ]; then
             echo "::error::No desktop artifacts found to upload"
             exit 1
           fi
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${files[@]}" --clobber
+            new_sums="$(mktemp)"
+            existing_sums="$(mktemp)"
+            trap 'rm -f "${new_sums}" "${existing_sums}"' EXIT
+            awk '{ sub(/\r$/, ""); if (NF) print }' *.sha256 > "${new_sums}"
+            if gh release download "${TAG}" -p "SHA256SUMS-desktop.txt" -O "${existing_sums}" 2>/dev/null; then
+              awk '
+                FNR == NR {
+                  if (NF >= 2) {
+                    name = $2
+                    sub(/^\*/, "", name)
+                    seen[name] = 1
+                    print
+                  }
+                  next
+                }
+                {
+                  sub(/\r$/, "")
+                  if (NF >= 2) {
+                    name = $2
+                    sub(/^\*/, "", name)
+                    if (!(name in seen)) print
+                  }
+                }
+              ' "${new_sums}" "${existing_sums}" | sort -k2 > SHA256SUMS-desktop.txt
+            else
+              sort -k2 "${new_sums}" > SHA256SUMS-desktop.txt
+            fi
+            gh release upload "${TAG}" "${installers[@]}" SHA256SUMS-desktop.txt --clobber
           else
+            awk '{ sub(/\r$/, ""); if (NF) print }' *.sha256 | sort -k2 > SHA256SUMS-desktop.txt
             flags=()
             if [ "${PRERELEASE}" = "true" ]; then
               flags+=(--prerelease)
@@ -404,7 +437,7 @@ jobs:
               --title "meerai ${TAG}" \
               --generate-notes \
               "${flags[@]}" \
-              "${files[@]}"
+              "${installers[@]}" SHA256SUMS-desktop.txt
           fi
           echo "::notice::Uploaded desktop installers for ${TAG}"
 

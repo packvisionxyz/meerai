@@ -248,7 +248,7 @@ mod tests {
 
         let base = vec![0u8; 4 * 4 * 4];
         let mut cand = base.clone();
-        cand[(1 * 4 + 2) * 4] = 255;
+        cand[(4 + 2) * 4] = 255;
         let diff = compute_rgba8_pixel_diff(4, 4, &base, &cand, 10).unwrap();
         assert_eq!(diff.changed_pixels, 1);
         assert_eq!(

@@ -96,6 +96,7 @@ pub struct StudioMcpPreset {
     pub default_enabled: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn preset(
     id: &str,
     name: &str,

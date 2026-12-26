@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import argparse
 import json
 import re
@@ -91,7 +93,8 @@ def compose(site_dir: Path, out_dir: Path | None, in_place: bool) -> None:
         render_sh_block(reqs),
         sh_path,
     )
-    sh_path.write_text(sh_updated, encoding="utf-8", newline="\n")
+    with sh_path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(sh_updated)
 
     ps1_path = target_dir / "install.ps1"
     ps1_updated = replace_block(
@@ -99,7 +102,8 @@ def compose(site_dir: Path, out_dir: Path | None, in_place: bool) -> None:
         render_ps1_block(reqs),
         ps1_path,
     )
-    ps1_path.write_text(ps1_updated, encoding="utf-8", newline="\n")
+    with ps1_path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(ps1_updated)
 
 
 def main() -> None:

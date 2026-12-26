@@ -7,8 +7,8 @@ use meerai_store::{StudioAssetEdge, StudioEdgeRelation, StudioModule, StudioThre
 
 use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioChangeRequestPatch,
-    StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioExecutionMode, StudioMilestonePatch,
-    StudioMilestoneStatus, StudioReviewSeverity, StudioSubtaskStatus,
+    StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity, StudioSubtaskStatus,
 };
 use meerai_studio_core::extended::{
     parse_comic_book, parse_course_doc, validate_comic_book, validate_course_doc,
@@ -1038,6 +1038,9 @@ impl Toolset for StudioToolset {
                                 brief,
                                 acceptance_criteria,
                                 status: StudioChangeRequestStatus::Planned,
+                                priority: StudioIssuePriority::Medium,
+                                assignee: None,
+                                column_id: None,
                                 execution_mode,
                                 worktree_path: None,
                                 base_checkpoint_id: None,
@@ -1092,6 +1095,7 @@ impl Toolset for StudioToolset {
                                             prompt_text,
                                             depends_on,
                                             status: StudioSubtaskStatus::Pending,
+                                            sort_order: None,
                                             job_id: None,
                                             thread_id: None,
                                             output_paths: Vec::new(),
@@ -1316,6 +1320,7 @@ impl Toolset for StudioToolset {
                                 prompt_text,
                                 depends_on,
                                 status: StudioSubtaskStatus::Pending,
+                                sort_order: None,
                                 job_id: None,
                                 thread_id: None,
                                 output_paths: Vec::new(),
@@ -2331,6 +2336,13 @@ fn default_ext_for_modality(modality: &str) -> &'static str {
     }
 }
 
+fn new_tool_id(prefix: &str) -> String {
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{prefix}_{hex}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3149,11 +3161,4 @@ mod tests {
             .unwrap();
         assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
     }
-}
-
-fn new_tool_id(prefix: &str) -> String {
-    let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{prefix}_{hex}")
 }

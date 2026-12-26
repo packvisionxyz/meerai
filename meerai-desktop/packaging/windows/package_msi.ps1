@@ -77,7 +77,7 @@ try {
   }
 
   $Hash = (Get-FileHash -Path $MsiPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  "$Hash  $MsiName" | Out-File -FilePath "$MsiPath.sha256" -Encoding ascii -NoNewline
+  [IO.File]::WriteAllText("$MsiPath.sha256", "$Hash  $MsiName`n", [Text.Encoding]::ASCII)
   Write-Output "Packaged $MsiPath"
 } finally {
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $StageDir

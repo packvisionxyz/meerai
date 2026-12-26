@@ -11,11 +11,12 @@ use crate::hub_permissions::HubAgentCapabilities;
 const HUB_WORKSPACES_KEY: &str = "hub_workspaces";
 
 macro_rules! string_enum {
-    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+    ($(#[$enum_meta:meta])* $name:ident { $($(#[$var_meta:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$enum_meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum $name {
-            $($variant),+
+            $($(#[$var_meta])* $variant),+
         }
 
         impl $name {
@@ -46,17 +47,12 @@ string_enum!(HubAgentState {
     Terminated => "terminated",
 });
 
-string_enum!(HubAgentLifecycle {
+string_enum!(#[derive(Default)] HubAgentLifecycle {
     Orchestrator => "orchestrator",
+    #[default]
     Ephemeral => "ephemeral",
     Scheduled => "scheduled",
 });
-
-impl Default for HubAgentLifecycle {
-    fn default() -> Self {
-        Self::Ephemeral
-    }
-}
 
 string_enum!(HubToolProfile {
     Full => "full",

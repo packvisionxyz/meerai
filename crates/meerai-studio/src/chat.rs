@@ -975,6 +975,7 @@ impl StudioEngine {
         (effective_prompt, effective_display, Some(report.to_version))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_thread_prompt(
         &self,
         project_id: &str,

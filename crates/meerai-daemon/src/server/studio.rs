@@ -6,28 +6,30 @@ use meerai_protocol::studio::{
     CodegenFileDto, CodegenPreviewRequest, CodegenPreviewResponse,
     CompactReplaceStudioThreadRequest, CompactReplaceStudioThreadResponse, ComputedRectDto,
     ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
-    CopyStudioProvidersResponse, CreateStudioChangeRequestRequest, CreateStudioCrFromReviewRequest,
-    CreateStudioMilestoneRequest, CreateStudioProjectLinkRequest, CreateStudioProjectRequest,
-    CreateStudioReviewRequest, CreateStudioThreadRequest, DecideStudioPermissionRequest,
-    DesignAuditIssueDto, DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
+    CopyStudioProvidersResponse, CreateStudioBoardColumnRequest, CreateStudioChangeRequestRequest,
+    CreateStudioCrFromReviewRequest, CreateStudioCrSubtaskRequest, CreateStudioMilestoneRequest,
+    CreateStudioProjectLinkRequest, CreateStudioProjectRequest, CreateStudioReviewRequest,
+    CreateStudioThreadRequest, DecideStudioPermissionRequest, DesignAuditIssueDto,
+    DispatchStudioWorkerRequest, DotLottieStepRequest, DotLottieStepResponse,
     ExecuteStudioCrRequest, ExportDesignCodeRequest, ExportDesignCodeResponse,
     ExportDesignTokensRequest, ExportDesignTokensResponse, InspectOtelTraceResponse,
     LayoutScreenRequest, LayoutScreenResponse, McpLabProbeRequest, McpLabProbeResponse,
-    McpLabToolBudgetDto, MotionReframeRequest, MotionReframeResponse, OpenStudioProjectRequest,
-    OpenStudioProjectResponse, OpenStudioProjectStatus, OtelSpanDto, PackAtlasRequest,
-    PackAtlasResponse, PhysicsBodyStateDto, PhysicsSimulateRequest, PhysicsSimulateResponse,
-    PixelDiffBoxDto, ProposeStudioConstitutionRequest, ProposeStudioConstitutionResponse,
-    ReframedElementDto, RenameStudioProjectRequest, ReorderStudioChangeRequestsRequest,
-    RequestStudioCrChangesRequest, ResetStudioChatRequest, RetryStudioCrSubtaskRequest,
-    RetryStudioCrSubtaskResponse, RevertStudioCrRequest, RunEvalSuiteRequest,
-    RunPromptArenaRequest, RunPromptArenaResponse, SaveStudioMediaProviderRequest,
-    SendStudioChatPromptRequest, SliceSpritesheetRequest, SliceSpritesheetResponse,
-    SnapshotDiffRequest, SnapshotDiffResponse, SpineEvalRequest, SpineEvalResponse,
-    SpriteSliceRectDto, StartPlaytestRequest, SteerStudioCrRequest, SteerStudioCrResponse,
-    StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto, StudioAssetEdgeDto,
-    StudioAssetsResponse, StudioBinariesResponse, StudioBinaryStatusDto,
-    StudioChangeRequestDetailResponse, StudioChangeRequestDto, StudioChangeRequestsResponse,
-    StudioChatApprovalDto, StudioChatEntryDto, StudioChatQuestionDto, StudioChatQuestionOptionDto,
+    McpLabToolBudgetDto, MotionReframeRequest, MotionReframeResponse, MoveStudioCrSubtaskRequest,
+    OpenStudioProjectRequest, OpenStudioProjectResponse, OpenStudioProjectStatus, OtelSpanDto,
+    PackAtlasRequest, PackAtlasResponse, PhysicsBodyStateDto, PhysicsSimulateRequest,
+    PhysicsSimulateResponse, PixelDiffBoxDto, ProposeStudioConstitutionRequest,
+    ProposeStudioConstitutionResponse, ReframedElementDto, RenameStudioProjectRequest,
+    ReorderStudioChangeRequestsRequest, RequestStudioCrChangesRequest, ResetStudioChatRequest,
+    RetryStudioCrSubtaskRequest, RetryStudioCrSubtaskResponse, RevertStudioCrRequest,
+    RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse,
+    SaveStudioMediaProviderRequest, SendStudioChatPromptRequest, SliceSpritesheetRequest,
+    SliceSpritesheetResponse, SnapshotDiffRequest, SnapshotDiffResponse, SpineEvalRequest,
+    SpineEvalResponse, SpriteSliceRectDto, StartPlaytestRequest, SteerStudioCrRequest,
+    SteerStudioCrResponse, StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto,
+    StudioAssetEdgeDto, StudioAssetsResponse, StudioBinariesResponse, StudioBinaryStatusDto,
+    StudioBoardColumnDto, StudioBoardColumnsResponse, StudioChangeRequestDetailResponse,
+    StudioChangeRequestDto, StudioChangeRequestsResponse, StudioChatApprovalDto,
+    StudioChatEntryDto, StudioChatQuestionDto, StudioChatQuestionOptionDto,
     StudioChatQuestionPromptDto, StudioChatStateResponse, StudioConstitutionResponse,
     StudioCrDiffResponse, StudioCrLogEntryDto, StudioCrSubtaskDto, StudioCustomRoleRequest,
     StudioCustomToolDto, StudioCustomToolsResponse, StudioDocumentResponse, StudioEvalRunDto,
@@ -47,7 +49,8 @@ use meerai_protocol::studio::{
     StudioThreadsResponse, StudioWorkerDto, StudioWorkersResponse, TimelineOtioRequest,
     TimelineOtioResponse, TimelineRenderPlanRequest, TimelineRenderPlanResponse,
     TranscriptCutRequest, TranscriptCutResponse, TurntableCaptureRequest, TurntableCaptureResponse,
-    UpdateStudioChangeRequestRequest, UpdateStudioConstitutionRequest, UpdateStudioDocumentRequest,
+    UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
+    UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
     UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest,
     UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
     UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
@@ -55,10 +58,9 @@ use meerai_protocol::studio::{
     UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
-    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEdgeRelation,
-    StudioEvalRun, StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioPlaytestRun,
-    StudioProject, StudioProjectLink, StudioSnapshotRecord, StudioSnapshotSource, StudioThread,
-    StudioThreadKind, StudioToolProfile,
+    StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
+    StudioGenerationJob, StudioJobKind, StudioKind, StudioModule, StudioPlaytestRun, StudioProject,
+    StudioProjectLink, StudioSnapshotRecord, StudioSnapshotSource, StudioToolProfile,
 };
 use meerai_studio::{
     AiSdkTarget, ArenaModelTarget, ArenaRunInput, AtlasPackRequest, AtlasSpriteInput,
@@ -67,10 +69,10 @@ use meerai_studio::{
     SaveStudioMediaProviderInput, Scene3dNode, Scene3dSpec, StudioAnchorKind, StudioAuthorKind,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioError, StudioEvent, StudioExecutionMode, StudioGitAuthor,
-    StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus, StudioReview,
-    StudioReviewComment, StudioReviewSeverity, StudioReviewStatus, StudioSubtaskStatus,
-    StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput, UpdateStudioWorkerInput,
-    WcagTarget, detect_default_git_author,
+    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioReview, StudioReviewComment, StudioReviewSeverity, StudioReviewStatus,
+    StudioSubtaskStatus, StudioTemplateCategory, StudioWorkerView, UpdateStudioMcpConfigInput,
+    UpdateStudioWorkerInput, WcagTarget, detect_default_git_author,
 };
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -719,6 +721,24 @@ async fn dispatch_get(
                                     is_dir: e.is_dir,
                                     size_bytes: e.size_bytes,
                                     modified_ms: e.modified_ms,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/board/columns") {
+                return match mount.engine.list_board_columns(id) {
+                    Ok(items) => json_response(
+                        StatusCode::OK,
+                        &StudioBoardColumnsResponse {
+                            columns: items
+                                .into_iter()
+                                .map(|c| StudioBoardColumnDto {
+                                    id: c.id,
+                                    label: c.label,
+                                    sort_order: c.sort_order,
                                 })
                                 .collect(),
                         },
@@ -2694,6 +2714,80 @@ async fn dispatch_post(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/board/columns")
+            {
+                let body: CreateStudioBoardColumnRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.create_board_column(project_id, &body.label) {
+                    Ok(c) => json_response(
+                        StatusCode::CREATED,
+                        &StudioBoardColumnDto {
+                            id: c.id,
+                            label: c.label,
+                            sort_order: c.sort_order,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, subtask_id)) =
+                extract_project_pair(path, "/change-requests/subtasks/", "/move")
+            {
+                let body: MoveStudioCrSubtaskRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.move_cr_subtask(
+                    project_id,
+                    subtask_id,
+                    &body.target_change_request_id,
+                    body.target_index,
+                ) {
+                    Ok((_source_cr_id, st)) => json_response(StatusCode::OK, &map_cr_subtask(st)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/subtasks")
+            {
+                let body: CreateStudioCrSubtaskRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                let status = match body.status.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => match StudioSubtaskStatus::parse(raw) {
+                        Ok(s) => Some(s),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    _ => None,
+                };
+                return match mount.engine.add_cr_subtask(
+                    project_id,
+                    cr_id,
+                    &body.title,
+                    body.role_id.as_deref(),
+                    body.prompt_text.as_deref(),
+                    status,
+                ) {
+                    Ok((cr, st)) => json_response(
+                        StatusCode::CREATED,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(st),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some((project_id, review_id)) =
                 extract_project_pair(path, "/change-requests/from-review/", "")
             {
@@ -2906,13 +3000,45 @@ async fn dispatch_post(
                     },
                     _ => None,
                 };
-                return match mount.engine.create_change_request(
+                let status = match body.status.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match StudioChangeRequestStatus::parse(raw) {
+                            Ok(s) => Some(s),
+                            Err(err) => {
+                                return json_error(
+                                    StatusCode::BAD_REQUEST,
+                                    ApiErrorCode::BadRequest,
+                                    &err.to_string(),
+                                );
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                let priority = match body.priority.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => match StudioIssuePriority::parse(raw) {
+                        Ok(p) => Some(p),
+                        Err(err) => {
+                            return json_error(
+                                StatusCode::BAD_REQUEST,
+                                ApiErrorCode::BadRequest,
+                                &err.to_string(),
+                            );
+                        }
+                    },
+                    _ => None,
+                };
+                return match mount.engine.create_change_request_with_meta(
                     project_id,
                     body.milestone_id,
                     &body.title,
                     &body.brief,
                     body.acceptance_criteria,
                     mode,
+                    status,
+                    priority,
+                    body.assignee,
+                    body.column_id,
                 ) {
                     Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
                     Err(err) => studio_err_response(err),
@@ -3504,6 +3630,25 @@ async fn dispatch_delete(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, col_id)) = extract_project_pair(path, "/board/columns/", "") {
+        return match mount.engine.delete_board_column(project_id, col_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, cr_id, subtask_id)) = extract_project_cr_subtask_suffix(path, "") {
+        return match mount
+            .engine
+            .remove_cr_subtask(project_id, cr_id, subtask_id)
+        {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
         return match mount.engine.delete_milestone(project_id, milestone_id) {
             Ok(deleted) => {
@@ -3570,6 +3715,25 @@ async fn dispatch_patch(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, col_id)) = extract_project_pair(path, "/board/columns/", "") {
+        return match mount.engine.delete_board_column(project_id, col_id) {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, cr_id, subtask_id)) = extract_project_cr_subtask_suffix(path, "") {
+        return match mount
+            .engine
+            .remove_cr_subtask(project_id, cr_id, subtask_id)
+        {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
         let body: UpdateStudioMilestoneRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -3603,6 +3767,67 @@ async fn dispatch_patch(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, col_id)) = extract_project_pair(path, "/board/columns/", "") {
+        let body: UpdateStudioBoardColumnRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount
+            .engine
+            .rename_board_column(project_id, col_id, &body.label)
+        {
+            Ok(c) => json_response(
+                StatusCode::OK,
+                &StudioBoardColumnDto {
+                    id: c.id,
+                    label: c.label,
+                    sort_order: c.sort_order,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some((project_id, cr_id, subtask_id)) = extract_project_cr_subtask_suffix(path, "") {
+        let body: UpdateStudioCrSubtaskRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let status = match body.status.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => match StudioSubtaskStatus::parse(raw) {
+                Ok(s) => Some(s),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            _ => None,
+        };
+        return match mount.engine.patch_cr_subtask(
+            project_id,
+            cr_id,
+            subtask_id,
+            StudioCrSubtaskPatch {
+                title: body.title.map(|t| t.trim().to_string()),
+                role_id: body.role_id.map(|r| r.trim().to_string()),
+                prompt_text: body.prompt_text,
+                status,
+                sort_order: body.sort_order,
+                ..Default::default()
+            },
+        ) {
+            Ok((cr, st)) => json_response(
+                StatusCode::OK,
+                &RetryStudioCrSubtaskResponse {
+                    change_request: map_change_request_for_mount(mount, cr),
+                    subtask: map_cr_subtask(st),
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, cr_id)) = extract_project_pair(path, "/change-requests/", "") {
         let body: UpdateStudioChangeRequestRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -3621,6 +3846,19 @@ async fn dispatch_patch(
             },
             None => None,
         };
+        let priority = match body.priority.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => match StudioIssuePriority::parse(raw) {
+                Ok(p) => Some(p),
+                Err(err) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        ApiErrorCode::BadRequest,
+                        &err.to_string(),
+                    );
+                }
+            },
+            _ => None,
+        };
         let execution_mode = match body.execution_mode.as_deref() {
             Some(raw) => match StudioExecutionMode::parse(raw) {
                 Ok(m) => Some(m),
@@ -3634,6 +3872,14 @@ async fn dispatch_patch(
             },
             None => None,
         };
+        let assignee = body.assignee.map(|a| {
+            let trimmed = a.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
+        let column_id = body.column_id.map(|c| {
+            let trimmed = c.trim().to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        });
         return match mount.engine.update_change_request(
             project_id,
             cr_id,
@@ -3643,6 +3889,9 @@ async fn dispatch_patch(
                 brief: body.brief,
                 acceptance_criteria: body.acceptance_criteria,
                 status,
+                priority,
+                assignee,
+                column_id,
                 execution_mode,
                 sort_order: body.sort_order,
                 ..Default::default()
@@ -3997,11 +4246,15 @@ fn map_change_request_with_subtasks(
     StudioChangeRequestDto {
         id: cr.id,
         project_id: cr.project_id,
+        issue_key: cr.issue_key,
         milestone_id: cr.milestone_id,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
         status: cr.status.as_str().to_string(),
+        priority: cr.priority.as_str().to_string(),
+        assignee: cr.assignee,
+        column_id: cr.column_id,
         execution_mode: cr.execution_mode.as_str().to_string(),
         worktree_path: cr.worktree_path,
         base_checkpoint_id: cr.base_checkpoint_id,
@@ -4025,6 +4278,7 @@ fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
         prompt_text: st.prompt_text,
         depends_on: st.depends_on,
         status: st.status.as_str().to_string(),
+        sort_order: st.sort_order,
         job_id: st.job_id,
         thread_id: st.thread_id,
         output_paths: st.output_paths,
@@ -4337,7 +4591,7 @@ fn map_playtest(r: StudioPlaytestRun) -> StudioPlaytestRunDto {
 
 fn decode_hex_bytes(hex: &str) -> Result<Vec<u8>, ()> {
     let trimmed = hex.trim();
-    if trimmed.len() % 2 != 0 {
+    if !trimmed.len().is_multiple_of(2) {
         return Err(());
     }
     (0..trimmed.len())
@@ -6697,6 +6951,10 @@ mod tests {
                 brief: "Build initial hero scene".to_string(),
                 milestone_id: Some(ms.id.clone()),
                 acceptance_criteria: vec!["Loads cleanly".to_string()],
+                status: None,
+                priority: None,
+                assignee: None,
+                column_id: None,
                 execution_mode: Some("git_worktree".to_string()),
             })
             .send()
@@ -6863,6 +7121,10 @@ mod tests {
                 brief: "Test 409".to_string(),
                 milestone_id: None,
                 acceptance_criteria: vec![],
+                status: None,
+                priority: None,
+                assignee: None,
+                column_id: None,
                 execution_mode: Some("git_worktree".to_string()),
             })
             .send()
@@ -7558,6 +7820,121 @@ mod tests {
         assert_eq!(retry_resp.subtask.status, "running");
         assert!(retry_resp.subtask.handoff_note.is_none());
         assert!(!retry_resp.change_request.subtasks.is_empty());
+
+        let cols_resp: StudioBoardColumnsResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/board/columns",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cols_resp.columns.len(), 5);
+
+        let created_col: StudioBoardColumnDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/board/columns",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&CreateStudioBoardColumnRequest {
+                label: "Blocked".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created_col.label, "Blocked");
+
+        let renamed_col: StudioBoardColumnDto = client
+            .patch(format!(
+                "{base}/api/studio/projects/{}/board/columns/{}",
+                proj.id, created_col.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioBoardColumnRequest {
+                label: "On Hold".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(renamed_col.label, "On Hold");
+
+        let created_st: RetryStudioCrSubtaskResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/subtasks",
+                proj.id, cr2.id
+            ))
+            .header("Origin", &origin)
+            .json(&CreateStudioCrSubtaskRequest {
+                title: "Wire HUD".to_string(),
+                role_id: Some("ui".to_string()),
+                prompt_text: None,
+                status: None,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created_st.subtask.title, "Wire HUD");
+
+        let patched_st: RetryStudioCrSubtaskResponse = client
+            .patch(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/subtasks/{}",
+                proj.id, cr2.id, created_st.subtask.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioCrSubtaskRequest {
+                status: Some("completed".to_string()),
+                ..Default::default()
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(patched_st.subtask.status, "completed");
+
+        let moved_st: StudioCrSubtaskDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/subtasks/{}/move",
+                proj.id, created_st.subtask.id
+            ))
+            .header("Origin", &origin)
+            .json(&MoveStudioCrSubtaskRequest {
+                target_change_request_id: cr1.id.clone(),
+                target_index: 0,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(moved_st.change_request_id, cr1.id);
+
+        let del_col_status = client
+            .delete(format!(
+                "{base}/api/studio/projects/{}/board/columns/{}",
+                proj.id, created_col.id
+            ))
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(del_col_status, reqwest::StatusCode::OK);
 
         server.shutdown().await.unwrap();
     }

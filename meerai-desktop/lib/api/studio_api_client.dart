@@ -358,9 +358,9 @@ class StudioApiClient
           'name': name,
           'rootPath': rootPath,
           'templateId': templateId,
-          if (studioKind != null) 'studioKind': studioKind,
-          if (modules != null) 'modules': modules,
-          if (targetRuntime != null) 'targetRuntime': targetRuntime,
+          'studioKind': ?studioKind,
+          'modules': ?modules,
+          'targetRuntime': ?targetRuntime,
           'scaffold': scaffold,
           if (trimmedName.isNotEmpty) 'gitUserName': trimmedName,
           if (trimmedEmail.isNotEmpty) 'gitUserEmail': trimmedEmail,
@@ -437,7 +437,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(id)}/manifest',
         body: {
           'content': content,
-          if (baseSha256 != null) 'baseSha256': baseSha256,
+          'baseSha256': ?baseSha256,
         },
       ),
       'updateManifest',
@@ -456,7 +456,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(id)}/modules',
         body: {
           'modules': modules,
-          if (baseSha256 != null) 'baseSha256': baseSha256,
+          'baseSha256': ?baseSha256,
         },
       ),
       'updateModules',
@@ -475,9 +475,9 @@ class StudioApiClient
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(id)}/defaults',
         body: {
-          if (defaultProvider != null) 'defaultProvider': defaultProvider,
-          if (defaultModel != null) 'defaultModel': defaultModel,
-          if (defaultEffort != null) 'defaultEffort': defaultEffort,
+          'defaultProvider': ?defaultProvider,
+          'defaultModel': ?defaultModel,
+          'defaultEffort': ?defaultEffort,
         },
       ),
       'updateProjectDefaults',
@@ -528,10 +528,10 @@ class StudioApiClient
         body: {
           'prompt': prompt,
           if (display != null && display.trim().isNotEmpty) 'display': display,
-          if (roleId != null) 'roleId': roleId,
-          if (provider != null) 'provider': provider,
-          if (model != null) 'model': model,
-          if (effort != null) 'effort': effort,
+          'roleId': ?roleId,
+          'provider': ?provider,
+          'model': ?model,
+          'effort': ?effort,
           if (attachments.isNotEmpty) 'attachments': attachments,
         },
       ),
@@ -563,7 +563,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/apply-skill',
         body: {
           'name': skillName,
-          if (roleId != null) 'roleId': roleId,
+          'roleId': ?roleId,
         },
       ),
       'applyChatSkill',
@@ -607,7 +607,7 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/reset',
         body: {
-          if (roleId != null) 'roleId': roleId,
+          'roleId': ?roleId,
         },
       ),
       'resetChat',
@@ -651,7 +651,7 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/sampling$query',
         body: {
-          if (normalizedEffort != null) 'effort': normalizedEffort,
+          'effort': ?normalizedEffort,
           if (temperature != null && !clearTemperature)
             'temperature': temperature,
           if (clearTemperature) 'clearTemperature': true,
@@ -692,7 +692,7 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/threads/${Uri.encodeComponent(threadId)}/sampling',
         body: {
-          if (normalizedEffort != null) 'effort': normalizedEffort,
+          'effort': ?normalizedEffort,
           if (temperature != null && !clearTemperature)
             'temperature': temperature,
           if (clearTemperature) 'clearTemperature': true,
@@ -1572,6 +1572,60 @@ class StudioApiClient
         .toList(growable: false);
   }
 
+  Future<List<StudioBoardColumnInfo>> listBoardColumns(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns',
+      ),
+      'listBoardColumns',
+    );
+    return (json['columns'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => StudioBoardColumnInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioBoardColumnInfo> createBoardColumn(
+    String projectId, {
+    required String label,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns',
+        body: {'label': label},
+      ),
+      'createBoardColumn',
+    );
+    return StudioBoardColumnInfo.fromJson(json);
+  }
+
+  Future<StudioBoardColumnInfo> renameBoardColumn(
+    String projectId,
+    String columnId, {
+    required String label,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns/${Uri.encodeComponent(columnId)}',
+        body: {'label': label},
+      ),
+      'renameBoardColumn',
+    );
+    return StudioBoardColumnInfo.fromJson(json);
+  }
+
+  Future<void> deleteBoardColumn(String projectId, String columnId) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/board/columns/${Uri.encodeComponent(columnId)}',
+    );
+  }
+
   Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async {
     final json = _expectMap(
       await _request(
@@ -1678,6 +1732,10 @@ class StudioApiClient
     String brief = '',
     String? milestoneId,
     List<String> acceptanceCriteria = const [],
+    String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
     String? executionMode,
   }) async {
     final json = _expectMap(
@@ -1689,6 +1747,10 @@ class StudioApiClient
           'brief': brief,
           'milestoneId': ?milestoneId,
           'acceptanceCriteria': acceptanceCriteria,
+          'status': ?status,
+          'priority': ?priority,
+          'assignee': ?assignee,
+          'columnId': ?columnId,
           'executionMode': ?executionMode,
         },
       ),
@@ -1737,6 +1799,9 @@ class StudioApiClient
     String? brief,
     List<String>? acceptanceCriteria,
     String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
     String? executionMode,
   }) async {
     final json = _expectMap(
@@ -1749,6 +1814,9 @@ class StudioApiClient
           'brief': ?brief,
           'acceptanceCriteria': ?acceptanceCriteria,
           'status': ?status,
+          'priority': ?priority,
+          'assignee': ?assignee,
+          'columnId': ?columnId,
           'executionMode': ?executionMode,
         },
       ),
@@ -1843,6 +1911,100 @@ class StudioApiClient
       'revertChangeRequest',
     );
     return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> createChangeRequestSubtask(
+    String projectId,
+    String crId, {
+    required String title,
+    String? roleId,
+    String? promptText,
+    String? status,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks',
+        body: {
+          'title': title,
+          'roleId': ?roleId,
+          'promptText': ?promptText,
+          'status': ?status,
+        },
+      ),
+      'createChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map) {
+      return StudioCrSubtaskInfo.fromJson(
+        Map<String, dynamic>.from(rawSubtask),
+      );
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> updateChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? title,
+    String? roleId,
+    String? promptText,
+    String? status,
+    int? sortOrder,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PATCH',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+        body: {
+          'title': ?title,
+          'roleId': ?roleId,
+          'promptText': ?promptText,
+          'status': ?status,
+          'sortOrder': ?sortOrder,
+        },
+      ),
+      'updateChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map) {
+      return StudioCrSubtaskInfo.fromJson(
+        Map<String, dynamic>.from(rawSubtask),
+      );
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<void> deleteChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId,
+  ) async {
+    await _request(
+      'DELETE',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}',
+    );
+  }
+
+  Future<StudioCrSubtaskInfo> moveChangeRequestSubtask(
+    String projectId,
+    String subtaskId, {
+    required String targetChangeRequestId,
+    required int targetIndex,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/subtasks/${Uri.encodeComponent(subtaskId)}/move',
+        body: {
+          'targetChangeRequestId': targetChangeRequestId,
+          'targetIndex': targetIndex,
+        },
+      ),
+      'moveChangeRequestSubtask',
+    );
+    return StudioCrSubtaskInfo.fromJson(json);
   }
 
   Future<StudioCrSubtaskInfo> retryChangeRequestSubtask(
@@ -2036,13 +2198,13 @@ class StudioApiClient
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/workers/${Uri.encodeComponent(roleId)}',
         body: {
-          if (provider != null) 'provider': provider,
-          if (model != null) 'model': model,
-          if (effort != null) 'effort': effort,
+          'provider': ?provider,
+          'model': ?model,
+          'effort': ?effort,
           'mcpServers': mcpServers,
           'toolProfile': toolProfile,
           'approvalMode': approvalMode,
-          if (maxCostUsd != null) 'maxCostUsd': maxCostUsd,
+          'maxCostUsd': ?maxCostUsd,
         },
       ),
       'updateWorker',
@@ -2070,12 +2232,12 @@ class StudioApiClient
         body: {
           'jobKind': jobKind,
           'promptText': promptText,
-          if (mcpServer != null) 'mcpServer': mcpServer,
-          if (mcpTool != null) 'mcpTool': mcpTool,
-          if (seed != null) 'seed': seed,
-          if (sourceRelPath != null) 'sourceRelPath': sourceRelPath,
-          if (outputRelPath != null) 'outputRelPath': outputRelPath,
-          if (estimatedCostUsd != null) 'estimatedCostUsd': estimatedCostUsd,
+          'mcpServer': ?mcpServer,
+          'mcpTool': ?mcpTool,
+          'seed': ?seed,
+          'sourceRelPath': ?sourceRelPath,
+          'outputRelPath': ?outputRelPath,
+          'estimatedCostUsd': ?estimatedCostUsd,
           'approvedByOperator': approvedByOperator,
         },
       ),
@@ -2299,7 +2461,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
         body: {
           'content': content,
-          if (baseSha256 != null) 'baseSha256': baseSha256,
+          'baseSha256': ?baseSha256,
         },
       ),
       'updateDocument',
@@ -2382,11 +2544,11 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/arena/run',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawPromptYaml != null) 'rawPromptYaml': rawPromptYaml,
+          'assetId': ?assetId,
+          'rawPromptYaml': ?rawPromptYaml,
           'variables': variables,
           'models': models,
-          if (maxEvalCostUsd != null) 'maxEvalCostUsd': maxEvalCostUsd,
+          'maxEvalCostUsd': ?maxEvalCostUsd,
         },
       ),
       'runPromptArena',
@@ -2408,11 +2570,11 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/evals/run',
         body: {
-          if (suiteAssetId != null) 'suiteAssetId': suiteAssetId,
-          if (rawSuite != null) 'rawSuite': rawSuite,
-          if (gitRef != null) 'gitRef': gitRef,
+          'suiteAssetId': ?suiteAssetId,
+          'rawSuite': ?rawSuite,
+          'gitRef': ?gitRef,
           'models': models,
-          if (maxEvalCostUsd != null) 'maxEvalCostUsd': maxEvalCostUsd,
+          'maxEvalCostUsd': ?maxEvalCostUsd,
           'mockOutputs': mockOutputs,
         },
       ),
@@ -2465,8 +2627,8 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/a2a/validate',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawCard != null) 'rawCard': rawCard,
+          'assetId': ?assetId,
+          'rawCard': ?rawCard,
         },
       ),
       'validateA2aCard',
@@ -2487,11 +2649,11 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/mcp-lab/probe',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (server != null) 'server': server,
-          if (tokenBudget != null) 'tokenBudget': tokenBudget,
+          'assetId': ?assetId,
+          'server': ?server,
+          'tokenBudget': ?tokenBudget,
           'tools': tools,
-          if (appPayload != null) 'appPayload': appPayload,
+          'appPayload': ?appPayload,
         },
       ),
       'probeMcpLab',
@@ -2511,8 +2673,8 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/codegen/preview',
         body: {
           'target': target,
-          if (assetId != null) 'assetId': assetId,
-          if (rawPromptYaml != null) 'rawPromptYaml': rawPromptYaml,
+          'assetId': ?assetId,
+          'rawPromptYaml': ?rawPromptYaml,
         },
       ),
       'previewAiSdkCodegen',
@@ -2532,8 +2694,8 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/tokens/export',
         body: {
           'target': target,
-          if (assetId != null) 'assetId': assetId,
-          if (rawTokens != null) 'rawTokens': rawTokens,
+          'assetId': ?assetId,
+          'rawTokens': ?rawTokens,
         },
       ),
       'exportDesignTokens',
@@ -2555,10 +2717,10 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/audit',
         body: {
           'wcagTarget': wcagTarget,
-          if (designAssetId != null) 'designAssetId': designAssetId,
-          if (rawDesign != null) 'rawDesign': rawDesign,
-          if (tokensAssetId != null) 'tokensAssetId': tokensAssetId,
-          if (rawTokens != null) 'rawTokens': rawTokens,
+          'designAssetId': ?designAssetId,
+          'rawDesign': ?rawDesign,
+          'tokensAssetId': ?tokensAssetId,
+          'rawTokens': ?rawTokens,
         },
       ),
       'auditDesign',
@@ -2580,10 +2742,10 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/export',
         body: {
           'target': target,
-          if (designAssetId != null) 'designAssetId': designAssetId,
-          if (rawDesign != null) 'rawDesign': rawDesign,
-          if (tokensAssetId != null) 'tokensAssetId': tokensAssetId,
-          if (rawTokens != null) 'rawTokens': rawTokens,
+          'designAssetId': ?designAssetId,
+          'rawDesign': ?rawDesign,
+          'tokensAssetId': ?tokensAssetId,
+          'rawTokens': ?rawTokens,
         },
       ),
       'exportDesignCode',
@@ -2604,8 +2766,8 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/screen/layout',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawScreen != null) 'rawScreen': rawScreen,
+          'assetId': ?assetId,
+          'rawScreen': ?rawScreen,
           'viewportWidth': viewportWidth,
           'viewportHeight': viewportHeight,
           'mockVars': mockVars,
@@ -2641,9 +2803,9 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/bounce',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawDaw != null) 'rawDaw': rawDaw,
-          if (outputRelPath != null) 'outputRelPath': outputRelPath,
+          'assetId': ?assetId,
+          'rawDaw': ?rawDaw,
+          'outputRelPath': ?outputRelPath,
         },
       ),
       'bounceAudioDaw',
@@ -2666,8 +2828,8 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/audio/transcript-cut',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawDaw != null) 'rawDaw': rawDaw,
+          'assetId': ?assetId,
+          'rawDaw': ?rawDaw,
           'trackId': trackId,
           'clipId': clipId,
           'cutStartMs': cutStartMs,
@@ -2690,8 +2852,8 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/otio',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawTimeline != null) 'rawTimeline': rawTimeline,
+          'assetId': ?assetId,
+          'rawTimeline': ?rawTimeline,
         },
       ),
       'exportTimelineOtio',
@@ -2742,8 +2904,8 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/reframe',
         body: {
-          if (assetId != null) 'assetId': assetId,
-          if (rawMotion != null) 'rawMotion': rawMotion,
+          'assetId': ?assetId,
+          'rawMotion': ?rawMotion,
           'aspect': aspect,
         },
       ),
@@ -2822,7 +2984,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
         body: {
           'rawSpine': rawSpine,
-          if (animation != null) 'animation': animation,
+          'animation': ?animation,
           'timeS': timeS,
         },
       ),
@@ -2840,7 +3002,7 @@ class StudioApiClient
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/codegen/apply',
         body: {
-          if (targetRuntime != null) 'targetRuntime': targetRuntime,
+          'targetRuntime': ?targetRuntime,
         },
       ),
       'applyGameCodegen',
@@ -2986,7 +3148,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/reviews',
         body: {
           'assetId': assetId,
-          if (snapshotId != null) 'snapshotId': snapshotId,
+          'snapshotId': ?snapshotId,
           'title': title,
           'severity': severity,
           'anchorKind': anchorKind,
@@ -4961,6 +5123,60 @@ class StudioMilestoneInfo {
   }
 }
 
+class StudioBoardColumnInfo {
+  const StudioBoardColumnInfo({
+    required this.id,
+    required this.label,
+    this.sortOrder = 0,
+  });
+
+  final String id;
+  final String label;
+  final int sortOrder;
+
+  static const Set<String> builtInIds = {
+    'backlog',
+    'todo',
+    'in_progress',
+    'in_review',
+    'done',
+  };
+
+  static const List<StudioBoardColumnInfo> defaultColumns = [
+    StudioBoardColumnInfo(id: 'backlog', label: 'Backlog', sortOrder: 0),
+    StudioBoardColumnInfo(id: 'todo', label: 'To Do', sortOrder: 1),
+    StudioBoardColumnInfo(
+      id: 'in_progress',
+      label: 'In Progress',
+      sortOrder: 2,
+    ),
+    StudioBoardColumnInfo(id: 'in_review', label: 'In Review', sortOrder: 3),
+    StudioBoardColumnInfo(id: 'done', label: 'Done', sortOrder: 4),
+  ];
+
+  bool get isBuiltIn => builtInIds.contains(id);
+
+  StudioBoardColumnInfo copyWith({
+    String? id,
+    String? label,
+    int? sortOrder,
+  }) {
+    return StudioBoardColumnInfo(
+      id: id ?? this.id,
+      label: label ?? this.label,
+      sortOrder: sortOrder ?? this.sortOrder,
+    );
+  }
+
+  factory StudioBoardColumnInfo.fromJson(Map<String, dynamic> json) {
+    return StudioBoardColumnInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioCrSubtaskInfo {
   const StudioCrSubtaskInfo({
     required this.id,
@@ -4971,6 +5187,7 @@ class StudioCrSubtaskInfo {
     this.promptText = '',
     this.dependsOn = const [],
     this.status = 'pending',
+    this.sortOrder = 0,
     this.jobId,
     this.threadId,
     this.outputPaths = const [],
@@ -4988,6 +5205,7 @@ class StudioCrSubtaskInfo {
   final String promptText;
   final List<String> dependsOn;
   final String status;
+  final int sortOrder;
   final String? jobId;
   final String? threadId;
   final List<String> outputPaths;
@@ -4995,6 +5213,44 @@ class StudioCrSubtaskInfo {
   final double costUsd;
   final int createdAtMs;
   final int? completedAtMs;
+
+  StudioCrSubtaskInfo copyWith({
+    String? id,
+    String? changeRequestId,
+    String? projectId,
+    String? roleId,
+    String? title,
+    String? promptText,
+    List<String>? dependsOn,
+    String? status,
+    int? sortOrder,
+    String? jobId,
+    String? threadId,
+    List<String>? outputPaths,
+    String? handoffNote,
+    double? costUsd,
+    int? createdAtMs,
+    int? completedAtMs,
+  }) {
+    return StudioCrSubtaskInfo(
+      id: id ?? this.id,
+      changeRequestId: changeRequestId ?? this.changeRequestId,
+      projectId: projectId ?? this.projectId,
+      roleId: roleId ?? this.roleId,
+      title: title ?? this.title,
+      promptText: promptText ?? this.promptText,
+      dependsOn: dependsOn ?? this.dependsOn,
+      status: status ?? this.status,
+      sortOrder: sortOrder ?? this.sortOrder,
+      jobId: jobId ?? this.jobId,
+      threadId: threadId ?? this.threadId,
+      outputPaths: outputPaths ?? this.outputPaths,
+      handoffNote: handoffNote ?? this.handoffNote,
+      costUsd: costUsd ?? this.costUsd,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+      completedAtMs: completedAtMs ?? this.completedAtMs,
+    );
+  }
 
   factory StudioCrSubtaskInfo.fromJson(Map<String, dynamic> json) {
     return StudioCrSubtaskInfo(
@@ -5008,6 +5264,7 @@ class StudioCrSubtaskInfo {
           .map((e) => e.toString())
           .toList(growable: false),
       status: json['status']?.toString() ?? 'pending',
+      sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
       jobId: json['jobId']?.toString(),
       threadId: json['threadId']?.toString(),
       outputPaths: (json['outputPaths'] as List<dynamic>? ?? const [])
@@ -5025,11 +5282,15 @@ class StudioChangeRequestInfo {
   const StudioChangeRequestInfo({
     required this.id,
     required this.projectId,
+    this.issueKey = '',
     this.milestoneId,
     required this.title,
     this.brief = '',
     this.acceptanceCriteria = const [],
     this.status = 'planned',
+    this.priority = 'medium',
+    this.assignee,
+    this.columnId,
     this.executionMode = 'checkpoint_direct',
     this.worktreePath,
     this.baseCheckpointId,
@@ -5044,11 +5305,15 @@ class StudioChangeRequestInfo {
 
   final String id;
   final String projectId;
+  final String issueKey;
   final String? milestoneId;
   final String title;
   final String brief;
   final List<String> acceptanceCriteria;
   final String status;
+  final String priority;
+  final String? assignee;
+  final String? columnId;
   final String executionMode;
   final String? worktreePath;
   final String? baseCheckpointId;
@@ -5060,10 +5325,61 @@ class StudioChangeRequestInfo {
   final int createdAtMs;
   final int updatedAtMs;
 
+  StudioChangeRequestInfo copyWith({
+    String? id,
+    String? projectId,
+    String? issueKey,
+    String? milestoneId,
+    String? title,
+    String? brief,
+    List<String>? acceptanceCriteria,
+    String? status,
+    String? priority,
+    String? assignee,
+    bool clearAssignee = false,
+    String? columnId,
+    bool clearColumnId = false,
+    String? executionMode,
+    String? worktreePath,
+    String? baseCheckpointId,
+    String? headCheckpointId,
+    String? threadId,
+    int? sortOrder,
+    List<StudioCrSubtaskInfo>? subtasks,
+    double? totalCostUsd,
+    int? createdAtMs,
+    int? updatedAtMs,
+  }) {
+    return StudioChangeRequestInfo(
+      id: id ?? this.id,
+      projectId: projectId ?? this.projectId,
+      issueKey: issueKey ?? this.issueKey,
+      milestoneId: milestoneId ?? this.milestoneId,
+      title: title ?? this.title,
+      brief: brief ?? this.brief,
+      acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
+      status: status ?? this.status,
+      priority: priority ?? this.priority,
+      assignee: clearAssignee ? null : (assignee ?? this.assignee),
+      columnId: clearColumnId ? null : (columnId ?? this.columnId),
+      executionMode: executionMode ?? this.executionMode,
+      worktreePath: worktreePath ?? this.worktreePath,
+      baseCheckpointId: baseCheckpointId ?? this.baseCheckpointId,
+      headCheckpointId: headCheckpointId ?? this.headCheckpointId,
+      threadId: threadId ?? this.threadId,
+      sortOrder: sortOrder ?? this.sortOrder,
+      subtasks: subtasks ?? this.subtasks,
+      totalCostUsd: totalCostUsd ?? this.totalCostUsd,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+    );
+  }
+
   factory StudioChangeRequestInfo.fromJson(Map<String, dynamic> json) {
     return StudioChangeRequestInfo(
       id: json['id']?.toString() ?? '',
       projectId: json['projectId']?.toString() ?? '',
+      issueKey: json['issueKey']?.toString() ?? '',
       milestoneId: json['milestoneId']?.toString(),
       title: json['title']?.toString() ?? '',
       brief: json['brief']?.toString() ?? '',
@@ -5072,6 +5388,9 @@ class StudioChangeRequestInfo {
               .map((e) => e.toString())
               .toList(growable: false),
       status: json['status']?.toString() ?? 'planned',
+      priority: json['priority']?.toString() ?? 'medium',
+      assignee: json['assignee']?.toString(),
+      columnId: json['columnId']?.toString(),
       executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
       worktreePath: json['worktreePath']?.toString(),
       baseCheckpointId: json['baseCheckpointId']?.toString(),

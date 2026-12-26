@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
-import '../../ui/settings_window.dart';
 import '../../ui/shared/brain_panel.dart';
 import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/app_banner.dart';

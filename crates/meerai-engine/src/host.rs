@@ -1020,6 +1020,7 @@ impl SessionHost {
             Arc::clone(&self.hooks)
         };
         let (effective_skills, custom_agents) = if let Some(catalog) = ws_catalog {
+            #[cfg_attr(not(feature = "studio"), allow(unused_mut))]
             let mut skills = catalog.skills;
             #[cfg(feature = "studio")]
             if is_studio_session {
@@ -1344,22 +1345,16 @@ impl SessionHost {
                 tool_profile,
                 Some(HubToolProfile::Content | HubToolProfile::Support)
             );
-            let tools_trusted = if studio_allows_custom_tools {
-                true
-            } else {
-                #[cfg(feature = "hub")]
-                {
-                    let trust_root = std::fs::canonicalize(&policy_project_root)
-                        .unwrap_or_else(|_| policy_project_root.clone());
-                    shared_store
-                        .as_ref()
-                        .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
-                }
-                #[cfg(not(feature = "hub"))]
-                {
-                    false
-                }
+            #[cfg(feature = "hub")]
+            let tools_trusted = studio_allows_custom_tools || {
+                let trust_root = std::fs::canonicalize(&policy_project_root)
+                    .unwrap_or_else(|_| policy_project_root.clone());
+                shared_store
+                    .as_ref()
+                    .is_some_and(|s| meerai_hub::workspace_tools_is_trusted(&trust_root, s))
             };
+            #[cfg(not(feature = "hub"))]
+            let tools_trusted = studio_allows_custom_tools;
             if tools_trusted && (allow_full || allow_scoped) {
                 let (custom_tools, _) = load_workspace_custom_tools(&policy_project_root);
                 let allowed_custom: Vec<_> = custom_tools

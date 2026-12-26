@@ -393,6 +393,7 @@ impl StudioEngine {
         Ok(pack_atlas(req)?)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn slice_project_spritesheet(
         &self,
         project_id: &str,
@@ -962,10 +963,9 @@ fn inspect_asset(
             }
         }
         StudioAssetKind::Constitution if rel_path.ends_with(".jsonc") => {
-            let _ = std::str::from_utf8(bytes).and_then(|s| {
+            if let Ok(s) = std::str::from_utf8(bytes) {
                 let _ = parse_manifest(s);
-                Ok(())
-            });
+            }
             (
                 "{}".to_string(),
                 "[]".to_string(),

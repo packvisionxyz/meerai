@@ -3423,7 +3423,7 @@ void registerStudioUpgradeTests() {
           home: Scaffold(
             body: ListenableBuilder(
               listenable: ctrl,
-              builder: (_, __) => StudioBoardView(
+              builder: (_, _) => StudioBoardView(
                 client: client,
                 projectId: 'stu_live',
                 refreshRevision: ctrl.boardRevision,
@@ -4907,6 +4907,306 @@ void registerStudioUpgradeTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'StudioBoardView supports Jira filtering, column management, inline subtask CRUD, and cross-parent drag-and-drop',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _JiraBoardMockClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-cr-key-cr_1')), findsOneWidget);
+      expect(find.text('KAN-101'), findsOneWidget);
+      expect(find.text('KAN-102'), findsOneWidget);
+      expect(find.text('AC'), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-progress-cr_1')), findsOneWidget);
+      expect(find.text('1/2'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-board-search-input')),
+        'KAN-102',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-card-cr_1')), findsNothing);
+      expect(find.byKey(const Key('studio-cr-card-cr_2')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-board-clear-filters-btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-card-cr_1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-board-add-card-backlog')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-board-quick-add-input-backlog')),
+        'Quick added task',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-board-quick-add-submit-backlog')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Quick added task'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-board-add-column-btn')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-board-new-column-input')),
+        'QA Hold',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-board-new-column-submit')),
+      );
+      await tester.tap(find.byKey(const Key('studio-board-new-column-submit')));
+      await tester.pumpAndSettle();
+      expect(find.text('QA Hold'), findsOneWidget);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-subtask-toggle-st_2')),
+      );
+      await tester.tap(find.byKey(const Key('studio-subtask-toggle-st_2')));
+      await tester.pumpAndSettle();
+      expect(find.text('2/2'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-card-add-subtask-btn-cr_1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-card-add-subtask-input-cr_1')),
+        'New inline sub',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-card-add-subtask-submit-cr_1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('New inline sub'), findsOneWidget);
+      expect(find.text('2/3'), findsOneWidget);
+
+      await tester.drag(
+        find.byKey(const Key('studio-subtask-row-st_1')),
+        tester.getCenter(find.byKey(const Key('studio-cr-card-cr_2'))) -
+            tester.getCenter(find.byKey(const Key('studio-subtask-row-st_1'))),
+      );
+      await tester.pumpAndSettle();
+      expect(client.lastMovedSubtaskId, 'st_1');
+      expect(client.lastMovedTargetCrId, 'cr_2');
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-cr-card-cr_2')),
+          matching: find.byKey(const Key('studio-subtask-row-st_1')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-col-backlog')),
+          matching: find.byKey(const Key('studio-cr-card-cr_1')),
+        ),
+        findsOneWidget,
+      );
+
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _JiraBoardMockClient extends StudioApiClient {
+  _JiraBoardMockClient({required super.target});
+
+  int _seq = 10;
+  String? lastMovedSubtaskId;
+  String? lastMovedTargetCrId;
+  final List<StudioBoardColumnInfo> _columns = [
+    ...StudioBoardColumnInfo.defaultColumns,
+  ];
+  final List<StudioChangeRequestInfo> _crs = [
+    const StudioChangeRequestInfo(
+      id: 'cr_1',
+      projectId: 'stu_p3',
+      issueKey: 'KAN-101',
+      title: 'Parent Alpha',
+      brief: 'Alpha brief',
+      status: 'planned',
+      priority: 'urgent',
+      assignee: 'Alex Chen',
+      subtasks: [
+        StudioCrSubtaskInfo(
+          id: 'st_1',
+          changeRequestId: 'cr_1',
+          projectId: 'stu_p3',
+          roleId: 'dev',
+          title: 'Subtask One',
+          status: 'completed',
+          sortOrder: 0,
+        ),
+        StudioCrSubtaskInfo(
+          id: 'st_2',
+          changeRequestId: 'cr_1',
+          projectId: 'stu_p3',
+          roleId: 'dev',
+          title: 'Subtask Two',
+          status: 'pending',
+          sortOrder: 1,
+        ),
+      ],
+    ),
+    const StudioChangeRequestInfo(
+      id: 'cr_2',
+      projectId: 'stu_p3',
+      issueKey: 'KAN-102',
+      title: 'Parent Beta',
+      brief: 'Beta brief',
+      status: 'in_review',
+      priority: 'low',
+    ),
+  ];
+
+  @override
+  Future<List<StudioBoardColumnInfo>> listBoardColumns(
+    String projectId,
+  ) async => List.of(_columns);
+
+  @override
+  Future<StudioBoardColumnInfo> createBoardColumn(
+    String projectId, {
+    required String label,
+  }) async {
+    final col = StudioBoardColumnInfo(
+      id: label.toLowerCase().replaceAll(' ', '_'),
+      label: label,
+      sortOrder: _columns.length,
+    );
+    _columns.add(col);
+    return col;
+  }
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async => List.of(_crs);
+
+  @override
+  Future<StudioChangeRequestInfo> createChangeRequest(
+    String projectId, {
+    required String title,
+    String brief = '',
+    String? milestoneId,
+    List<String> acceptanceCriteria = const [],
+    String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
+    String? executionMode,
+  }) async {
+    _seq += 1;
+    final cr = StudioChangeRequestInfo(
+      id: 'cr_$_seq',
+      projectId: projectId,
+      issueKey: 'KAN-${100 + _seq}',
+      title: title,
+      brief: brief,
+      status: status ?? 'planned',
+      priority: priority ?? 'medium',
+      assignee: assignee,
+      columnId: columnId,
+    );
+    _crs.add(cr);
+    return cr;
+  }
+
+  @override
+  Future<StudioCrSubtaskInfo> createChangeRequestSubtask(
+    String projectId,
+    String crId, {
+    required String title,
+    String? roleId,
+    String? promptText,
+    String? status,
+  }) async {
+    _seq += 1;
+    final st = StudioCrSubtaskInfo(
+      id: 'st_$_seq',
+      changeRequestId: crId,
+      projectId: projectId,
+      roleId: roleId ?? 'dev',
+      title: title,
+      status: status ?? 'pending',
+    );
+    final idx = _crs.indexWhere((c) => c.id == crId);
+    if (idx >= 0) {
+      _crs[idx] = _crs[idx].copyWith(subtasks: [..._crs[idx].subtasks, st]);
+    }
+    return st;
+  }
+
+  @override
+  Future<StudioCrSubtaskInfo> updateChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? title,
+    String? roleId,
+    String? promptText,
+    String? status,
+    int? sortOrder,
+  }) async {
+    final idx = _crs.indexWhere((c) => c.id == crId);
+    final parent = _crs[idx];
+    final stIdx = parent.subtasks.indexWhere((s) => s.id == subtaskId);
+    final updated = parent.subtasks[stIdx].copyWith(
+      title: title,
+      status: status,
+      sortOrder: sortOrder,
+    );
+    final next = List<StudioCrSubtaskInfo>.from(parent.subtasks);
+    next[stIdx] = updated;
+    _crs[idx] = parent.copyWith(subtasks: next);
+    return updated;
+  }
+
+  @override
+  Future<StudioCrSubtaskInfo> moveChangeRequestSubtask(
+    String projectId,
+    String subtaskId, {
+    required String targetChangeRequestId,
+    required int targetIndex,
+  }) async {
+    lastMovedSubtaskId = subtaskId;
+    lastMovedTargetCrId = targetChangeRequestId;
+    StudioCrSubtaskInfo? moved;
+    for (var i = 0; i < _crs.length; i++) {
+      final stIdx = _crs[i].subtasks.indexWhere((s) => s.id == subtaskId);
+      if (stIdx >= 0) {
+        final next = List<StudioCrSubtaskInfo>.from(_crs[i].subtasks);
+        moved = next.removeAt(stIdx);
+        _crs[i] = _crs[i].copyWith(subtasks: next);
+        break;
+      }
+    }
+    final tIdx = _crs.indexWhere((c) => c.id == targetChangeRequestId);
+    final nextTarget = List<StudioCrSubtaskInfo>.from(_crs[tIdx].subtasks);
+    final updated = moved!.copyWith(changeRequestId: targetChangeRequestId);
+    nextTarget.insert(targetIndex.clamp(0, nextTarget.length), updated);
+    _crs[tIdx] = _crs[tIdx].copyWith(subtasks: nextTarget);
+    return updated;
+  }
 }
 
 class _SidebarAgentStyleMockClient extends StudioApiClient {
@@ -5673,6 +5973,9 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
     String? brief,
     List<String>? acceptanceCriteria,
     String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
     String? executionMode,
   }) async {
     if (status != null) {
@@ -5743,6 +6046,10 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
     String brief = '',
     String? milestoneId,
     List<String> acceptanceCriteria = const [],
+    String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
     String? executionMode,
   }) async {
     createdCrTitle = title;

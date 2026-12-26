@@ -355,7 +355,7 @@ mod tests {
         let fail = evaluate_case_assertions(&suite.tests[0], "model-a", "sk-secret", 100, 0.01);
         assert!(!fail.passed);
 
-        let heat = compute_regression_heatmap(&[pass.clone()], &[fail]);
+        let heat = compute_regression_heatmap(std::slice::from_ref(&pass), &[fail]);
         assert_eq!(heat[0].status, "regressed");
 
         let frontier = compute_pareto_frontier(&[

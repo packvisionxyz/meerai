@@ -876,7 +876,7 @@ where
             "studio" if subcommand.is_none() => match iter.next().as_deref() {
                 Some("projects") => {
                     let mut sub_json = false;
-                    while let Some(arg) = iter.next() {
+                    for arg in iter.by_ref() {
                         match arg.as_str() {
                             "--json" => sub_json = true,
                             "-h" | "--help" => show_help = true,

@@ -5,10 +5,10 @@ use meerai_store::StudioGenerationJob;
 use serde::{Deserialize, Serialize};
 
 use crate::board_store::{
-    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioChangeRequest,
-    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
-    StudioExecutionMode, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
-    StudioSubtaskStatus,
+    NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioBoardColumn,
+    StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
+    StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioSubtaskStatus,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -200,6 +200,76 @@ impl StudioEngine {
         Ok(items)
     }
 
+    pub fn list_board_columns(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<StudioBoardColumn>, StudioError> {
+        let _ = self.get_project(project_id)?;
+        self.store_list_board_columns(project_id)
+    }
+
+    pub fn create_board_column(
+        &self,
+        project_id: &str,
+        label: &str,
+    ) -> Result<StudioBoardColumn, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "column label must not be empty".to_string(),
+            ));
+        }
+        let col = self.store_create_board_column(project_id, label)?;
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: col.id.clone(),
+            status: "column_created".to_string(),
+        });
+        Ok(col)
+    }
+
+    pub fn rename_board_column(
+        &self,
+        project_id: &str,
+        column_id: &str,
+        label: &str,
+    ) -> Result<StudioBoardColumn, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "column label must not be empty".to_string(),
+            ));
+        }
+        let col = self
+            .store_rename_board_column(project_id, column_id, label)?
+            .ok_or_else(|| StudioError::NotFound(format!("board column '{column_id}'")))?;
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: col.id.clone(),
+            status: "column_renamed".to_string(),
+        });
+        Ok(col)
+    }
+
+    pub fn delete_board_column(
+        &self,
+        project_id: &str,
+        column_id: &str,
+    ) -> Result<bool, StudioError> {
+        let _ = self.get_project(project_id)?;
+        let deleted = self.store_delete_board_column(project_id, column_id)?;
+        if deleted {
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: column_id.to_string(),
+                status: "column_deleted".to_string(),
+            });
+        }
+        Ok(deleted)
+    }
+
     pub fn create_change_request(
         &self,
         project_id: &str,
@@ -208,6 +278,34 @@ impl StudioEngine {
         brief: &str,
         acceptance_criteria: Vec<String>,
         execution_mode: Option<StudioExecutionMode>,
+    ) -> Result<StudioChangeRequest, StudioError> {
+        self.create_change_request_with_meta(
+            project_id,
+            milestone_id,
+            title,
+            brief,
+            acceptance_criteria,
+            execution_mode,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_change_request_with_meta(
+        &self,
+        project_id: &str,
+        milestone_id: Option<String>,
+        title: &str,
+        brief: &str,
+        acceptance_criteria: Vec<String>,
+        execution_mode: Option<StudioExecutionMode>,
+        status: Option<StudioChangeRequestStatus>,
+        priority: Option<StudioIssuePriority>,
+        assignee: Option<String>,
+        column_id: Option<String>,
     ) -> Result<StudioChangeRequest, StudioError> {
         let project = self.get_project(project_id)?;
         let title = title.trim();
@@ -242,7 +340,16 @@ impl StudioEngine {
             title: title.to_string(),
             brief: brief.trim().to_string(),
             acceptance_criteria,
-            status: StudioChangeRequestStatus::Planned,
+            status: status.unwrap_or(StudioChangeRequestStatus::Planned),
+            priority: priority.unwrap_or(StudioIssuePriority::Medium),
+            assignee: assignee.and_then(|a| {
+                let t = a.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
+            column_id: column_id.and_then(|c| {
+                let t = c.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
             execution_mode: resolved_mode,
             worktree_path: None,
             base_checkpoint_id: None,
@@ -256,6 +363,136 @@ impl StudioEngine {
             status: cr.status.as_str().to_string(),
         });
         Ok(cr)
+    }
+
+    pub fn add_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        title: &str,
+        role_id: Option<&str>,
+        prompt_text: Option<&str>,
+        status: Option<StudioSubtaskStatus>,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "subtask title must not be empty".to_string(),
+            ));
+        }
+        let resolved_role = role_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dev")
+            .to_string();
+        let st = self.create_cr_subtask(
+            project_id,
+            NewStudioCrSubtask {
+                id: new_prefixed_id("sst")?,
+                change_request_id: cr.id.clone(),
+                project_id: project_id.to_string(),
+                role_id: resolved_role,
+                title: title.to_string(),
+                prompt_text: prompt_text.unwrap_or("").trim().to_string(),
+                depends_on: Vec::new(),
+                status: status.unwrap_or(StudioSubtaskStatus::Pending),
+                sort_order: None,
+                job_id: None,
+                thread_id: None,
+                output_paths: Vec::new(),
+                handoff_note: None,
+            },
+        )?;
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: cr.id.clone(),
+            status: cr.status.as_str().to_string(),
+        });
+        let updated_cr = self
+            .store_get_change_request(project_id, cr_id)?
+            .unwrap_or(cr);
+        Ok((updated_cr, st))
+    }
+
+    pub fn patch_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        mut patch: StudioCrSubtaskPatch,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        if let Some(status) = patch.status {
+            patch.completed_at_ms = Some(if status == StudioSubtaskStatus::Completed {
+                Some(meerai_core::env::now_millis() as i64)
+            } else {
+                None
+            });
+        }
+        let st = self
+            .update_cr_subtask(project_id, subtask_id, patch)?
+            .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: cr.id.clone(),
+            status: cr.status.as_str().to_string(),
+        });
+        let updated_cr = self
+            .store_get_change_request(project_id, cr_id)?
+            .unwrap_or(cr);
+        Ok((updated_cr, st))
+    }
+
+    pub fn remove_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+    ) -> Result<bool, StudioError> {
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let deleted = self.delete_cr_subtask(project_id, subtask_id)?;
+        if deleted {
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr.id.clone(),
+                status: cr.status.as_str().to_string(),
+            });
+        }
+        Ok(deleted)
+    }
+
+    pub fn move_cr_subtask(
+        &self,
+        project_id: &str,
+        subtask_id: &str,
+        target_cr_id: &str,
+        target_index: usize,
+    ) -> Result<(String, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (source_cr_id, st) =
+            self.store_move_cr_subtask(project_id, subtask_id, target_cr_id, target_index)?;
+        let target_status = self
+            .store_get_change_request(project_id, target_cr_id)?
+            .map(|c| c.status.as_str().to_string())
+            .unwrap_or_else(|| "planned".to_string());
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: target_cr_id.to_string(),
+            status: target_status,
+        });
+        if source_cr_id != target_cr_id {
+            let source_status = self
+                .store_get_change_request(project_id, &source_cr_id)?
+                .map(|c| c.status.as_str().to_string())
+                .unwrap_or_else(|| "planned".to_string());
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: source_cr_id.clone(),
+                status: source_status,
+            });
+        }
+        Ok((source_cr_id, st))
     }
 
     pub fn get_change_request_detail(
@@ -743,6 +980,7 @@ impl StudioEngine {
                     prompt_text: format!("{}\n\n{continuation_suffix}", cr.brief),
                     depends_on: Vec::new(),
                     status: StudioSubtaskStatus::Pending,
+                    sort_order: None,
                     job_id: None,
                     thread_id: None,
                     output_paths: Vec::new(),
@@ -1120,6 +1358,7 @@ impl StudioEngine {
                     prompt_text: prompt_parts.join("\n\n"),
                     depends_on: Vec::new(),
                     status: StudioSubtaskStatus::Pending,
+                    sort_order: None,
                     job_id: None,
                     thread_id: None,
                     output_paths: Vec::new(),
@@ -1973,6 +2212,7 @@ mod tests {
                     prompt_text: "Build turn resolver".to_string(),
                     depends_on: vec![],
                     status: StudioSubtaskStatus::Failed,
+                    sort_order: None,
                     job_id: None,
                     thread_id: None,
                     output_paths: vec![],
@@ -1992,6 +2232,7 @@ mod tests {
                     prompt_text: "Run mission tests".to_string(),
                     depends_on: vec![st_failed.id.clone()],
                     status: StudioSubtaskStatus::Pending,
+                    sort_order: None,
                     job_id: None,
                     thread_id: None,
                     output_paths: vec![],
@@ -2077,6 +2318,7 @@ mod tests {
                     prompt_text: "Build road graph".to_string(),
                     depends_on: vec![],
                     status: StudioSubtaskStatus::Completed,
+                    sort_order: None,
                     job_id: Some("local-job-1".to_string()),
                     thread_id: Some("local-thread-1".to_string()),
                     output_paths: vec!["src/rules/graph.ts".to_string()],
@@ -2139,5 +2381,130 @@ mod tests {
             reloaded_sts[0].handoff_note.as_deref(),
             Some("Implemented integer road graph")
         );
+    }
+
+    #[test]
+    fn jira_board_columns_issue_keys_and_hierarchical_subtask_moves_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("jira-board-ws");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(dir.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Kanban Alpha".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let defaults = engine.list_board_columns(&proj.id).unwrap();
+        assert_eq!(defaults.len(), 5);
+        let custom = engine.create_board_column(&proj.id, "Blocked").unwrap();
+        assert_eq!(custom.id, "blocked");
+        let renamed = engine
+            .rename_board_column(&proj.id, "blocked", "On Hold")
+            .unwrap();
+        assert_eq!(renamed.label, "On Hold");
+        assert!(engine.delete_board_column(&proj.id, "backlog").is_err());
+
+        let cr1 = engine
+            .create_change_request_with_meta(
+                &proj.id,
+                None,
+                "Parent One",
+                "First task",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+                None,
+                Some(StudioIssuePriority::Urgent),
+                Some("Alex Chen".to_string()),
+                Some(custom.id.clone()),
+            )
+            .unwrap();
+        let cr2 = engine
+            .create_change_request_with_meta(
+                &proj.id,
+                None,
+                "Parent Two",
+                "Second task",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+                None,
+                Some(StudioIssuePriority::Low),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(cr1.issue_key, "KAN-101");
+        assert_eq!(cr2.issue_key, "KAN-102");
+        assert_eq!(cr1.priority, StudioIssuePriority::Urgent);
+        assert_eq!(cr1.assignee.as_deref(), Some("Alex Chen"));
+        assert_eq!(cr1.column_id.as_deref(), Some("blocked"));
+
+        let (_, st_a) = engine
+            .add_cr_subtask(&proj.id, &cr1.id, "Sub A", Some("dev"), None, None)
+            .unwrap();
+        let (_, st_b) = engine
+            .add_cr_subtask(&proj.id, &cr1.id, "Sub B", Some("dev"), None, None)
+            .unwrap();
+
+        let (src, reordered) = engine
+            .move_cr_subtask(&proj.id, &st_b.id, &cr1.id, 0)
+            .unwrap();
+        assert_eq!(src, cr1.id);
+        assert_eq!(reordered.sort_order, 0);
+        let list_after_reorder = engine.list_cr_subtasks(&proj.id, &cr1.id).unwrap();
+        assert_eq!(
+            list_after_reorder
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![st_b.id.as_str(), st_a.id.as_str()]
+        );
+
+        let (src2, moved) = engine
+            .move_cr_subtask(&proj.id, &st_a.id, &cr2.id, 0)
+            .unwrap();
+        assert_eq!(src2, cr1.id);
+        assert_eq!(moved.change_request_id, cr2.id);
+        assert_eq!(engine.list_cr_subtasks(&proj.id, &cr1.id).unwrap().len(), 1);
+        assert_eq!(engine.list_cr_subtasks(&proj.id, &cr2.id).unwrap().len(), 1);
+
+        let (_, done_st) = engine
+            .patch_cr_subtask(
+                &proj.id,
+                &cr2.id,
+                &st_a.id,
+                StudioCrSubtaskPatch {
+                    title: Some("Sub A Updated".to_string()),
+                    status: Some(StudioSubtaskStatus::Completed),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(done_st.title, "Sub A Updated");
+        assert_eq!(done_st.status, StudioSubtaskStatus::Completed);
+        assert!(done_st.completed_at_ms.is_some());
+
+        assert!(engine.delete_board_column(&proj.id, &custom.id).unwrap());
+        let cr1_after = engine
+            .get_change_request_detail(&proj.id, &cr1.id)
+            .unwrap()
+            .0;
+        assert!(cr1_after.column_id.is_none());
     }
 }

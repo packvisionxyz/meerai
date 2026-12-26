@@ -36,7 +36,7 @@ cp "${ROOT_DIR}/assets/tray/tray_running.png" "${APP_DIR}/.DirIcon"
 
 mkdir -p "${DIST_DIR}"
 OUT_PATH="${DIST_DIR}/${ARCHIVE_NAME}"
-ARCH=x86_64 appimagetool --no-appstream "${APP_DIR}" "${OUT_PATH}"
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 appimagetool --no-appstream "${APP_DIR}" "${OUT_PATH}"
 chmod +x "${OUT_PATH}"
 
 (

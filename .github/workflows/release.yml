@@ -31,6 +31,7 @@ env:
 jobs:
   detect:
     name: Detect release
+    timeout-minutes: 15
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.head_commit != null &&
@@ -108,6 +109,7 @@ jobs:
 
   release-notes:
     name: Build release notes (${{ needs.detect.outputs.tag }})
+    timeout-minutes: 15
     needs: detect
     if: needs.detect.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -140,6 +142,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }} (${{ needs.detect.outputs.tag }})
+    timeout-minutes: 45
     needs: [detect, release-notes]
     if: needs.detect.outputs.skip != 'true'
     strategy:
@@ -289,7 +292,7 @@ jobs:
           $archive = "dist/${{ matrix.archive }}"
           Compress-Archive -Force -Path $bin -DestinationPath $archive
           $hash = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  ${{ matrix.archive }}" | Out-File -FilePath "$archive.sha256" -Encoding ascii -NoNewline
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  ${{ matrix.archive }}`n", [Text.Encoding]::ASCII)
 
       - name: Upload target artifact
         uses: actions/upload-artifact@v7
@@ -300,6 +303,7 @@ jobs:
 
   publish:
     name: Publish ${{ needs.detect.outputs.tag }}
+    timeout-minutes: 15
     needs: [detect, release-notes, build]
     if: needs.detect.outputs.skip != 'true'
     runs-on: ubuntu-24.04
@@ -328,8 +332,9 @@ jobs:
 
       - name: Build combined SHA256SUMS.txt
         run: |
+          set -euo pipefail
           cd artifacts
-          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          awk '{ sub(/\r$/, ""); if (NF) print }' *.sha256 | sort -k2 > SHA256SUMS.txt
           ls -la
 
       - name: Create the tag and publish the release
@@ -339,15 +344,11 @@ jobs:
           VERSION: ${{ needs.detect.outputs.version }}
           PRERELEASE: ${{ needs.detect.outputs.prerelease }}
           RELEASE_SHA: ${{ needs.detect.outputs.release_sha }}
-          PREVIOUS_TAG: ${{ needs.release-notes.outputs.previous_tag }}
         run: |
           set -euo pipefail
           flags=()
           if [ "$PRERELEASE" = "true" ]; then
             flags+=(--prerelease)
-          fi
-          if [ -n "$PREVIOUS_TAG" ]; then
-            flags+=(--notes-start-tag "$PREVIOUS_TAG")
           fi
           gh release create "$TAG" \
             --target "$RELEASE_SHA" \

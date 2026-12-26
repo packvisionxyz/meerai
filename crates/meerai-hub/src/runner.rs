@@ -3409,6 +3409,7 @@ impl HubRunner {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn_ephemeral_worker(
         &self,
         workspace: &str,

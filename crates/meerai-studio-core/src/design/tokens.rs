@@ -179,27 +179,27 @@ fn parse_dtcg_color_value(val: &Value) -> Result<RgbaColor, KernelError> {
 
 pub fn parse_color(raw: &str) -> Result<RgbaColor, KernelError> {
     let s = raw.trim();
-    if let Some(hex) = s.strip_prefix('#') {
-        if hex.len() == 6 || hex.len() == 8 {
-            let r = u8::from_str_radix(&hex[0..2], 16)
-                .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
-            let g = u8::from_str_radix(&hex[2..4], 16)
-                .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
-            let b = u8::from_str_radix(&hex[4..6], 16)
-                .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
-            let a = if hex.len() == 8 {
-                u8::from_str_radix(&hex[6..8], 16)
-                    .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?
-            } else {
-                255
-            };
-            return Ok(RgbaColor {
-                r: r as f64 / 255.0,
-                g: g as f64 / 255.0,
-                b: b as f64 / 255.0,
-                a: a as f64 / 255.0,
-            });
-        }
+    if let Some(hex) = s.strip_prefix('#')
+        && (hex.len() == 6 || hex.len() == 8)
+    {
+        let r = u8::from_str_radix(&hex[0..2], 16)
+            .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
+        let g = u8::from_str_radix(&hex[2..4], 16)
+            .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
+        let b = u8::from_str_radix(&hex[4..6], 16)
+            .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?;
+        let a = if hex.len() == 8 {
+            u8::from_str_radix(&hex[6..8], 16)
+                .map_err(|_| KernelError::Validation(format!("invalid hex color: {raw}")))?
+        } else {
+            255
+        };
+        return Ok(RgbaColor {
+            r: r as f64 / 255.0,
+            g: g as f64 / 255.0,
+            b: b as f64 / 255.0,
+            a: a as f64 / 255.0,
+        });
     }
     if let Some(inner) = s
         .strip_prefix("oklch(")

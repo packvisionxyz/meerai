@@ -70,6 +70,9 @@ jobs:
       - name: Check TUI without update check
         run: cargo check -p meerai-tui --no-default-features
 
+      - name: Check daemon-enabled CLI build
+        run: cargo check -p meerai-cli --features daemon
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2
         with:
@@ -108,7 +111,7 @@ jobs:
             changed=false
             files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files?per_page=100" \
               --paginate --jq '.[].filename')"
-            if printf '%s\n' "$files" | grep -qxE '(^|/)Cargo\.(toml|lock)$'; then
+            if printf '%s\n' "$files" | grep -qxE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$'; then
               changed=true
             fi
           fi
@@ -142,6 +145,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.0"
+          components: rustfmt, clippy
 
       - name: Cache Rust bridge artifacts
         uses: swatinem/rust-cache@v2
@@ -150,9 +154,11 @@ jobs:
 
       - name: Test and build Rust desktop bridge
         run: |
-          cargo test --manifest-path meerai-desktop/rust/Cargo.toml
-          cargo build --manifest-path meerai-desktop/rust/Cargo.toml
-          cargo build --release --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo fmt --manifest-path meerai-desktop/rust/Cargo.toml -- --check
+          cargo clippy --manifest-path meerai-desktop/rust/Cargo.toml --all-targets
+          cargo test --locked --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo build --locked --manifest-path meerai-desktop/rust/Cargo.toml
+          cargo build --release --locked --manifest-path meerai-desktop/rust/Cargo.toml
           echo "MEERAI_BRIDGE_LIB=${GITHUB_WORKSPACE}/meerai-desktop/rust/target/debug/libmeerai_desktop_bridge.so" >> "$GITHUB_ENV"
 
       - name: Set up Flutter

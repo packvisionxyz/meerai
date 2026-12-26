@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from __future__ import annotations
+
 import os
 import re
 import sys
@@ -70,6 +72,51 @@ def workspace_version(path: Path) -> str:
     return version.strip() if isinstance(version, str) else ""
 
 
+def section_version_from_lines(text: str, section: str) -> str:
+    in_section = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_section = line[1:-1].strip() == section
+            continue
+        if not in_section:
+            continue
+        match = re.fullmatch(r"version\s*=\s*(['\"])(?P<value>[^'\"]*)\1", line)
+        if match:
+            return match.group("value").strip()
+    return ""
+
+
+def package_version(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        return section_version_from_lines(text, "package")
+
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        fail(f"cannot parse {path}: {error}")
+
+    package = data.get("package", {})
+    if not isinstance(package, dict):
+        return ""
+    version = package.get("version")
+    return version.strip() if isinstance(version, str) else ""
+
+
+def pubspec_version(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    for raw in text.splitlines():
+        match = re.match(r"^version\s*:\s*([^\s+#]+)(?:\+[^\s#]+)?\s*(?:#.*)?$", raw)
+        if match:
+            return match.group(1).strip()
+    return ""
+
+
 def split_version(version: str):
     match = SEMVER.fullmatch(version)
     if match is None:
@@ -116,6 +163,7 @@ def main() -> None:
     if tag_parts is None:
         fail(f"release tag {tag} is not a valid vX.Y.Z[-pre][+build] version")
     tag_base, tag_pre = tag_parts
+    tag = f"v{tag_version}"
 
     version_parts = split_version(version)
     if version_parts is None:
@@ -131,6 +179,26 @@ def main() -> None:
             f"release tag {tag} has version {tag_version} but {cargo_toml} has {version}. "
             "Bump [workspace.package] version or retag."
         )
+
+    repo_root = cargo_toml.resolve().parent
+    desktop_manifest = repo_root / "meerai-desktop" / "rust" / "Cargo.toml"
+    if desktop_manifest.is_file():
+        desktop_ver = package_version(desktop_manifest)
+        if desktop_ver != version:
+            fail(
+                f"{desktop_manifest} has version {desktop_ver!r} but {cargo_toml} has {version!r}. "
+                "Keep desktop bridge version in sync."
+            )
+
+    pubspec = repo_root / "meerai-desktop" / "pubspec.yaml"
+    if pubspec.is_file():
+        app_ver = pubspec_version(pubspec)
+        expected_app_ver = version.split("+", 1)[0]
+        if app_ver != expected_app_ver:
+            fail(
+                f"{pubspec} has version {app_ver!r} but {cargo_toml} has {expected_app_ver!r}. "
+                "Keep desktop app version in sync."
+            )
 
     prerelease = resolve_prerelease(tag_pre)
 

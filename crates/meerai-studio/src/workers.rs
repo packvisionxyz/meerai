@@ -30,6 +30,8 @@ use crate::engine::{StudioEngine, StudioEvent, module_to_id};
 use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
 
+pub type EffectiveWorkerLlm = (Option<String>, Option<String>, Option<String>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioConstitutionDocument {
     pub project_id: String,
@@ -1002,6 +1004,7 @@ impl StudioEngine {
         Ok(job)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_cr_subtask_job(
         &self,
         project_id: &str,
@@ -1142,7 +1145,7 @@ impl StudioEngine {
         &self,
         project_id: &str,
         role_id: &str,
-    ) -> Result<(Option<String>, Option<String>, Option<String>), StudioError> {
+    ) -> Result<EffectiveWorkerLlm, StudioError> {
         let saved = self
             .store()
             .studio()
