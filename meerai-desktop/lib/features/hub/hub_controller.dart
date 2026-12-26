@@ -63,6 +63,7 @@ class HubController extends ChangeNotifier {
   List<HubTrigger> _triggers = const [];
   List<HubMemory> _memories = const [];
   List<WorkspaceEnvEntry> _workspaceEnv = const [];
+  List<HubWorkspaceBinaryStatus> _workspaceBinaries = const [];
   List<HubWorkspaceLink> _workspaceLinks = const [];
   List<HubWorkspaceSkill> _workspaceSkills = const [];
   List<String> _workspaceFiles = const [];
@@ -208,6 +209,7 @@ class HubController extends ChangeNotifier {
   List<HubTrigger> get triggers => _triggers;
   List<HubMemory> get memories => _memories;
   List<WorkspaceEnvEntry> get workspaceEnv => _workspaceEnv;
+  List<HubWorkspaceBinaryStatus> get workspaceBinaries => _workspaceBinaries;
   List<HubWorkspaceLink> get workspaceLinks => _workspaceLinks;
   List<HubAgentActivity> get activity => _activity;
   HubWorkspaceCatalog? get catalog => _catalog;
@@ -255,6 +257,7 @@ class HubController extends ChangeNotifier {
     _activeMemoryScope = 'workspace';
     _agentThreads.clear();
     _workspaceEnv = const [];
+    _workspaceBinaries = const [];
     _workspaceSkills = const [];
     _workspaceFiles = const [];
     _activity = const [];
@@ -595,12 +598,17 @@ class HubController extends ChangeNotifier {
       final results = await Future.wait([
         client.fetchWorkspaceCatalog(ws),
         _safeFetch(() => client.listWorkspaceEnv(ws), _workspaceEnv),
+        _safeFetch(
+          () => client.listWorkspaceBinaries(ws),
+          _workspaceBinaries,
+        ),
       ]);
       if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
         return;
       }
       _catalog = results[0] as HubWorkspaceCatalog;
       _workspaceEnv = results[1] as List<WorkspaceEnvEntry>;
+      _workspaceBinaries = results[2] as List<HubWorkspaceBinaryStatus>;
       _notify();
     } catch (_) {}
   }
@@ -815,6 +823,10 @@ class HubController extends ChangeNotifier {
         () => client.listWorkspaceFiles(workspace: ws, limit: 200),
         _workspaceFiles,
       ),
+      _safeFetch(
+        () => client.listWorkspaceBinaries(ws),
+        _workspaceBinaries,
+      ),
     ]);
     if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
       return;
@@ -843,6 +855,7 @@ class HubController extends ChangeNotifier {
     _workspaceEnv = results[11] as List<WorkspaceEnvEntry>;
     _workspaceSkills = results[12] as List<HubWorkspaceSkill>;
     _workspaceFiles = results[13] as List<String>;
+    _workspaceBinaries = results[14] as List<HubWorkspaceBinaryStatus>;
     if (!isBackground) {
       _error = errors.isEmpty ? null : errors.first;
     } else if (errors.isNotEmpty) {
@@ -2134,6 +2147,52 @@ class HubController extends ChangeNotifier {
     }
   }
 
+  Future<void> installWorkspaceBinary(String binaryId) async {
+    final ws = _selectedWorkspace;
+    if (ws == null) return;
+    final wsEpoch = _workspaceEpoch;
+    try {
+      await client.installWorkspaceBinary(
+        workspace: ws,
+        binaryId: binaryId,
+      );
+      final updated = await client.listWorkspaceBinaries(ws);
+      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+        _workspaceBinaries = updated;
+        _notice = 'Installed "$binaryId" under .meerai/bin/.';
+        _notify();
+      }
+    } catch (err) {
+      if (!_disposed) {
+        _error = formatApiError(err);
+        _notify();
+      }
+    }
+  }
+
+  Future<void> removeWorkspaceBinary(String binaryId) async {
+    final ws = _selectedWorkspace;
+    if (ws == null) return;
+    final wsEpoch = _workspaceEpoch;
+    try {
+      await client.removeWorkspaceBinary(
+        workspace: ws,
+        binaryId: binaryId,
+      );
+      final updated = await client.listWorkspaceBinaries(ws);
+      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+        _workspaceBinaries = updated;
+        _notice = 'Removed "$binaryId" from .meerai/bin/.';
+        _notify();
+      }
+    } catch (err) {
+      if (!_disposed) {
+        _error = formatApiError(err);
+        _notify();
+      }
+    }
+  }
+
   Future<void> setWorkspaceEnv({
     required String key,
     required String value,
@@ -2422,6 +2481,10 @@ class HubController extends ChangeNotifier {
           () => client.listWorkspaces(),
           null,
         ),
+        _safeFetch(
+          () => client.listWorkspaceBinaries(ws),
+          _workspaceBinaries,
+        ),
       ]);
       if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
         return;
@@ -2435,6 +2498,7 @@ class HubController extends ChangeNotifier {
       if (fetchedProviders != null) _providersCatalog = fetchedProviders;
       final fetchedWorkspaces = results[5] as List<HubWorkspace>?;
       if (fetchedWorkspaces != null) _workspaces = fetchedWorkspaces;
+      _workspaceBinaries = results[6] as List<HubWorkspaceBinaryStatus>;
       _notify();
     } catch (err) {
       if (_disposed || wsEpoch != _workspaceEpoch) rethrow;

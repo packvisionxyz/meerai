@@ -233,6 +233,7 @@ class _InlinePermissionCardState extends State<InlinePermissionCard> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final request = widget.request;
+    final isBinary = request.kind == 'binary';
     return Container(
       key: Key('permission-card-${request.id}'),
       decoration: BoxDecoration(
@@ -254,14 +255,18 @@ class _InlinePermissionCardState extends State<InlinePermissionCard> {
                     Row(
                       children: [
                         Icon(
-                          Icons.shield_outlined,
+                          isBinary
+                              ? Icons.download_outlined
+                              : Icons.shield_outlined,
                           size: 15,
                           color: colors.warning,
                         ),
                         const SizedBox(width: 7),
                         Expanded(
                           child: Text(
-                            'Extra access requested: ${request.target} (${request.requestedLevel})',
+                            isBinary
+                                ? 'Install standalone binary: ${request.target}'
+                                : 'Extra access requested: ${request.target} (${request.requestedLevel})',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -298,7 +303,11 @@ class _InlinePermissionCardState extends State<InlinePermissionCard> {
                           style: AppButtonStyles.compactFilled(context),
                           onPressed:
                               _submitting ? null : () => _decide(approve: true),
-                          child: const Text('Allow'),
+                          child: Text(
+                            isBinary
+                                ? (_submitting ? 'Installing…' : 'Install')
+                                : 'Allow',
+                          ),
                         ),
                         OutlinedButton(
                           style: AppButtonStyles.compactDestructive(context),

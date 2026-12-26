@@ -2916,3 +2916,62 @@ fn v20_prune_terminated_agents_excludes_escalated_and_pending_env_requests() -> 
     assert!(hub.get_agent(&with_env.id)?.is_some());
     Ok(())
 }
+
+#[test]
+fn hub_permission_request_round_trips_binary_kind() -> Result<()> {
+    use meerai_store::{
+        HubAgentLifecycle, HubAgentRole, HubAgentState, HubCostWindow, HubNotifyMode,
+        HubPermissionRequestKind, HubPermissionRequestStatus, HubToolProfile,
+        HubWorkspaceIsolation, NewHubAgent, NewHubPermissionRequest,
+    };
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("hub-binary.db"))?;
+    let hub = store.hub();
+    let ws = dir.path().to_string_lossy().to_string();
+    hub.register_workspace(&ws)?;
+    let agent = hub.create_agent(&NewHubAgent {
+        name: "worker".into(),
+        workspace: ws.clone(),
+        role: HubAgentRole::Worker,
+        worker_type: Some("implementer".into()),
+        lifecycle: HubAgentLifecycle::Ephemeral,
+        state: HubAgentState::Active,
+        idle_ttl_secs: Some(300),
+        managed_by: None,
+        agent_definition: None,
+        instructions: None,
+        provider: None,
+        model: None,
+        approval_mode: "plan".into(),
+        tool_profile: HubToolProfile::Readonly,
+        allowed_tools: None,
+        permissions_yaml: None,
+        capabilities: None,
+        workspace_isolation: HubWorkspaceIsolation::SharedLock,
+        notify_manager: HubNotifyMode::Always,
+        run_deadline_secs: 600,
+        max_cost_usd: None,
+        cost_window: HubCostWindow::Lifetime,
+        max_concurrency: None,
+        effort: None,
+        temperature: None,
+    })?;
+    let created = hub.create_permission_request(&NewHubPermissionRequest {
+        workspace: ws.clone(),
+        worker_id: agent.id.clone(),
+        worker_name: agent.name.clone(),
+        session_id: Some("s-bin".into()),
+        kind: HubPermissionRequestKind::Binary,
+        target: "uv".into(),
+        requested_level: "allow".into(),
+        reason: "need uv".into(),
+        status: HubPermissionRequestStatus::Escalated,
+    })?;
+    let fetched = hub
+        .get_permission_request(&created.id)?
+        .expect("binary permission request");
+    assert_eq!(fetched.kind, HubPermissionRequestKind::Binary);
+    assert_eq!(fetched.target, "uv");
+    assert_eq!(fetched.status, HubPermissionRequestStatus::Escalated);
+    Ok(())
+}

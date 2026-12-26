@@ -27,6 +27,8 @@ dist/
 .env
 .env.*
 !.env.example
+.meerai/bin/
+.meerai/tmp/
 .meerai/checkpoints/
 .meerai/notifications.jsonc
 ";

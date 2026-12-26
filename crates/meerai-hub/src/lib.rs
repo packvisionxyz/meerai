@@ -1,4 +1,5 @@
 pub mod audit;
+pub mod binaries;
 pub mod blueprint;
 pub mod brain;
 pub mod checkpoints;
@@ -37,6 +38,10 @@ pub use checkpoints::{
     CheckpointRestoreReport, CheckpointSummary,
 };
 
+pub use binaries::{
+    HUB_BINARY_IDS, HUB_GITIGNORE_ENTRIES, HubBinarySource, HubBinaryStatusDto,
+    HubWorkspaceBinariesResponse, HubWorkspaceBinaryRequest, validate_hub_binary_id,
+};
 pub use blueprint::{
     ExportBlueprintOutcome, WorkspaceBlueprintResponse, export_workspace_blueprint,
     import_workspace_blueprint, preview_workspace_blueprint,
@@ -131,7 +136,9 @@ pub use templates::{
 };
 pub use tools::{HubManagerToolset, clamp_budget, clamp_tool_profile};
 pub use webhook::{compute_hmac_sha256_hex, webhook_vault_key};
-pub use worker_tools::{HubWorkerToolset, TOOL_ENV_GET, TOOL_ENV_SET, TOOL_REQUEST_PERMISSION};
+pub use worker_tools::{
+    HubWorkerToolset, TOOL_ENV_GET, TOOL_ENV_SET, TOOL_LIST_BINARIES, TOOL_REQUEST_PERMISSION,
+};
 pub use workspace_config::{
     WorkspaceBudgetConfig, WorkspaceConfigFile, WorkspaceCostWindow, WorkspaceCronConfig,
     load_workspace_config, save_workspace_config, trust_workspace_crons_in_store,

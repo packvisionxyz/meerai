@@ -2871,6 +2871,7 @@ class StudioApiClient
     String? assetId,
     String? rawDaw,
     String? outputRelPath,
+    bool exportStems = false,
   }) async {
     final json = _expectMap(
       await _request(
@@ -2880,6 +2881,7 @@ class StudioApiClient
           'assetId': ?assetId,
           'rawDaw': ?rawDaw,
           'outputRelPath': ?outputRelPath,
+          if (exportStems) 'exportStems': true,
         },
       ),
       'bounceAudioDaw',
@@ -2939,12 +2941,19 @@ class StudioApiClient
     String projectId, {
     required String rawTimeline,
     String outputFormat = 'mp4',
+    bool execute = false,
+    String? outputRelPath,
   }) async {
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/render',
-        body: {'rawTimeline': rawTimeline, 'outputFormat': outputFormat},
+        body: {
+          'rawTimeline': rawTimeline,
+          'outputFormat': outputFormat,
+          if (execute) 'execute': true,
+          'outputRelPath': ?outputRelPath,
+        },
       ),
       'planTimelineRender',
     );
@@ -3007,16 +3016,18 @@ class StudioApiClient
 
   Future<int> captureTurntable(
     String projectId, {
+    String? assetId,
     required String sceneId,
     String colorway = 'cobalt',
-    int width = 64,
-    int height = 64,
+    int width = 256,
+    int height = 256,
   }) async {
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/snapshots/turntable',
         body: {
+          'assetId': ?assetId,
           'sceneId': sceneId,
           'colorway': colorway,
           'width': width,
@@ -3064,7 +3075,27 @@ class StudioApiClient
       ),
       'evaluateSpine',
     );
-    return '${json['licenseNotice']} (bones: ${json['boneCount']}, path: ${json['pathConstraintsEvaluated']}, physics: ${json['physicsConstraintsEvaluated']})';
+    return '${json['licenseNotice']} (bones: ${json['boneCount']}, ik: ${json['ikConstraintsEvaluated'] ?? 0}, path: ${json['pathConstraintsEvaluated']}, physics: ${json['physicsConstraintsEvaluated']})';
+  }
+
+  Future<Map<String, dynamic>> evaluateSpinePose(
+    String projectId, {
+    required String rawSpine,
+    String? animation,
+    double timeS = 0.0,
+  }) async {
+    return _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
+        body: {
+          'rawSpine': rawSpine,
+          'animation': ?animation,
+          'timeS': timeS,
+        },
+      ),
+      'evaluateSpinePose',
+    );
   }
 
   Future<int> applyGameCodegen(
@@ -3463,12 +3494,20 @@ class TimelineRenderPlanInfo {
     required this.outputFormat,
     required this.notice,
     required this.commandArgs,
+    this.executed = false,
+    this.outputRelPath,
+    this.bytesWritten,
+    this.resolvedBinary,
   });
 
   final bool ffmpegAvailable;
   final String outputFormat;
   final String notice;
   final List<String> commandArgs;
+  final bool executed;
+  final String? outputRelPath;
+  final int? bytesWritten;
+  final String? resolvedBinary;
 
   factory TimelineRenderPlanInfo.fromJson(Map<String, dynamic> json) {
     return TimelineRenderPlanInfo(
@@ -3478,6 +3517,10 @@ class TimelineRenderPlanInfo {
       commandArgs: (json['commandArgs'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),
+      executed: json['executed'] as bool? ?? false,
+      outputRelPath: json['outputRelPath']?.toString(),
+      bytesWritten: (json['bytesWritten'] as num?)?.toInt(),
+      resolvedBinary: json['resolvedBinary']?.toString(),
     );
   }
 }
@@ -3548,6 +3591,7 @@ class AudioBounceInfo {
     required this.wavSizeBytes,
     required this.sha256,
     this.writtenRelPath,
+    this.stemPaths = const [],
     required this.sampleRate,
     required this.channels,
     required this.durationMs,
@@ -3559,6 +3603,7 @@ class AudioBounceInfo {
   final int wavSizeBytes;
   final String sha256;
   final String? writtenRelPath;
+  final List<String> stemPaths;
   final int sampleRate;
   final int channels;
   final int durationMs;
@@ -3571,6 +3616,9 @@ class AudioBounceInfo {
       wavSizeBytes: (json['wavSizeBytes'] as num?)?.toInt() ?? 0,
       sha256: json['sha256']?.toString() ?? '',
       writtenRelPath: json['writtenRelPath']?.toString(),
+      stemPaths: (json['stemPaths'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
       sampleRate: (json['sampleRate'] as num?)?.toInt() ?? 48000,
       channels: (json['channels'] as num?)?.toInt() ?? 2,
       durationMs: (json['durationMs'] as num?)?.toInt() ?? 0,

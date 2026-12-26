@@ -120,14 +120,29 @@ pub fn build_tool_suggestions(
     queries: &[String],
     reason: Option<&str>,
 ) -> ToolSuggestionReport {
-    let path_env = env::var_os("PATH");
+    build_tool_suggestions_with_data_dir(workspace, None, queries, reason)
+}
+
+pub fn build_tool_suggestions_with_data_dir(
+    workspace: &Path,
+    data_dir: Option<&Path>,
+    queries: &[String],
+    reason: Option<&str>,
+) -> ToolSuggestionReport {
+    let base_path = env::var_os("PATH");
+    let merged_path = meerai_host::binaries::build_workspace_path_env(
+        workspace,
+        data_dir,
+        base_path.as_deref(),
+    )
+    .map(std::ffi::OsString::from);
     let nvm_dir = env::var_os("NVM_DIR").map(PathBuf::from);
     let home_dir = env::var_os("HOME").map(PathBuf::from);
     build_tool_suggestions_with_env(
         workspace,
         queries,
         reason,
-        path_env.as_deref(),
+        merged_path.as_deref().or(base_path.as_deref()),
         nvm_dir.as_deref(),
         home_dir.as_deref(),
     )

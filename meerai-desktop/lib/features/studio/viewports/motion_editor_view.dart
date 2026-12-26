@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -30,10 +31,11 @@ class MotionEditorView extends StatefulWidget {
 class _MotionEditorViewState extends State<MotionEditorView> {
   final TextEditingController _motionCtrl = TextEditingController(
     text:
-        '{"id":"promo","width":1920,"height":1080,"fps":60,"layers":[{"id":"headline","label":"Title","x":1400,"y":200,"width":600,"height":120}]}',
+        '{"id":"promo","width":1920,"height":1080,"fps":60,"layers":[{"id":"headline","label":"Title","x":1400,"y":200,"width":600,"height":120,"color_hex":"#5b9dff"}]}',
   );
   String _aspect = '9:16';
   String _smState = 'idle';
+  double _timeMs = 0;
   MotionReframeInfo? _reframe;
   String? _error;
 
@@ -41,12 +43,27 @@ class _MotionEditorViewState extends State<MotionEditorView> {
   void initState() {
     super.initState();
     _reframe = widget.initialReframe;
+    _motionCtrl.addListener(_onChanged);
   }
 
   @override
   void dispose() {
+    _motionCtrl.removeListener(_onChanged);
     _motionCtrl.dispose();
     super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Map<String, dynamic>? _parseComp() {
+    try {
+      final d = jsonDecode(_motionCtrl.text);
+      return d is Map<String, dynamic> ? d : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _reframeComp() async {
@@ -90,6 +107,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final r = _reframe;
+    final comp = _parseComp();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -181,38 +199,74 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                     border: Border.all(color: colors.hairline),
                     borderRadius: BorderRadius.circular(6),
                   ),
-                  child: r == null
-                      ? Text(
-                          'Reframe to check safe-area clipping across 16:9, 9:16, and 1:1.',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (r != null) ...[
+                        Text(
+                          'Target: ${r.targetWidth.round()}x${r.targetHeight.round()}',
                           style: TextStyle(
                             fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        if (r.clippedIds.isNotEmpty)
+                          Text(
+                            'Clipped safe-area elements: ${r.clippedIds.join(', ')}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: colors.destructive,
+                            ),
+                          )
+                        else
+                          const StatusBadge(label: 'All layers inside safe area'),
+                        const SizedBox(height: 8),
+                      ] else ...[
+                        Text(
+                          'Reframe to check safe-area clipping across 16:9, 9:16, and 1:1.',
+                          style: TextStyle(
+                            fontSize: 11.5,
                             color: colors.mutedForeground,
                           ),
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Target: ${r.targetWidth.round()}x${r.targetHeight.round()}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: colors.foregroundStrong,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            if (r.clippedIds.isNotEmpty)
-                              Text(
-                                'Clipped safe-area elements: ${r.clippedIds.join(', ')}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: colors.destructive,
-                                ),
-                              )
-                            else
-                              const StatusBadge(label: 'All layers inside safe area'),
-                          ],
                         ),
+                        const SizedBox(height: 8),
+                      ],
+                      Expanded(
+                        child: CustomPaint(
+                          key: const Key('motion-stage-preview'),
+                          painter: _MotionStagePainter(
+                            comp: comp,
+                            aspect: _aspect,
+                            timeMs: _timeMs,
+                            primary: colors.primary,
+                            textColor: colors.foregroundStrong,
+                          ),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          Text(
+                            '${(_timeMs / 1000).toStringAsFixed(2)}s',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 10.5,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                          Expanded(
+                            child: Slider(
+                              value: _timeMs,
+                              min: 0,
+                              max: 3000,
+                              onChanged: (v) => setState(() => _timeMs = v),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -221,4 +275,108 @@ class _MotionEditorViewState extends State<MotionEditorView> {
       ],
     );
   }
+}
+
+class _MotionStagePainter extends CustomPainter {
+  _MotionStagePainter({
+    required this.comp,
+    required this.aspect,
+    required this.timeMs,
+    required this.primary,
+    required this.textColor,
+  });
+
+  final Map<String, dynamic>? comp;
+  final String aspect;
+  final double timeMs;
+  final Color primary;
+  final Color textColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final (tw, th) = switch (aspect) {
+      '9:16' => (1080.0, 1920.0),
+      '1:1' => (1080.0, 1080.0),
+      _ => (1920.0, 1080.0),
+    };
+    final scale = (size.width / tw).clamp(0.0, size.height / th);
+    final rw = tw * scale;
+    final rh = th * scale;
+    final ox = (size.width - rw) / 2;
+    final oy = (size.height - rh) / 2;
+    final stageRect = Rect.fromLTWH(ox, oy, rw, rh);
+    canvas.drawRect(stageRect, Paint()..color = const Color(0xFF0C0E13));
+    canvas.drawRect(
+      stageRect,
+      Paint()
+        ..color = primary.withValues(alpha: 0.4)
+        ..style = PaintingStyle.stroke,
+    );
+    final safeRect = Rect.fromLTWH(
+      ox + rw * 0.05,
+      oy + rh * 0.05,
+      rw * 0.9,
+      rh * 0.9,
+    );
+    canvas.drawRect(
+      safeRect,
+      Paint()
+        ..color = const Color(0xFFF59E0B).withValues(alpha: 0.65)
+        ..style = PaintingStyle.stroke,
+    );
+
+    final cw = ((comp?['width'] as num?)?.toDouble() ?? tw).clamp(1.0, 8192.0);
+    final ch = ((comp?['height'] as num?)?.toDouble() ?? th).clamp(1.0, 8192.0);
+    final sx = tw / cw;
+    final sy = th / ch;
+    final layers = (comp?['layers'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>();
+    for (final layer in layers) {
+      final start = (layer['start_ms'] as num?)?.toDouble() ?? 0.0;
+      final dur = (layer['duration_ms'] as num?)?.toDouble() ?? 0.0;
+      if (timeMs < start || (dur > 0 && timeMs > start + dur)) continue;
+      final lx = ((layer['x'] as num?)?.toDouble() ?? 0.0) * sx;
+      final ly = ((layer['y'] as num?)?.toDouble() ?? 0.0) * sy;
+      final lw = ((layer['width'] as num?)?.toDouble() ?? 200.0);
+      final lh = ((layer['height'] as num?)?.toDouble() ?? 80.0);
+      final rect = Rect.fromLTWH(
+        ox + lx * scale,
+        oy + ly * scale,
+        lw * scale,
+        lh * scale,
+      );
+      final clipped = rect.left < safeRect.left ||
+          rect.top < safeRect.top ||
+          rect.right > safeRect.right ||
+          rect.bottom > safeRect.bottom;
+      final stroke = clipped ? const Color(0xFFEF4444) : primary;
+      canvas.drawRect(rect, Paint()..color = stroke.withValues(alpha: 0.25));
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = stroke
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+      final label = layer['label']?.toString() ?? layer['id']?.toString() ?? '';
+      if (label.isNotEmpty) {
+        final tp = TextPainter(
+          text: TextSpan(
+            text: label,
+            style: TextStyle(fontSize: 9.5, color: textColor),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          ellipsis: '…',
+        )..layout(maxWidth: (rect.width - 4).clamp(1.0, 200.0));
+        tp.paint(canvas, Offset(rect.left + 3, rect.top + 2));
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MotionStagePainter oldDelegate) =>
+      oldDelegate.comp != comp ||
+      oldDelegate.aspect != aspect ||
+      oldDelegate.timeMs != timeMs;
 }

@@ -317,6 +317,7 @@
       { id: 'vfx', label: 'Effect' },
       { id: 'model3d', label: '3D Model' },
       { id: 'model2d', label: '2D / Spine' },
+      { id: 'physics', label: 'Physics' },
       { id: 'tilemap', label: 'Tilemap' },
       { id: 'scene', label: 'Scene' },
     ];
@@ -405,6 +406,7 @@
       if (p.endsWith('.wav') || p.endsWith('.mp3') || p.endsWith('.ogg') || p.endsWith('.sfx.json') || p.endsWith('.daw.json')) return 'sound';
       if (p.endsWith('.wgsl') || p.endsWith('.glsl') || p.endsWith('.frag') || p.endsWith('.vert') || p.endsWith('.comp') || p.endsWith('.vfx.json') || p.endsWith('.tsl.ts')) return 'vfx';
       if (p.endsWith('.glb') || p.endsWith('.gltf') || p.endsWith('.obj') || p.endsWith('.ply') || p.endsWith('.spz')) return 'model3d';
+      if (p.endsWith('.physics.json')) return 'physics';
       if (p.endsWith('.map2d.json') || p.endsWith('.tmj') || p.endsWith('.ldtk') || p.endsWith('.map3d.json')) return 'tilemap';
       if (p.endsWith('.spine.json') || p.endsWith('.atlas') || p.endsWith('.animsm.json') || p.endsWith('.png') || p.endsWith('.jpg') || p.endsWith('.jpeg') || p.endsWith('.webp') || p.endsWith('.gif') || p.endsWith('.svg')) return 'model2d';
       return 'other';
@@ -516,6 +518,7 @@
         else if (cat === 'vfx') await renderVfxPreview(asset);
         else if (cat === 'model3d') await renderModel3dPreview(asset);
         else if (cat === 'model2d') await renderModel2dPreview(asset);
+        else if (cat === 'physics') await renderPhysicsPreview(asset);
         else if (cat === 'tilemap') await renderTilemapPreview(asset);
         else await renderTextFallback(asset);
       } catch (err) {
@@ -918,8 +921,12 @@
       toolbar.appendChild(el('span', { class: 'pill', text: asset.relPath }));
       const wireBtn = el('button', { type: 'button', text: 'Wireframe' });
       const spinBtn = el('button', { type: 'button', class: 'active', text: 'Auto-Spin' });
+      const ptBtn = el('button', { type: 'button', text: 'Path Trace' });
+      const sppPill = el('span', { class: 'pill', text: 'raster', style: 'display:none;' });
       toolbar.appendChild(wireBtn);
       toolbar.appendChild(spinBtn);
+      toolbar.appendChild(ptBtn);
+      toolbar.appendChild(sppPill);
       for (const preset of ['hero', 'wide', 'closeup', 'overhead']) {
         toolbar.appendChild(el('button', {
           type: 'button',
@@ -928,10 +935,21 @@
         }));
       }
 
+      const ptControls = el('div', { class: 'row', style: 'display:none;gap:8px;align-items:center;' });
+      const roughIn = el('input', { type: 'range', min: '0.05', max: '1.0', step: '0.05', value: '0.35', style: 'width:80px;' });
+      const metalIn = el('input', { type: 'range', min: '0.0', max: '1.0', step: '0.05', value: '0.15', style: 'width:80px;' });
+      ptControls.appendChild(el('span', { class: 'pill', text: 'rough' }));
+      ptControls.appendChild(roughIn);
+      ptControls.appendChild(el('span', { class: 'pill', text: 'metal' }));
+      ptControls.appendChild(metalIn);
+      toolbar.appendChild(ptControls);
+
       const canvas = el('canvas', { class: 'fill' });
       const wrap = el('div', { class: 'canvas-wrap' }, canvas);
-      const chips = el('div', { class: 'row', style: 'padding:8px 10px;border-top:1px solid #283042;background:#131720;' });
+      const chips = el('div', { class: 'row', style: 'padding:8px 10px;border-top:1px solid #283042;background:#131720;flex-wrap:wrap;gap:6px;align-items:center;' });
+      const inspector = el('div', { style: 'display:none;max-height:130px;overflow:auto;padding:8px 10px;border-top:1px solid #283042;background:#0f131b;font-family:monospace;font-size:11px;' });
       stage.appendChild(wrap);
+      stage.appendChild(inspector);
       stage.appendChild(chips);
 
       try {
@@ -960,19 +978,361 @@
         return;
       }
 
-      const ctrl = startModelViewer(canvas, geom);
-      state.model3dCtrl = ctrl;
-      if (ctrl.error) {
-        clear(wrap);
-        wrap.appendChild(el('div', { class: 'empty', text: ctrl.error }));
-        return;
+      if ((geom.nodes && geom.nodes.length) || (geom.materials && geom.materials.length)) {
+        const hierBtn = el('button', { type: 'button', text: 'Hierarchy & Materials' });
+        hierBtn.onclick = () => {
+          const open = inspector.style.display === 'none';
+          inspector.style.display = open ? 'block' : 'none';
+          hierBtn.className = open ? 'active' : '';
+        };
+        toolbar.appendChild(hierBtn);
+        clear(inspector);
+        if (geom.nodes && geom.nodes.length) {
+          inspector.appendChild(el('div', { style: 'margin-bottom:4px;color:#8b96ad;', text: `Nodes (${geom.nodes.length}): ${geom.nodes.join(', ')}` }));
+        }
+        if (geom.materials && geom.materials.length) {
+          for (const mat of geom.materials) {
+            inspector.appendChild(el('div', { text: `Material ${mat.name}: metallic=${mat.metallic}, roughness=${mat.roughness}, color=[${mat.color.map(c => c.toFixed(2)).join(', ')}]` }));
+          }
+        }
       }
-      ctrl.setCamera(state.cameraPreset);
+
+      if (geom.animations && geom.animations.length) {
+        const animSel = el('select', {});
+        for (const name of geom.animations) animSel.appendChild(el('option', { value: name, text: `anim: ${name}` }));
+        toolbar.appendChild(animSel);
+        chips.appendChild(el('span', { class: 'pill ok', text: `${geom.animations.length} animation clip(s)` }));
+      }
+
+      let activeCleanup = null;
+      let pathTracing = false;
       let wire = false, spin = true;
-      wireBtn.onclick = () => { wire = !wire; wireBtn.className = wire ? 'active' : ''; ctrl.setWireframe(wire); };
-      spinBtn.onclick = () => { spin = !spin; spinBtn.className = spin ? 'active' : ''; ctrl.setAutoSpin(spin); };
+
+      const mountRaster = () => {
+        if (activeCleanup) { activeCleanup(); activeCleanup = null; }
+        const fresh = el('canvas', { class: 'fill' });
+        clear(wrap);
+        wrap.appendChild(fresh);
+        const ctrl = startModelViewer(fresh, geom);
+        state.model3dCtrl = ctrl;
+        if (ctrl.error) {
+          clear(wrap);
+          wrap.appendChild(el('div', { class: 'empty', text: ctrl.error }));
+          return;
+        }
+        ctrl.setCamera(state.cameraPreset);
+        ctrl.setWireframe(wire);
+        ctrl.setAutoSpin(spin);
+        activeCleanup = ctrl.cleanup;
+        setCleanup(() => { if (activeCleanup) activeCleanup(); });
+      };
+
+      const mountPathTracer = () => {
+        if (activeCleanup) { activeCleanup(); activeCleanup = null; }
+        const triCount = geom.positions.length / 9;
+        if (geom.isPoints || triCount > 2048) {
+          clear(wrap);
+          wrap.appendChild(el('div', { class: 'empty', text: `Inline WebGL2 path tracer supports up to 2048 triangles (got ${Math.round(triCount)}). For high-poly scenes use three-gpu-pathtracer + three-mesh-bvh or Blender Cycles MCP.` }));
+          sppPill.textContent = 'tri cap';
+          return;
+        }
+        const fresh = el('canvas', { class: 'fill' });
+        clear(wrap);
+        wrap.appendChild(fresh);
+        const ctrl = startPathTracer(fresh, geom, {
+          onSamples: (n) => { sppPill.textContent = `samples: ${n}`; },
+        });
+        if (ctrl.error) {
+          clear(wrap);
+          wrap.appendChild(el('div', { class: 'empty', text: ctrl.error }));
+          return;
+        }
+        state.model3dCtrl = ctrl;
+        ctrl.setCamera(state.cameraPreset);
+        ctrl.setMaterial(parseFloat(roughIn.value) || 0.35, parseFloat(metalIn.value) || 0.15);
+        roughIn.oninput = () => ctrl.setMaterial(parseFloat(roughIn.value) || 0.35, parseFloat(metalIn.value) || 0.15);
+        metalIn.oninput = () => ctrl.setMaterial(parseFloat(roughIn.value) || 0.35, parseFloat(metalIn.value) || 0.15);
+        activeCleanup = ctrl.cleanup;
+        setCleanup(() => { if (activeCleanup) activeCleanup(); });
+      };
+
+      wireBtn.onclick = () => { wire = !wire; wireBtn.className = wire ? 'active' : ''; if (!pathTracing && state.model3dCtrl && state.model3dCtrl.setWireframe) state.model3dCtrl.setWireframe(wire); };
+      spinBtn.onclick = () => { spin = !spin; spinBtn.className = spin ? 'active' : ''; if (!pathTracing && state.model3dCtrl && state.model3dCtrl.setAutoSpin) state.model3dCtrl.setAutoSpin(spin); };
+      ptBtn.onclick = () => {
+        pathTracing = !pathTracing;
+        ptBtn.className = pathTracing ? 'active' : '';
+        sppPill.style.display = pathTracing ? 'inline-flex' : 'none';
+        ptControls.style.display = pathTracing ? 'flex' : 'none';
+        if (pathTracing) mountPathTracer();
+        else mountRaster();
+      };
+
+      mountRaster();
       chips.appendChild(el('span', { class: 'pill ok', text: `${geom.positions.length / 3} verts` }));
-      setCleanup(ctrl.cleanup);
+    }
+
+    function startPathTracer(canvas, geom, opts) {
+      const gl = canvas.getContext('webgl2', { antialias: false });
+      if (!gl) return { error: 'WebGL2 unavailable for path tracing.', cleanup: null };
+      const extFloat = gl.getExtension('EXT_color_buffer_float');
+      if (!extFloat) return { error: 'EXT_color_buffer_float unavailable for progressive path tracing.', cleanup: null };
+      const triCount = Math.floor(geom.positions.length / 9);
+      const texW = 3;
+      const texH = Math.max(1, triCount);
+      const triData = new Float32Array(texW * texH * 4);
+      for (let i = 0; i < triCount; i++) {
+        for (let k = 0; k < 3; k++) {
+          const base = (i * texW + k) * 4;
+          const vBase = i * 9 + k * 3;
+          triData[base] = geom.positions[vBase];
+          triData[base + 1] = geom.positions[vBase + 1];
+          triData[base + 2] = geom.positions[vBase + 2];
+          triData[base + 3] = 1.0;
+        }
+      }
+      const triTex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, triTex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, texW, texH, 0, gl.RGBA, gl.FLOAT, triData);
+
+      const quadVs = `#version 300 es
+        in vec2 aPos;
+        out vec2 vUv;
+        void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+      const ptFs = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 outColor;
+        uniform sampler2D uTris, uPrev;
+        uniform int uTriCount, uFrame;
+        uniform vec2 uRes;
+        uniform vec3 uCamPos, uCamFwd, uCamRight, uCamUp;
+        uniform float uRoughness, uMetallic, uSeed;
+        float hash(inout float s) { s = fract(sin(s) * 43758.5453123); return s; }
+        vec3 randHemisphere(vec3 n, inout float s) {
+          float r1 = hash(s) * 6.2831853;
+          float r2 = hash(s);
+          float sr = sqrt(r2);
+          vec3 t = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0,1.0,0.0)) : cross(n, vec3(1.0,0.0,0.0)));
+          vec3 b = cross(n, t);
+          return normalize(t * cos(r1) * sr + b * sin(r1) * sr + n * sqrt(max(0.0, 1.0 - r2)));
+        }
+        bool hitTri(vec3 ro, vec3 rd, int idx, out float t, out vec3 n) {
+          vec3 v0 = texelFetch(uTris, ivec2(0, idx), 0).xyz;
+          vec3 v1 = texelFetch(uTris, ivec2(1, idx), 0).xyz;
+          vec3 v2 = texelFetch(uTris, ivec2(2, idx), 0).xyz;
+          vec3 e1 = v1 - v0, e2 = v2 - v0;
+          vec3 h = cross(rd, e2);
+          float a = dot(e1, h);
+          if (abs(a) < 1e-6) return false;
+          float f = 1.0 / a;
+          vec3 s = ro - v0;
+          float u = f * dot(s, h);
+          if (u < 0.0 || u > 1.0) return false;
+          vec3 q = cross(s, e1);
+          float v = f * dot(rd, q);
+          if (v < 0.0 || u + v > 1.0) return false;
+          float tt = f * dot(e2, q);
+          if (tt <= 0.001) return false;
+          t = tt;
+          n = normalize(cross(e1, e2));
+          if (dot(n, rd) > 0.0) n = -n;
+          return true;
+        }
+        vec3 sky(vec3 rd) {
+          float h = clamp(rd.y * 0.5 + 0.5, 0.0, 1.0);
+          vec3 sunDir = normalize(vec3(0.55, 0.85, 0.55));
+          float sun = pow(max(dot(rd, sunDir), 0.0), 64.0) * 8.0;
+          return mix(vec3(0.14, 0.17, 0.24), vec3(0.45, 0.65, 0.95), h) + vec3(1.0, 0.92, 0.78) * sun;
+        }
+        void main() {
+          float seed = dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + uSeed * 19.19;
+          vec2 jitter = (vec2(hash(seed), hash(seed)) - 0.5) / uRes;
+          vec2 ndc = (vUv + jitter) * 2.0 - 1.0;
+          float aspect = uRes.x / max(uRes.y, 1.0);
+          vec3 rd = normalize(uCamFwd + ndc.x * aspect * 0.414 * uCamRight + ndc.y * 0.414 * uCamUp);
+          vec3 ro = uCamPos;
+          vec3 throughput = vec3(1.0), rad = vec3(0.0);
+          for (int bounce = 0; bounce < 3; bounce++) {
+            float bestT = 1e9; vec3 bestN = vec3(0.0, 1.0, 0.0); int matKind = 0;
+            if (rd.y < -1e-4) {
+              float gt = (-1.02 - ro.y) / rd.y;
+              if (gt > 0.001 && gt < bestT) { bestT = gt; bestN = vec3(0.0, 1.0, 0.0); matKind = 2; }
+            }
+            for (int i = 0; i < 2048; i++) {
+              if (i >= uTriCount) break;
+              float tt; vec3 nn;
+              if (hitTri(ro, rd, i, tt, nn) && tt < bestT) { bestT = tt; bestN = nn; matKind = 1; }
+            }
+            if (matKind == 0) { rad += throughput * min(sky(rd), vec3(8.0)); break; }
+            ro = ro + rd * bestT + bestN * 0.002;
+            if (matKind == 2) {
+              float checker = mod(floor(ro.x * 1.5) + floor(ro.z * 1.5), 2.0);
+              throughput *= mix(vec3(0.14, 0.16, 0.20), vec3(0.24, 0.27, 0.32), checker);
+              rd = randHemisphere(bestN, seed);
+            } else {
+              vec3 albedo = vec3(0.36, 0.58, 0.96);
+              if (hash(seed) < uMetallic) {
+                vec3 r = reflect(rd, bestN);
+                rd = normalize(mix(r, randHemisphere(bestN, seed), uRoughness * uRoughness));
+                throughput *= mix(vec3(0.95), albedo, uMetallic);
+              } else {
+                vec3 diffD = randHemisphere(bestN, seed);
+                vec3 specD = normalize(mix(reflect(rd, bestN), diffD, uRoughness));
+                rd = hash(seed) < 0.25 ? specD : diffD;
+                throughput *= albedo;
+              }
+            }
+          }
+          vec3 prev = uFrame > 0 ? texture(uPrev, vUv).rgb : vec3(0.0);
+          float w = 1.0 / float(uFrame + 1);
+          outColor = vec4(mix(prev, rad, w), 1.0);
+        }`;
+      const dispFs = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 outColor;
+        uniform sampler2D uTex;
+        void main() {
+          vec3 c = texture(uTex, vUv).rgb;
+          c = (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
+          outColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+        }`;
+      const compile = (vsSrc, fsSrc) => {
+        const vs = gl.createShader(gl.VERTEX_SHADER); gl.shaderSource(vs, vsSrc); gl.compileShader(vs);
+        const fs = gl.createShader(gl.FRAGMENT_SHADER); gl.shaderSource(fs, fsSrc); gl.compileShader(fs);
+        const p = gl.createProgram(); gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+        gl.deleteShader(vs); gl.deleteShader(fs);
+        return p;
+      };
+      const ptProg = compile(quadVs, ptFs);
+      const dispProg = compile(quadVs, dispFs);
+      const qBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, qBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+
+      let fboW = 0, fboH = 0, ping = 0, frame = 0;
+      let yaw = 0.62, pitch = 0.34, dist = 3.6, rough = 0.35, metal = 0.15;
+      const makeTarget = (w, h) => {
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { tex, fbo };
+      };
+      let targets = [makeTarget(4, 4), makeTarget(4, 4)];
+      const resize = (w, h) => {
+        if (w === fboW && h === fboH) return;
+        fboW = w; fboH = h;
+        gl.deleteTexture(targets[0].tex); gl.deleteFramebuffer(targets[0].fbo);
+        gl.deleteTexture(targets[1].tex); gl.deleteFramebuffer(targets[1].fbo);
+        targets = [makeTarget(w, h), makeTarget(w, h)];
+        frame = 0;
+      };
+      let dragging = false, lx = 0, ly = 0;
+      const onDown = (e) => { dragging = true; lx = e.clientX; ly = e.clientY; };
+      const onUp = () => { dragging = false; };
+      const onMove = (e) => {
+        if (!dragging) return;
+        yaw -= (e.clientX - lx) * 0.008;
+        pitch = Math.max(-1.4, Math.min(1.4, pitch + (e.clientY - ly) * 0.008));
+        lx = e.clientX; ly = e.clientY; frame = 0;
+      };
+      const onWheel = (e) => {
+        e.preventDefault();
+        dist = Math.max(1.2, Math.min(12.0, dist + e.deltaY * 0.003));
+        frame = 0;
+      };
+      canvas.addEventListener('mousedown', onDown);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('mousemove', onMove);
+      canvas.addEventListener('wheel', onWheel, { passive: false });
+
+      let raf = 0;
+      const render = () => {
+        const w = Math.max(64, Math.min(640, Math.floor(canvas.clientWidth * 0.75)));
+        const h = Math.max(64, Math.min(480, Math.floor(canvas.clientHeight * 0.75)));
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        resize(w, h);
+        const eye = [Math.cos(pitch)*Math.sin(yaw)*dist, Math.sin(pitch)*dist, Math.cos(pitch)*Math.cos(yaw)*dist];
+        const fl = Math.hypot(eye[0], eye[1], eye[2]) || 1;
+        const fwd = [-eye[0]/fl, -eye[1]/fl, -eye[2]/fl];
+        let rx = -fwd[2], ry = 0, rz = fwd[0];
+        const rl = Math.hypot(rx, rz) || 1; rx /= rl; rz /= rl;
+        const ux = ry*fwd[2] - rz*fwd[1], uy = rz*fwd[0] - rx*fwd[2], uz = rx*fwd[1] - ry*fwd[0];
+
+        if (frame < 512) {
+          const readT = targets[ping], writeT = targets[1 - ping];
+          gl.bindFramebuffer(gl.FRAMEBUFFER, writeT.fbo);
+          gl.viewport(0, 0, w, h);
+          gl.useProgram(ptProg);
+          gl.bindBuffer(gl.ARRAY_BUFFER, qBuf);
+          const loc = gl.getAttribLocation(ptProg, 'aPos');
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, triTex);
+          gl.uniform1i(gl.getUniformLocation(ptProg, 'uTris'), 0);
+          gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, readT.tex);
+          gl.uniform1i(gl.getUniformLocation(ptProg, 'uPrev'), 1);
+          gl.uniform1i(gl.getUniformLocation(ptProg, 'uTriCount'), triCount);
+          gl.uniform1i(gl.getUniformLocation(ptProg, 'uFrame'), frame);
+          gl.uniform2f(gl.getUniformLocation(ptProg, 'uRes'), w, h);
+          gl.uniform3f(gl.getUniformLocation(ptProg, 'uCamPos'), eye[0], eye[1], eye[2]);
+          gl.uniform3f(gl.getUniformLocation(ptProg, 'uCamFwd'), fwd[0], fwd[1], fwd[2]);
+          gl.uniform3f(gl.getUniformLocation(ptProg, 'uCamRight'), rx, ry, rz);
+          gl.uniform3f(gl.getUniformLocation(ptProg, 'uCamUp'), ux, uy, uz);
+          gl.uniform1f(gl.getUniformLocation(ptProg, 'uRoughness'), rough);
+          gl.uniform1f(gl.getUniformLocation(ptProg, 'uMetallic'), metal);
+          gl.uniform1f(gl.getUniformLocation(ptProg, 'uSeed'), frame + 1.0);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+          ping = 1 - ping;
+          frame += 1;
+          if (opts && opts.onSamples) opts.onSamples(frame);
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, w, h);
+        gl.useProgram(dispProg);
+        const dloc = gl.getAttribLocation(dispProg, 'aPos');
+        gl.enableVertexAttribArray(dloc);
+        gl.vertexAttribPointer(dloc, 2, gl.FLOAT, false, 0, 0);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, targets[ping].tex);
+        gl.uniform1i(gl.getUniformLocation(dispProg, 'uTex'), 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        raf = requestAnimationFrame(render);
+      };
+      raf = requestAnimationFrame(render);
+      return {
+        error: null,
+        setCamera: (preset) => {
+          state.cameraPreset = preset;
+          if (preset === 'wide') { yaw = 0.7; pitch = 0.42; dist = 5.8; }
+          else if (preset === 'closeup') { yaw = 0.55; pitch = 0.25; dist = 2.0; }
+          else if (preset === 'overhead') { yaw = 0.1; pitch = 1.25; dist = 4.6; }
+          else { yaw = 0.62; pitch = 0.34; dist = 3.6; }
+          frame = 0;
+        },
+        setMaterial: (r, m) => { rough = r; metal = m; frame = 0; },
+        cleanup: () => {
+          cancelAnimationFrame(raf);
+          canvas.removeEventListener('mousedown', onDown);
+          window.removeEventListener('mouseup', onUp);
+          window.removeEventListener('mousemove', onMove);
+          canvas.removeEventListener('wheel', onWheel);
+          gl.deleteTexture(triTex);
+          gl.deleteTexture(targets[0].tex); gl.deleteFramebuffer(targets[0].fbo);
+          gl.deleteTexture(targets[1].tex); gl.deleteFramebuffer(targets[1].fbo);
+          gl.deleteBuffer(qBuf);
+          gl.deleteProgram(ptProg);
+          gl.deleteProgram(dispProg);
+        },
+      };
     }
 
     function normalizeGeometry(positions, normals, isPoints) {
@@ -1071,7 +1431,17 @@
           }
         }
       }
-      return positions.length ? normalizeGeometry(positions, normals.length ? normals : null, false) : null;
+      if (!positions.length) return null;
+      const out = normalizeGeometry(positions, normals.length ? normals : null, false);
+      out.nodes = (gltf.nodes || []).map((n, i) => n.name || `node_${i}`);
+      out.materials = (gltf.materials || []).map((m, i) => ({
+        name: m.name || `mat_${i}`,
+        color: (m.pbrMetallicRoughness && m.pbrMetallicRoughness.baseColorFactor) || [1, 1, 1, 1],
+        metallic: (m.pbrMetallicRoughness && m.pbrMetallicRoughness.metallicFactor) ?? 0,
+        roughness: (m.pbrMetallicRoughness && m.pbrMetallicRoughness.roughnessFactor) ?? 0.5,
+      }));
+      out.animations = (gltf.animations || []).map((a, i) => a.name || `clip_${i}`);
+      return out;
     }
 
     function parseObj(text) {
@@ -1366,28 +1736,53 @@
       let skel = {};
       try { skel = JSON.parse(raw); } catch (_) {}
       const noticePill = el('span', { class: 'pill ok', text: 'Spine 4.2 Skeleton' });
-      let timeS = 0, playing = true;
+      const animNames = skel.animations && typeof skel.animations === 'object' ? Object.keys(skel.animations) : [];
+      let selectedAnim = animNames[0] || '';
+      const animSel = el('select', {});
+      animSel.appendChild(el('option', { value: '', text: 'setup pose' }));
+      for (const name of animNames) animSel.appendChild(el('option', { value: name, text: name }));
+      animSel.value = selectedAnim;
+      let timeS = 0, playing = true, evalBones = [], evalBusy = false;
       const playBtn = el('button', { type: 'button', class: 'active', text: 'Pause', onclick: () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; } });
       const scrub = el('input', { type: 'range', min: '0', max: '2', step: '0.02', value: '0', style: 'width:160px;' });
-      scrub.oninput = () => { timeS = parseFloat(scrub.value) || 0; };
       toolbar.appendChild(noticePill);
+      if (animNames.length) toolbar.appendChild(animSel);
       toolbar.appendChild(playBtn);
       toolbar.appendChild(scrub);
 
       const canvas = el('canvas', { class: 'fill' });
       stage.appendChild(el('div', { class: 'canvas-wrap' }, canvas));
 
-      try {
-        const res = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/spine/evaluate`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ rawSpine: raw, timeS: 0 }),
-        });
-        noticePill.textContent = `${res.boneCount} bones · clean-room Apache-2.0`;
-      } catch (_) {}
+      const evalPose = async (t) => {
+        if (evalBusy) return;
+        evalBusy = true;
+        try {
+          const res = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/spine/evaluate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rawSpine: raw, animation: selectedAnim || null, timeS: t }),
+          });
+          noticePill.textContent = `${res.boneCount} bones · ${res.ikConstraintsEvaluated || 0} IK · clean-room Apache-2.0`;
+          if (Array.isArray(res.bones) && res.bones.length) evalBones = res.bones;
+        } catch (_) {}
+        evalBusy = false;
+      };
+      animSel.onchange = () => { selectedAnim = animSel.value; void evalPose(timeS); };
+      scrub.oninput = () => { timeS = parseFloat(scrub.value) || 0; void evalPose(timeS); };
+      await evalPose(0);
 
       const bones = Array.isArray(skel.bones) ? skel.bones : [];
+      const evalTimer = setInterval(() => { if (playing && selectedAnim) void evalPose(timeS); }, 100);
       function solveWorld(t) {
+        if (evalBones.length) {
+          const map = {};
+          for (const b of bones) {
+            const ep = evalBones.find(x => x.name === b.name);
+            if (!ep) continue;
+            map[b.name] = { x: ep.worldX, y: ep.worldY, rot: (ep.worldRotation * Math.PI) / 180, len: Number(b.length || 24) };
+          }
+          return map;
+        }
         const map = {};
         for (const b of bones) {
           const parent = b.parent ? map[b.parent] : null;
@@ -1426,6 +1821,7 @@
         ctx.font = '11px monospace';
         for (const b of bones) {
           const p = world[b.name];
+          if (!p) continue;
           const sx = ox + p.x * scale, sy = oy - p.y * scale;
           const ex = sx + Math.cos(p.rot) * p.len * scale, ey = sy - Math.sin(p.rot) * p.len * scale;
           ctx.strokeStyle = '#5b9dff';
@@ -1439,7 +1835,89 @@
         raf = requestAnimationFrame(draw);
       };
       raf = requestAnimationFrame(draw);
-      setCleanup(() => cancelAnimationFrame(raf));
+      setCleanup(() => { clearInterval(evalTimer); cancelAnimationFrame(raf); });
+    }
+
+    async function renderPhysicsPreview(asset) {
+      const raw = await fetchText(assetFileUrl(asset.id));
+      let spec = { id: 'world', ground_y: 0, bodies: [] };
+      try { spec = JSON.parse(raw); } catch (_) {}
+      toolbar.appendChild(el('span', { class: 'pill ok', text: `${(spec.bodies || []).length} bodies` }));
+      const playBtn = el('button', { type: 'button', class: 'active', text: 'Pause' });
+      const resetBtn = el('button', { type: 'button', text: 'Reset' });
+      const infoPill = el('span', { class: 'pill', text: 'tick 0' });
+      toolbar.appendChild(playBtn);
+      toolbar.appendChild(resetBtn);
+      toolbar.appendChild(infoPill);
+
+      const canvas = el('canvas', { class: 'fill' });
+      stage.appendChild(el('div', { class: 'canvas-wrap' }, canvas));
+      let playing = true, tick = 0, busy = false;
+      let currentBodies = (spec.bodies || []).map(b => ({ id: b.id, position: b.position || [0,0,0], resting: Boolean(b.is_static) }));
+      const specById = {};
+      for (const b of (spec.bodies || [])) specById[b.id] = b;
+
+      playBtn.onclick = () => { playing = !playing; playBtn.textContent = playing ? 'Pause' : 'Play'; playBtn.className = playing ? 'active' : ''; };
+      resetBtn.onclick = () => {
+        tick = 0;
+        currentBodies = (spec.bodies || []).map(b => ({ id: b.id, position: b.position || [0,0,0], resting: Boolean(b.is_static) }));
+        infoPill.textContent = 'tick 0';
+      };
+
+      const stepTimer = setInterval(async () => {
+        if (!playing || busy || tick >= 240) return;
+        busy = true;
+        try {
+          tick += 4;
+          const res = await fetchJson(`/api/studio/projects/${encodeURIComponent(state.projectId)}/physics/simulate-step`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ rawPhysics: raw, ticks: tick, dt: 1 / 60 }),
+          });
+          currentBodies = res.bodies || currentBodies;
+          infoPill.textContent = `tick ${tick} · contacts ${res.contactsResolved || 0}`;
+        } catch (_) {}
+        busy = false;
+      }, 120);
+
+      let raf = 0;
+      const draw = () => {
+        const w = Math.max(1, canvas.clientWidth), h = Math.max(1, canvas.clientHeight);
+        if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#0a0c11';
+        ctx.fillRect(0, 0, w, h);
+        const ox = w * 0.5, oy = h * 0.78, scale = 42;
+        const gy = oy - Number(spec.ground_y || 0) * scale;
+        ctx.strokeStyle = '#3b475e';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(w, gy); ctx.stroke();
+        ctx.font = '11px monospace';
+        for (const st of currentBodies) {
+          const def = specById[st.id] || {};
+          const col = def.collider || { type: 'box', half_extents: [0.5, 0.5, 0.5] };
+          const sx = ox + (st.position[0] || 0) * scale;
+          const sy = oy - (st.position[1] || 0) * scale;
+          ctx.strokeStyle = st.resting ? '#38c172' : '#5b9dff';
+          ctx.fillStyle = st.resting ? 'rgba(56,193,114,0.22)' : 'rgba(91,157,255,0.22)';
+          if (col.type === 'sphere') {
+            const r = (col.radius || 0.5) * scale;
+            ctx.beginPath(); ctx.arc(sx, sy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          } else if (col.type === 'capsule') {
+            const r = (col.radius || 0.3) * scale, hh = (col.half_height || 0.5) * scale;
+            ctx.beginPath(); ctx.roundRect(sx - r, sy - hh - r, r * 2, (hh + r) * 2, r); ctx.fill(); ctx.stroke();
+          } else {
+            const he = col.half_extents || [0.5, 0.5, 0.5];
+            ctx.fillRect(sx - he[0]*scale, sy - he[1]*scale, he[0]*2*scale, he[1]*2*scale);
+            ctx.strokeRect(sx - he[0]*scale, sy - he[1]*scale, he[0]*2*scale, he[1]*2*scale);
+          }
+          ctx.fillStyle = '#e6ebf5';
+          ctx.fillText(st.id, sx + 8, sy - 6);
+        }
+        raf = requestAnimationFrame(draw);
+      };
+      raf = requestAnimationFrame(draw);
+      setCleanup(() => { clearInterval(stepTimer); cancelAnimationFrame(raf); });
     }
 
     function tileColor(id) {

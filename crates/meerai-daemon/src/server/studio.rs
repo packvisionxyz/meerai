@@ -23,8 +23,9 @@ use meerai_protocol::studio::{
     RetryStudioCrSubtaskRequest, RetryStudioCrSubtaskResponse, RevertStudioCrRequest,
     RunEvalSuiteRequest, RunPromptArenaRequest, RunPromptArenaResponse,
     SaveStudioMediaProviderRequest, SendStudioChatPromptRequest, SliceSpritesheetRequest,
-    SliceSpritesheetResponse, SnapshotDiffRequest, SnapshotDiffResponse, SpineEvalRequest,
-    SpineEvalResponse, SpriteSliceRectDto, StartPlaytestRequest, SteerStudioCrRequest,
+    SliceSpritesheetResponse, SnapshotDiffRequest, SnapshotDiffResponse, SpineBonePoseDto,
+    SpineEvalRequest, SpineEvalResponse, SpriteSliceRectDto, StartPlaytestRequest,
+    SteerStudioCrRequest,
     SteerStudioCrResponse, StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto,
     StudioAssetEdgeDto, StudioAssetsResponse, StudioAutomationPolicyDto, StudioBinariesResponse,
     StudioBinaryStatusDto, StudioBoardColumnDto, StudioBoardColumnsResponse,
@@ -1602,11 +1603,12 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.bounce_daw_project(
+                return match mount.engine.bounce_daw_project_with_stems(
                     project_id,
                     body.asset_id.as_deref(),
                     body.raw_daw.as_deref(),
                     body.output_rel_path.as_deref(),
+                    body.export_stems,
                 ) {
                     Ok(out) => json_response(
                         StatusCode::OK,
@@ -1614,6 +1616,7 @@ async fn dispatch_post(
                             wav_size_bytes: out.wav_size_bytes,
                             sha256: out.sha256,
                             written_rel_path: out.written_rel_path,
+                            stem_paths: out.stem_paths,
                             sample_rate: out.analysis.sample_rate,
                             channels: out.analysis.channels,
                             duration_ms: out.analysis.duration_ms,
@@ -1673,11 +1676,33 @@ async fn dispatch_post(
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.check_ffmpeg_render_plan(
-                    project_id,
-                    &body.raw_timeline,
-                    &body.output_format,
-                ) {
+                let res = if body.execute {
+                    let engine = mount.engine.clone();
+                    let pid = project_id.to_string();
+                    let raw = body.raw_timeline;
+                    let fmt = body.output_format;
+                    let out_rel = body.output_rel_path;
+                    match tokio::task::spawn_blocking(move || {
+                        engine.execute_ffmpeg_timeline_render(
+                            &pid,
+                            &raw,
+                            &fmt,
+                            out_rel.as_deref(),
+                        )
+                    })
+                    .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => Err(StudioError::Internal(e.to_string())),
+                    }
+                } else {
+                    mount.engine.check_ffmpeg_render_plan(
+                        project_id,
+                        &body.raw_timeline,
+                        &body.output_format,
+                    )
+                };
+                return match res {
                     Ok(plan) => json_response(
                         StatusCode::OK,
                         &TimelineRenderPlanResponse {
@@ -1685,6 +1710,10 @@ async fn dispatch_post(
                             output_format: plan.output_format,
                             notice: plan.notice,
                             command_args: plan.command_args,
+                            executed: plan.executed,
+                            output_rel_path: plan.output_rel_path,
+                            bytes_written: plan.bytes_written,
+                            resolved_binary: plan.resolved_binary,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -1907,8 +1936,11 @@ async fn dispatch_post(
                                     position: b.position,
                                     velocity: b.velocity,
                                     resting: b.resting,
+                                    rotation: b.rotation,
+                                    angular_velocity: b.angular_velocity,
                                 })
                                 .collect(),
+                            contacts_resolved: res.contacts_resolved,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -1935,6 +1967,18 @@ async fn dispatch_post(
                             path_constraints_evaluated: res.path_constraints_evaluated,
                             physics_constraints_evaluated: res.physics_constraints_evaluated,
                             clipping_attachments_preserved: res.clipping_attachments_preserved,
+                            ik_constraints_evaluated: res.ik_constraints_evaluated,
+                            bones: res
+                                .bones
+                                .into_iter()
+                                .map(|b| SpineBonePoseDto {
+                                    name: b.name,
+                                    world_x: b.world_x,
+                                    world_y: b.world_y,
+                                    world_rotation: b.world_rotation,
+                                })
+                                .collect(),
+                            animations: res.animations,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -5866,6 +5910,7 @@ mod tests {
                 asset_id: None,
                 raw_daw: Some(daw_raw.to_string()),
                 output_rel_path: None,
+                export_stems: false,
             })
             .send()
             .await
@@ -5969,6 +6014,8 @@ mod tests {
             .json(&TimelineRenderPlanRequest {
                 raw_timeline: tl.to_string(),
                 output_format: "mp4".to_string(),
+                execute: false,
+                output_rel_path: None,
             })
             .send()
             .await

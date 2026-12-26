@@ -1224,3 +1224,231 @@ async fn orchestrator_gets_unrestricted_env_and_escalates_when_restricted() {
 
     engine.shutdown();
 }
+
+#[tokio::test]
+async fn runtime_env_injects_path_and_isolates_tmp_for_readonly_and_plan_agents() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("runtime-env-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let store = Store::open(tmp.path().join("hub-runtime-env.db")).unwrap();
+    let engine = new_engine(tmp.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "runtime-env-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let ro_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "ro-worker",
+                "tool_profile": "readonly",
+                "approval_mode": "ask"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let ro_worker: HubAgent = serde_json::from_str(&ok_text(ro_out)).unwrap();
+
+    let plan_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "plan-worker",
+                "tool_profile": "full",
+                "approval_mode": "plan"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let plan_worker: HubAgent = serde_json::from_str(&ok_text(plan_out)).unwrap();
+
+    let rw_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "rw-worker",
+                "tool_profile": "full",
+                "approval_mode": "auto"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let rw_worker: HubAgent = serde_json::from_str(&ok_text(rw_out)).unwrap();
+
+    let tmp_dir = meerai_host::binaries::workspace_tmp_dir(Path::new(&ws_canon));
+    assert!(!tmp_dir.exists());
+
+    let ro_env = runner.resolve_agent_runtime_env_map(&ro_worker.id);
+    let ro_path_parts: Vec<_> = std::env::split_paths(ro_env.get("PATH").unwrap()).collect();
+    assert_eq!(ro_path_parts[0], meerai_host::binaries::workspace_bin_dir(Path::new(&ws_canon)));
+    assert_eq!(ro_path_parts[1], meerai_host::binaries::profile_cache_bin_dir(tmp.path()));
+    assert!(!ro_env.contains_key("TMPDIR"));
+    assert!(!ro_env.contains_key("UV_CACHE_DIR"));
+    assert!(!ro_env.contains_key("BUN_INSTALL_CACHE_DIR"));
+    assert!(!tmp_dir.exists());
+
+    let plan_env = runner.resolve_agent_runtime_env_map(&plan_worker.id);
+    assert!(plan_env.contains_key("PATH"));
+    assert!(!plan_env.contains_key("TMPDIR"));
+    assert!(!tmp_dir.exists());
+
+    let rw_env = runner.resolve_agent_runtime_env_map(&rw_worker.id);
+    assert!(tmp_dir.is_dir());
+    let expected_tmp = tmp_dir.to_string_lossy().to_string();
+    assert_eq!(rw_env.get("TMPDIR"), Some(&expected_tmp));
+    assert_eq!(rw_env.get("TEMP"), Some(&expected_tmp));
+    assert_eq!(rw_env.get("TMP"), Some(&expected_tmp));
+    assert!(rw_env.contains_key("UV_CACHE_DIR"));
+    assert!(rw_env.contains_key("BUN_INSTALL_CACHE_DIR"));
+    assert!(runner.resolve_agent_env_map(&rw_worker.id).is_empty());
+
+    let gitignore = std::fs::read_to_string(Path::new(&ws_canon).join(".gitignore")).unwrap();
+    assert!(gitignore.contains(".meerai/bin/"));
+    assert!(gitignore.contains(".meerai/tmp/"));
+
+    engine.shutdown();
+}
+
+#[tokio::test]
+async fn binary_permission_requests_are_operator_only_and_install_from_cache() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("bin-perm-ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    let ws_canon = std::fs::canonicalize(&ws)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let store = Store::open(tmp.path().join("hub-bin-perm.db")).unwrap();
+    let engine = new_engine(tmp.path(), store.clone());
+    let runner = Arc::clone(engine.runner());
+
+    runner
+        .create_workspace(HubCreateWorkspaceRequest {
+            name: "bin-perm-ws".into(),
+            path: ws_canon.clone(),
+            dirs: Vec::new(),
+            provider: Some("openai".into()),
+            model: Some("gpt-5".into()),
+            orchestrator_instructions: None,
+            git_user_name: None,
+            git_user_email: None,
+        })
+        .unwrap();
+    let orch = store
+        .hub()
+        .active_orchestrator_for_workspace(&ws_canon)
+        .unwrap()
+        .expect("orchestrator");
+    let orch_tools = HubManagerToolset::new(Arc::clone(&runner), orch.id.clone());
+
+    let worker_out = orch_tools
+        .invoke(
+            "hub-agent_create",
+            &serde_json::json!({
+                "name": "ro-bin-worker",
+                "tool_profile": "readonly",
+                "approval_mode": "ask"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    let worker: HubAgent = serde_json::from_str(&ok_text(worker_out)).unwrap();
+
+    assert!(
+        runner
+            .request_binary_install(&worker.id, None, "ffmpeg".into(), "not in hub".into())
+            .is_err()
+    );
+    assert!(
+        runner
+            .request_binary_install(&worker.id, None, "curl".into(), "not curated".into())
+            .is_err()
+    );
+
+    let req_worker = runner
+        .request_binary_install(&worker.id, None, "uv".into(), "need uv".into())
+        .unwrap();
+    assert_eq!(req_worker.kind, meerai_store::HubPermissionRequestKind::Binary);
+    assert_eq!(req_worker.status, meerai_store::HubPermissionRequestStatus::Escalated);
+    assert_eq!(req_worker.target, "uv");
+    assert_eq!(req_worker.requested_level, "allow");
+
+    let dup = runner
+        .request_binary_install(&orch.id, None, "UV".into(), "duplicate".into())
+        .unwrap();
+    assert_eq!(dup.id, req_worker.id);
+
+    let orch_grant = runner
+        .decide_permission_request_as_orchestrator(
+            &orch.id,
+            &req_worker.id,
+            meerai_hub::PermissionDecisionAction::Grant,
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(orch_grant, Err(meerai_hub::HubError::Forbidden(_))));
+
+    let exe = meerai_host::binaries::executable_name("uv");
+    let cache_bin = meerai_host::binaries::profile_cache_bin_dir(tmp.path()).join(&exe);
+    std::fs::create_dir_all(cache_bin.parent().unwrap()).unwrap();
+    std::fs::write(&cache_bin, b"fake-uv-binary").unwrap();
+
+    let approved = runner
+        .decide_permission_request_as_operator(
+            &req_worker.id,
+            DecidePermissionRequest {
+                approve: true,
+                granted_level: None,
+                note: Some("approved by operator".into()),
+                resume_worker: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(approved.status, meerai_store::HubPermissionRequestStatus::Approved);
+
+    let ws_bin = meerai_host::binaries::workspace_bin_dir(Path::new(&ws_canon)).join(&exe);
+    assert!(ws_bin.is_file());
+
+    let listed = runner.list_workspace_binaries(&ws_canon).unwrap();
+    let uv = listed.binaries.iter().find(|b| b.id == "uv").unwrap();
+    assert_eq!(uv.source, meerai_hub::HubBinarySource::Workspace);
+
+    let worker_after = store.hub().get_agent(&worker.id).unwrap().unwrap();
+    assert_eq!(worker_after.tool_profile, HubToolProfile::Readonly);
+
+    let removed = runner.remove_workspace_binary(&ws_canon, "uv").unwrap();
+    assert_eq!(removed.source, meerai_hub::HubBinarySource::HubCache);
+    assert!(!ws_bin.exists());
+
+    engine.shutdown();
+}

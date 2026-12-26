@@ -8,7 +8,7 @@ Distill the reference frame into measurable parameters before building:
 
 - **Aspect ratio:** `2.39:1` anamorphic, `16:9` broadcast, or `9:16` vertical reel.
 - **Camera and lens:** Focal length, sensor distance, movement style (locked tripod, slow push-in, tracking crane).
-- **Light key:** Sun elevation, rim separation, practical glows, shadow softness.
+- **Light key:** Sun elevation, azimuth, key-to-fill color temperature split, and exposure.
 - **Atmosphere:** Ground mist, volumetric haze, cloud density, god-ray direction.
 - **Material wear:** Edge dust, rust, rain streaks, roughness variation across hero surfaces.
 
@@ -25,6 +25,7 @@ Avoid raw "game engine" output by applying subtle, physically ordered film cues:
 7. Fine luminance-weighted film grain and gentle vignette.
 
 Load `post-chain-and-shots.md` for focal-length guidance, pass order, shot-schedule JSON, and audio mastering targets.
+Load `bug-catalogue-and-materials.md` for weathered hero PBR rules, volumetric clouds, iterative visual QA loops, offline 4K capture, and the Three.js/WebGL Bug Catalogue.
 
 ## 3. Multi-Shot Choreography and Sync
 
@@ -35,6 +36,7 @@ Load `post-chain-and-shots.md` for focal-length guidance, pass order, shot-sched
 
 ## 4. Visual Audit and Export
 
-- Capture one hero frame per shot into `studio/renders/` and compare silhouette, mood, exposure, and color grade against the brief.
-- Check transitions for camera snaps, fog pops, or missing LODs.
-- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) when exporting high-bitrate video via opt-in external `ffmpeg`.
+- Capture one hero frame per shot into `studio/renders/` via `studio_browser_probe` and compare silhouette, mood, exposure, and color grade against the brief.
+- Check transitions for camera snaps, fog pops, missing LODs, shadow acne, or double-gamma textures against `bug-catalogue-and-materials.md`.
+- Raise anchored pins via `studio_create_review` for remaining defects before sign-off.
+- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) when exporting high-bitrate 1080p/4K video via opt-in `.meerai/bin/ffmpeg`.

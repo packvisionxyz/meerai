@@ -205,6 +205,42 @@ impl HubRunner {
         map
     }
 
+    pub fn resolve_agent_runtime_env_map(&self, agent_id: &str) -> BTreeMap<String, String> {
+        let hub = self.store.hub();
+        let Ok(Some(agent)) = hub.get_agent(agent_id) else {
+            return BTreeMap::new();
+        };
+        let writable = agent.tool_profile != meerai_store::HubToolProfile::Readonly
+            && !agent.approval_mode.eq_ignore_ascii_case("plan");
+        let mut map = if writable {
+            self.resolve_agent_env_map(agent_id)
+        } else {
+            BTreeMap::new()
+        };
+        let ws_path = Path::new(&agent.workspace);
+        if writable && ws_path.is_dir() {
+            let _ = meerai_host::binaries::ensure_workspace_tmp_dir(
+                ws_path,
+                crate::binaries::HUB_GITIGNORE_ENTRIES,
+            );
+        }
+        let tmp_mode = if writable {
+            meerai_host::binaries::ShellTmpMode::WorkspaceTmpAndCaches
+        } else {
+            meerai_host::binaries::ShellTmpMode::Disabled
+        };
+        let shell_env =
+            meerai_host::binaries::workspace_shell_env(ws_path, self.data_dir(), tmp_mode);
+        for (key, value) in shell_env {
+            if key == "UV_CACHE_DIR" || key == "BUN_INSTALL_CACHE_DIR" {
+                map.entry(key).or_insert(value);
+            } else {
+                map.insert(key, value);
+            }
+        }
+        map
+    }
+
     pub fn resolve_agent_secret_values(&self, agent_id: &str) -> Vec<String> {
         let hub = self.store.hub();
         let Ok(Some(agent)) = hub.get_agent(agent_id) else {

@@ -8,8 +8,8 @@ pub use analysis::{
     AudioAnalysisReport, analyze_audio, compute_spectrogram_bins, compute_waveform_peaks,
 };
 pub use daw::{
-    DawBounceResult, DawClip, DawDspNode, DawProject, DawRippleCut, DawTrack, bounce_daw_to_wav,
-    parse_daw_project,
+    DawBounceResult, DawClip, DawDspNode, DawProject, DawRippleCut, DawStemOutput, DawTrack,
+    bounce_daw_stems, bounce_daw_to_wav, parse_daw_project,
 };
 pub use sfx::{SfxBank, SfxCue, SfxValidationReport, parse_sfx_bank, validate_sfx_bank};
 pub use transcript::{TranscriptDocument, TranscriptWord, apply_transcript_ripple_cut};

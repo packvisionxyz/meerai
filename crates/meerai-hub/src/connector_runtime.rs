@@ -757,6 +757,7 @@ impl HubConnectorRuntime {
                 config,
                 secrets,
                 Some(connector_venv_dir(runner, workspace, &manifest.id)),
+                runner.data_dir().map(Path::to_path_buf),
                 self.client.clone(),
                 on_status,
             ))

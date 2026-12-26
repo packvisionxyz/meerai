@@ -10,6 +10,7 @@ use crate::runner::HubRunner;
 
 const WORKER_TOOLSET_NAME: &str = "hub_worker";
 pub const TOOL_REQUEST_PERMISSION: &str = "hub-request_permission";
+pub const TOOL_LIST_BINARIES: &str = "hub-list_binaries";
 pub const TOOL_ENV_GET: &str = "hub-env_get";
 pub const TOOL_ENV_SET: &str = "hub-env_set";
 
@@ -40,22 +41,22 @@ impl Toolset for HubWorkerToolset {
             ToolDefinition {
                 r#type: "function".to_string(),
                 name: TOOL_REQUEST_PERMISSION.to_string(),
-                description: "Request a capability from the workspace orchestrator.".to_string(),
+                description: "Request a capability from the workspace orchestrator (or human operator for binary installs).".to_string(),
                 parameters: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "kind": {
                             "type": "string",
-                            "enum": ["mcp", "working_dir", "subagent", "tool", "network"],
+                            "enum": ["mcp", "working_dir", "subagent", "tool", "network", "binary"],
                             "description": "Capability category"
                         },
                         "target": {
                             "type": "string",
-                            "description": "Server name, directory path, subagent type, tool name, or egress hostname/domain (e.g. graph.facebook.com or *.facebook.com)"
+                            "description": "Server name, directory path, subagent type, tool name, egress hostname/domain (e.g. graph.facebook.com or *.facebook.com), or curated binary ID (bun, uv, rg, just)"
                         },
                         "level": {
                             "type": "string",
-                            "description": "read or read_write for working_dir; allow for network; ask or allow otherwise"
+                            "description": "read or read_write for working_dir; allow for network or binary; ask or allow otherwise"
                         },
                         "reason": {
                             "type": "string",
@@ -63,6 +64,15 @@ impl Toolset for HubWorkerToolset {
                         }
                     },
                     "required": ["kind", "target", "level", "reason"]
+                }),
+            },
+            ToolDefinition {
+                r#type: "function".to_string(),
+                name: TOOL_LIST_BINARIES.to_string(),
+                description: "List curated standalone binaries (bun, uv, rg, just) and their availability in .meerai/bin/, Hub cache, or system PATH.".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {}
                 }),
             },
             ToolDefinition {
@@ -113,7 +123,7 @@ impl Toolset for HubWorkerToolset {
     fn contain(&self, fn_name: &str) -> bool {
         matches!(
             fn_name,
-            TOOL_REQUEST_PERMISSION | TOOL_ENV_GET | TOOL_ENV_SET
+            TOOL_REQUEST_PERMISSION | TOOL_LIST_BINARIES | TOOL_ENV_GET | TOOL_ENV_SET
         )
     }
 
@@ -139,6 +149,32 @@ impl Toolset for HubWorkerToolset {
                     reason: String,
                 }
                 let parsed: Args = serde_json::from_str(args).map_err(ToolError::WrongArguments)?;
+                if parsed.kind == HubPermissionRequestKind::Binary {
+                    let worker = self
+                        .runner
+                        .store()
+                        .hub()
+                        .get_agent(&self.worker_id)
+                        .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?
+                        .ok_or_else(|| {
+                            ToolError::Unknown(anyhow::anyhow!(
+                                "agent {} not found",
+                                self.worker_id
+                            ))
+                        })?;
+                    let current = self
+                        .runner
+                        .resolve_workspace_binary(&worker.workspace, &parsed.target)
+                        .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
+                    if current.source != crate::binaries::HubBinarySource::None {
+                        let text = serde_json::to_string_pretty(&serde_json::json!({
+                            "status": "already_available",
+                            "binary": current,
+                        }))
+                        .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
+                        return Ok(ToolOutput::Text(text));
+                    }
+                }
                 let req = self
                     .runner
                     .request_worker_permission_and_wait(
@@ -152,6 +188,24 @@ impl Toolset for HubWorkerToolset {
                     .await
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 let text = serde_json::to_string_pretty(&req)
+                    .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
+                Ok(ToolOutput::Text(text))
+            }
+            TOOL_LIST_BINARIES => {
+                let worker = self
+                    .runner
+                    .store()
+                    .hub()
+                    .get_agent(&self.worker_id)
+                    .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?
+                    .ok_or_else(|| {
+                        ToolError::Unknown(anyhow::anyhow!("agent {} not found", self.worker_id))
+                    })?;
+                let res = self
+                    .runner
+                    .list_workspace_binaries(&worker.workspace)
+                    .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
+                let text = serde_json::to_string_pretty(&res)
                     .map_err(|err| ToolError::Unknown(anyhow::anyhow!(err.to_string())))?;
                 Ok(ToolOutput::Text(text))
             }

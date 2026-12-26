@@ -309,14 +309,33 @@ impl SessionHost {
                     .as_deref()
                     .and_then(|wt| meerai_store::MemoryScope::worker_type(wt).ok())
                     .unwrap_or(meerai_store::MemoryScope::Workspace);
-                self.compose_session_system_in_scope(
-                    &meta.cwd,
-                    mem_root,
-                    &mem_scope,
-                    ws_settings.context.as_ref(),
-                    false,
-                )
-                .await
+                let mut composed = self
+                    .compose_session_system_in_scope(
+                        &meta.cwd,
+                        mem_root,
+                        &mem_scope,
+                        ws_settings.context.as_ref(),
+                        false,
+                    )
+                    .await;
+                if agent.role == meerai_store::HubAgentRole::Worker {
+                    let writable = agent.tool_profile != meerai_store::HubToolProfile::Readonly
+                        && !agent.approval_mode.eq_ignore_ascii_case("plan");
+                    let runtime_body = meerai_host::binaries::format_workspace_environment_section(
+                        ws_root,
+                        self.paths.data_dir.as_deref(),
+                        meerai_host::binaries::HUB_BINARY_IDS,
+                        writable,
+                        "hub_cache",
+                        "call `hub-request_permission(kind: \"binary\", target: \"{id}\", level: \"allow\", reason: \"...\")`",
+                    );
+                    if !composed.is_empty() {
+                        composed.push_str("\n\n");
+                    }
+                    composed.push_str("## Workspace Runtime & Tools\n");
+                    composed.push_str(&runtime_body);
+                }
+                composed
             } else {
                 self.base_system.clone()
             }

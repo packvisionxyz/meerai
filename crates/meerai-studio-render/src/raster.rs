@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::gltf_mesh::RenderError;
+use crate::gltf_mesh::{MeshGeometry, RenderError};
 
 const MAX_TURNTABLE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
@@ -176,6 +176,203 @@ pub fn render_6_angle_turntable_pngs(
     Ok(out)
 }
 
+pub fn render_mesh_6_angle_turntable_pngs(
+    geom: &MeshGeometry,
+    background: [u8; 3],
+    colorway: &str,
+    width: u32,
+    height: u32,
+) -> Result<Vec<(f32, Vec<u8>)>, RenderError> {
+    let base_color = match colorway.trim().to_ascii_lowercase().as_str() {
+        "obsidian" => [72, 78, 92],
+        "amber" => [226, 162, 72],
+        "emerald" => [68, 196, 134],
+        "cobalt" => [82, 146, 255],
+        _ => [186, 198, 218],
+    };
+    let angles = [0.0f32, 60.0, 120.0, 180.0, 240.0, 300.0];
+    let mut out = Vec::with_capacity(6);
+    let mut total_bytes = 0usize;
+    for yaw_deg in angles {
+        let frame = render_mesh3d_rgba8(
+            geom,
+            CameraOrbit {
+                yaw_deg,
+                pitch_deg: 18.0,
+                distance: 3.6,
+            },
+            background,
+            base_color,
+            width,
+            height,
+        );
+        let png = encode_rgba8_png(frame.width, frame.height, &frame.rgba8);
+        total_bytes = total_bytes.saturating_add(png.len());
+        if total_bytes > MAX_TURNTABLE_TOTAL_BYTES {
+            return Err(RenderError::LimitExceeded(
+                "turntable batch exceeds 16 MiB cap".to_string(),
+            ));
+        }
+        out.push((yaw_deg, png));
+    }
+    Ok(out)
+}
+
+pub fn render_mesh3d_rgba8(
+    geom: &MeshGeometry,
+    camera: CameraOrbit,
+    background: [u8; 3],
+    base_color: [u8; 3],
+    width: u32,
+    height: u32,
+) -> Scene3dFrame {
+    let w = width.clamp(8, 1024);
+    let h = height.clamp(8, 1024);
+    let mut rgba8 = vec![0u8; (w * h * 4) as usize];
+    for p in rgba8.as_chunks_mut::<4>().0 {
+        p[0] = background[0];
+        p[1] = background[1];
+        p[2] = background[2];
+        p[3] = 255;
+    }
+    let mut zbuf = vec![f32::INFINITY; (w * h) as usize];
+
+    let yaw = camera.yaw_deg.to_radians();
+    let pitch = camera.pitch_deg.clamp(-85.0, 85.0).to_radians();
+    let dist = camera.distance.max(1.2);
+    let eye = [
+        pitch.cos() * yaw.sin() * dist,
+        pitch.sin() * dist,
+        pitch.cos() * yaw.cos() * dist,
+    ];
+    let fwd = norm3([-eye[0], -eye[1], -eye[2]]);
+    let right = norm3(cross3(fwd, [0.0, 1.0, 0.0]));
+    let up = cross3(right, fwd);
+    let fov_scale = 1.0 / (std::f32::consts::FRAC_PI_8).tan();
+    let aspect = w as f32 / h as f32;
+    let key_l = norm3([0.55, 0.85, 0.65]);
+    let rim_l = norm3([-0.7, 0.35, -0.6]);
+    let base_lin = [
+        (base_color[0] as f32 / 255.0).powf(2.2),
+        (base_color[1] as f32 / 255.0).powf(2.2),
+        (base_color[2] as f32 / 255.0).powf(2.2),
+    ];
+
+    let project = |p: [f32; 3]| -> Option<(f32, f32, f32)> {
+        let rel = [p[0] - eye[0], p[1] - eye[1], p[2] - eye[2]];
+        let cx = dot3(rel, right);
+        let cy = dot3(rel, up);
+        let cz = dot3(rel, fwd);
+        if cz <= 0.1 {
+            return None;
+        }
+        let ndc_x = (cx * fov_scale / aspect) / cz;
+        let ndc_y = (cy * fov_scale) / cz;
+        let sx = (ndc_x * 0.5 + 0.5) * w as f32;
+        let sy = (0.5 - ndc_y * 0.5) * h as f32;
+        Some((sx, sy, cz))
+    };
+
+    for tri in &geom.triangles {
+        let (Some(p0), Some(p1), Some(p2)) = (
+            project(tri.v[0]),
+            project(tri.v[1]),
+            project(tri.v[2]),
+        ) else {
+            continue;
+        };
+        let area = edge_fn(p0.0, p0.1, p1.0, p1.1, p2.0, p2.1);
+        if area.abs() < 1e-4 {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        let min_x = p0.0.min(p1.0).min(p2.0).floor().max(0.0) as u32;
+        let max_x = p0.0.max(p1.0).max(p2.0).ceil().min((w - 1) as f32) as u32;
+        let min_y = p0.1.min(p1.1).min(p2.1).floor().max(0.0) as u32;
+        let max_y = p0.1.max(p1.1).max(p2.1).ceil().min((h - 1) as f32) as u32;
+
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let w0 = edge_fn(p1.0, p1.1, p2.0, p2.1, px, py) * inv_area;
+                let w1 = edge_fn(p2.0, p2.1, p0.0, p0.1, px, py) * inv_area;
+                let w2 = edge_fn(p0.0, p0.1, p1.0, p1.1, px, py) * inv_area;
+                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                    continue;
+                }
+                let depth = w0 * p0.2 + w1 * p1.2 + w2 * p2.2;
+                let zi = (y * w + x) as usize;
+                if depth >= zbuf[zi] {
+                    continue;
+                }
+                zbuf[zi] = depth;
+                let mut n = norm3([
+                    w0 * tri.n[0][0] + w1 * tri.n[1][0] + w2 * tri.n[2][0],
+                    w0 * tri.n[0][1] + w1 * tri.n[1][1] + w2 * tri.n[2][1],
+                    w0 * tri.n[0][2] + w1 * tri.n[1][2] + w2 * tri.n[2][2],
+                ]);
+                let wp = [
+                    w0 * tri.v[0][0] + w1 * tri.v[1][0] + w2 * tri.v[2][0],
+                    w0 * tri.v[0][1] + w1 * tri.v[1][1] + w2 * tri.v[2][1],
+                    w0 * tri.v[0][2] + w1 * tri.v[1][2] + w2 * tri.v[2][2],
+                ];
+                let view_d = norm3([eye[0] - wp[0], eye[1] - wp[1], eye[2] - wp[2]]);
+                if dot3(n, view_d) < 0.0 {
+                    n = [-n[0], -n[1], -n[2]];
+                }
+                let diff = dot3(n, key_l).max(0.0);
+                let hemi = 0.5 + 0.5 * n[1];
+                let ndotv = dot3(n, view_d).max(0.0);
+                let rim = (1.0 - ndotv).powf(3.0) * (dot3(n, rim_l) + 0.45).max(0.0);
+                let half_v = norm3([key_l[0] + view_d[0], key_l[1] + view_d[1], key_l[2] + view_d[2]]);
+                let spec = dot3(n, half_v).max(0.0).powf(32.0) * 0.25;
+                let idx = zi * 4;
+                for c in 0..3 {
+                    let lin = base_lin[c] * (0.18 + 0.22 * hemi + 0.78 * diff)
+                        + spec
+                        + rim * if c == 2 { 0.42 } else { 0.24 };
+                    let mapped = lin / (lin + 1.0);
+                    let srgb = mapped.clamp(0.0, 1.0).powf(1.0 / 2.2);
+                    rgba8[idx + c] = (srgb * 255.0).round() as u8;
+                }
+                rgba8[idx + 3] = 255;
+            }
+        }
+    }
+
+    Scene3dFrame {
+        width: w,
+        height: h,
+        rgba8,
+    }
+}
+
+fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
+    (px - ax) * (by - ay) - (py - ay) * (bx - ax)
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn norm3(a: [f32; 3]) -> [f32; 3] {
+    let l = dot3(a, a).sqrt();
+    if l > 1e-6 {
+        [a[0] / l, a[1] / l, a[2] / l]
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
 pub fn encode_rgba8_png(width: u32, height: u32, rgba8: &[u8]) -> Vec<u8> {
     let row_bytes = (width as usize) * 4;
     let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
@@ -307,5 +504,67 @@ mod tests {
         for (_, png) in turntable {
             assert_eq!(&png[..8], &PNG_SIGNATURE);
         }
+    }
+
+    #[test]
+    fn extracts_obj_and_glb_geometry_and_rasterizes_mesh_turntable() {
+        let obj_src = "\
+v -1 -1 -1\nv 1 -1 -1\nv 1 1 -1\nv -1 1 -1\n\
+v -1 -1 1\nv 1 -1 1\nv 1 1 1\nv -1 1 1\n\
+f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        let geom = crate::gltf_mesh::extract_obj_geometry(obj_src).unwrap();
+        assert_eq!(geom.triangles.len(), 12);
+        let frame = render_mesh3d_rgba8(
+            &geom,
+            CameraOrbit::default(),
+            [12, 16, 24],
+            [82, 146, 255],
+            64,
+            64,
+        );
+        let shaded_pixels = frame
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] != 12 || p[1] != 16 || p[2] != 24)
+            .count();
+        assert!(shaded_pixels > 50, "expected visible mesh pixels, got {shaded_pixels}");
+
+        let turntable =
+            render_mesh_6_angle_turntable_pngs(&geom, [12, 16, 24], "amber", 48, 48).unwrap();
+        assert_eq!(turntable.len(), 6);
+        for (_, png) in turntable {
+            assert_eq!(&png[..8], &PNG_SIGNATURE);
+        }
+
+        let mut bin = Vec::new();
+        for f in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+        let json = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
+            "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+        })
+        .to_string();
+        let mut json_bytes = json.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin);
+        let glb_geom = crate::gltf_mesh::extract_glb_geometry(&glb).unwrap();
+        assert_eq!(glb_geom.triangles.len(), 1);
     }
 }

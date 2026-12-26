@@ -34,10 +34,11 @@ When building stylized ponds, lakes, rivers, or coastlines:
 ## References
 
 - Load `terminology.md` for the visual-effect and material recipe atlas with shader formulas and tunable uniforms.
+- Load `vfx-recipes.md` for multi-pass procedural recipes (ember carbonization, basalt spikes, vertex shatter, volumetric fire, heat haze, wet surfaces, shared noise atlas).
 - Load `vfx-budgets.md` for GPU load tier ceilings and `.vfx.json` metadata fields.
 
 ## Verification
 
-1. Compile and check the project build (`npm run build` or equivalent) to catch TSL/TypeScript errors.
+1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run `bun run build` (via `.meerai/bin/bun`) to catch TSL/TypeScript errors.
 2. Check shader syntax, uniform naming, division-by-zero guards, and loop bounds.
 3. Capture hero and grazing-angle screenshots into `studio/renders/` and inspect alpha seams, z-fighting, and bloom blowout.

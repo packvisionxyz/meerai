@@ -785,6 +785,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Offline WAV Bounce (Zero ffmpeg)'), findsOneWidget);
     expect(find.textContaining('LUFS: -14.20'), findsOneWidget);
+    expect(find.byKey(const Key('audio-mixer-strips')), findsOneWidget);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -821,6 +822,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Zero GPL Linking (.otio / opt-in ffmpeg)'), findsOneWidget);
     expect(find.text('ffmpeg not installed'), findsOneWidget);
+    expect(find.byKey(const Key('video-timeline-strip')), findsOneWidget);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -841,6 +843,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Clipped safe-area elements: headline'), findsOneWidget);
+    expect(find.byKey(const Key('motion-stage-preview')), findsOneWidget);
   });
 
   testWidgets('Phase 8 Game/3D viewports render Spine license notice, 3DGS, Physics, and Playtest disclosure', (
@@ -867,6 +870,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Clean-room Apache-2.0 Spine 4.2 (8a/8b)'), findsOneWidget);
+    expect(find.byKey(const Key('spine-bone-canvas')), findsOneWidget);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -878,6 +882,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Simulate 120 Ticks'), findsOneWidget);
+    expect(find.byKey(const Key('physics-viewport-canvas')), findsOneWidget);
 
     await tester.pumpWidget(
       MaterialApp(

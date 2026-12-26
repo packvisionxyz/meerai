@@ -2501,14 +2501,57 @@ impl HubRunner {
     ) -> Result<HubPermissionRequest, HubError> {
         let created =
             self.request_worker_permission(worker_id, session_id, kind, target, level, reason)?;
-        if kind != HubPermissionRequestKind::Network {
+        if !matches!(
+            kind,
+            HubPermissionRequestKind::Network | HubPermissionRequestKind::Binary
+        ) {
             return Ok(created);
         }
-        let detail = format!("waiting for network egress approval ({})", created.target);
+        let detail = match kind {
+            HubPermissionRequestKind::Binary => {
+                format!("waiting for binary install approval ({})", created.target)
+            }
+            _ => format!("waiting for network egress approval ({})", created.target),
+        };
         let mut awaited = self
             .await_permission_requests(vec![created.clone()], session_id, detail)
             .await?;
         Ok(awaited.pop().unwrap_or(created))
+    }
+
+    pub fn request_binary_install(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        binary_id: String,
+        reason: String,
+    ) -> Result<HubPermissionRequest, HubError> {
+        self.request_worker_permission(
+            agent_id,
+            session_id,
+            HubPermissionRequestKind::Binary,
+            binary_id,
+            "allow".to_string(),
+            reason,
+        )
+    }
+
+    pub async fn request_binary_install_and_wait(
+        &self,
+        agent_id: &str,
+        session_id: Option<&str>,
+        binary_id: String,
+        reason: String,
+    ) -> Result<HubPermissionRequest, HubError> {
+        self.request_worker_permission_and_wait(
+            agent_id,
+            session_id,
+            HubPermissionRequestKind::Binary,
+            binary_id,
+            "allow".to_string(),
+            reason,
+        )
+        .await
     }
 
     async fn await_permission_requests(
@@ -2634,22 +2677,33 @@ impl HubRunner {
         let worker = hub
             .get_agent(worker_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {worker_id} not found")))?;
-        if worker.role != HubAgentRole::Worker && kind != HubPermissionRequestKind::Network {
+        if worker.role != HubAgentRole::Worker
+            && !matches!(
+                kind,
+                HubPermissionRequestKind::Network | HubPermissionRequestKind::Binary
+            )
+        {
             return Err(HubError::BadRequest(
                 "only workers can submit permission requests".to_string(),
             ));
         }
-        let target = if kind == HubPermissionRequestKind::Network {
-            meerai_core::network::normalize_network_host_target(&target)
-                .map_err(HubError::BadRequest)?
-        } else {
-            let trimmed = target.trim().to_string();
-            if trimmed.is_empty() {
-                return Err(HubError::BadRequest(
-                    "permission target cannot be empty".to_string(),
-                ));
+        let target = match kind {
+            HubPermissionRequestKind::Network => {
+                meerai_core::network::normalize_network_host_target(&target)
+                    .map_err(HubError::BadRequest)?
             }
-            trimmed
+            HubPermissionRequestKind::Binary => {
+                crate::binaries::validate_hub_binary_id(&target)?.to_string()
+            }
+            _ => {
+                let trimmed = target.trim().to_string();
+                if trimmed.is_empty() {
+                    return Err(HubError::BadRequest(
+                        "permission target cannot be empty".to_string(),
+                    ));
+                }
+                trimmed
+            }
         };
         let normalized_level = match kind {
             HubPermissionRequestKind::WorkingDir => meerai_store::HubDirAccess::parse(&level)
@@ -2664,6 +2718,14 @@ impl HubRunner {
                 }
                 "allow".to_string()
             }
+            HubPermissionRequestKind::Binary => {
+                if !level.trim().eq_ignore_ascii_case("allow") {
+                    return Err(HubError::BadRequest(
+                        "binary permission level must be 'allow'".to_string(),
+                    ));
+                }
+                "allow".to_string()
+            }
             HubPermissionRequestKind::Mcp
             | HubPermissionRequestKind::Subagent
             | HubPermissionRequestKind::Tool => meerai_store::HubPermissionLevel::parse(&level)
@@ -2671,12 +2733,15 @@ impl HubRunner {
                 .as_str()
                 .to_string(),
         };
-        if kind == HubPermissionRequestKind::Network {
+        if matches!(
+            kind,
+            HubPermissionRequestKind::Network | HubPermissionRequestKind::Binary
+        ) {
             let existing = hub.list_permission_requests(Some(&worker.workspace), None)?;
             if let Some(dup) = existing.into_iter().find(|req| {
-                req.worker_id == worker.id
-                    && req.kind == HubPermissionRequestKind::Network
+                req.kind == kind
                     && req.target.eq_ignore_ascii_case(&target)
+                    && (kind == HubPermissionRequestKind::Binary || req.worker_id == worker.id)
                     && matches!(
                         req.status,
                         HubPermissionRequestStatus::PendingOrchestrator
@@ -2686,7 +2751,9 @@ impl HubRunner {
                 return Ok(dup);
             }
         }
-        let orch = if worker.role == HubAgentRole::Worker {
+        let orch = if worker.role == HubAgentRole::Worker
+            && kind != HubPermissionRequestKind::Binary
+        {
             hub.active_orchestrator_for_workspace(&worker.workspace)?
         } else {
             None
@@ -2822,6 +2889,12 @@ impl HubRunner {
                 Ok(updated)
             }
             PermissionDecisionAction::Grant => {
+                if req.kind == HubPermissionRequestKind::Binary {
+                    return Err(HubError::Forbidden(
+                        "standalone binary installations require human operator approval"
+                            .to_string(),
+                    ));
+                }
                 let effective_level = granted_level
                     .as_deref()
                     .map(str::trim)
@@ -2950,7 +3023,10 @@ impl HubRunner {
                 .get_agent(&req.worker_id)?
                 .ok_or_else(|| HubError::NotFound(format!("worker {} not found", req.worker_id)))?;
 
-            if req.kind == HubPermissionRequestKind::Network {
+            if req.kind == HubPermissionRequestKind::Binary {
+                self.install_workspace_binary(&req.workspace, &req.target)
+                    .await?;
+            } else if req.kind == HubPermissionRequestKind::Network {
                 let existing_ws = hub.get_workspace_by_path(&req.workspace)?;
                 let widened_ws_net = widen_network_policy_with_target(
                     existing_ws
@@ -2993,81 +3069,85 @@ impl HubRunner {
                 });
             }
 
-            let ws_net = self.workspace_network_for(&req.workspace);
-            if worker.role == HubAgentRole::Worker
-                && let Some(orch) = hub.active_orchestrator_for_workspace(&req.workspace)?
-            {
-                let ws_dirs = self.workspace_dirs_for(&req.workspace);
-                if check_request_within_orchestrator_ceiling_with_network(
-                    &orch,
-                    &ws_dirs,
-                    ws_net,
-                    req.kind,
-                    &req.target,
-                    effective_level,
-                )
-                .is_err()
+            if req.kind != HubPermissionRequestKind::Binary {
+                let ws_net = self.workspace_network_for(&req.workspace);
+                if worker.role == HubAgentRole::Worker
+                    && let Some(orch) = hub.active_orchestrator_for_workspace(&req.workspace)?
                 {
-                    let mut orch_caps = orch.capabilities.clone().unwrap_or_default();
-                    if req.kind == HubPermissionRequestKind::WorkingDir
-                        && orch_caps.working_dirs.is_empty()
+                    let ws_dirs = self.workspace_dirs_for(&req.workspace);
+                    if check_request_within_orchestrator_ceiling_with_network(
+                        &orch,
+                        &ws_dirs,
+                        ws_net,
+                        req.kind,
+                        &req.target,
+                        effective_level,
+                    )
+                    .is_err()
                     {
-                        orch_caps.working_dirs =
-                            crate::permissions::OrchestratorCeiling::from_agent(&orch, &ws_dirs)
-                                .dirs;
+                        let mut orch_caps = orch.capabilities.clone().unwrap_or_default();
+                        if req.kind == HubPermissionRequestKind::WorkingDir
+                            && orch_caps.working_dirs.is_empty()
+                        {
+                            orch_caps.working_dirs =
+                                crate::permissions::OrchestratorCeiling::from_agent(&orch, &ws_dirs)
+                                    .dirs;
+                        }
+                        apply_grant_to_capabilities(
+                            &mut orch_caps,
+                            req.kind,
+                            &req.target,
+                            effective_level,
+                        )
+                        .map_err(HubError::BadRequest)?;
+                        let (orch_profile, orch_mode) =
+                            widen_agent_profile_for_operator_grant(&orch, req.kind, effective_level);
+                        self.update_agent(
+                            &orch.id,
+                            UpdateAgentRequest {
+                                tool_profile: (orch_profile != orch.tool_profile)
+                                    .then_some(orch_profile),
+                                approval_mode: (orch_mode != orch.approval_mode)
+                                    .then_some(orch_mode),
+                                capabilities: Some(Some(orch_caps)),
+                                ..Default::default()
+                            },
+                        )?;
                     }
+                }
+
+                let skip_orch_network_pin = req.kind == HubPermissionRequestKind::Network
+                    && worker.role == HubAgentRole::Orchestrator
+                    && worker
+                        .capabilities
+                        .as_ref()
+                        .and_then(|c| c.network.as_ref())
+                        .is_none()
+                    && worker.tool_profile != HubToolProfile::Readonly
+                    && !worker.approval_mode.eq_ignore_ascii_case("plan");
+                if !skip_orch_network_pin {
+                    let mut worker_caps = worker.capabilities.clone().unwrap_or_default();
                     apply_grant_to_capabilities(
-                        &mut orch_caps,
+                        &mut worker_caps,
                         req.kind,
                         &req.target,
                         effective_level,
                     )
                     .map_err(HubError::BadRequest)?;
-                    let (orch_profile, orch_mode) =
-                        widen_agent_profile_for_operator_grant(&orch, req.kind, effective_level);
+                    let (worker_profile, worker_mode) =
+                        widen_agent_profile_for_operator_grant(&worker, req.kind, effective_level);
                     self.update_agent(
-                        &orch.id,
+                        &worker.id,
                         UpdateAgentRequest {
-                            tool_profile: (orch_profile != orch.tool_profile)
-                                .then_some(orch_profile),
-                            approval_mode: (orch_mode != orch.approval_mode).then_some(orch_mode),
-                            capabilities: Some(Some(orch_caps)),
+                            tool_profile: (worker_profile != worker.tool_profile)
+                                .then_some(worker_profile),
+                            approval_mode: (worker_mode != worker.approval_mode)
+                                .then_some(worker_mode),
+                            capabilities: Some(Some(worker_caps)),
                             ..Default::default()
                         },
                     )?;
                 }
-            }
-
-            let skip_orch_network_pin = req.kind == HubPermissionRequestKind::Network
-                && worker.role == HubAgentRole::Orchestrator
-                && worker
-                    .capabilities
-                    .as_ref()
-                    .and_then(|c| c.network.as_ref())
-                    .is_none()
-                && worker.tool_profile != HubToolProfile::Readonly
-                && !worker.approval_mode.eq_ignore_ascii_case("plan");
-            if !skip_orch_network_pin {
-                let mut worker_caps = worker.capabilities.clone().unwrap_or_default();
-                apply_grant_to_capabilities(
-                    &mut worker_caps,
-                    req.kind,
-                    &req.target,
-                    effective_level,
-                )
-                .map_err(HubError::BadRequest)?;
-                let (worker_profile, worker_mode) =
-                    widen_agent_profile_for_operator_grant(&worker, req.kind, effective_level);
-                self.update_agent(
-                    &worker.id,
-                    UpdateAgentRequest {
-                        tool_profile: (worker_profile != worker.tool_profile)
-                            .then_some(worker_profile),
-                        approval_mode: (worker_mode != worker.approval_mode).then_some(worker_mode),
-                        capabilities: Some(Some(worker_caps)),
-                        ..Default::default()
-                    },
-                )?;
             }
 
             let updated = hub
@@ -3099,15 +3179,22 @@ impl HubRunner {
                 .wake(request_id, crate::waiters::RequestWaitDecision::Approved);
 
             if req_body.resume_worker && !woke {
-                let notice = if req.kind == HubPermissionRequestKind::Network {
-                    format!("Network egress whitelisted for '{}'.", req.target)
-                } else {
-                    format!(
+                let notice = match req.kind {
+                    HubPermissionRequestKind::Network => {
+                        format!("Network egress whitelisted for '{}'.", req.target)
+                    }
+                    HubPermissionRequestKind::Binary => {
+                        format!(
+                            "Standalone binary '{}' installed under .meerai/bin/.",
+                            req.target
+                        )
+                    }
+                    _ => format!(
                         "Permission approved: {} '{}' ({}).",
                         req.kind.as_str(),
                         req.target,
                         effective_level
-                    )
+                    ),
                 };
                 self.deliver_operator_decision_resume(&worker, req.session_id.as_deref(), notice)
                     .await;
@@ -7296,6 +7383,7 @@ fn needs_non_readonly_profile(kind: HubPermissionRequestKind, level: &str) -> bo
             !level.eq_ignore_ascii_case("deny")
         }
         HubPermissionRequestKind::Network => true,
+        HubPermissionRequestKind::Binary => false,
     }
 }
 

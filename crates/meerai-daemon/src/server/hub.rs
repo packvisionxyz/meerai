@@ -488,6 +488,21 @@ async fn dispatch_hub_get(
                 Err(err) => hub_err_response(err),
             };
         }
+        "/api/hub/workspaces/binaries" => {
+            let Some(ws) = params
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required query parameter 'workspace'".to_string(),
+                ));
+            };
+            return match runner.list_workspace_binaries(ws) {
+                Ok(resp) => json_response(StatusCode::OK, &resp),
+                Err(err) => hub_err_response(err),
+            };
+        }
         "/api/hub/workspaces/memories" => {
             let Some(ws) = params
                 .get("workspace")
@@ -1262,6 +1277,29 @@ async fn dispatch_hub_post(
             };
             return match runner.update_workspace_network(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/binaries/install" => {
+            let body: meerai_hub::HubWorkspaceBinaryRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner
+                .install_workspace_binary(&body.workspace, &body.binary_id)
+                .await
+            {
+                Ok(status) => json_response(StatusCode::OK, &status),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/binaries/remove" => {
+            let body: meerai_hub::HubWorkspaceBinaryRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.remove_workspace_binary(&body.workspace, &body.binary_id) {
+                Ok(status) => json_response(StatusCode::OK, &status),
                 Err(err) => hub_err_response(err),
             };
         }
@@ -3389,6 +3427,183 @@ mod tests {
             e,
             meerai_host::LiveEntry::System { text, .. } if text == "Loaded skill @review"
         )));
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn workspace_binaries_routes_and_worker_guard() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let data_dir = tempfile::TempDir::new().unwrap();
+        let store = meerai_store::Store::open(data_dir.path().join("store.db")).unwrap();
+        let hub_registry = SessionRegistry::new();
+        let hub_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let hub_engine = meerai_hub::HubEngine::new(
+            HubEngineConfig {
+                data_dir: Some(data_dir.path().to_path_buf()),
+                ..HubEngineConfig::default()
+            },
+            store,
+            Arc::clone(&hub_opener),
+            Arc::clone(&hub_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let ws_str = std::fs::canonicalize(ws.path())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        hub_engine
+            .runner()
+            .register_workspace(RegisterWorkspaceRequest {
+                path: ws_str.clone(),
+                create_orchestrator: false,
+                orchestrator_name: None,
+                provider: None,
+                model: None,
+            })
+            .unwrap();
+        let worker = hub_engine
+            .runner()
+            .create_agent(meerai_hub::CreateAgentRequest {
+                name: "helper".to_string(),
+                workspace: ws_str.clone(),
+                role: meerai_store::HubAgentRole::Worker,
+                agent_definition: None,
+                instructions: None,
+                provider: None,
+                model: None,
+                approval_mode: "ask".to_string(),
+                tool_profile: meerai_store::HubToolProfile::Readonly,
+                allowed_tools: None,
+                permissions_yaml: None,
+                capabilities: None,
+                workspace_isolation: meerai_store::HubWorkspaceIsolation::SharedLock,
+                notify_manager: meerai_store::HubNotifyMode::Always,
+                run_deadline_secs: 300,
+                max_cost_usd: None,
+                cost_window: None,
+                max_concurrency: None,
+                effort: None,
+                temperature: None,
+            })
+            .unwrap();
+        let worker_sid = "s-worker-binaries-test".to_string();
+        let insert_sql = format!(
+            "INSERT INTO sessions (id, project_root, cwd, created_at_ms, updated_at_ms) VALUES ('{worker_sid}', '{ws_esc}', '{ws_esc}', 0, 0)",
+            ws_esc = ws_str.replace('\'', "''"),
+        );
+        hub_engine
+            .runner()
+            .store()
+            .immediate(move |tx| {
+                tx.execute(&insert_sql, [])?;
+                Ok(())
+            })
+            .unwrap();
+        hub_engine
+            .runner()
+            .store()
+            .hub()
+            .attach_session_to_agent(&worker_sid, &worker.id, None)
+            .unwrap();
+
+        let exe = meerai_host::binaries::executable_name("uv");
+        let cache_bin = meerai_host::binaries::profile_cache_bin_dir(data_dir.path()).join(&exe);
+        std::fs::create_dir_all(cache_bin.parent().unwrap()).unwrap();
+        std::fs::write(&cache_bin, b"fake-uv").unwrap();
+
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(DummyOpener);
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.hub = Some(HubMountConfig {
+            engine: hub_engine,
+            opener: hub_opener,
+            registry: hub_registry,
+            instructions: Arc::new(StaticInstructionWriter),
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let client = reqwest::Client::new();
+        let ws_enc = url::form_urlencoded::byte_serialize(ws_str.as_bytes()).collect::<String>();
+
+        let list: meerai_protocol::hub::HubWorkspaceBinariesResponse = client
+            .get(format!(
+                "{base}/api/hub/workspaces/binaries?workspace={ws_enc}"
+            ))
+            .header(super::HUB_SESSION_HEADER, &worker_sid)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let ids: Vec<&str> = list.binaries.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["bun", "uv", "rg", "just"]);
+        assert_eq!(
+            list.binaries[1].source,
+            meerai_protocol::hub::HubBinarySource::HubCache
+        );
+
+        let forbidden_install = client
+            .post(format!("{base}/api/hub/workspaces/binaries/install"))
+            .header("Origin", &base)
+            .header(super::HUB_SESSION_HEADER, &worker_sid)
+            .json(&serde_json::json!({ "workspace": ws_str, "binary_id": "uv" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden_install.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let forbidden_remove = client
+            .post(format!("{base}/api/hub/workspaces/binaries/remove"))
+            .header("Origin", &base)
+            .header(super::HUB_SESSION_HEADER, &worker_sid)
+            .json(&serde_json::json!({ "workspace": ws_str, "binary_id": "uv" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden_remove.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let installed: meerai_protocol::hub::HubBinaryStatusDto = client
+            .post(format!("{base}/api/hub/workspaces/binaries/install"))
+            .header("Origin", &base)
+            .json(&serde_json::json!({ "workspace": ws_str, "binary_id": "uv" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            installed.source,
+            meerai_protocol::hub::HubBinarySource::Workspace
+        );
+
+        let bad_ffmpeg = client
+            .post(format!("{base}/api/hub/workspaces/binaries/install"))
+            .header("Origin", &base)
+            .json(&serde_json::json!({ "workspace": ws_str, "binary_id": "ffmpeg" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_ffmpeg.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let removed: meerai_protocol::hub::HubBinaryStatusDto = client
+            .post(format!("{base}/api/hub/workspaces/binaries/remove"))
+            .header("Origin", &base)
+            .json(&serde_json::json!({ "workspace": ws_str, "binary_id": "uv" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            removed.source,
+            meerai_protocol::hub::HubBinarySource::HubCache
+        );
 
         server.shutdown().await.unwrap();
     }

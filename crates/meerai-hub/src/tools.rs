@@ -57,6 +57,8 @@ const TOOL_ESCALATE_QUESTION: &str = "hub-escalate_question";
 const TOOL_LIST_PERMISSION_REQUESTS: &str = "hub-list_permission_requests";
 const TOOL_DECIDE_PERMISSION_REQUEST: &str = "hub-decide_permission_request";
 const TOOL_REQUEST_NETWORK: &str = "hub-request_network";
+const TOOL_LIST_BINARIES: &str = "hub-list_binaries";
+const TOOL_REQUEST_BINARY: &str = "hub-request_binary";
 const TOOL_STOP: &str = "hub-stop";
 const TOOL_RUN_REMOVE: &str = "hub-run_remove";
 const TOOL_MESSAGE_ORCHESTRATOR: &str = "hub-message_orchestrator";
@@ -1210,6 +1212,53 @@ impl HubManagerToolset {
         json_out(&created)
     }
 
+    async fn handle_list_binaries(&self) -> Result<ToolOutput, ToolError> {
+        let orch = self.load_orchestrator()?;
+        let res = self
+            .runner
+            .list_workspace_binaries(&orch.workspace)
+            .map_err(hub_err)?;
+        json_out(&res)
+    }
+
+    async fn handle_request_binary(&self, args: &str) -> Result<ToolOutput, ToolError> {
+        #[derive(Deserialize)]
+        struct Args {
+            binary_id: String,
+            reason: String,
+        }
+        let orch = self.load_orchestrator()?;
+        let req: Args = parse_args(args)?;
+        let current = self
+            .runner
+            .resolve_workspace_binary(&orch.workspace, &req.binary_id)
+            .map_err(hub_err)?;
+        if current.source != crate::binaries::HubBinarySource::None {
+            return json_out(&serde_json::json!({
+                "status": "already_available",
+                "binary": current,
+            }));
+        }
+        let created = self
+            .runner
+            .request_binary_install_and_wait(
+                &orch.id,
+                self.session_id.as_deref(),
+                current.id.clone(),
+                req.reason,
+            )
+            .await
+            .map_err(hub_err)?;
+        let binary = self
+            .runner
+            .resolve_workspace_binary(&orch.workspace, &current.id)
+            .map_err(hub_err)?;
+        json_out(&serde_json::json!({
+            "request": created,
+            "binary": binary,
+        }))
+    }
+
     async fn handle_env_list(&self) -> Result<ToolOutput, ToolError> {
         let orch = self.load_orchestrator()?;
         let entries = self
@@ -2032,13 +2081,19 @@ impl HubManagerToolset {
             parse_args(args)?
         };
         let workspace = std::path::PathBuf::from(&orch.workspace);
+        let data_dir = self.runner.data_dir().map(std::path::Path::to_path_buf);
         let tools = req.tools;
         let reason = req.reason;
         let should_notify = req.notify_user.unwrap_or_else(|| {
             !tools.is_empty() || reason.as_deref().is_some_and(|r| !r.trim().is_empty())
         });
         let report = tokio::task::spawn_blocking(move || {
-            crate::suggestions::build_tool_suggestions(&workspace, &tools, reason.as_deref())
+            crate::suggestions::build_tool_suggestions_with_data_dir(
+                &workspace,
+                data_dir.as_deref(),
+                &tools,
+                reason.as_deref(),
+            )
         })
         .await
         .map_err(|e| tool_err(format!("tool suggestion check failed: {e}")))?;
@@ -2240,6 +2295,16 @@ impl Toolset for HubManagerToolset {
                 serde_json::json!({"type":"object","properties":{"hosts":{"type":"array","items":{"type":"string"},"description":"Hostnames or wildcard domains to whitelist, e.g. [\"graph.facebook.com\", \"*.facebook.com\"]"},"target":{"type":"string","description":"Single hostname alias when requesting one host"},"reason":{"type":"string","description":"Why outbound access to these hosts is needed"}},"required":["reason"]}),
             ),
             def(
+                TOOL_LIST_BINARIES,
+                "List curated standalone binaries (bun, uv, rg, just) and their availability in .meerai/bin/, Hub cache, or system PATH.",
+                serde_json::json!({"type":"object","properties":{}}),
+            ),
+            def(
+                TOOL_REQUEST_BINARY,
+                "Ask the human operator to install a curated standalone binary (bun, uv, rg, just) into .meerai/bin/ and wait for approval.",
+                serde_json::json!({"type":"object","properties":{"binary_id":{"type":"string","enum":["bun","uv","rg","just"],"description":"Curated binary ID"},"reason":{"type":"string","description":"Why this binary is needed"}},"required":["binary_id","reason"]}),
+            ),
+            def(
                 TOOL_MCP_AUTH_STATUS,
                 "Check workspace MCP server auth status and refresh expiring tokens.",
                 serde_json::json!({"type":"object","properties":{"server":{"type":"string","description":"Server name; checks all when omitted"},"refresh":{"type":"boolean","description":"Refresh tokens and probe connections","default":true}}}),
@@ -2392,6 +2457,8 @@ impl Toolset for HubManagerToolset {
                 | TOOL_LIST_PERMISSION_REQUESTS
                 | TOOL_DECIDE_PERMISSION_REQUEST
                 | TOOL_REQUEST_NETWORK
+                | TOOL_LIST_BINARIES
+                | TOOL_REQUEST_BINARY
                 | TOOL_STOP
                 | TOOL_RUN_REMOVE
                 | TOOL_MESSAGE_ORCHESTRATOR
@@ -2429,6 +2496,7 @@ impl Toolset for HubManagerToolset {
             | TOOL_WAIT
             | TOOL_LIST_PERMISSION_REQUESTS
             | TOOL_REQUEST_NETWORK
+            | TOOL_LIST_BINARIES
             | TOOL_CHECKPOINT_LIST
             | TOOL_CHECKPOINT_DIFF
             | TOOL_SUGGEST_TOOL
@@ -2473,6 +2541,8 @@ impl Toolset for HubManagerToolset {
             TOOL_LIST_PERMISSION_REQUESTS => self.handle_list_permission_requests(args).await,
             TOOL_DECIDE_PERMISSION_REQUEST => self.handle_decide_permission_request(args).await,
             TOOL_REQUEST_NETWORK => self.handle_request_network(args).await,
+            TOOL_LIST_BINARIES => self.handle_list_binaries().await,
+            TOOL_REQUEST_BINARY => self.handle_request_binary(args).await,
             TOOL_STOP => self.handle_stop(args).await,
             TOOL_RUN_REMOVE => self.handle_run_remove(args).await,
             TOOL_MESSAGE_ORCHESTRATOR => self.handle_message_orchestrator(args).await,

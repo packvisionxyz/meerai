@@ -2973,7 +2973,14 @@ async fn run_tool_from(
     };
     let effective_timeout = if name.starts_with("subagent-")
         || name == "acp-run"
-        || matches!(name, "hub-env_get" | "hub-env_set")
+        || matches!(
+            name,
+            "hub-env_get"
+                | "hub-env_set"
+                | "hub-request_permission"
+                | "hub-request_network"
+                | "hub-request_binary"
+        )
     {
         None
     } else {

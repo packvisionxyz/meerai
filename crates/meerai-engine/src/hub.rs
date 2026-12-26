@@ -68,7 +68,7 @@ pub async fn boot_hub_runtime(cfg: HubBootConfig) -> Result<HubRuntime> {
             let runner = env_slot.get()?.upgrade()?;
             let aid = agent_id.to_string();
             Some(meerai_tools::SharedEnvResolver::new(move || {
-                runner.resolve_agent_env_map(&aid)
+                runner.resolve_agent_runtime_env_map(&aid)
             }))
         },
     );

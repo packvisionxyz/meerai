@@ -13,6 +13,7 @@ Before writing geometry or shaders, record a short look brief in `CONSTITUTION.m
 - **Color palette:** 3–5 dominant linear-safe swatches covering sky, terrain, hero, and accent light.
 
 Load `presets.md` for starting numerical presets across common moods.
+Load `visual-scorecard.md` for the 10-category visual quality critique rubric, `InstancedMesh`/LOD budgeting, and `onBeforeCompile`/TSL material extensions.
 
 ## 2. Reference Board
 

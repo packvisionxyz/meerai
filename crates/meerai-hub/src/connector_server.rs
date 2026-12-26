@@ -225,6 +225,7 @@ pub fn spawn_managed_server(
     config: BTreeMap<String, String>,
     secrets: BTreeMap<String, String>,
     venv_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     client: reqwest::Client,
     on_status: ServerStatusCallback,
 ) -> Arc<ManagedServerHandle> {
@@ -242,8 +243,8 @@ pub fn spawn_managed_server(
     let logs_clone = Arc::clone(&logs);
     let handle = tokio::spawn(async move {
         supervise_loop(
-            workspace, manifest, config, secrets, venv_dir, client, snap_clone, logs_clone,
-            stop_rx, ready_tx, on_status,
+            workspace, manifest, config, secrets, venv_dir, data_dir, client, snap_clone,
+            logs_clone, stop_rx, ready_tx, on_status,
         )
         .await;
     });
@@ -264,6 +265,7 @@ async fn supervise_loop(
     config: BTreeMap<String, String>,
     secrets: BTreeMap<String, String>,
     venv_dir: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
     client: reqwest::Client,
     snapshot: Arc<Mutex<ManagedServerSnapshot>>,
     logs: Arc<Mutex<VecDeque<String>>>,
@@ -368,6 +370,7 @@ async fn supervise_loop(
             &config,
             &secrets,
             venv_dir.as_deref(),
+            data_dir.as_deref(),
         ) {
             Ok(child) => child,
             Err(err) => {
@@ -662,9 +665,20 @@ fn spawn_child(
     config: &BTreeMap<String, String>,
     secrets: &BTreeMap<String, String>,
     venv_dir: Option<&Path>,
+    data_dir: Option<&Path>,
 ) -> Result<Child> {
     let args = resolve_uv_args(&spec.command, &spec.args, cwd)?;
-    let mut cmd = Command::new(&spec.command);
+    let merged_path = meerai_host::binaries::build_workspace_path_env(
+        Path::new(workspace),
+        data_dir,
+        std::env::var_os("PATH").as_deref(),
+    );
+    let resolved_cmd = meerai_host::binaries::resolve_command_in_path(
+        &spec.command,
+        merged_path.as_deref(),
+    )
+    .unwrap_or_else(|| PathBuf::from(&spec.command));
+    let mut cmd = Command::new(&resolved_cmd);
     cmd.args(&args)
         .current_dir(cwd)
         .env_clear()
@@ -679,6 +693,9 @@ fn spawn_child(
         if !meerai_core::redact::is_sensitive_env_with(&k, &[]) {
             cmd.env(k, v);
         }
+    }
+    if let Some(path_val) = merged_path.as_deref() {
+        cmd.env("PATH", path_val);
     }
 
     if !spec.env.contains_key("PYTHONDONTWRITEBYTECODE") {
@@ -1092,5 +1109,65 @@ mod tests {
             std::os::unix::fs::symlink(&target, &req_path).unwrap();
             assert!(resolve_uv_args("uv", &base_args, dir.path()).is_err());
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn spawn_child_resolves_command_from_workspace_meerai_bin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let ws = dir.path().join("ws");
+        let bin_dir = meerai_host::binaries::workspace_bin_dir(&ws);
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let fake_cmd = bin_dir.join("meerai-fake-connector-bin");
+        std::fs::write(&fake_cmd, "#!/bin/sh\necho from-workspace-bin\n").unwrap();
+        let mut perms = std::fs::metadata(&fake_cmd).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_cmd, perms).unwrap();
+
+        let manifest = ConnectorManifest {
+            id: "fake".to_string(),
+            title: "Fake".to_string(),
+            description: String::new(),
+            enabled: true,
+            pack: None,
+            transport: crate::connector::ConnectorTransport::Push,
+            protocol: ConnectorProtocol::HubV1,
+            base_url: None,
+            server: Some(ConnectorServerSpec {
+                command: "meerai-fake-connector-bin".to_string(),
+                args: Vec::new(),
+                cwd: None,
+                env: BTreeMap::new(),
+                health_path: "/health".to_string(),
+                startup_timeout_secs: 5,
+                restart_policy: ConnectorRestartPolicy::Never,
+            }),
+            auth: None,
+            secrets: Vec::new(),
+            config: Vec::new(),
+            poll: None,
+            inbound: Default::default(),
+            outbound: Default::default(),
+            ui: Default::default(),
+        };
+        let spec = manifest.server.as_ref().unwrap();
+        let child = spawn_child(
+            ws.to_str().unwrap(),
+            &manifest,
+            spec,
+            &ws,
+            12345,
+            "tok",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            None,
+            None,
+        )
+        .unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "from-workspace-bin");
     }
 }

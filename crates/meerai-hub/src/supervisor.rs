@@ -1713,6 +1713,22 @@ impl HubSupervisor {
                     brief.push_str(&section);
                 }
             }
+            let writable = agent.tool_profile != meerai_store::HubToolProfile::Readonly
+                && !agent.approval_mode.eq_ignore_ascii_case("plan");
+            let runtime_body = meerai_host::binaries::format_workspace_environment_section(
+                Path::new(&agent.workspace),
+                self.data_dir.as_deref(),
+                crate::binaries::HUB_BINARY_IDS,
+                writable,
+                "hub_cache",
+                "call `hub-request_binary(binary_id: \"{id}\", reason: \"...\")`",
+            );
+            let runtime_section = format!("[Runtime]\n{runtime_body}\n");
+            if let Some(idx) = brief.rfind("</hub_runtime_context>") {
+                brief.insert_str(idx, &runtime_section);
+            } else {
+                brief.push_str(&runtime_section);
+            }
             let appended = self
                 .opener
                 .append_session_event(

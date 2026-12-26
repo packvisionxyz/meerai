@@ -656,6 +656,12 @@ pub fn check_request_within_orchestrator_ceiling_with_network(
                 ));
             }
         }
+        HubPermissionRequestKind::Binary => {
+            return Err(
+                "403 forbidden: standalone binary installations require human operator approval; use decision='ask_user' to escalate"
+                    .to_string(),
+            );
+        }
     }
     Ok(())
 }
@@ -700,6 +706,7 @@ pub fn apply_grant_to_capabilities(
                 trimmed,
             )?);
         }
+        HubPermissionRequestKind::Binary => {}
     }
     Ok(())
 }
@@ -1021,7 +1028,7 @@ pub fn is_manager_only_tool(tool: &str) -> bool {
     lower.starts_with("hub-")
         && !matches!(
             lower.as_str(),
-            "hub-request_permission" | "hub-env_get" | "hub-env_set"
+            "hub-request_permission" | "hub-list_binaries" | "hub-env_get" | "hub-env_set"
         )
 }
 
@@ -1094,6 +1101,7 @@ fn tool_ceiling_for_profile_and_mode(
             | "history-search"
             | "history-get"
             | "hub-request_permission"
+            | "hub-list_binaries"
             | "hub-env_get"
             | "hub-env_set"
     ) || lower.starts_with("lsp-")

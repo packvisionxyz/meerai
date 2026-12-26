@@ -17,7 +17,10 @@ use meerai_studio_physics::{
     ColliderShape, PhysicsStepResult, auto_fit_collider, parse_physics_world,
     simulate_physics_ticks,
 };
-use meerai_studio_render::{Scene3dSpec, render_6_angle_turntable_pngs};
+use meerai_studio_render::{
+    Scene3dSpec, extract_glb_geometry, extract_obj_geometry, render_6_angle_turntable_pngs,
+    render_mesh_6_angle_turntable_pngs,
+};
 
 use crate::engine::StudioEngine;
 use crate::error::StudioError;
@@ -98,12 +101,38 @@ impl StudioEngine {
         height: u32,
     ) -> Result<Vec<StudioSnapshotRecord>, StudioError> {
         let project = self.get_project(project_id)?;
-        let frames = render_6_angle_turntable_pngs(
-            scene_spec,
-            width.clamp(16, 1024),
-            height.clamp(16, 1024),
-        )
-        .map_err(|e| StudioError::InvalidInput(e.to_string()))?;
+        let w = width.clamp(16, 1024);
+        let h = height.clamp(16, 1024);
+        let mesh_frames = asset_id
+            .and_then(|aid| {
+                let asset = self.get_asset(project_id, aid).ok()?;
+                let safe = self.resolve_safe_asset_file(project_id, aid).ok()?;
+                let lower = asset.rel_path.to_ascii_lowercase();
+                if lower.ends_with(".glb") {
+                    let bytes = fs::read(&safe.path).ok()?;
+                    extract_glb_geometry(&bytes).ok()
+                } else if lower.ends_with(".obj") {
+                    let raw = fs::read_to_string(&safe.path).ok()?;
+                    extract_obj_geometry(&raw).ok()
+                } else {
+                    None
+                }
+            })
+            .and_then(|geom| {
+                render_mesh_6_angle_turntable_pngs(
+                    &geom,
+                    scene_spec.background,
+                    &scene_spec.colorway,
+                    w,
+                    h,
+                )
+                .ok()
+            });
+        let frames = match mesh_frames {
+            Some(f) => f,
+            None => render_6_angle_turntable_pngs(scene_spec, w, h)
+                .map_err(|e| StudioError::InvalidInput(e.to_string()))?,
+        };
         let snap_dir =
             Path::new(&project.root_path).join(meerai_studio_core::kernel::STUDIO_RENDERS_DIR);
         fs::create_dir_all(&snap_dir)?;

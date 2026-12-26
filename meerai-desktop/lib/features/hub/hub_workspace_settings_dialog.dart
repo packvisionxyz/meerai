@@ -118,6 +118,7 @@ class _HubWorkspaceSettingsDialogState
           label: 'Safety & Integrations',
           keywords: [
             'safety', 'trust', 'approval', 'internet', 'network',
+            'binaries', 'bun', 'uv', 'rg', 'just',
             'secrets', 'env', 'mcp', 'tools', 'connectors', 'links',
           ],
           value: HubWorkspaceSection.safety,
@@ -1065,6 +1066,13 @@ class _IntegrationsTrustTab extends StatelessWidget {
               padding: AppInsets.card,
               child: HubNetworkPolicySection(controller: controller),
             ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
+          title: 'Standalone Binaries (.meerai/bin/)',
+          children: [
+            HubBinariesSection(controller: controller),
           ],
         ),
         const SizedBox(height: AppSpacing.xl),

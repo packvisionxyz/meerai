@@ -341,6 +341,7 @@ pub enum HubPermissionRequestKind {
     Subagent,
     Tool,
     Network,
+    Binary,
 }
 
 impl HubPermissionRequestKind {
@@ -351,6 +352,7 @@ impl HubPermissionRequestKind {
             Self::Subagent => "Subagent",
             Self::Tool => "Tool",
             Self::Network => "Network egress",
+            Self::Binary => "Standalone binary",
         }
     }
 }
@@ -380,6 +382,43 @@ pub struct HubPermissionRequestDto {
     pub decided_by: Option<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubBinarySource {
+    Workspace,
+    HubCache,
+    System,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubBinaryStatusDto {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub replaces: String,
+    pub executable: String,
+    pub preferred_rel_path: String,
+    pub source: HubBinarySource,
+    pub resolved_path: Option<String>,
+    pub workspace_bin_path: String,
+    pub cache_bin_path: Option<String>,
+    pub recommended_hosts: Vec<String>,
+    pub installable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceBinariesResponse {
+    pub workspace: String,
+    pub binaries: Vec<HubBinaryStatusDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubWorkspaceBinaryRequest {
+    pub workspace: String,
+    pub binary_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -590,6 +590,125 @@ class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
   }
 }
 
+class HubBinariesSection extends StatefulWidget {
+  const HubBinariesSection({super.key, required this.controller});
+
+  final HubController controller;
+
+  @override
+  State<HubBinariesSection> createState() => _HubBinariesSectionState();
+}
+
+class _HubBinariesSectionState extends State<HubBinariesSection> {
+  String? _busyBinaryId;
+
+  Future<void> _install(String binaryId) async {
+    if (_busyBinaryId != null) return;
+    setState(() => _busyBinaryId = binaryId);
+    try {
+      await widget.controller.installWorkspaceBinary(binaryId);
+    } finally {
+      if (mounted) setState(() => _busyBinaryId = null);
+    }
+  }
+
+  Future<void> _remove(String binaryId, String label) async {
+    if (_busyBinaryId != null) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Remove $label?',
+      message:
+          'Remove "$label" from this workspace\'s .meerai/bin/ folder? The Hub cache copy stays intact.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _busyBinaryId = binaryId);
+    try {
+      await widget.controller.removeWorkspaceBinary(binaryId);
+    } finally {
+      if (mounted) setState(() => _busyBinaryId = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final binaries = widget.controller.workspaceBinaries;
+    if (binaries.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(14),
+        child: Text(
+          'No standalone binaries reported for this workspace yet.',
+          style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final bin in binaries)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${bin.label} (${bin.executable}) · replaces ${bin.replaces}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        switch (bin.source) {
+                          'workspace' => 'Workspace: ${bin.preferredRelPath}',
+                          'hub_cache' => 'Hub cache: ${bin.resolvedPath ?? ''}',
+                          'system' => 'System PATH: ${bin.resolvedPath ?? ''}',
+                          _ => 'Not installed · target ${bin.preferredRelPath}',
+                        },
+                        style: AppTypography.monoStyle(
+                          11,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (bin.isInstalledInWorkspace)
+                  OutlinedButton(
+                    key: Key('hub-binary-remove-${bin.id}'),
+                    style: AppButtonStyles.compactOutlined(context),
+                    onPressed: _busyBinaryId != null
+                        ? null
+                        : () => _remove(bin.id, bin.label),
+                    child: Text(
+                      _busyBinaryId == bin.id ? 'Removing…' : 'Remove',
+                    ),
+                  )
+                else if (bin.installable)
+                  FilledButton(
+                    key: Key('hub-binary-install-${bin.id}'),
+                    style: AppButtonStyles.compactFilled(context),
+                    onPressed:
+                        _busyBinaryId != null ? null : () => _install(bin.id),
+                    child: Text(
+                      _busyBinaryId == bin.id ? 'Installing…' : 'Install',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class HubTrustSection extends StatefulWidget {
   const HubTrustSection({super.key, required this.controller});
 

@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod binaries;
 pub mod checkpoints;
 pub mod diff;
 pub mod git_init;

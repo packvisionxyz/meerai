@@ -896,6 +896,8 @@ pub struct AudioBounceRequest {
     pub raw_daw: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_rel_path: Option<String>,
+    #[serde(default)]
+    pub export_stems: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -905,6 +907,8 @@ pub struct AudioBounceResponse {
     pub sha256: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stem_paths: Vec<String>,
     pub sample_rate: u32,
     pub channels: u16,
     pub duration_ms: u64,
@@ -959,6 +963,10 @@ pub struct TimelineRenderPlanRequest {
     pub raw_timeline: String,
     #[serde(default = "default_mp4")]
     pub output_format: String,
+    #[serde(default)]
+    pub execute: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_rel_path: Option<String>,
 }
 
 fn default_mp4() -> String {
@@ -972,6 +980,14 @@ pub struct TimelineRenderPlanResponse {
     pub output_format: String,
     pub notice: String,
     pub command_args: Vec<String>,
+    #[serde(default)]
+    pub executed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_rel_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_written: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_binary: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1109,6 +1125,14 @@ pub struct PhysicsBodyStateDto {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub resting: bool,
+    #[serde(default = "default_quat")]
+    pub rotation: [f32; 4],
+    #[serde(default)]
+    pub angular_velocity: [f32; 3],
+}
+
+fn default_quat() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1118,6 +1142,17 @@ pub struct PhysicsSimulateResponse {
     pub ticks: u32,
     pub dt: f32,
     pub bodies: Vec<PhysicsBodyStateDto>,
+    #[serde(default)]
+    pub contacts_resolved: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpineBonePoseDto {
+    pub name: String,
+    pub world_x: f64,
+    pub world_y: f64,
+    pub world_rotation: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1138,6 +1173,12 @@ pub struct SpineEvalResponse {
     pub path_constraints_evaluated: usize,
     pub physics_constraints_evaluated: usize,
     pub clipping_attachments_preserved: usize,
+    #[serde(default)]
+    pub ik_constraints_evaluated: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bones: Vec<SpineBonePoseDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

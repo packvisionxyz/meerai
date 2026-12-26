@@ -13,14 +13,19 @@ const BUILTIN_ROOT: &str = "<builtin>";
 
 const WORLD_DIRECTION_SKILL: &str = include_str!("../skills/studio-world-direction/SKILL.md");
 const WORLD_DIRECTION_PRESETS: &str = include_str!("../skills/studio-world-direction/presets.md");
+const WORLD_DIRECTION_SCORECARD: &str =
+    include_str!("../skills/studio-world-direction/visual-scorecard.md");
 
 const SHADER_CRAFT_SKILL: &str = include_str!("../skills/studio-shader-craft/SKILL.md");
 const SHADER_CRAFT_TERMINOLOGY: &str = include_str!("../skills/studio-shader-craft/terminology.md");
 const SHADER_CRAFT_BUDGETS: &str = include_str!("../skills/studio-shader-craft/vfx-budgets.md");
+const SHADER_CRAFT_RECIPES: &str = include_str!("../skills/studio-shader-craft/vfx-recipes.md");
 
 const CINEMATIC_THREEJS_SKILL: &str = include_str!("../skills/studio-cinematic-threejs/SKILL.md");
 const CINEMATIC_THREEJS_POST: &str =
     include_str!("../skills/studio-cinematic-threejs/post-chain-and-shots.md");
+const CINEMATIC_THREEJS_BUGS: &str =
+    include_str!("../skills/studio-cinematic-threejs/bug-catalogue-and-materials.md");
 
 const PIXEL_LIGHTING_SKILL: &str = include_str!("../skills/studio-pixel-lighting/SKILL.md");
 const PIXEL_LIGHTING_DIAGNOSTICS: &str =
@@ -34,6 +39,42 @@ const GAMEPLAY_SYSTEMS_SKILL: &str = include_str!("../skills/studio-gameplay-sys
 const GAMEPLAY_SYSTEMS_RUBRIC: &str =
     include_str!("../skills/studio-gameplay-systems/playtest-rubric.md");
 
+const MODELING_3D_SKILL: &str = include_str!("../skills/studio-3d-modeling/SKILL.md");
+const MODELING_3D_TOPOLOGY: &str = include_str!("../skills/studio-3d-modeling/topology-and-pbr.md");
+const MODELING_3D_BLENDER: &str = include_str!("../skills/studio-3d-modeling/blender-bpy-bridge.md");
+
+const PHYSICS_SIM_SKILL: &str = include_str!("../skills/studio-physics-sim/SKILL.md");
+const PHYSICS_SIM_RAPIER: &str = include_str!("../skills/studio-physics-sim/rapier-patterns.md");
+
+const CHAR_ANIM_SKILL: &str = include_str!("../skills/studio-character-animation/SKILL.md");
+const CHAR_ANIM_RIGGING: &str =
+    include_str!("../skills/studio-character-animation/rigging-and-blending.md");
+
+const MOTION_GFX_SKILL: &str = include_str!("../skills/studio-motion-graphics/SKILL.md");
+const MOTION_GFX_CURVES: &str =
+    include_str!("../skills/studio-motion-graphics/choreography-and-curves.md");
+
+const PATH_TRACING_SKILL: &str = include_str!("../skills/studio-path-tracing/SKILL.md");
+const PATH_TRACING_SETUP: &str = include_str!("../skills/studio-path-tracing/pathtracer-setup.md");
+
+const VIDEO_EDITING_SKILL: &str = include_str!("../skills/studio-video-editing/SKILL.md");
+const VIDEO_EDITING_FFMPEG: &str = include_str!("../skills/studio-video-editing/ffmpeg-recipes.md");
+
+const SOUND_MIXING_SKILL: &str = include_str!("../skills/studio-sound-mixing/SKILL.md");
+const SOUND_MIXING_TARGETS: &str =
+    include_str!("../skills/studio-sound-mixing/mix-and-dsp-targets.md");
+
+const GAME_UI_SKILL: &str = include_str!("../skills/studio-game-ui/SKILL.md");
+const GAME_UI_LAYOUTS: &str = include_str!("../skills/studio-game-ui/hud-and-touch-layouts.md");
+
+const DEBUG_PROFILER_SKILL: &str = include_str!("../skills/studio-3d-debug-profiler/SKILL.md");
+const DEBUG_PROFILER_DIAG: &str =
+    include_str!("../skills/studio-3d-debug-profiler/diagnostics-and-budgets.md");
+
+const QA_RELEASE_SKILL: &str = include_str!("../skills/studio-qa-release/SKILL.md");
+const QA_RELEASE_METRICS: &str =
+    include_str!("../skills/studio-qa-release/release-gates-and-metrics.md");
+
 struct BuiltinStudioSkillSpec {
     id: &'static str,
     description: &'static str,
@@ -45,14 +86,17 @@ struct BuiltinStudioSkillSpec {
 const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
     BuiltinStudioSkillSpec {
         id: "studio-world-direction",
-        description: "Four-phase 3D world direction, lighting presets, layered build order, and multi-camera visual QA.",
+        description: "Four-phase 3D world direction, lighting presets, 10-point scorecard, LOD/instancing, and visual QA.",
         modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
         body: WORLD_DIRECTION_SKILL,
-        files: &[("presets.md", WORLD_DIRECTION_PRESETS)],
+        files: &[
+            ("presets.md", WORLD_DIRECTION_PRESETS),
+            ("visual-scorecard.md", WORLD_DIRECTION_SCORECARD),
+        ],
     },
     BuiltinStudioSkillSpec {
         id: "studio-shader-craft",
-        description: "WebGPU TSL/WGSL/GLSL shader craft, procedural VFX budgets, stylized water, and terminology atlas.",
+        description: "WebGPU TSL/WGSL/GLSL shader craft, procedural VFX recipes, budgets, water, and terminology atlas.",
         modules: &[
             StudioModuleId::Game,
             StudioModuleId::Spatial3d,
@@ -63,11 +107,12 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         files: &[
             ("terminology.md", SHADER_CRAFT_TERMINOLOGY),
             ("vfx-budgets.md", SHADER_CRAFT_BUDGETS),
+            ("vfx-recipes.md", SHADER_CRAFT_RECIPES),
         ],
     },
     BuiltinStudioSkillSpec {
         id: "studio-cinematic-threejs",
-        description: "Reference-to-3D look briefs, film-lens post-processing, shot schedules, and trailer mix targets.",
+        description: "Look briefs, film post-chain, weathered PBR, volumetric clouds, shot lists, and WebGL bug catalogue.",
         modules: &[
             StudioModuleId::Game,
             StudioModuleId::Video,
@@ -75,7 +120,10 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
             StudioModuleId::Spatial3d,
         ],
         body: CINEMATIC_THREEJS_SKILL,
-        files: &[("post-chain-and-shots.md", CINEMATIC_THREEJS_POST)],
+        files: &[
+            ("post-chain-and-shots.md", CINEMATIC_THREEJS_POST),
+            ("bug-catalogue-and-materials.md", CINEMATIC_THREEJS_BUGS),
+        ],
     },
     BuiltinStudioSkillSpec {
         id: "studio-pixel-lighting",
@@ -97,10 +145,111 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
     },
     BuiltinStudioSkillSpec {
         id: "studio-gameplay-systems",
-        description: "Fixed-timestep Three.js game loops, seeded RNG, Rapier physics, Canvas HUD states, and bot playtest hooks.",
+        description: "Fixed-step Three.js/2D game loops, PBR hygiene, game feel, Rapier parity, and browser playtest QA.",
         modules: &[StudioModuleId::Game],
         body: GAMEPLAY_SYSTEMS_SKILL,
         files: &[("playtest-rubric.md", GAMEPLAY_SYSTEMS_RUBRIC)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-3d-modeling",
+        description: "Procedural Three.js/GLTF modeling, topology, LOD/UV budgets, PBR ranges, and optional Blender bpy.",
+        modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
+        body: MODELING_3D_SKILL,
+        files: &[
+            ("topology-and-pbr.md", MODELING_3D_TOPOLOGY),
+            ("blender-bpy-bridge.md", MODELING_3D_BLENDER),
+        ],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-physics-sim",
+        description: "Deterministic Rapier 3D/2D and .physics.json rigid bodies, CCD, collision masks, joints, and raycasts.",
+        modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
+        body: PHYSICS_SIM_SKILL,
+        files: &[("rapier-patterns.md", PHYSICS_SIM_RAPIER)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-character-animation",
+        description: "GLTF skeletal AnimationMixer blending, morph targets, IK, root motion, and clean-room Spine 4.2.",
+        modules: &[
+            StudioModuleId::Game,
+            StudioModuleId::Spatial3d,
+            StudioModuleId::Video,
+        ],
+        body: CHAR_ANIM_SKILL,
+        files: &[("rigging-and-blending.md", CHAR_ANIM_RIGGING)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-motion-graphics",
+        description: "Spring and bezier motion design, Motion Canvas/Remotion scenes, dotLottie v2, and aspect reframing.",
+        modules: &[
+            StudioModuleId::Motion,
+            StudioModuleId::Video,
+            StudioModuleId::Design,
+        ],
+        body: MOTION_GFX_SKILL,
+        files: &[("choreography-and-curves.md", MOTION_GFX_CURVES)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-path-tracing",
+        description: "Progressive WebGPU/WebGL2 path tracing, three-gpu-pathtracer BVH workers, denoising, and Cycles MCP.",
+        modules: &[
+            StudioModuleId::Spatial3d,
+            StudioModuleId::Game,
+            StudioModuleId::Video,
+        ],
+        body: PATH_TRACING_SKILL,
+        files: &[("pathtracer-setup.md", PATH_TRACING_SETUP)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-video-editing",
+        description: "Timeline/.otio assembly, .cube LUT grading, captions, silence cuts, and opt-in ffmpeg mastering.",
+        modules: &[
+            StudioModuleId::Video,
+            StudioModuleId::Motion,
+            StudioModuleId::CourseDocs,
+        ],
+        body: VIDEO_EDITING_SKILL,
+        files: &[("ffmpeg-recipes.md", VIDEO_EDITING_FFMPEG)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-sound-mixing",
+        description: "Measurement-first .daw.json mixing, K-weighted LUFS, 3-band EQ, limiter, stems, and Foley recipes.",
+        modules: &[
+            StudioModuleId::Audio,
+            StudioModuleId::Video,
+            StudioModuleId::Game,
+        ],
+        body: SOUND_MIXING_SKILL,
+        files: &[("mix-and-dsp-targets.md", SOUND_MIXING_TARGETS)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-game-ui",
+        description: "Responsive game HUDs, overlays, mobile touch ergonomics, text-fit rules, and zero-HTML Canvas UI.",
+        modules: &[StudioModuleId::Game, StudioModuleId::Design],
+        body: GAME_UI_SKILL,
+        files: &[("hud-and-touch-layouts.md", GAME_UI_LAYOUTS)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-3d-debug-profiler",
+        description: "Three.js blank-canvas triage, HDR NaN guards, DPR resize fixes, memory audits, and draw-call budgets.",
+        modules: &[
+            StudioModuleId::Game,
+            StudioModuleId::Spatial3d,
+            StudioModuleId::Dev,
+        ],
+        body: DEBUG_PROFILER_SKILL,
+        files: &[("diagnostics-and-budgets.md", DEBUG_PROFILER_DIAG)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-qa-release",
+        description: "Release gates, canvas-pixel entropy checks, bot playtests, base paths, and regression baselines.",
+        modules: &[
+            StudioModuleId::Game,
+            StudioModuleId::Spatial3d,
+            StudioModuleId::Dev,
+        ],
+        body: QA_RELEASE_SKILL,
+        files: &[("release-gates-and-metrics.md", QA_RELEASE_METRICS)],
     },
 ];
 
@@ -184,12 +333,27 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 6);
+        assert_eq!(skills.len(), 16);
+        let mut index_bytes = 0usize;
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
             assert!(skill.model_invocable);
-            assert!(skill.description.as_deref().unwrap().len() <= 115);
+            let desc = skill.description.as_deref().unwrap();
+            assert!(
+                desc.len() <= 115,
+                "{} description len {} > 115",
+                skill.id,
+                desc.len()
+            );
+            index_bytes += format!("- {}: {desc}\n", skill.id).len();
             assert!(skill.body.len() <= MAX_EMBEDDED_BYTES);
+            for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
+                assert!(
+                    !skill.body.contains(banned),
+                    "{} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/rg/just)",
+                    skill.id
+                );
+            }
             assert!(!skill.supporting_files.is_empty());
             for name in &skill.supporting_files {
                 let text = skill
@@ -198,8 +362,19 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing embedded file {name} in {}", skill.id));
                 assert!(!text.trim().is_empty());
                 assert!(text.len() <= MAX_EMBEDDED_BYTES);
+                for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
+                    assert!(
+                        !text.contains(banned),
+                        "{}/{name} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/rg/just)",
+                        skill.id
+                    );
+                }
             }
         }
+        assert!(
+            index_bytes < 4096,
+            "skill index {index_bytes} bytes exceeds headroom target"
+        );
     }
 
     #[test]
@@ -216,6 +391,14 @@ mod tests {
                 "studio-cinematic-threejs",
                 "studio-pixel-lighting",
                 "studio-gameplay-systems",
+                "studio-3d-modeling",
+                "studio-physics-sim",
+                "studio-character-animation",
+                "studio-path-tracing",
+                "studio-sound-mixing",
+                "studio-game-ui",
+                "studio-3d-debug-profiler",
+                "studio-qa-release",
             ]
         );
 
@@ -229,11 +412,79 @@ mod tests {
                 "studio-shader-craft",
                 "studio-cinematic-threejs",
                 "studio-explainer-video",
+                "studio-character-animation",
+                "studio-motion-graphics",
+                "studio-path-tracing",
+                "studio-video-editing",
+                "studio-sound-mixing",
+            ]
+        );
+
+        let audio_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Audio])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(audio_ids, vec!["studio-sound-mixing"]);
+
+        let design_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Design])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(
+            design_ids,
+            vec![
+                "studio-pixel-lighting",
+                "studio-motion-graphics",
+                "studio-game-ui",
+            ]
+        );
+
+        let dev_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Dev])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(
+            dev_ids,
+            vec!["studio-3d-debug-profiler", "studio-qa-release"]
+        );
+
+        let motion_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Motion])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(
+            motion_ids,
+            vec![
+                "studio-shader-craft",
+                "studio-cinematic-threejs",
+                "studio-explainer-video",
+                "studio-motion-graphics",
+                "studio-video-editing",
+            ]
+        );
+
+        let spatial_ids: Vec<String> =
+            builtin_studio_skills_for_modules(&[StudioModule::Spatial3d])
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+        assert_eq!(
+            spatial_ids,
+            vec![
+                "studio-world-direction",
+                "studio-shader-craft",
+                "studio-cinematic-threejs",
+                "studio-3d-modeling",
+                "studio-physics-sim",
+                "studio-character-animation",
+                "studio-path-tracing",
+                "studio-3d-debug-profiler",
+                "studio-qa-release",
             ]
         );
 
         let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 6);
+        assert_eq!(all_ids.len(), 16);
 
         let mut skills = vec![SkillDefinition {
             id: "studio-shader-craft".to_string(),
@@ -249,7 +500,7 @@ mod tests {
             embedded_files: BTreeMap::new(),
         }];
         merge_builtin_studio_skills(&mut skills, &[StudioModule::Game]);
-        assert_eq!(skills.len(), 5);
+        assert_eq!(skills.len(), 13);
         let overridden = skills
             .iter()
             .find(|s| s.id == "studio-shader-craft")

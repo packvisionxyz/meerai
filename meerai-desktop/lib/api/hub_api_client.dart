@@ -222,6 +222,57 @@ class HubApiClient
     return HubWorkspaceCatalog.fromJson(json);
   }
 
+  Future<List<HubWorkspaceBinaryStatus>> listWorkspaceBinaries(
+    String workspace,
+  ) async {
+    final json = await _request(
+      'GET',
+      '/api/hub/workspaces/binaries',
+      query: {'workspace': workspace},
+    );
+    if (json is! Map) return const [];
+    final raw = json['binaries'];
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => HubWorkspaceBinaryStatus.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<HubWorkspaceBinaryStatus> installWorkspaceBinary({
+    required String workspace,
+    required String binaryId,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/binaries/install',
+      body: {
+        'workspace': workspace,
+        'binary_id': binaryId,
+      },
+    ) as Map<String, dynamic>;
+    return HubWorkspaceBinaryStatus.fromJson(json);
+  }
+
+  Future<HubWorkspaceBinaryStatus> removeWorkspaceBinary({
+    required String workspace,
+    required String binaryId,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/binaries/remove',
+      body: {
+        'workspace': workspace,
+        'binary_id': binaryId,
+      },
+    ) as Map<String, dynamic>;
+    return HubWorkspaceBinaryStatus.fromJson(json);
+  }
+
   Future<List<WorkspaceEnvEntry>> listWorkspaceEnv(String workspace) async {
     final json = await _request(
       'GET',
@@ -2061,5 +2112,57 @@ class HubApiClient
   void close() {
     _latestTurnIds.clear();
     _transport.close();
+  }
+}
+
+class HubWorkspaceBinaryStatus {
+  const HubWorkspaceBinaryStatus({
+    required this.id,
+    required this.label,
+    required this.description,
+    required this.replaces,
+    required this.executable,
+    required this.preferredRelPath,
+    required this.source,
+    this.resolvedPath,
+    required this.workspaceBinPath,
+    this.cacheBinPath,
+    this.recommendedHosts = const [],
+    this.installable = false,
+  });
+
+  final String id;
+  final String label;
+  final String description;
+  final String replaces;
+  final String executable;
+  final String preferredRelPath;
+  final String source;
+  final String? resolvedPath;
+  final String workspaceBinPath;
+  final String? cacheBinPath;
+  final List<String> recommendedHosts;
+  final bool installable;
+
+  bool get isInstalledInWorkspace => source == 'workspace';
+
+  factory HubWorkspaceBinaryStatus.fromJson(Map<String, dynamic> json) {
+    final hosts = json['recommended_hosts'];
+    return HubWorkspaceBinaryStatus(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      replaces: json['replaces']?.toString() ?? '',
+      executable: json['executable']?.toString() ?? '',
+      preferredRelPath: json['preferred_rel_path']?.toString() ?? '',
+      source: json['source']?.toString() ?? 'none',
+      resolvedPath: json['resolved_path']?.toString(),
+      workspaceBinPath: json['workspace_bin_path']?.toString() ?? '',
+      cacheBinPath: json['cache_bin_path']?.toString(),
+      recommendedHosts: hosts is List
+          ? hosts.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      installable: json['installable'] == true,
+    );
   }
 }

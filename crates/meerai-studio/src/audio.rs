@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use meerai_studio_core::audio::{
-    AudioAnalysisReport, WavBuffer, analyze_audio, apply_transcript_ripple_cut, bounce_daw_to_wav,
-    decode_wav, parse_daw_project,
+    AudioAnalysisReport, WavBuffer, analyze_audio, apply_transcript_ripple_cut, bounce_daw_stems,
+    bounce_daw_to_wav, decode_wav, parse_daw_project,
 };
 use meerai_studio_core::kernel::sha256_hex;
 
@@ -17,6 +17,7 @@ pub struct StudioAudioBounceOutput {
     pub wav_size_bytes: usize,
     pub sha256: String,
     pub written_rel_path: Option<String>,
+    pub stem_paths: Vec<String>,
     pub analysis: AudioAnalysisReport,
 }
 
@@ -44,6 +45,17 @@ impl StudioEngine {
         asset_id: Option<&str>,
         raw_daw: Option<&str>,
         output_rel_path: Option<&str>,
+    ) -> Result<StudioAudioBounceOutput, StudioError> {
+        self.bounce_daw_project_with_stems(project_id, asset_id, raw_daw, output_rel_path, false)
+    }
+
+    pub fn bounce_daw_project_with_stems(
+        &self,
+        project_id: &str,
+        asset_id: Option<&str>,
+        raw_daw: Option<&str>,
+        output_rel_path: Option<&str>,
+        export_stems: bool,
     ) -> Result<StudioAudioBounceOutput, StudioError> {
         let project = self.get_project(project_id)?;
         let daw_text = if let Some(id) = asset_id {
@@ -76,11 +88,7 @@ impl StudioEngine {
         let bounced = bounce_daw_to_wav(&daw, &clip_buffers)?;
         let sha256 = sha256_hex(&bounced.wav_bytes);
         let written_rel_path = if let Some(out_rel) = output_rel_path {
-            if out_rel.contains("..") || out_rel.starts_with('/') || out_rel.contains('\0') {
-                return Err(StudioError::Forbidden(
-                    "invalid bounce output path".to_string(),
-                ));
-            }
+            validate_rel_audio_out(out_rel)?;
             let target = std::path::Path::new(&project.root_path).join(out_rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
@@ -90,10 +98,27 @@ impl StudioEngine {
         } else {
             None
         };
+        let mut stem_paths = Vec::new();
+        if export_stems {
+            let safe_daw_id = sanitize_stem_segment(&daw.id);
+            let stems_dir_rel = format!("assets/audio/stems/{safe_daw_id}");
+            for stem in bounce_daw_stems(&daw, &clip_buffers)? {
+                let safe_track = sanitize_stem_segment(&stem.track_id);
+                let stem_rel = format!("{stems_dir_rel}/{safe_track}.wav");
+                validate_rel_audio_out(&stem_rel)?;
+                let target = std::path::Path::new(&project.root_path).join(&stem_rel);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                write_file_atomic(&target, &stem.wav_bytes)?;
+                stem_paths.push(stem_rel);
+            }
+        }
         Ok(StudioAudioBounceOutput {
             wav_size_bytes: bounced.wav_bytes.len(),
             sha256,
             written_rel_path,
+            stem_paths,
             analysis: bounced.analysis,
         })
     }
@@ -130,6 +155,39 @@ impl StudioEngine {
             crossfade_ms,
         )?;
         serde_json::to_string_pretty(&updated).map_err(|e| StudioError::Internal(e.to_string()))
+    }
+}
+
+fn validate_rel_audio_out(out_rel: &str) -> Result<(), StudioError> {
+    if out_rel.trim().is_empty()
+        || out_rel.contains("..")
+        || out_rel.starts_with('/')
+        || out_rel.starts_with('\\')
+        || out_rel.contains('\0')
+    {
+        return Err(StudioError::Forbidden(
+            "invalid bounce output path".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn sanitize_stem_segment(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "stem".to_string()
+    } else {
+        trimmed.to_string()
     }
 }
 

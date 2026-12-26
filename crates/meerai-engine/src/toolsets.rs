@@ -272,6 +272,7 @@ impl CapabilityToolsToolset {
     fn allowed(&self, fn_name: &str) -> bool {
         if fn_name == "question-ask"
             || fn_name == "hub-request_permission"
+            || fn_name == "hub-list_binaries"
             || fn_name == "hub-env_get"
             || fn_name == "hub-env_set"
             || fn_name == "subagent-run"

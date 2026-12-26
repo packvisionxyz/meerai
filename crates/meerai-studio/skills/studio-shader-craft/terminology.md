@@ -6,6 +6,12 @@ Compact lookup for naming, prompting, and implementing procedural shaders and ma
 | --- | --- | --- | --- |
 | Fresnel / Rim Light | Grazing-angle edge glow on silhouettes | `pow(1.0 - max(dot(N, V), 0.0), power)` | `rimColor`, `rimPower`, `rimStrength` |
 | Noise Dissolve / Erosion | Animated burn-away with glowing edge | Discard or alpha-mask `noise < threshold`; color band `[threshold, threshold + edgeWidth]` | `dissolve`, `edgeWidth`, `edgeColor`, `noiseScale` |
+| Ember Carbonization | Advancing burn front with char and glowing seam | Object-space fBM split into raw / charcoal (`rough=0.92`) / HDR orange seam | `burnProgress`, `glowWidth`, `emberColor` |
+| Basalt Extrusion | Rising volcanic or crystal column spikes | Tapered prism displaced by staggered `easeOutBack` + crack emissive | `riseProgress`, `crackGlow`, `tipTint` |
+| Vertex Shatter | Single-draw exploding geometry chunks | Per-chunk `aCenter` & `aRand` attributes displaced ballistically in vertex shader | `shatterTime`, `gravity`, `spinSpeed` |
+| Heat Haze / Refraction | Shimmering hot-air or shockwave warp | Half-res scene copy sampled with dual-phase noise UV offset and border fade | `hazeStrength`, `flowSpeed`, `softRadius` |
+| Wetness Mask | Darkened porous surfaces and glossy puddles | Lower albedo (`*0.48`) and roughness (`0.06..0.35`) weighted by `worldNormal.y` | `wetness`, `puddleHeight`, `rippleScale` |
+| Anisotropic Brushed Metal | Elongated specular streak along grain | Ward/Kajiya-Kay stretched highlight using surface tangent vector `T` | `anisotropy`, `grainDir`, `roughness` |
 | Triplanar Mapping | Seamless textures on steep cliffs without UV stretching | Blend `xy`, `xz`, `yz` projections using `pow(abs(N), sharpness)` | `tileScale`, `blendSharpness` |
 | Parallax Occlusion | Fake depth on brick, cobble, or relief surfaces | Raymarch view vector in tangent space against height map | `heightScale`, `minSteps`, `maxSteps` |
 | Vertex Wind Sway | Organic grass, leaf, and banner movement | Offset XZ by `sin(t * speed + worldPos.x * freq) * heightMask` | `windDir`, `windSpeed`, `windStrength` |

@@ -159,6 +159,7 @@ string_enum!(HubPermissionRequestKind {
     Subagent => "subagent",
     Tool => "tool",
     Network => "network",
+    Binary => "binary",
 });
 
 string_enum!(HubPermissionRequestStatus {

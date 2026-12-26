@@ -31,6 +31,7 @@ pub const ACTION_WORKSPACE_TRUST: &str = "workspace.trust";
 pub const ACTION_WORKSPACE_UNTRUST: &str = "workspace.untrust";
 pub const ACTION_WORKSPACE_LINK: &str = "workspace.link";
 pub const ACTION_WORKSPACE_HOLD: &str = "workspace.hold";
+pub const ACTION_WORKSPACE_BINARY: &str = "workspace.binary";
 pub const ACTION_MCP_TOOL_CALL: &str = "mcp.tool_call";
 pub const ACTION_MCP_DENIED: &str = "mcp.denied";
 pub const ACTION_CONNECTOR_SAVE: &str = "connector.save";

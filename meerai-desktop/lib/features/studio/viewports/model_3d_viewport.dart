@@ -121,8 +121,11 @@ class _Model3DViewportState extends State<Model3DViewport> {
     try {
       final count = await client.captureTurntable(
         widget.projectId,
+        assetId: _activeModel?.id,
         sceneId: widget.spatialMode ? 'spatial_stage' : 'model_preview',
         colorway: _colorway,
+        width: 256,
+        height: 256,
       );
       if (!mounted) return;
       setState(() {

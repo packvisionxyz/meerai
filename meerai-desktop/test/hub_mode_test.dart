@@ -43,12 +43,15 @@ class FakeHubApiClient extends HubApiClient {
   final List<HubEnvRequest> envRequests = [];
   final List<HubTrigger> triggers = [];
   final List<HubMemory> memories = [];
+  final List<HubWorkspaceBinaryStatus> workspaceBinaries = [];
   HubWorkspaceCatalog? catalog;
 
   final List<(String sessionId, String requestId, String decision)> decisions =
       [];
   final List<String?> permissionStatusQueries = [];
   final List<String?> envStatusQueries = [];
+  final List<(String workspace, String binaryId)> installedBinaries = [];
+  final List<(String workspace, String binaryId)> removedBinaries = [];
   final List<String> deletedThreads = [];
   final List<(String sessionId, String? focus, String? scope)>
       summarizedDeletedThreads = [];
@@ -111,6 +114,92 @@ class FakeHubApiClient extends HubApiClient {
   @override
   Future<List<HubInboxItem>> listInbox({String? workspace}) async =>
       List.unmodifiable(inboxItems);
+
+  @override
+  Future<List<HubWorkspaceBinaryStatus>> listWorkspaceBinaries(
+    String workspace,
+  ) async => List.unmodifiable(workspaceBinaries);
+
+  @override
+  Future<HubWorkspaceBinaryStatus> installWorkspaceBinary({
+    required String workspace,
+    required String binaryId,
+  }) async {
+    installedBinaries.add((workspace, binaryId));
+    final idx = workspaceBinaries.indexWhere((b) => b.id == binaryId);
+    final updated = idx >= 0
+        ? HubWorkspaceBinaryStatus(
+            id: workspaceBinaries[idx].id,
+            label: workspaceBinaries[idx].label,
+            description: workspaceBinaries[idx].description,
+            replaces: workspaceBinaries[idx].replaces,
+            executable: workspaceBinaries[idx].executable,
+            preferredRelPath: workspaceBinaries[idx].preferredRelPath,
+            source: 'workspace',
+            resolvedPath: workspaceBinaries[idx].workspaceBinPath,
+            workspaceBinPath: workspaceBinaries[idx].workspaceBinPath,
+            cacheBinPath: workspaceBinaries[idx].cacheBinPath,
+            recommendedHosts: workspaceBinaries[idx].recommendedHosts,
+            installable: workspaceBinaries[idx].installable,
+          )
+        : HubWorkspaceBinaryStatus(
+            id: binaryId,
+            label: binaryId,
+            description: '',
+            replaces: '',
+            executable: binaryId,
+            preferredRelPath: '.meerai/bin/$binaryId',
+            source: 'workspace',
+            resolvedPath: '$workspace/.meerai/bin/$binaryId',
+            workspaceBinPath: '$workspace/.meerai/bin/$binaryId',
+            installable: true,
+          );
+    if (idx >= 0) {
+      workspaceBinaries[idx] = updated;
+    } else {
+      workspaceBinaries.add(updated);
+    }
+    return updated;
+  }
+
+  @override
+  Future<HubWorkspaceBinaryStatus> removeWorkspaceBinary({
+    required String workspace,
+    required String binaryId,
+  }) async {
+    removedBinaries.add((workspace, binaryId));
+    final idx = workspaceBinaries.indexWhere((b) => b.id == binaryId);
+    final updated = idx >= 0
+        ? HubWorkspaceBinaryStatus(
+            id: workspaceBinaries[idx].id,
+            label: workspaceBinaries[idx].label,
+            description: workspaceBinaries[idx].description,
+            replaces: workspaceBinaries[idx].replaces,
+            executable: workspaceBinaries[idx].executable,
+            preferredRelPath: workspaceBinaries[idx].preferredRelPath,
+            source: 'hub_cache',
+            resolvedPath: workspaceBinaries[idx].cacheBinPath,
+            workspaceBinPath: workspaceBinaries[idx].workspaceBinPath,
+            cacheBinPath: workspaceBinaries[idx].cacheBinPath,
+            recommendedHosts: workspaceBinaries[idx].recommendedHosts,
+            installable: workspaceBinaries[idx].installable,
+          )
+        : HubWorkspaceBinaryStatus(
+            id: binaryId,
+            label: binaryId,
+            description: '',
+            replaces: '',
+            executable: binaryId,
+            preferredRelPath: '.meerai/bin/$binaryId',
+            source: 'none',
+            workspaceBinPath: '$workspace/.meerai/bin/$binaryId',
+            installable: true,
+          );
+    if (idx >= 0) {
+      workspaceBinaries[idx] = updated;
+    }
+    return updated;
+  }
 
   @override
   Future<List<HubPermissionRequest>> listPermissionRequests({

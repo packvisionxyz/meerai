@@ -2455,10 +2455,18 @@ mod tests {
                 "alpha",
                 "beta",
                 "gamma",
+                "studio-3d-debug-profiler",
+                "studio-3d-modeling",
+                "studio-character-animation",
                 "studio-cinematic-threejs",
+                "studio-game-ui",
                 "studio-gameplay-systems",
+                "studio-path-tracing",
+                "studio-physics-sim",
                 "studio-pixel-lighting",
+                "studio-qa-release",
                 "studio-shader-craft",
+                "studio-sound-mixing",
                 "studio-world-direction",
             ]
         );

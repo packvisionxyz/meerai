@@ -22,7 +22,8 @@ pub use spatial::{ColorwayVariant, Spatial3dConfig, evaluate_camera_path};
 pub use spine::{
     SPINE_LICENSE_NOTICE, SpineBone, SpineBonePose, SpineClippingAttachment, SpineEditOp,
     SpineIkConstraint, SpinePathConstraint, SpinePhysicsConstraint, SpinePoseResult, SpineSkeleton,
-    SpineTransformConstraint, evaluate_spine_pose, parse_spine_skeleton, solve_two_bone_ik,
+    SpineTransformConstraint, animation_names, evaluate_spine_pose, parse_spine_skeleton,
+    solve_two_bone_ik,
 };
 pub use vfx::{
     VfxDocument, VfxFlipbookSpec, VfxGpuTier, VfxPartSpec, VfxPhase, VfxValidationReport,
