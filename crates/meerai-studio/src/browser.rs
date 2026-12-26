@@ -1253,6 +1253,10 @@ impl StudioEngine {
                 });
             }
 
+            if req.save_snapshots && captures.iter().any(|c| c.snapshot_id.is_some()) {
+                let _ = self.reindex_project(project_id);
+            }
+
             Ok(StudioBrowserProbeReport {
                 url,
                 browser_path: binary_path,

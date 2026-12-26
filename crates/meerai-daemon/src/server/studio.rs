@@ -48,6 +48,7 @@ use meerai_protocol::studio::{
     StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
     StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
     StudioSnapshotDto, StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto,
+    StudioTicketCommitDto,
     StudioThreadsResponse, StudioTicketHistoryEntryDto, StudioWorkerDto, StudioWorkersResponse,
     TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
     TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
@@ -844,6 +845,8 @@ async fn dispatch_get(
                                 level: entry.level,
                                 source: entry.source,
                                 message: entry.message,
+                                job_id: entry.job_id,
+                                subtask_id: entry.subtask_id,
                             })
                             .collect();
                         let history = cr
@@ -856,13 +859,14 @@ async fn dispatch_get(
                                 summary: h.summary.clone(),
                             })
                             .collect();
+                        let mut change_request =
+                            map_change_request_with_subtasks(cr, subtasks.clone());
+                        change_request.review_queue_position =
+                            mount.engine.review_queue_position(project_id, cr_id);
                         json_response(
                             StatusCode::OK,
                             &StudioChangeRequestDetailResponse {
-                                change_request: map_change_request_with_subtasks(
-                                    cr,
-                                    subtasks.clone(),
-                                ),
+                                change_request,
                                 subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
                                 jobs,
                                 logs,
@@ -982,7 +986,7 @@ async fn dispatch_post(
             match mount.engine.open_project(Path::new(&body.root_path)) {
                 Ok(OpenStudioProjectOutcome::AlreadyRegistered(project)) => {
                     let _ = mount.engine.start_project_watcher(&project.id, None);
-                    let _ = mount.engine.resume_active_change_requests(&project.id);
+                    let _ = mount.engine.reconcile_interrupted_change_requests(&project.id);
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -996,7 +1000,7 @@ async fn dispatch_post(
                 }
                 Ok(OpenStudioProjectOutcome::Opened(project)) => {
                     let _ = mount.engine.start_project_watcher(&project.id, None);
-                    let _ = mount.engine.resume_active_change_requests(&project.id);
+                    let _ = mount.engine.reconcile_interrupted_change_requests(&project.id);
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -2631,12 +2635,12 @@ async fn dispatch_post(
                         label: body.label,
                         discipline_group: body.discipline_group,
                         summary: body.summary,
-                        instructions: body.instructions,
                         tool_profile: body.tool_profile,
                         approval_mode: body.approval_mode,
                         mcp_servers: body.mcp_servers,
                         max_cost_usd: body.max_cost_usd,
                     },
+                    Some(body.instructions.as_str()),
                 ) {
                     Ok(role) => json_response(StatusCode::OK, &role),
                     Err(err) => studio_err_response(err),
@@ -3160,7 +3164,71 @@ async fn dispatch_post(
                     body.column_id,
                     None,
                 ) {
-                    Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
+                    Ok(cr) => {
+                        let cr = if !body.depends_on.is_empty() || !body.owned_paths.is_empty() {
+                            mount
+                                .engine
+                                .update_change_request(
+                                    project_id,
+                                    &cr.id,
+                                    StudioChangeRequestPatch {
+                                        depends_on: (!body.depends_on.is_empty())
+                                            .then_some(body.depends_on),
+                                        owned_paths: (!body.owned_paths.is_empty())
+                                            .then_some(body.owned_paths),
+                                        ..Default::default()
+                                    },
+                                )
+                                .unwrap_or(cr)
+                        } else {
+                            cr
+                        };
+                        json_response(
+                            StatusCode::CREATED,
+                            &map_change_request_for_mount(mount, cr),
+                        )
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/change-requests/schedule-bulk")
+            {
+                let body: meerai_protocol::studio::BulkScheduleStudioCrsRequest =
+                    match parse_optional_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                let schedule = match body.schedule.as_deref() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match meerai_studio::StudioCrScheduleMode::parse(raw) {
+                            Ok(s) => s,
+                            Err(err) => return studio_err_response(err),
+                        }
+                    }
+                    _ => meerai_studio::StudioCrScheduleMode::Auto,
+                };
+                return match mount
+                    .engine
+                    .schedule_backlog_change_requests(project_id, schedule, body.cr_ids)
+                    .await
+                {
+                    Ok(outcome) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::BulkScheduleStudioCrsResponse {
+                            started: outcome
+                                .started
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                            queued: outcome
+                                .queued
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                            skipped: outcome.skipped,
+                        },
+                    ),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -4060,6 +4128,8 @@ async fn dispatch_patch(
                 title: body.title,
                 brief: body.brief,
                 acceptance_criteria: body.acceptance_criteria,
+                depends_on: body.depends_on,
+                owned_paths: body.owned_paths,
                 status,
                 priority,
                 assignee,
@@ -4408,7 +4478,9 @@ fn map_change_request_for_mount(
         .engine
         .list_cr_subtasks(&cr.project_id, &cr.id)
         .unwrap_or_default();
-    map_change_request_with_subtasks(cr, subtasks)
+    let mut dto = map_change_request_with_subtasks(cr, subtasks);
+    dto.review_queue_position = mount.engine.review_queue_position(&dto.project_id, &dto.id);
+    dto
 }
 
 fn map_change_request_with_subtasks(
@@ -4423,6 +4495,9 @@ fn map_change_request_with_subtasks(
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
+        depends_on: cr.depends_on,
+        owned_paths: cr.owned_paths,
+        review_queue_position: None,
         status: cr.status.as_str().to_string(),
         priority: cr.priority.as_str().to_string(),
         assignee: cr.assignee,
@@ -4434,6 +4509,16 @@ fn map_change_request_with_subtasks(
         head_checkpoint_id: cr.head_checkpoint_id,
         thread_id: cr.thread_id,
         commit_sha: cr.commit_sha,
+        commits: cr
+            .commits
+            .into_iter()
+            .map(|c| StudioTicketCommitDto {
+                sha: c.sha,
+                short_sha: c.short_sha,
+                summary: c.summary,
+                committed_at_ms: c.committed_at_ms,
+            })
+            .collect(),
         review_round: cr.review_round,
         last_review_verdict: cr.last_review_verdict.map(|v| v.as_str().to_string()),
         last_review_summary: cr.last_review_summary,
@@ -7132,6 +7217,8 @@ mod tests {
                 brief: "Build initial hero scene".to_string(),
                 milestone_id: Some(ms.id.clone()),
                 acceptance_criteria: vec!["Loads cleanly".to_string()],
+                depends_on: Vec::new(),
+                owned_paths: Vec::new(),
                 status: None,
                 priority: None,
                 assignee: None,
@@ -7302,6 +7389,8 @@ mod tests {
                 brief: "Test 409".to_string(),
                 milestone_id: None,
                 acceptance_criteria: vec![],
+                depends_on: Vec::new(),
+                owned_paths: Vec::new(),
                 status: None,
                 priority: None,
                 assignee: None,
@@ -7537,8 +7626,8 @@ mod tests {
                 None,
                 "product-manager",
                 meerai_store::StudioPermissionKind::Network,
-                "registry.npmjs.org",
-                "install three",
+                "api.example.com",
+                "fetch external spec",
             )
             .unwrap();
 
@@ -7563,8 +7652,12 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(initial_net.mode, "deny");
-        assert!(initial_net.allowlist.is_empty());
+        assert_eq!(initial_net.mode, "allowlist");
+        assert!(
+            initial_net
+                .allowlist
+                .contains(&r"^registry\.npmjs\.org$".to_string())
+        );
 
         let bins: StudioBinariesResponse = client
             .get(format!("{base}/api/studio/projects/{}/binaries", proj.id))
@@ -7634,6 +7727,11 @@ mod tests {
             updated_net
                 .allowlist
                 .contains(&r"^registry\.npmjs\.org$".to_string())
+        );
+        assert!(
+            updated_net
+                .allowlist
+                .contains(&r"^api\.example\.com$".to_string())
         );
 
         let nr_after: StudioNeedsReviewResponse = client
@@ -7763,6 +7861,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(exec1.status, "in_progress");
+
+        for _ in 0..50 {
+            let jobs = engine.list_cr_jobs(&proj.id, &cr1.id).unwrap_or_default();
+            let active = jobs.iter().any(|j| {
+                matches!(
+                    j.status,
+                    meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+                )
+            });
+            if !active {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr1.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InProgress),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         let exec2: StudioChangeRequestDto = client
             .post(format!(
@@ -8190,6 +8312,26 @@ mod tests {
         let proj_root = std::path::PathBuf::from(&proj.root_path);
         std::fs::write(proj_root.join("scoped.txt"), "hello\n").unwrap();
         std::fs::write(proj_root.join("other.txt"), "leave me\n").unwrap();
+        for bad_msg in [
+            "Add scoped file",
+            "feat: missing scope (DEF-1)",
+            "feat(src): missing ticket",
+        ] {
+            let bad_res = client
+                .post(format!(
+                    "{base}/api/studio/projects/{}/changes/commit",
+                    proj.id
+                ))
+                .header("Origin", &origin)
+                .json(&StudioGitCommitRequest {
+                    message: bad_msg.to_string(),
+                    paths: Some(vec!["scoped.txt".to_string()]),
+                })
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(bad_res.status(), reqwest::StatusCode::BAD_REQUEST);
+        }
         let commit_resp: StudioGitCommitResponse = client
             .post(format!(
                 "{base}/api/studio/projects/{}/changes/commit",
@@ -8197,7 +8339,7 @@ mod tests {
             ))
             .header("Origin", &origin)
             .json(&StudioGitCommitRequest {
-                message: "Add scoped file".to_string(),
+                message: format!("feat(src): add scoped file ({})", cr1.issue_key),
                 paths: Some(vec!["scoped.txt".to_string()]),
             })
             .send()
@@ -8228,6 +8370,153 @@ mod tests {
                 .iter()
                 .any(|e| e.path == "scoped.txt")
         );
+
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn studio_bulk_schedule_deps_and_review_queue_http_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("bulk-review-proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let agent_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_opener: Arc<dyn SessionOpener> = Arc::new(TestOpener::new(Vec::new()));
+        let studio_registry = SessionRegistry::new();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: Some(tmp.path().join("cfg")),
+                data_dir: Some(tmp.path().join("data")),
+            },
+            store,
+            Arc::clone(&studio_opener),
+            Arc::clone(&studio_registry),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(meerai_studio::CreateStudioProjectInput {
+                name: "Bulk Review".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let mut cfg = ServeConfig::local_loopback("127.0.0.1:0".parse().unwrap(), ServeAuth::None);
+        cfg.studio = Some(StudioMountConfig {
+            engine: engine.clone(),
+            opener: studio_opener,
+            registry: studio_registry,
+        });
+        let server = start_server(cfg, agent_opener, SessionRegistry::new())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr);
+        let origin = base.clone();
+        let client = reqwest::Client::new();
+
+        let cr1: StudioChangeRequestDto = client
+            .post(format!("{base}/api/studio/projects/{}/change-requests", proj.id))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "title": "Audio",
+                "brief": "Audio engine",
+                "ownedPaths": ["src/audio/**"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cr1.owned_paths, vec!["src/audio/**"]);
+
+        let cr2: StudioChangeRequestDto = client
+            .post(format!("{base}/api/studio/projects/{}/change-requests", proj.id))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "title": "Physics",
+                "brief": "Physics engine",
+                "ownedPaths": ["src/physics/**"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let cr3: StudioChangeRequestDto = client
+            .post(format!("{base}/api/studio/projects/{}/change-requests", proj.id))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "title": "Wire",
+                "brief": "Integrate",
+                "dependsOn": [cr1.issue_key, cr2.id],
+                "ownedPaths": ["src/main.ts"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cr3.depends_on, vec![cr1.id.clone(), cr2.id.clone()]);
+
+        let bulk: meerai_protocol::studio::BulkScheduleStudioCrsResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/schedule-bulk",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({ "schedule": "auto" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let started_ids: Vec<_> = bulk.started.iter().map(|c| c.id.as_str()).collect();
+        let queued_ids: Vec<_> = bulk.queued.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(started_ids, vec![cr1.id.as_str(), cr2.id.as_str()]);
+        assert_eq!(queued_ids, vec![cr3.id.as_str()]);
+
+        // Verify reviewQueuePosition is serialized for waiting In Review CRs.
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr1.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    last_review_verdict: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr2.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    last_review_verdict: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let listed: StudioChangeRequestsResponse = client
+            .get(format!("{base}/api/studio/projects/{}/change-requests", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed_cr2 = listed.change_requests.iter().find(|c| c.id == cr2.id).unwrap();
+        assert_eq!(listed_cr2.review_queue_position, Some(2));
 
         server.shutdown().await.unwrap();
     }

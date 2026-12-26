@@ -165,6 +165,7 @@ impl StudioEngine {
             })?;
             records.push(rec);
         }
+        let _ = self.reindex_project(project_id);
         Ok(records)
     }
 
@@ -195,7 +196,7 @@ impl StudioEngine {
         }
         write_file_atomic(&full, png_bytes)?;
         let id = format!("ssnap_{}", &sha[..16]);
-        Ok(self.store().studio().create_snapshot(NewStudioSnapshot {
+        let rec = self.store().studio().create_snapshot(NewStudioSnapshot {
             id,
             project_id: project_id.to_string(),
             asset_id: asset_id.map(ToOwned::to_owned),
@@ -207,7 +208,9 @@ impl StudioEngine {
             camera_json: None,
             anim_state_json: None,
             content_sha256: sha,
-        })?)
+        })?;
+        let _ = self.reindex_project(project_id);
+        Ok(rec)
     }
 
     pub fn simulate_project_physics(
@@ -347,6 +350,7 @@ impl StudioEngine {
             c
         };
         cmd.current_dir(&project.root_path)
+            .envs(self.project_shell_env(project_id))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
@@ -553,5 +557,32 @@ mod tests {
         assert!(saw_output, "expected playtest stdout to be captured");
         let stopped = engine.stop_playtest_run(&project.id, &run.id).unwrap();
         assert_eq!(stopped.state, StudioPlaytestState::Exited);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin_dir = crate::binaries::studio_project_bin_dir(&proj_dir);
+            fs::create_dir_all(&bin_dir).unwrap();
+            let probe = bin_dir.join("meerai-test-bin");
+            fs::write(&probe, "#!/bin/sh\necho from-project-bin\n").unwrap();
+            let mut perms = fs::metadata(&probe).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&probe, perms).unwrap();
+
+            let bin_run = engine
+                .start_playtest_run(&project.id, "meerai-test-bin", true)
+                .unwrap();
+            let mut saw_bin_output = false;
+            for _ in 0..40 {
+                let lines = engine.get_playtest_logs(&project.id, &bin_run.id).unwrap();
+                if lines.iter().any(|l| l.contains("from-project-bin")) {
+                    saw_bin_output = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert!(saw_bin_output, "expected bare .meerai/bin command to run");
+            let _ = engine.stop_playtest_run(&project.id, &bin_run.id);
+        }
     }
 }

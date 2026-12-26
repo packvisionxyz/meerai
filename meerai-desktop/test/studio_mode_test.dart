@@ -24,6 +24,7 @@ import 'package:meerai_desktop/features/studio/studio_project_settings_modal.dar
 import 'package:meerai_desktop/features/studio/studio_thread_scope.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
 import 'package:meerai_desktop/shell/shell_chrome_state.dart';
+import 'package:meerai_desktop/ui/shared/network_policy_editor.dart';
 import 'package:meerai_desktop/ui/widgets/chat_scroll.dart';
 import 'package:meerai_desktop/ui/widgets/list_row.dart';
 import 'package:meerai_desktop/features/studio/viewports/agent_flow_view.dart';
@@ -43,6 +44,7 @@ import 'package:meerai_desktop/features/studio/viewports/physics_sandbox_view.da
 import 'package:meerai_desktop/features/studio/viewports/prompt_arena_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/screen_designer_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/spine_editor_view.dart';
+import 'package:meerai_desktop/features/studio/viewports/studio_board_widgets.dart';
 import 'package:meerai_desktop/features/studio/viewports/sprite_workshop_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/constitution_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/studio_board_view.dart';
@@ -58,6 +60,7 @@ import 'package:meerai_desktop/ui/widgets/composer.dart';
 import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
 import 'package:meerai_desktop/ui/widgets/form_dialog.dart';
 import 'package:meerai_desktop/ui/widgets/settings_group.dart';
+import 'package:meerai_desktop/ui/widgets/tap_surface.dart';
 import 'package:meerai_desktop/ui/widgets/transcript.dart';
 
 import 'daemon_controller_test.dart';
@@ -3425,6 +3428,21 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-cr-stop-scr_1')));
       await tester.pumpAndSettle();
       expect(client.stoppedCrId, 'scr_1');
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-col-in_progress')),
+          matching: find.byKey(const Key('studio-cr-card-scr_1')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-col-todo')),
+          matching: find.byKey(const Key('studio-cr-card-scr_1')),
+        ),
+        findsNothing,
+      );
+      expect(find.text('Paused'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
       await tester.pumpAndSettle();
@@ -3498,9 +3516,427 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
 
       expect(ctrl.boardRevision, 2);
+      expect(ctrl.crDetailRevision, 2);
       expect(ctrl.needsReviewRevision, 1);
       expect(find.text('MVP Launch'), findsOneWidget);
       expect(find.text('Add title screen'), findsOneWidget);
+
+      client.emitEvent(
+        '{"type":"change_request_updated","data":{"project_id":"stu_live","change_request_id":"scr_pm_1","status":"log"}}',
+      );
+      await tester.pumpAndSettle();
+
+      expect(ctrl.boardRevision, 2);
+      expect(ctrl.needsReviewRevision, 1);
+      expect(ctrl.crDetailRevision, 3);
+
+      client.emitEvent(
+        '{"type":"change_request_updated","data":{"project_id":"stu_live","change_request_id":"scr_pm_1","status":"in_review"}}',
+      );
+      await tester.pumpAndSettle();
+
+      expect(ctrl.boardRevision, 3);
+      expect(ctrl.needsReviewRevision, 2);
+      expect(ctrl.crDetailRevision, 4);
+    },
+  );
+
+  testWidgets(
+    'StudioBoardView supports dual scrollbars, Spacebar + drag pan, Hand toggle, and Figma zoom controls',
+    (tester) async {
+      tester.view.physicalSize = const Size(700, 420);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _LiveBoardSseMockClient(
+        target: ServerTarget.local(port: 28881),
+      );
+      addTearDown(client.dispose);
+      client.changeRequests = [
+        for (var i = 0; i < 8; i++)
+          StudioChangeRequestInfo(
+            id: 'scr_pan_$i',
+            projectId: 'stu_live',
+            issueKey: 'KAN-${i + 1}',
+            title: 'Pan test card $i',
+            brief: 'Card description for scrolling vertically',
+            status: 'planned',
+            executionMode: 'checkpoint_direct',
+          ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(
+              client: client,
+              projectId: 'stu_live',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('studio-board-v-scrollbar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-board-h-scrollbar')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsNothing,
+      );
+
+      final vScroll = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-v-scroll')),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      final hScroll = tester.state<ScrollableState>(
+        find.descendant(
+          of: find.byKey(const Key('studio-board-h-scroll')),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      expect(vScroll.position.maxScrollExtent, greaterThan(0));
+      expect(hScroll.position.maxScrollExtent, greaterThan(0));
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsOneWidget,
+      );
+
+      final center = tester.getCenter(
+        find.byKey(const Key('studio-board-pan-overlay')),
+      );
+      final gesture = await tester.startGesture(center);
+      await gesture.moveBy(const Offset(-120, -100));
+      await gesture.up();
+      await tester.pump();
+
+      expect(hScroll.position.pixels, greaterThan(0));
+      expect(vScroll.position.pixels, greaterThan(0));
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsNothing,
+      );
+
+      for (final keyName in const [
+        'studio-board-pan-toggle',
+        'studio-board-zoom-out',
+        'studio-board-zoom-reset',
+        'studio-board-zoom-in',
+      ]) {
+        expect(
+          tester.widget(find.byKey(Key(keyName))),
+          isA<TapSurface>(),
+        );
+      }
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+
+      Color? animatedFillFor(String keyName) {
+        final animated = tester.widget<AnimatedContainer>(
+          find
+              .descendant(
+                of: find.byKey(Key(keyName)),
+                matching: find.byType(AnimatedContainer),
+              )
+              .first,
+        );
+        return (animated.decoration as BoxDecoration?)?.color;
+      }
+
+      await mouse.moveTo(
+        tester.getCenter(find.byKey(const Key('studio-board-pan-toggle'))),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      final panHoverColor = animatedFillFor('studio-board-pan-toggle');
+      expect(panHoverColor, isNotNull);
+      expect(panHoverColor!.a, greaterThan(0));
+
+      await mouse.moveTo(
+        tester.getCenter(find.byKey(const Key('studio-board-zoom-in'))),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      final zoomInHoverColor = animatedFillFor('studio-board-zoom-in');
+      expect(zoomInHoverColor, isNotNull);
+      expect(zoomInHoverColor!.a, greaterThan(0));
+
+      await tester.tap(find.byKey(const Key('studio-board-zoom-out')));
+      await tester.pump();
+      expect(find.text('90%'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-board-zoom-in')));
+      await tester.tap(find.byKey(const Key('studio-board-zoom-in')));
+      await tester.pump();
+      expect(find.text('110%'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-board-zoom-reset')));
+      await tester.pump();
+      expect(find.text('100%'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-board-pan-toggle')));
+      await tester.pump();
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsOneWidget,
+      );
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsNothing,
+      );
+
+      await tester.tap(find.byKey(const Key('studio-board-search-input')));
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(
+        find.byKey(const Key('studio-board-pan-overlay')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'CrDetailDialog live-updates subtask transitions, auto-follows running log tab, and enters AI review state',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const st1Running = StudioCrSubtaskInfo(
+        id: 'st_1',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'dev',
+        title: 'Build feature',
+        promptText: 'Implement',
+        status: 'running',
+        kind: 'implementation',
+        sortOrder: 0,
+      );
+      const st2Pending = StudioCrSubtaskInfo(
+        id: 'st_2',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'dev',
+        title: 'Wire UI',
+        promptText: 'Wire',
+        dependsOn: ['st_1'],
+        status: 'pending',
+        kind: 'implementation',
+        sortOrder: 1,
+      );
+      const crInProgress = StudioChangeRequestInfo(
+        id: 'cr_live',
+        projectId: 'proj_live',
+        issueKey: 'KAN-42',
+        title: 'Live transition ticket',
+        brief: 'Verify live subtask and review transitions.',
+        status: 'in_progress',
+        executionMode: 'checkpoint_direct',
+        subtasks: [st1Running, st2Pending],
+      );
+
+      final client = _MutableCrDetailMockClient(
+        StudioChangeRequestDetailInfo(
+          changeRequest: crInProgress,
+          subtasks: const [st1Running, st2Pending],
+          logs: const [
+            StudioCrLogEntryInfo(
+              timestampMs: 1000,
+              level: 'info',
+              source: 'dev',
+              message: 'Running step 1 work',
+              subtaskId: 'st_1',
+            ),
+          ],
+        ),
+      );
+      final refreshNotifier = ValueNotifier<int>(0);
+      addTearDown(refreshNotifier.dispose);
+      var changedCalls = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CrDetailDialog(
+              client: client,
+              projectId: 'proj_live',
+              initialCr: crInProgress,
+              columns: StudioBoardColumnInfo.defaultColumns,
+              availableAgents: const [(id: 'dev', label: 'Dev')],
+              fallbackIssueKey: 'KAN-42',
+              refreshListenable: refreshNotifier,
+              onShowDiff: (_) async {},
+              onApply: (_) async {},
+              onStop: (_) async {},
+              onContinue: (_, {prompt}) async {},
+              onRevert: (_) async => false,
+              onRetrySubtask: (_, _, {prompt, freshSession = false}) async =>
+                  true,
+              onRequestChanges: (_) async {},
+              onMoveToColumn: (_, _) async {},
+              onChanged: () => changedCalls++,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-log-tab-subtask-st_1')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-log-tab-subtask-st_1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Running step 1 work'), findsOneWidget);
+
+      const st1Done = StudioCrSubtaskInfo(
+        id: 'st_1',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'dev',
+        title: 'Build feature',
+        promptText: 'Implement',
+        status: 'completed',
+        kind: 'implementation',
+        sortOrder: 0,
+      );
+      const st2Running = StudioCrSubtaskInfo(
+        id: 'st_2',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'dev',
+        title: 'Wire UI',
+        promptText: 'Wire',
+        dependsOn: ['st_1'],
+        status: 'running',
+        kind: 'implementation',
+        sortOrder: 1,
+      );
+      client.detail = const StudioChangeRequestDetailInfo(
+        changeRequest: StudioChangeRequestInfo(
+          id: 'cr_live',
+          projectId: 'proj_live',
+          issueKey: 'KAN-42',
+          title: 'Live transition ticket',
+          brief: 'Verify live subtask and review transitions.',
+          status: 'in_progress',
+          executionMode: 'checkpoint_direct',
+          subtasks: [st1Done, st2Running],
+        ),
+        subtasks: [st1Done, st2Running],
+        logs: [
+          StudioCrLogEntryInfo(
+            timestampMs: 1000,
+            level: 'info',
+            source: 'dev',
+            message: 'Running step 1 work',
+            subtaskId: 'st_1',
+          ),
+          StudioCrLogEntryInfo(
+            timestampMs: 2000,
+            level: 'info',
+            source: 'scheduler',
+            message: "Started next subtask 'Wire UI' (dev)",
+          ),
+          StudioCrLogEntryInfo(
+            timestampMs: 2100,
+            level: 'info',
+            source: 'dev',
+            message: 'Running step 2 work',
+            subtaskId: 'st_2',
+          ),
+        ],
+      );
+      refreshNotifier.value++;
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(changedCalls, 1);
+      expect(find.text('Running step 2 work'), findsOneWidget);
+      expect(find.text('Running step 1 work'), findsNothing);
+
+      const st2Done = StudioCrSubtaskInfo(
+        id: 'st_2',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'dev',
+        title: 'Wire UI',
+        promptText: 'Wire',
+        dependsOn: ['st_1'],
+        status: 'completed',
+        kind: 'implementation',
+        sortOrder: 1,
+      );
+      const stReview = StudioCrSubtaskInfo(
+        id: 'st_rev',
+        changeRequestId: 'cr_live',
+        projectId: 'proj_live',
+        roleId: 'critic-qa',
+        title: 'AI Review (Round 1/2)',
+        promptText: 'Review',
+        status: 'running',
+        kind: 'review',
+        sortOrder: 2,
+      );
+      client.detail = const StudioChangeRequestDetailInfo(
+        changeRequest: StudioChangeRequestInfo(
+          id: 'cr_live',
+          projectId: 'proj_live',
+          issueKey: 'KAN-42',
+          title: 'Live transition ticket',
+          brief: 'Verify live subtask and review transitions.',
+          status: 'in_review',
+          executionMode: 'checkpoint_direct',
+          reviewRound: 1,
+          subtasks: [st1Done, st2Done, stReview],
+        ),
+        subtasks: [st1Done, st2Done, stReview],
+        logs: [
+          StudioCrLogEntryInfo(
+            timestampMs: 3000,
+            level: 'info',
+            source: 'scheduler',
+            message: 'All subtasks completed; moved to In Review',
+          ),
+          StudioCrLogEntryInfo(
+            timestampMs: 3100,
+            level: 'info',
+            source: 'critic-qa',
+            message: 'Inspecting diff',
+            subtaskId: 'st_rev',
+          ),
+        ],
+      );
+      refreshNotifier.value++;
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(changedCalls, 2);
+      expect(find.text('In Review'), findsWidgets);
+      expect(find.text('AI review running'), findsOneWidget);
+      expect(find.text('Inspecting diff'), findsOneWidget);
     },
   );
 
@@ -3702,6 +4138,15 @@ void registerStudioUpgradeTests() {
       );
       await tester.tap(find.byKey(const Key('studio-idea-create-btn')));
       await tester.pumpAndSettle();
+      expect(createdProject, isNull);
+      expect(find.text('Project name is required.'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-idea-name-input')),
+        'Cozy Defense',
+      );
+      await tester.tap(find.byKey(const Key('studio-idea-create-btn')));
+      await tester.pumpAndSettle();
 
       expect(createdProject, isNotNull);
       expect(client.constitutionDrafted, isTrue);
@@ -3843,6 +4288,249 @@ void registerStudioUpgradeTests() {
         find.byKey(const Key('studio-binary-remove-bun')),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'CrDetailDialog right-aligns Stop and Apply in running banner',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const cr = StudioChangeRequestInfo(
+        id: 'cr_run',
+        projectId: 'proj_1',
+        issueKey: 'KAN-9',
+        title: 'Running banner alignment',
+        brief: 'Verify Stop and Apply sit flush right.',
+        status: 'in_progress',
+        executionMode: 'git_worktree',
+      );
+      final client = _StaticCrDetailMockClient(cr);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CrDetailDialog(
+              client: client,
+              projectId: 'proj_1',
+              initialCr: cr,
+              columns: StudioBoardColumnInfo.defaultColumns,
+              availableAgents: const [(id: 'coder', label: 'Coder')],
+              fallbackIssueKey: 'KAN-9',
+              onShowDiff: (_) async {},
+              onApply: (_) async {},
+              onStop: (_) async {},
+              onContinue: (_, {prompt}) async {},
+              onRevert: (_) async => false,
+              onRetrySubtask: (_, _, {prompt, freshSession = false}) async =>
+                  true,
+              onRequestChanges: (_) async {},
+              onMoveToColumn: (_, _) async {},
+              onChanged: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final bannerRect = tester.getRect(
+        find.byKey(const Key('studio-cr-mission-banner-cr_run')),
+      );
+      final stopRect = tester.getRect(
+        find.byKey(const Key('studio-cr-detail-stop-cr_run')),
+      );
+      final applyRect = tester.getRect(
+        find.descendant(
+          of: find.byKey(const Key('studio-cr-mission-banner-cr_run')),
+          matching: find.text('Apply'),
+        ),
+      );
+      expect(stopRect.right, lessThan(applyRect.left));
+      expect(bannerRect.right - applyRect.right, lessThan(40.0));
+    },
+  );
+
+  testWidgets(
+    'NetworkPolicyEditor toggles presets and enables all trusted URLs',
+    (tester) async {
+      final ctrl = TextEditingController();
+      addTearDown(ctrl.dispose);
+      var mode = 'deny';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => SingleChildScrollView(
+                child: NetworkPolicyEditor(
+                  mode: mode,
+                  allowlistController: ctrl,
+                  onModeChanged: (next) => setState(() => mode = next),
+                  onAllowlistChanged: () => setState(() {}),
+                  onSave: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('network-preset-pypi')));
+      await tester.pumpAndSettle();
+      expect(mode, 'allowlist');
+      expect(ctrl.text, contains(r'^pypi\.org$'));
+      expect(ctrl.text, contains(r'^files\.pythonhosted\.org$'));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('network-preset-pypi')),
+          matching: find.byIcon(Icons.check),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('network-preset-pypi')));
+      await tester.pumpAndSettle();
+      expect(ctrl.text.trim(), isEmpty);
+
+      await tester.tap(find.text('Enable all'));
+      await tester.pumpAndSettle();
+      final lines = parseNetworkAllowlistText(ctrl.text);
+      for (final pattern in defaultTrustedNetworkAllowlist) {
+        expect(lines, contains(pattern));
+      }
+    },
+  );
+
+  testWidgets(
+    'StudioModeView shows dismissible paused ticket banner without auto-starting and supports Continue or Board',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tmp = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('meerai-studio-paused-'),
+      );
+      addTearDown(() async {
+        if (tmp != null && await tmp.exists()) {
+          await tester.runAsync(() => tmp.delete(recursive: true));
+        }
+      });
+
+      final paths = MeeraiPaths(
+        configDir: '${tmp!.path}/config/meerai',
+        dataDir: '${tmp.path}/data/meerai',
+      );
+      final api = FakeDaemonApiClient()
+        ..health = const HealthInfo(
+          status: 'ok',
+          port: 28860,
+          exposure: 'local_only',
+          hubEnabled: true,
+          studioEnabled: true,
+        )
+        ..statusResult = const DaemonStatusFetchResult.ok(
+          DaemonStatusInfo(
+            version: '0.4.1',
+            pid: 4242,
+            port: 28860,
+            exposure: 'local_only',
+            bindAddr: '127.0.0.1:28860',
+            publicOrigins: [],
+            authMode: 'none',
+            cloudflareAccessEnabled: false,
+            hubEnabled: true,
+            studioEnabled: true,
+            startedAtMs: 1000,
+          ),
+        );
+      final lockReader = FakeDaemonLockReader()
+        ..nextLock = const DaemonLockInfo(
+          pid: 4242,
+          port: 28860,
+          startedAtMs: 1000,
+        );
+      final daemon = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: FakeSecretStore(),
+        lockReader: lockReader,
+        processStarter: FakeProcessStarter(),
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+      );
+      await tester.runAsync(() => daemon.initialize());
+      addTearDown(daemon.dispose);
+      final chrome = ShellChromeState();
+      final client = _PausedBannerStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: chrome,
+              clientFactory: (_) => client,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final banner = find.byKey(const Key('studio-paused-tickets-banner'));
+      expect(banner, findsOneWidget);
+      expect(find.textContaining('KAN-7'), findsOneWidget);
+      expect(client.continuedCrIds, isEmpty);
+
+      await tester.tap(find.byKey(const Key('studio-paused-open-board')));
+      await tester.pumpAndSettle();
+      expect(find.text('Paused'), findsOneWidget);
+      expect(banner, findsOneWidget);
+
+      await tester.tap(
+        find.descendant(of: banner, matching: find.byTooltip('Dismiss')),
+      );
+      await tester.pumpAndSettle();
+      expect(banner, findsNothing);
+      expect(client.continuedCrIds, isEmpty);
+      expect(find.text('Paused'), findsOneWidget);
+
+      final client2 = _PausedBannerStudioApiClient(
+        target: ServerTarget.local(port: 28861),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('continue-case'),
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioModeView(
+              daemonController: daemon,
+              chrome: ShellChromeState(),
+              clientFactory: (_) => client2,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(banner, findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('studio-paused-continue-cr_paused')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(client2.continuedCrIds, ['cr_paused']);
+      expect(banner, findsNothing);
     },
   );
 
@@ -4965,15 +5653,15 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('studio-cr-key-cr_1')), findsOneWidget);
-      expect(find.text('KAN-101'), findsOneWidget);
-      expect(find.text('KAN-102'), findsOneWidget);
+      expect(find.text('KAN-1'), findsOneWidget);
+      expect(find.text('KAN-2'), findsOneWidget);
       expect(find.text('GC'), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-progress-cr_1')), findsOneWidget);
       expect(find.text('1/2'), findsOneWidget);
 
       await tester.enterText(
         find.byKey(const Key('studio-board-search-input')),
-        'KAN-102',
+        'KAN-2',
       );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-cr-card-cr_1')), findsNothing);
@@ -5095,7 +5783,7 @@ void registerStudioUpgradeTests() {
         find.byKey(const Key('studio-cr-detail-history')),
         findsOneWidget,
       );
-      expect(find.text('Created ticket KAN-101'), findsOneWidget);
+      expect(find.text('Created ticket KAN-1'), findsOneWidget);
       expect(
         find.byKey(const Key('studio-detail-status-select-cr_1')),
         findsOneWidget,
@@ -5189,7 +5877,7 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
 
       expect(find.text('Needs Review (1)'), findsOneWidget);
-      expect(find.text('GAM-101 · Add hero shader'), findsOneWidget);
+      expect(find.text('GAM-1 · Add hero shader'), findsOneWidget);
       expect(find.text('AI Approved'), findsOneWidget);
       expect(find.text('Verified shader and tests pass.'), findsOneWidget);
       expect(
@@ -5215,6 +5903,194 @@ void registerStudioUpgradeTests() {
       );
       await tester.pumpAndSettle();
       expect(client.appliedCalls, [(crId: 'cr_ar', commit: true)]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StudioReviewDrawerTab hides stale review failure summary while AI review is running',
+    (tester) async {
+      final client = _AutoReviewMockStudioApiClient(
+        target: ServerTarget.local(port: 28862),
+        reviewerRunning: true,
+        lastReviewVerdict: 'escalated',
+        lastReviewSummary: 'Automated review failed; loop detected',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 520,
+              height: 820,
+              child: StudioReviewDrawerTab(
+                client: client,
+                projectId: 'stu_ar',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('AI Reviewing'), findsOneWidget);
+      expect(
+        find.text('Automated review failed; loop detected'),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StudioReviewDrawerTab handles interactive approvals, questions, filters, and error banner',
+    (tester) async {
+      final client = _StudioReviewInteractiveMockClient(
+        target: ServerTarget.local(port: 28861),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 520,
+              height: 820,
+              child: StudioReviewDrawerTab(
+                client: client,
+                projectId: 'stu_int',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Needs Review (4)'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-needs-review-perm-perm_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-approval-apr_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-question-q_1')),
+        findsOneWidget,
+      );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('studio-needs-review-cr-cr_1')),
+        200,
+        scrollable: find.descendant(
+          of: find.byType(ListView),
+          matching: find.byType(Scrollable),
+        ).first,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-cr-cr_1')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Changes'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-needs-review-cr-cr_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-approval-apr_1')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-question-q_1')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-perm-perm_1')),
+        findsNothing,
+      );
+
+      await tester.tap(find.text('Approvals'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-approval-turn-apr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-approval-session-apr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-approval-reason-apr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('studio-review-deny-reason-input')),
+        'Not safe right now',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-review-deny-reason-submit')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.approvalCalls, [
+        (
+          sessionId: 'sess_a',
+          requestId: 'apr_1',
+          decision: 'accept',
+          scope: 'turn',
+          reason: null,
+        ),
+        (
+          sessionId: 'sess_a',
+          requestId: 'apr_1',
+          decision: 'accept_for_session',
+          scope: 'session',
+          reason: null,
+        ),
+        (
+          sessionId: 'sess_a',
+          requestId: 'apr_1',
+          decision: 'decline_with_reason',
+          scope: null,
+          reason: 'Not safe right now',
+        ),
+      ]);
+
+      client.failNextApprove = true;
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-approval-once-apr_1')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Approval failed'), findsOneWidget);
+
+      await tester.tap(find.text('Questions'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Vulkan'));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-question-submit-q_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-question-cancel-q_1')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.questionCalls.length, 2);
+      expect(client.questionCalls.first.cancel, isFalse);
+      expect(client.questionCalls.first.answers, ['Backend=Vulkan']);
+      expect(client.questionCalls.last.cancel, isTrue);
+
+      await tester.tap(find.text('Access'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-needs-review-perm-perm_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-needs-review-cr-cr_1')),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
     },
   );
@@ -5282,6 +6158,232 @@ void registerStudioUpgradeTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'StudioBoardView renders bulk Backlog menu, Deps/Scope chips, and Review queue badge',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _BulkBoardTestClient();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(
+              client: client,
+              projectId: 'proj_1',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Scope: 1'), findsWidgets);
+      expect(find.text('Deps: 1'), findsOneWidget);
+      expect(find.text('Review queue #1'), findsOneWidget);
+      expect(find.byKey(const Key('studio-backlog-schedule-all')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-backlog-schedule-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Run all (Director auto)'));
+      await tester.pumpAndSettle();
+      expect(client.lastBulkSchedule, 'auto');
+    },
+  );
+
+  testWidgets(
+    'CrDetailDialog bounds log and history height, splits logs by task, filters errors, and jumps from subtask',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _SplitLogsMockClient();
+      const cr = StudioChangeRequestInfo(
+        id: 'cr_split',
+        projectId: 'proj_1',
+        issueKey: 'KAN-4',
+        title: 'Split task logs verification',
+        brief: 'Verify bounded logs and task channels.',
+        status: 'in_review',
+        executionMode: 'git_worktree',
+        reviewRound: 1,
+        reviewQueuePosition: 2,
+        commitSha: 'abcdef1234567890',
+        commits: const [
+          StudioTicketCommitInfo(
+            sha: 'abcdef1234567890',
+            shortSha: 'abcdef1',
+            summary: 'fix(audio): limiter ceiling (KAN-4)',
+            committedAtMs: 1700000004600,
+          ),
+          StudioTicketCommitInfo(
+            sha: '1122334455667788',
+            shortSha: '1122334',
+            summary: 'feat(audio): initial mix bus (KAN-4)',
+            committedAtMs: 1700000002000,
+          ),
+        ],
+        totalCostUsd: 1.25,
+        dependsOn: ['KAN-1'],
+        ownedPaths: ['src/audio/**'],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CrDetailDialog(
+              client: client,
+              projectId: 'proj_1',
+              initialCr: cr,
+              columns: StudioBoardColumnInfo.defaultColumns,
+              availableAgents: const [(id: 'coder', label: 'Coder')],
+              fallbackIssueKey: 'KAN-4',
+              onShowDiff: (_) async {},
+              onApply: (_) async {},
+              onStop: (_) async {},
+              onContinue: (_, {prompt}) async {},
+              onRevert: (_) async => false,
+              onRetrySubtask: (_, _, {prompt, freshSession = false}) async =>
+                  true,
+              onRequestChanges: (_) async {},
+              onMoveToColumn: (_, _) async {},
+              onChanged: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final viewportSize = tester.getSize(
+        find.byKey(const Key('studio-cr-detail-logs-viewport')),
+      );
+      expect(viewportSize.height, lessThanOrEqualTo(281.0));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-cr-detail-logs-viewport')),
+          matching: find.byType(SingleChildScrollView),
+        ),
+        findsOneWidget,
+      );
+
+      final historySize = tester.getSize(
+        find.byKey(const Key('studio-cr-detail-history')),
+      );
+      expect(historySize.height, lessThanOrEqualTo(205.0));
+      expect(find.text('Commits (2)'), findsOneWidget);
+      expect(find.textContaining('abcdef1'), findsOneWidget);
+      expect(find.textContaining('1122334'), findsOneWidget);
+
+      expect(find.byKey(const Key('studio-cr-log-tab-all')), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-log-tab-ticket')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-cr-log-tab-subtask-st_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-cr-log-tab-subtask-st_2')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-cr-log-tab-job-job_rev')),
+        findsOneWidget,
+      );
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('studio-cr-log-tab-job-job_rev')),
+          matching: find.byType(Wrap),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.ancestor(
+          of: find.byKey(const Key('studio-cr-log-tab-job-job_rev')),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is SingleChildScrollView &&
+                w.scrollDirection == Axis.horizontal,
+          ),
+        ),
+        findsNothing,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-log-tab-ticket')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-cr-log-tab-ticket')));
+      await tester.pumpAndSettle();
+      final logsFinder = find.byKey(const Key('studio-cr-detail-logs-viewport'));
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Ticket dispatched')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 1 line')),
+        findsNothing,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-log-tab-subtask-st_1')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-log-tab-subtask-st_1')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 1 line 0')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 2 fatal')),
+        findsNothing,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-log-tab-job-job_rev')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-log-tab-job-job_rev')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Review verdict ready')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-detail-subtask-logs-st_2')),
+      );
+      await tester.tap(find.byKey(const Key('studio-detail-subtask-logs-st_2')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 2 info')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 2 fatal')),
+        findsOneWidget,
+      );
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-log-level-error')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-log-level-error')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 2 fatal')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: logsFinder, matching: find.textContaining('Subtask 2 info')),
+        findsNothing,
+      );
+
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _JiraBoardMockClient extends StudioApiClient {
@@ -5301,7 +6403,7 @@ class _JiraBoardMockClient extends StudioApiClient {
     const StudioChangeRequestInfo(
       id: 'cr_1',
       projectId: 'stu_p3',
-      issueKey: 'KAN-101',
+      issueKey: 'KAN-1',
       title: 'Parent Alpha',
       brief: 'Build rules in `src/rules/` with pure integer math.',
       acceptanceCriteria: ['All tests pass via `bun test src/rules`'],
@@ -5333,7 +6435,7 @@ class _JiraBoardMockClient extends StudioApiClient {
     const StudioChangeRequestInfo(
       id: 'cr_2',
       projectId: 'stu_p3',
-      issueKey: 'KAN-102',
+      issueKey: 'KAN-2',
       title: 'Parent Beta',
       brief: 'Beta brief',
       status: 'in_review',
@@ -5378,6 +6480,8 @@ class _JiraBoardMockClient extends StudioApiClient {
     String brief = '',
     String? milestoneId,
     List<String> acceptanceCriteria = const [],
+    List<String> dependsOn = const [],
+    List<String> ownedPaths = const [],
     String? status,
     String? priority,
     String? assignee,
@@ -5391,6 +6495,8 @@ class _JiraBoardMockClient extends StudioApiClient {
       issueKey: 'KAN-${100 + _seq}',
       title: title,
       brief: brief,
+      dependsOn: dependsOn,
+      ownedPaths: ownedPaths,
       status: status ?? 'planned',
       priority: priority ?? 'medium',
       assignee: assignee,
@@ -5522,6 +6628,8 @@ class _JiraBoardMockClient extends StudioApiClient {
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
+    List<String>? dependsOn,
+    List<String>? ownedPaths,
     String? status,
     String? priority,
     String? assignee,
@@ -5534,6 +6642,8 @@ class _JiraBoardMockClient extends StudioApiClient {
     final updated = _crs[idx].copyWith(
       title: title,
       brief: brief,
+      dependsOn: dependsOn,
+      ownedPaths: ownedPaths,
       status: status,
       priority: priority,
       assignee: assignee,
@@ -5936,6 +7046,137 @@ class _MultiThreadScrollMockClient extends StudioApiClient {
   }
 }
 
+class _PausedBannerStudioApiClient extends StudioApiClient {
+  _PausedBannerStudioApiClient({required super.target});
+
+  final List<String> continuedCrIds = [];
+  StudioChangeRequestInfo _cr = const StudioChangeRequestInfo(
+    id: 'cr_paused',
+    projectId: 'stu_p_paused',
+    issueKey: 'KAN-7',
+    title: 'Interrupted lighting pass',
+    brief: 'Finish baked shadows.',
+    status: 'paused',
+    executionMode: 'git_worktree',
+    columnId: 'todo',
+    updatedAtMs: 2000,
+  );
+
+  static final StudioProjectInfo _project = StudioProjectInfo(
+    id: 'stu_p_paused',
+    rootPath: '/tmp/paused-proj',
+    name: 'Paused Proj',
+    studioKind: 'game',
+    modules: const ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  @override
+  Stream<SseEvent> subscribeEvents({
+    String? lastEventId,
+    void Function(bool isReconnect)? onOpen,
+  }) => const Stream<SseEvent>.empty();
+
+  @override
+  Future<List<StudioTemplateInfo>> fetchTemplates() async => const [];
+
+  @override
+  Future<List<StudioProjectInfo>> listProjects() async => [_project];
+
+  @override
+  Future<StudioManifestDoc> getManifest(String projectId) async =>
+      const StudioManifestDoc(
+        projectId: 'stu_p_paused',
+        relPath: 'studio.jsonc',
+        content: '{}',
+        sha256: 'abc',
+        studioKind: 'game',
+        modules: ['game'],
+      );
+
+  @override
+  Future<List<StudioAssetInfo>> listAssets(
+    String projectId, {
+    String? kind,
+    String? parseState,
+    int limit = 200,
+    int offset = 0,
+  }) async => const [];
+
+  @override
+  Future<StudioDirListing> listProjectFiles(
+    String projectId, {
+    String path = '',
+    bool showHidden = false,
+  }) async => StudioDirListing(
+    projectId: projectId,
+    rootPath: '/tmp/paused-proj',
+    relPath: path,
+    entries: const [],
+  );
+
+  @override
+  Future<List<StudioThreadInfo>> listThreads(String projectId) async => const [];
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async =>
+      const StudioNeedsReviewInfo();
+
+  @override
+  Future<List<StudioBoardColumnInfo>> listBoardColumns(
+    String projectId,
+  ) async => StudioBoardColumnInfo.defaultColumns;
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? status,
+    String? milestoneId,
+  }) async => [_cr];
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      const [];
+
+  @override
+  Future<StudioChangeRequestInfo> continueChangeRequest(
+    String projectId,
+    String crId, {
+    String? prompt,
+    String? schedule,
+  }) async {
+    continuedCrIds.add(crId);
+    _cr = _cr.copyWith(status: 'in_progress', columnId: 'in_progress');
+    return _cr;
+  }
+}
+
+class _StaticCrDetailMockClient extends StudioApiClient {
+  _StaticCrDetailMockClient(this.cr) : super(target: ServerTarget.local(port: 1));
+
+  final StudioChangeRequestInfo cr;
+
+  @override
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async => StudioChangeRequestDetailInfo(changeRequest: cr);
+}
+
+class _MutableCrDetailMockClient extends StudioApiClient {
+  _MutableCrDetailMockClient(this.detail)
+    : super(target: ServerTarget.local(port: 1));
+
+  StudioChangeRequestDetailInfo detail;
+
+  @override
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async => detail;
+}
+
 class _Phase4OnboardingMockClient extends StudioApiClient {
   _Phase4OnboardingMockClient({required super.target});
 
@@ -6324,6 +7565,8 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
+    List<String>? dependsOn,
+    List<String>? ownedPaths,
     String? status,
     String? priority,
     String? assignee,
@@ -6398,6 +7641,8 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
     String brief = '',
     String? milestoneId,
     List<String> acceptanceCriteria = const [],
+    List<String> dependsOn = const [],
+    List<String> ownedPaths = const [],
     String? status,
     String? priority,
     String? assignee,
@@ -6410,6 +7655,8 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
       projectId: projectId,
       title: title,
       brief: brief,
+      dependsOn: dependsOn,
+      ownedPaths: ownedPaths,
       status: 'planned',
       executionMode: executionMode ?? 'checkpoint_direct',
     );
@@ -6765,7 +8012,16 @@ class _LiveBoardSseMockClient extends StudioApiClient {
 }
 
 class _AutoReviewMockStudioApiClient extends StudioApiClient {
-  _AutoReviewMockStudioApiClient({required super.target});
+  _AutoReviewMockStudioApiClient({
+    required super.target,
+    this.reviewerRunning = false,
+    this.lastReviewVerdict = 'approved',
+    this.lastReviewSummary = 'Verified shader and tests pass.',
+  });
+
+  final bool reviewerRunning;
+  final String lastReviewVerdict;
+  final String lastReviewSummary;
 
   static const _project = StudioProjectInfo(
     id: 'stu_ar',
@@ -6790,20 +8046,20 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
 
   @override
   Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
-    return const StudioNeedsReviewInfo(
-      changeRequestsInReview: ['cr_ar'],
+    return StudioNeedsReviewInfo(
+      changeRequestsInReview: const ['cr_ar'],
       changeRequests: [
         StudioNeedsReviewChangeRequestInfo(
           id: 'cr_ar',
-          issueKey: 'GAM-101',
+          issueKey: 'GAM-1',
           title: 'Add hero shader',
           status: 'in_review',
           executionMode: 'git_worktree',
           reviewRound: 1,
           maxReviewRounds: 3,
-          reviewerRunning: false,
-          lastReviewVerdict: 'approved',
-          lastReviewSummary: 'Verified shader and tests pass.',
+          reviewerRunning: reviewerRunning,
+          lastReviewVerdict: lastReviewVerdict,
+          lastReviewSummary: lastReviewSummary,
           subtasksCompleted: 2,
           subtasksTotal: 2,
           filesChanged: 2,
@@ -6845,7 +8101,7 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
     return const StudioChangeRequestInfo(
       id: 'cr_ar',
       projectId: 'stu_ar',
-      issueKey: 'GAM-101',
+      issueKey: 'GAM-1',
       title: 'Add hero shader',
       status: 'in_review',
       reviewRound: 2,
@@ -6862,7 +8118,7 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
     return const StudioChangeRequestInfo(
       id: 'cr_ar',
       projectId: 'stu_ar',
-      issueKey: 'GAM-101',
+      issueKey: 'GAM-1',
       title: 'Add hero shader',
       status: 'applied',
       commitSha: 'abcdef1234567890',
@@ -6936,4 +8192,306 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
     relPath: 'studio/prompts/$roleId.md',
     content: '',
   );
+}
+
+class _BulkBoardTestClient extends StudioApiClient {
+  _BulkBoardTestClient() : super(target: ServerTarget.local(port: 28862));
+
+  String? lastBulkSchedule;
+
+  @override
+  Future<List<StudioBoardColumnInfo>> listBoardColumns(String projectId) async =>
+      StudioBoardColumnInfo.defaultColumns;
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async => const [
+    StudioChangeRequestInfo(
+      id: 'scr_b1',
+      projectId: 'proj_1',
+      issueKey: 'KAN-1',
+      title: 'Audio pass',
+      status: 'planned',
+      ownedPaths: ['src/audio/**'],
+    ),
+    StudioChangeRequestInfo(
+      id: 'scr_r1',
+      projectId: 'proj_1',
+      issueKey: 'KAN-2',
+      title: 'Physics pass',
+      status: 'in_review',
+      dependsOn: ['scr_b1'],
+      ownedPaths: ['src/physics/**'],
+      reviewQueuePosition: 1,
+    ),
+  ];
+
+  @override
+  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  scheduleBulkChangeRequests(
+    String projectId, {
+    String schedule = 'auto',
+    List<String>? crIds,
+  }) async {
+    lastBulkSchedule = schedule;
+    return (
+      started: const <StudioChangeRequestInfo>[],
+      queued: const <StudioChangeRequestInfo>[],
+      skipped: const <String>[],
+    );
+  }
+}
+
+class _SplitLogsMockClient extends StudioApiClient {
+  _SplitLogsMockClient() : super(target: ServerTarget.local(port: 28895));
+
+  @override
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async {
+    final subtasks = [
+      StudioCrSubtaskInfo(
+        id: 'st_1',
+        changeRequestId: crId,
+        projectId: projectId,
+        roleId: 'coder',
+        title: 'Build synth',
+        status: 'completed',
+        costUsd: 0.50,
+      ),
+      StudioCrSubtaskInfo(
+        id: 'st_2',
+        changeRequestId: crId,
+        projectId: projectId,
+        roleId: 'coder',
+        title: 'Mix bus',
+        status: 'failed',
+        costUsd: 0.75,
+        handoffNote: 'Gain stage overflow',
+      ),
+    ];
+    final jobs = [
+      StudioJobInfo(
+        id: 'job_rev',
+        projectId: projectId,
+        jobKind: 'cr_review',
+        workerRole: 'critic-qa',
+        status: 'completed',
+        promptText: 'Review diff',
+        paramsJson: '{}',
+        costUsd: 0.12,
+        createdAtMs: 1700000000000,
+        completedAtMs: 1700000004500,
+      ),
+    ];
+    final logs = <StudioCrLogEntryInfo>[
+      const StudioCrLogEntryInfo(
+        timestampMs: 1700000000100,
+        level: 'decision',
+        source: 'scheduler',
+        message: 'Ticket dispatched to worker pool',
+      ),
+      for (var i = 0; i < 36; i++)
+        StudioCrLogEntryInfo(
+          timestampMs: 1700000000200 + i * 100,
+          level: 'info',
+          source: 'coder',
+          message: 'Subtask 1 line $i',
+          subtaskId: 'st_1',
+        ),
+      const StudioCrLogEntryInfo(
+        timestampMs: 1700000004000,
+        level: 'info',
+        source: 'coder',
+        message: 'Subtask 2 info warmup',
+        subtaskId: 'st_2',
+      ),
+      const StudioCrLogEntryInfo(
+        timestampMs: 1700000004100,
+        level: 'error',
+        source: 'coder',
+        message: 'Subtask 2 fatal clipping error',
+        subtaskId: 'st_2',
+      ),
+      const StudioCrLogEntryInfo(
+        timestampMs: 1700000004500,
+        level: 'output',
+        source: 'critic-qa',
+        message: 'Review verdict ready',
+        jobId: 'job_rev',
+      ),
+    ];
+    final history = [
+      for (var i = 0; i < 30; i++)
+        StudioTicketHistoryEntryInfo(
+          timestampMs: 1700000000000 + i * 1000,
+          actor: 'operator',
+          kind: 'updated',
+          summary: 'History entry $i',
+        ),
+    ];
+    return StudioChangeRequestDetailInfo(
+      changeRequest: StudioChangeRequestInfo(
+        id: crId,
+        projectId: projectId,
+        issueKey: 'KAN-4',
+        title: 'Split task logs verification',
+        brief: 'Verify bounded logs and task channels.',
+        status: 'in_review',
+        executionMode: 'git_worktree',
+        reviewRound: 1,
+        reviewQueuePosition: 2,
+        commitSha: 'abcdef1234567890',
+        commits: const [
+          StudioTicketCommitInfo(
+            sha: 'abcdef1234567890',
+            shortSha: 'abcdef1',
+            summary: 'fix(audio): limiter ceiling (KAN-4)',
+            committedAtMs: 1700000004600,
+          ),
+          StudioTicketCommitInfo(
+            sha: '1122334455667788',
+            shortSha: '1122334',
+            summary: 'feat(audio): initial mix bus (KAN-4)',
+            committedAtMs: 1700000002000,
+          ),
+        ],
+        totalCostUsd: 1.25,
+        dependsOn: const ['KAN-1'],
+        ownedPaths: const ['src/audio/**'],
+        subtasks: subtasks,
+      ),
+      subtasks: subtasks,
+      jobs: jobs,
+      logs: logs,
+      history: history,
+    );
+  }
+}
+
+class _StudioReviewInteractiveMockClient extends StudioApiClient {
+  _StudioReviewInteractiveMockClient({required super.target});
+
+  bool failNextApprove = false;
+  final List<
+    ({
+      String sessionId,
+      String requestId,
+      String decision,
+      String? scope,
+      String? reason,
+    })
+  >
+  approvalCalls = [];
+  final List<({String sessionId, String requestId, List<String> answers, bool cancel})>
+  questionCalls = [];
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
+    return const StudioNeedsReviewInfo(
+      permissionRequests: [
+        StudioPermissionRequestInfo(
+          id: 'perm_1',
+          projectId: 'stu_int',
+          roleId: 'coder',
+          kind: 'network',
+          target: 'api.example.com',
+          reason: 'Fetch assets',
+        ),
+      ],
+      approvals: [
+        StudioNeedsReviewApprovalInfo(
+          projectId: 'stu_int',
+          sessionId: 'sess_a',
+          roleId: 'coder',
+          requestId: 'apr_1',
+          toolName: 'code-shell',
+          summary: 'rm -rf tmp/',
+          effect: 'execute',
+        ),
+      ],
+      questions: [
+        StudioNeedsReviewQuestionInfo(
+          projectId: 'stu_int',
+          sessionId: 'sess_q',
+          roleId: 'director',
+          requestId: 'q_1',
+          questions: [
+            StudioChatQuestionPromptInfo(
+              header: 'Backend',
+              question: 'Which backend should we target?',
+              options: [
+                StudioChatQuestionOptionInfo(
+                  label: 'Vulkan',
+                  description: 'Cross-platform',
+                ),
+                StudioChatQuestionOptionInfo(
+                  label: 'Metal',
+                  description: 'macOS native',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ],
+      changeRequests: [
+        StudioNeedsReviewChangeRequestInfo(
+          id: 'cr_1',
+          issueKey: 'GAM-42',
+          title: 'Refactor lighting',
+          status: 'in_review',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<void> approveSession(
+    String projectId,
+    String sessionId, {
+    required String requestId,
+    required String decision,
+    String? scope,
+    String? reason,
+  }) async {
+    if (failNextApprove) {
+      failNextApprove = false;
+      throw StateError('Approval failed');
+    }
+    approvalCalls.add((
+      sessionId: sessionId,
+      requestId: requestId,
+      decision: decision,
+      scope: scope,
+      reason: reason,
+    ));
+  }
+
+  @override
+  Future<void> answerSessionQuestion(
+    String projectId,
+    String sessionId, {
+    required String requestId,
+    required List<StudioQuestionAnswerItem> answers,
+    bool cancel = false,
+  }) async {
+    questionCalls.add((
+      sessionId: sessionId,
+      requestId: requestId,
+      answers: answers.map((a) => '${a.header}=${a.selected.join(',')}').toList(),
+      cancel: cancel,
+    ));
+  }
 }

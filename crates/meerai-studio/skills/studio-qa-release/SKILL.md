@@ -4,7 +4,7 @@ Run reproducible visual, functional, responsive, and build-packaging gates befor
 
 ## 1. Release Verification Sequence
 
-1. **Clean production build:** Run `bun run build` (via `.meerai/bin/bun`; request it with `studio_request_permission(kind: "binary", target: "bun")` if missing) with zero TypeScript or bundler errors. Verify relative asset paths (`base: './'` in Vite) so static sub-path hosting works without `404`s.
+1. **Clean production build:** Run `bun run build` (`bun` is on `PATH`; request it with `studio_request_permission(kind: "binary", target: "bun")` if missing) with zero TypeScript or bundler errors. Verify relative asset paths (`base: './'` in Vite) so static sub-path hosting works without `404`s.
 2. **Bundle & asset check:** Confirm no missing textures, GLBs, WASM files, or oversized accidental dev dependencies inside `dist/`.
 3. **Browser smoke probe (`studio_browser_probe`):** Serve the **built** `dist/` output on loopback (`http://127.0.0.1:<port>`), capture screenshots at both desktop (`1280x720`) and mobile (`390x844`), and assert zero console errors, zero uncaught exceptions, and zero failed network requests.
 4. **Canvas-pixel health check:** Verify rendered frames are not blank, solid-color, or washed out by measuring non-background variance, color entropy, and edge density (`release-gates-and-metrics.md`).

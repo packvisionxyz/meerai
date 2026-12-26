@@ -25,7 +25,7 @@ pub use events::{
     QuestionPrompt, QuestionRequest, RewindScope, SessionItem, StreamProbe, SubagentSpec,
     TurnActivity, TurnEndReason, TurnId, TurnPhase, Usage,
 };
-pub use harness::{AgentHarness, HarnessConfig, TokenPricing};
+pub use harness::{AgentHarness, HarnessConfig, ReadOnlyDriftPolicy, TokenPricing};
 pub use history::{HISTORY_GET, HISTORY_SEARCH, HISTORY_TOOLSET, HistoryToolset};
 pub use hooks::{HookContext, HookDecision, HookEngine, HookFiring, HookReport};
 pub use intercept::{
@@ -57,6 +57,6 @@ pub use workspace::{
 };
 
 pub mod agents {
-    pub use crate::harness::{AgentHarness, HarnessConfig};
+    pub use crate::harness::{AgentHarness, HarnessConfig, ReadOnlyDriftPolicy};
     pub use crate::multi_turn_agent::{MultiTurnAgent, MultiTurnAgentConfig};
 }

@@ -7,10 +7,11 @@ import '../../theme/app_theme.dart';
 import '../../ui/widgets/approval_card.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/question_prompt_card.dart';
+import '../../ui/widgets/review_card.dart';
 import '../../ui/widgets/status_badge.dart';
 import 'hub_controller.dart';
 
-class InlineApprovalCard extends StatefulWidget {
+class InlineApprovalCard extends StatelessWidget {
   const InlineApprovalCard({
     super.key,
     required this.item,
@@ -21,81 +22,24 @@ class InlineApprovalCard extends StatefulWidget {
   final HubController controller;
 
   @override
-  State<InlineApprovalCard> createState() => _InlineApprovalCardState();
-}
-
-class _InlineApprovalCardState extends State<InlineApprovalCard> {
-  bool _submitting = false;
-
-  Future<void> _decide(
-    String decisionType, {
-    String? scope,
-    String? reason,
-  }) async {
-    if (_submitting) return;
-    setState(() => _submitting = true);
-    try {
-      await widget.controller.decideApproval(
-        widget.item,
-        decisionType,
-        reason: reason,
-        scope: scope,
-        rerun: widget.item.interrupted,
-      );
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  Future<void> _declineWithReason() async {
-    if (_submitting) return;
-    final reason = await showDenyReasonDialog(
-      context,
-      title: 'Decline approval',
-      hintText: 'Optional reason for declining…',
-      confirmLabel: 'Decline',
-    );
-    if (reason == null || !mounted) return;
-    final trimmed = reason.trim();
-    if (trimmed.isEmpty) {
-      await _decide('decline');
-    } else {
-      await _decide('decline_with_reason', reason: trimmed);
-    }
-  }
-
-  Future<void> _submitQuestion(List<Map<String, dynamic>> answers) async {
-    if (_submitting) return;
-    setState(() => _submitting = true);
-    try {
-      await widget.controller.answerQuestion(
-        widget.item,
-        answers,
-        rerun: widget.item.interrupted,
-      );
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  Future<void> _cancelQuestion() async {
-    if (_submitting) return;
-    setState(() => _submitting = true);
-    try {
-      await widget.controller.answerQuestion(widget.item, null);
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final item = widget.item;
     final heading = item.title.trim().isNotEmpty
         ? item.title
         : (item.isQuestion
               ? 'Question from ${item.agentName}'
               : 'Approval needed');
+    final agentBadge = item.agentName.isNotEmpty
+        ? StatusBadge(label: item.agentName, tone: AppTone.neutral)
+        : null;
+    final extraBadges = <Widget>[
+      if (item.interrupted)
+        const StatusBadge(
+          label: 'Interrupted · resume to retry',
+          tone: AppTone.warning,
+        ),
+      if (item.stale)
+        const StatusBadge(label: 'May be outdated', tone: AppTone.neutral),
+    ];
 
     if (item.isQuestion) {
       final specs = item.questions.isNotEmpty
@@ -123,73 +67,68 @@ class _InlineApprovalCardState extends State<InlineApprovalCard> {
       return InteractiveQuestionCard(
         cardKey: Key('inbox-card-${item.requestId}'),
         title: heading,
+        headerTrailing: agentBadge,
+        metaBadges: extraBadges,
         questions: specs,
         submitLabel: item.interrupted ? 'Resume & Reply' : 'Reply',
         cancelLabel: 'Cancel',
-        externalBusy: _submitting,
         requireAllAnswers: true,
-        onSubmit: _submitQuestion,
-        onCancel: _cancelQuestion,
+        onSubmit: (answers) => controller.answerQuestion(
+          item,
+          answers,
+          rerun: item.interrupted,
+        ),
+        onCancel: () => controller.answerQuestion(item, null),
       );
     }
 
-    final extraBadges = <Widget>[
-      if (item.interrupted)
-        const StatusBadge(
-          label: 'Interrupted · resume to retry',
-          tone: AppTone.warning,
-        ),
-      if (item.stale)
-        const StatusBadge(label: 'May be outdated', tone: AppTone.neutral),
-    ];
-
-    return ToolApprovalCard(
-      cardKey: Key('inbox-card-${item.requestId}'),
+    return SessionToolApprovalCard(
+      keys: SessionApprovalKeys(
+        cardKey: Key('inbox-card-${item.requestId}'),
+        onceKey: Key('approve-${item.requestId}'),
+        denyKey: Key('decline-${item.requestId}'),
+      ),
       title: heading,
       detail: item.detail,
-      busy: _submitting,
-      headerTrailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 160),
-        child: StatusBadge(label: item.agentName, tone: AppTone.neutral),
-      ),
+      headerTrailing: agentBadge,
       extraBody: extraBadges.isEmpty
           ? null
           : Wrap(spacing: 6, runSpacing: 6, children: extraBadges),
-      actions: [
-        ApprovalCardAction(
-          key: Key('approve-${item.requestId}'),
-          label: item.interrupted ? 'Approve & Resume' : 'Approve',
-          style: ApprovalActionStyle.primary,
-          onPressed: () => unawaited(_decide('accept')),
-        ),
-        ApprovalCardAction(
-          label: 'Allow for turn',
-          style: ApprovalActionStyle.secondary,
-          onPressed: () =>
-              unawaited(_decide('accept_for_session', scope: 'turn')),
-        ),
-        ApprovalCardAction(
-          label: 'Allow for this chat',
-          style: ApprovalActionStyle.secondary,
-          onPressed: () => unawaited(_decide('accept_for_session')),
-        ),
-        ApprovalCardAction(
-          key: Key('decline-${item.requestId}'),
-          label: 'Decline',
-          style: ApprovalActionStyle.destructive,
-          onPressed: () => unawaited(_decide('decline')),
-        ),
-        ApprovalCardAction(
-          label: 'Decline with reason…',
-          style: ApprovalActionStyle.secondary,
-          onPressed: () => unawaited(_declineWithReason()),
-        ),
-      ],
+      allowOnceLabel: item.interrupted ? 'Approve & Resume' : 'Approve',
+      allowTurnLabel: 'Allow for turn',
+      allowSessionLabel: 'Allow for this chat',
+      declineLabel: 'Decline',
+      declineWithReasonLabel: 'Decline with reason…',
+      denyDialogTitle: 'Decline approval',
+      denyDialogHint: 'Optional reason for declining…',
+      denyDialogConfirmLabel: 'Decline',
+      onAllowOnce: () =>
+          controller.decideApproval(item, 'accept', rerun: item.interrupted),
+      onAllowTurn: () => controller.decideApproval(
+        item,
+        'accept_for_session',
+        scope: 'turn',
+        rerun: item.interrupted,
+      ),
+      onAllowSession: () => controller.decideApproval(
+        item,
+        'accept_for_session',
+        rerun: item.interrupted,
+      ),
+      onDecline: () =>
+          controller.decideApproval(item, 'decline', rerun: item.interrupted),
+      onDeclineWithReason: (reason) => controller.decideApproval(
+        item,
+        'decline_with_reason',
+        reason: reason,
+        rerun: item.interrupted,
+      ),
+      onCancelTurn: null,
     );
   }
 }
 
-class InlinePermissionCard extends StatefulWidget {
+class InlinePermissionCard extends StatelessWidget {
   const InlinePermissionCard({
     super.key,
     required this.request,
@@ -200,131 +139,34 @@ class InlinePermissionCard extends StatefulWidget {
   final HubController controller;
 
   @override
-  State<InlinePermissionCard> createState() => _InlinePermissionCardState();
-}
-
-class _InlinePermissionCardState extends State<InlinePermissionCard> {
-  bool _submitting = false;
-
-  Future<void> _decide({required bool approve}) async {
-    if (_submitting) return;
-    final request = widget.request;
-    if (approve &&
-        request.kind == 'network' &&
-        request.requestedLevel == 'allow_all') {
-      final confirmed = await showConfirmDialog(
-        context,
-        title: 'Allow full network access?',
-        message:
-            'Allow "${request.workerName.isNotEmpty ? request.workerName : "this helper"}" to reach any external host?',
-        confirmLabel: 'Allow all',
-      );
-      if (!confirmed || !mounted) return;
-    }
-    setState(() => _submitting = true);
-    try {
-      await widget.controller.decidePermission(request, approve: approve);
-    } finally {
-      if (mounted) setState(() => _submitting = false);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final request = widget.request;
     final isBinary = request.kind == 'binary';
-    return Container(
-      key: Key('permission-card-${request.id}'),
-      decoration: BoxDecoration(
-        color: colors.tintFill(colors.warning),
-        borderRadius: AppRadii.radiusLg,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(width: 3, color: colors.warning),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md + 2),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          isBinary
-                              ? Icons.download_outlined
-                              : Icons.shield_outlined,
-                          size: 15,
-                          color: colors.warning,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            isBinary
-                                ? 'Install standalone binary: ${request.target}'
-                                : 'Extra access requested: ${request.target} (${request.requestedLevel})',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (request.workerName.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: StatusBadge(
-                              label: request.workerName,
-                              tone: AppTone.neutral,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    if (request.reason.isNotEmpty) ...[
-                      const SizedBox(height: 5),
-                      Text(
-                        request.reason,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        FilledButton(
-                          style: AppButtonStyles.compactFilled(context),
-                          onPressed:
-                              _submitting ? null : () => _decide(approve: true),
-                          child: Text(
-                            isBinary
-                                ? (_submitting ? 'Installing…' : 'Install')
-                                : 'Allow',
-                          ),
-                        ),
-                        OutlinedButton(
-                          style: AppButtonStyles.compactDestructive(context),
-                          onPressed: _submitting
-                              ? null
-                              : () => _decide(approve: false),
-                          child: const Text('Deny'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return PermissionReviewCard(
+      cardKey: Key('permission-card-${request.id}'),
+      kind: request.kind,
+      title: isBinary
+          ? 'Install standalone binary: ${request.target}'
+          : 'Extra access requested: ${request.target} (${request.requestedLevel})',
+      reason: request.reason,
+      actorLabel: request.workerName,
+      approveLabel: isBinary ? 'Install' : 'Allow',
+      busyApproveLabel: isBinary ? 'Installing…' : null,
+      denyLabel: 'Deny',
+      onApprove: () async {
+        if (request.kind == 'network' &&
+            request.requestedLevel == 'allow_all') {
+          final confirmed = await showConfirmDialog(
+            context,
+            title: 'Allow full network access?',
+            message:
+                'Allow "${request.workerName.isNotEmpty ? request.workerName : "this helper"}" to reach any external host?',
+            confirmLabel: 'Allow all',
+          );
+          if (!confirmed || !context.mounted) return;
+        }
+        await controller.decidePermission(request, approve: true);
+      },
+      onDeny: () => controller.decidePermission(request, approve: false),
     );
   }
 }
@@ -391,159 +233,98 @@ class _InlineEnvCardState extends State<InlineEnvCard> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
     final req = widget.request;
     final isAccessRequest = req.kind == 'request_access';
     final hasValue = _valueController.text.trim().isNotEmpty;
-    return Container(
-      key: Key('env-card-${req.id}'),
-      decoration: BoxDecoration(
-        color: colors.tintFill(colors.info),
-        borderRadius: AppRadii.radiusLg,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(width: 3, color: colors.info),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md + 2),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.vpn_key_outlined,
-                          size: 15,
-                          color: colors.info,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            isAccessRequest
-                                ? 'Secret access requested: ${req.key}'
-                                : 'Information needed: ${req.key}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
+    return ReviewCard(
+      cardKey: Key('env-card-${req.id}'),
+      tone: AppTone.info,
+      icon: Icons.vpn_key_outlined,
+      busy: _submitting,
+      title: isAccessRequest
+          ? 'Secret access requested: ${req.key}'
+          : 'Information needed: ${req.key}',
+      subtitle: req.description.isNotEmpty ? req.description : null,
+      headerTrailing: req.workerName.isNotEmpty
+          ? StatusBadge(label: req.workerName, tone: AppTone.neutral)
+          : null,
+      actions: isAccessRequest
+          ? [
+              ReviewCardAction(
+                label: 'Allow access',
+                style: ReviewCardActionStyle.primary,
+                onPressed: () => unawaited(_allowAccess()),
+              ),
+              ReviewCardAction(
+                label: 'Deny',
+                style: ReviewCardActionStyle.destructive,
+                onPressed: () => unawaited(_decline()),
+              ),
+            ]
+          : const [],
+      body: isAccessRequest
+          ? null
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final stacked = constraints.maxWidth < 340;
+                final field = TextField(
+                  controller: _valueController,
+                  onChanged: (_) => setState(() {}),
+                  obscureText: req.isSecret && !_reveal,
+                  decoration: InputDecoration(
+                    hintText: 'Enter value for ${req.key}',
+                    suffixIcon: req.isSecret
+                        ? IconButton(
+                            tooltip: _reveal ? 'Hide value' : 'Reveal value',
+                            onPressed: () => setState(() => _reveal = !_reveal),
+                            icon: Icon(
+                              _reveal
+                                  ? Icons.visibility_off_outlined
+                                  : Icons.visibility_outlined,
+                              size: 15,
                             ),
-                          ),
-                        ),
-                        if (req.workerName.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 160),
-                            child: StatusBadge(
-                              label: req.workerName,
-                              tone: AppTone.neutral,
-                            ),
-                          ),
+                          )
+                        : null,
+                  ),
+                );
+                final saveBtn = FilledButton(
+                  style: AppButtonStyles.compactFilled(context),
+                  onPressed: (_submitting || !hasValue) ? null : _provide,
+                  child: const Text('Save'),
+                );
+                final skipBtn = OutlinedButton(
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: _submitting ? null : _decline,
+                  child: const Text('Skip'),
+                );
+                if (stacked) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      field,
+                      const SizedBox(height: 8),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          saveBtn,
+                          const SizedBox(width: 6),
+                          skipBtn,
                         ],
-                      ],
-                    ),
-                    if (req.description.isNotEmpty) ...[
-                      const SizedBox(height: 5),
-                      Text(
-                        req.description,
-                        style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ],
-                    const SizedBox(height: 10),
-                    if (isAccessRequest)
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          FilledButton(
-                            style: AppButtonStyles.compactFilled(context),
-                            onPressed: _submitting ? null : _allowAccess,
-                            child: const Text('Allow access'),
-                          ),
-                          OutlinedButton(
-                            style: AppButtonStyles.compactDestructive(context),
-                            onPressed: _submitting ? null : _decline,
-                            child: const Text('Deny'),
-                          ),
-                        ],
-                      )
-                    else
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final stacked = constraints.maxWidth < 340;
-                          final field = TextField(
-                            controller: _valueController,
-                            onChanged: (_) => setState(() {}),
-                            obscureText: req.isSecret && !_reveal,
-                            decoration: InputDecoration(
-                              hintText: 'Enter value for ${req.key}',
-                              suffixIcon: req.isSecret
-                                  ? IconButton(
-                                      tooltip: _reveal
-                                          ? 'Hide value'
-                                          : 'Reveal value',
-                                      onPressed: () =>
-                                          setState(() => _reveal = !_reveal),
-                                      icon: Icon(
-                                        _reveal
-                                            ? Icons.visibility_off_outlined
-                                            : Icons.visibility_outlined,
-                                        size: 15,
-                                      ),
-                                    )
-                                  : null,
-                            ),
-                          );
-                          final saveBtn = FilledButton(
-                            style: AppButtonStyles.compactFilled(context),
-                            onPressed:
-                                (_submitting || !hasValue) ? null : _provide,
-                            child: const Text('Save'),
-                          );
-                          final skipBtn = OutlinedButton(
-                            style: AppButtonStyles.compactOutlined(context),
-                            onPressed: _submitting ? null : _decline,
-                            child: const Text('Skip'),
-                          );
-                          if (stacked) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                field,
-                                const SizedBox(height: 8),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.end,
-                                  children: [
-                                    saveBtn,
-                                    const SizedBox(width: 6),
-                                    skipBtn,
-                                  ],
-                                ),
-                              ],
-                            );
-                          }
-                          return Row(
-                            children: [
-                              Expanded(child: field),
-                              const SizedBox(width: 8),
-                              saveBtn,
-                              const SizedBox(width: 6),
-                              skipBtn,
-                            ],
-                          );
-                        },
-                      ),
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: field),
+                    const SizedBox(width: 8),
+                    saveBtn,
+                    const SizedBox(width: 6),
+                    skipBtn,
                   ],
-                ),
-              ),
+                );
+              },
             ),
-          ],
-        ),
-      ),
     );
   }
 }

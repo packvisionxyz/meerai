@@ -31,6 +31,7 @@ export 'quick_pick_dialog.dart';
 export 'rail_chrome.dart';
 export 'rail_organize_menu.dart';
 export 'rail_session_summary.dart';
+export 'review_card.dart';
 export 'search_field.dart';
 export 'section_header.dart';
 export 'segmented_control.dart';

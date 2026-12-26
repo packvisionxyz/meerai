@@ -305,6 +305,7 @@ impl ExecutionWorld for BubblewrapWorld {
 pub(crate) struct SensitivePaths {
     pub(crate) dirs: Vec<PathBuf>,
     pub(crate) files: Vec<PathBuf>,
+    pub(crate) allowed_read_dirs: Vec<PathBuf>,
 }
 
 fn push_unique_path(list: &mut Vec<PathBuf>, path: PathBuf) {
@@ -385,13 +386,18 @@ fn collect_host_sensitive_paths(workspace_root: &Path, out: &mut SensitivePaths)
         }
     }
 
-    for dir in [meerai_core::env::config_dir(), meerai_core::env::data_dir()]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(dir) = meerai_core::env::config_dir() {
         let canon_dir = canonical_or_self(&dir);
         if !canon_ws.starts_with(&canon_dir) {
             push_unique_path(&mut out.dirs, dir);
+        }
+    }
+    if let Some(dir) = meerai_core::env::data_dir() {
+        let canon_dir = canonical_or_self(&dir);
+        if !canon_ws.starts_with(&canon_dir) {
+            push_unique_path(&mut out.dirs, dir.clone());
+            push_unique_path(&mut out.allowed_read_dirs, dir.join("studio").join("bin"));
+            push_unique_path(&mut out.allowed_read_dirs, dir.join("hub").join("bin"));
         }
     }
 }
@@ -509,6 +515,8 @@ fn collect_sensitive_paths(policy: &SandboxPolicy, existing_only: bool) -> Sensi
             .retain(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
         out.files
             .retain(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+        out.allowed_read_dirs
+            .retain(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()));
     }
     out
 }
@@ -798,6 +806,14 @@ fn sbpl_sensitive_read_rules(sensitive: &SensitivePaths) -> Vec<String> {
     deny_rules
 }
 
+fn sbpl_allowed_read_rules(sensitive: &SensitivePaths) -> Vec<String> {
+    let mut allow_rules = Vec::new();
+    for dir in &sensitive.allowed_read_dirs {
+        push_sbpl_subpath(&mut allow_rules, dir);
+    }
+    allow_rules
+}
+
 fn seatbelt_network_rules(network: &NetworkPolicy, proxy_port: Option<u16>) -> String {
     match network {
         NetworkPolicy::Deny => "(deny network*)".to_string(),
@@ -831,6 +847,12 @@ pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
             } else {
                 format!("(deny file-read*\n{}\n)\n", deny_reads.join("\n"))
             };
+            let allow_reads = sbpl_allowed_read_rules(sensitive);
+            let allow_read_block = if allow_reads.is_empty() {
+                String::new()
+            } else {
+                format!("(allow file-read*\n{}\n)\n", allow_reads.join("\n"))
+            };
             format!(
                 "(version 1)\n\
                  (deny default)\n\
@@ -841,6 +863,7 @@ pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
                  {network_rule}\n\
                  (allow file-read*)\n\
                  {deny_read_block}\
+                 {allow_read_block}\
                  (allow file-write*\n  (literal \"/dev/null\")\n)\n"
             )
         }
@@ -856,6 +879,12 @@ pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
                 String::new()
             } else {
                 format!("(deny file-read*\n{}\n)\n", deny_reads.join("\n"))
+            };
+            let allow_reads = sbpl_allowed_read_rules(sensitive);
+            let allow_read_block = if allow_reads.is_empty() {
+                String::new()
+            } else {
+                format!("(allow file-read*\n{}\n)\n", allow_reads.join("\n"))
             };
             let mut write_rules = vec!["  (literal \"/dev/null\")".to_string()];
             push_sbpl_subpath(&mut write_rules, &std::env::temp_dir());
@@ -889,6 +918,7 @@ pub(crate) fn seatbelt_profile_with_sensitive_and_proxy(
                  {network_rule}\n\
                  (allow file-read*)\n\
                  {deny_read_block}\
+                 {allow_read_block}\
                  (allow file-write*\n{write_block}\n)\n\
                  {deny_write_block}"
             )
@@ -998,6 +1028,12 @@ fn push_bwrap_sensitive_masks(args: &mut Vec<String>, sensitive: &SensitivePaths
         args.push("--ro-bind".to_string());
         args.push("/dev/null".to_string());
         args.push(file.to_string_lossy().into_owned());
+    }
+    for dir in &sensitive.allowed_read_dirs {
+        let dir_str = dir.to_string_lossy().into_owned();
+        args.push("--ro-bind".to_string());
+        args.push(dir_str.clone());
+        args.push(dir_str);
     }
 }
 
@@ -1296,6 +1332,62 @@ mod tests {
         assert!(tmpfs_ssh_idx > bind_idx);
         assert!(ro_env_idx > bind_idx);
         assert!(!args.iter().any(|a| a == &*env_example.to_string_lossy()));
+    }
+
+    #[tokio::test]
+    async fn profile_cache_bin_dirs_stay_readable_inside_masked_data_dir() {
+        let _lock = ENV_LOCK.lock().await;
+        let fake_data = tempfile::tempdir().unwrap();
+        let _xdg_data = EnvGuard::set("XDG_DATA_HOME", fake_data.path().to_str().unwrap());
+        let data_dir = meerai_core::env::data_dir().unwrap();
+        let studio_bin = data_dir.join("studio").join("bin");
+        let hub_bin = data_dir.join("hub").join("bin");
+        std::fs::create_dir_all(&studio_bin).unwrap();
+        std::fs::create_dir_all(&hub_bin).unwrap();
+
+        let ws = tempfile::tempdir().unwrap();
+        let policy = SandboxPolicy::WorkspaceWrite {
+            workspace_root: ws.path().to_path_buf(),
+            writable_roots: Vec::new(),
+            network: NetworkPolicy::Deny,
+        };
+        let profile = seatbelt_profile(&policy);
+        let data_dir_str = data_dir.to_string_lossy().into_owned();
+        let studio_bin_str = studio_bin.to_string_lossy().into_owned();
+        let hub_bin_str = hub_bin.to_string_lossy().into_owned();
+        let deny_pos = profile.find("(deny file-read*").unwrap();
+        let allow_after_deny = profile[deny_pos..]
+            .find("(allow file-read*")
+            .map(|rel| deny_pos + rel)
+            .expect("expected (allow file-read* after (deny file-read*");
+        let allow_section = &profile[allow_after_deny..profile[allow_after_deny..].find("(allow file-write*").map(|r| allow_after_deny + r).unwrap()];
+        assert!(profile[deny_pos..allow_after_deny].contains(&data_dir_str));
+        assert!(allow_section.contains(&studio_bin_str));
+        assert!(allow_section.contains(&hub_bin_str));
+
+        let cmd = WorldCommand {
+            program: "sh".to_string(),
+            args: vec!["-c".to_string(), "echo ok".to_string()],
+            cwd: ws.path().to_path_buf(),
+            removed_env_vars: Vec::new(),
+            env_allowlist: None,
+            injected_env: BTreeMap::new(),
+        };
+        let args = bwrap_args(&policy, &cmd);
+        let tmpfs_data_idx = args
+            .windows(2)
+            .position(|w| w[0] == "--tmpfs" && w[1] == data_dir_str)
+            .expect("expected --tmpfs for data_dir");
+        let ro_studio_idx = args
+            .windows(3)
+            .position(|w| w[0] == "--ro-bind" && w[1] == studio_bin_str && w[2] == studio_bin_str)
+            .expect("expected --ro-bind for studio/bin");
+        let ro_hub_idx = args
+            .windows(3)
+            .position(|w| w[0] == "--ro-bind" && w[1] == hub_bin_str && w[2] == hub_bin_str)
+            .expect("expected --ro-bind for hub/bin");
+        assert!(ro_studio_idx > tmpfs_data_idx);
+        assert!(ro_hub_idx > tmpfs_data_idx);
     }
 
     #[tokio::test]

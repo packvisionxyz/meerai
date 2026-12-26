@@ -64,7 +64,7 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         Ok(project
             .network_policy
-            .unwrap_or_else(StudioNetworkPolicy::deny))
+            .unwrap_or_else(StudioNetworkPolicy::default_trusted))
     }
 
     pub fn effective_project_network_policy(&self, project_id: &str) -> NetworkPolicy {
@@ -314,11 +314,14 @@ mod tests {
                 scaffold: true,
             })
             .unwrap();
-        assert!(
-            engine
-                .effective_project_network_policy(&proj.id)
-                .is_denied()
-        );
+        let initial_policy = engine.effective_project_network_policy(&proj.id);
+        let NetworkPolicy::AllowHosts { allow_groups } = initial_policy else {
+            panic!("expected default AllowHosts, got {initial_policy:?}");
+        };
+        let compiled_initial =
+            meerai_core::network::CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
+        assert!(compiled_initial.is_allowed("registry.npmjs.org", 443));
+        assert!(!compiled_initial.is_allowed("api.example.com", 443));
 
         let net_req = engine
             .request_permission(
@@ -326,11 +329,11 @@ mod tests {
                 None,
                 "product-manager",
                 StudioPermissionKind::Network,
-                "registry.npmjs.org",
-                "bun install",
+                "api.example.com",
+                "fetch external spec",
             )
             .unwrap();
-        assert_eq!(net_req.target, r"^registry\.npmjs\.org$");
+        assert_eq!(net_req.target, r"^api\.example\.com$");
         let decided_net = engine
             .decide_permission_request(&proj.id, &net_req.id, true, None)
             .await
@@ -342,6 +345,20 @@ mod tests {
             policy
                 .allowlist
                 .contains(&r"^registry\.npmjs\.org$".to_string())
+        );
+        assert!(
+            policy
+                .allowlist
+                .contains(&r"^api\.example\.com$".to_string())
+        );
+
+        engine
+            .update_project_network_policy(&proj.id, NetworkAccessMode::Deny, Vec::new())
+            .unwrap();
+        assert!(
+            engine
+                .effective_project_network_policy(&proj.id)
+                .is_denied()
         );
 
         let exe = executable_name("bun");

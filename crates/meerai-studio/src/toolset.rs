@@ -83,7 +83,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_list_binaries",
-                "List curated standalone binaries (bun, uv, ffmpeg, rg, just), their install status, and preferred .meerai/bin/ paths.",
+                "List curated binaries (bun, uv, ffmpeg, rg, just) and install status. Installed ones are already on PATH — run by name without exporting PATH.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             tool_def(
@@ -227,7 +227,9 @@ impl StudioToolset {
                         "status": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
-                        "acceptance_criteria": {"type": "array", "items": {"type": "string"}}
+                        "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "owned_paths": {"type": "array", "items": {"type": "string"}}
                     },
                     "required": ["change_request_id"]
                 }),
@@ -246,6 +248,17 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_schedule_backlog",
+                "Schedule Backlog change requests in bulk. Set schedule to 'auto' (Director parallel/queue) or 'queue' (wait in To Do).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "schedule": {"type": "string", "enum": ["auto", "parallel", "queue"]},
+                        "cr_ids": {"type": "array", "items": {"type": "string"}}
+                    }
+                }),
+            ),
+            tool_def(
                 "studio_plan_change_request",
                 "Create a change request with ordered or parallel worker subtasks.",
                 json!({
@@ -258,6 +271,8 @@ impl StudioToolset {
                         "assignee": {"type": "string"},
                         "execution_mode": {"type": "string"},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
+                        "depends_on": {"type": "array", "items": {"type": "string"}},
+                        "owned_paths": {"type": "array", "items": {"type": "string"}},
                         "subtasks": {
                             "type": "array",
                             "items": {
@@ -749,7 +764,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         "studio_audio_bounce"
         | "studio_assign_worker"
         | "studio_request_qa"
-        | "studio_execute_change_request" => EffectClass::Execute,
+        | "studio_execute_change_request"
+        | "studio_schedule_backlog" => EffectClass::Execute,
         "studio_generate_media" => EffectClass::External,
         _ => EffectClass::Read,
     }
@@ -1019,6 +1035,24 @@ impl Toolset for StudioToolset {
                                     .map(String::from)
                                     .collect()
                             });
+                        let depends_on = parsed
+                            .get("depends_on")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            });
+                        let owned_paths = parsed
+                            .get("owned_paths")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            });
                         let patch = StudioChangeRequestPatch {
                             milestone_id: parsed
                                 .get("milestone_id")
@@ -1027,6 +1061,8 @@ impl Toolset for StudioToolset {
                             title: parsed.get("title").and_then(Value::as_str).map(String::from),
                             brief: parsed.get("brief").and_then(Value::as_str).map(String::from),
                             acceptance_criteria,
+                            depends_on,
+                            owned_paths,
                             status,
                             priority,
                             assignee,
@@ -1074,6 +1110,35 @@ impl Toolset for StudioToolset {
                             .map(|outcome| serde_json::to_value(outcome).unwrap_or(json!({})))
                             .map_err(|e| e.to_string())
                     }
+                }
+                "studio_schedule_backlog" => {
+                    let schedule = parsed
+                        .get("schedule")
+                        .and_then(Value::as_str)
+                        .map(crate::change_requests::StudioCrScheduleMode::parse)
+                        .transpose()
+                        .map_err(|e| e.to_string())?
+                        .unwrap_or(crate::change_requests::StudioCrScheduleMode::Auto);
+                    let cr_ids = parsed
+                        .get("cr_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(String::from)
+                                .collect::<Vec<_>>()
+                        });
+                    self.engine
+                        .schedule_backlog_change_requests(&self.project_id, schedule, cr_ids)
+                        .await
+                        .map(|outcome| {
+                            json!({
+                                "started": outcome.started,
+                                "queued": outcome.queued,
+                                "skipped": outcome.skipped,
+                            })
+                        })
+                        .map_err(|e| e.to_string())
                 }
                 "studio_plan_change_request" => {
                     let title = parsed
@@ -1133,6 +1198,26 @@ impl Toolset for StudioToolset {
                             "director" => StudioTicketOrigin::Director,
                             _ => StudioTicketOrigin::Agent,
                         };
+                        let depends_on: Vec<String> = parsed
+                            .get("depends_on")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let owned_paths: Vec<String> = parsed
+                            .get("owned_paths")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(String::from)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         let cr = self
                             .engine
                             .store_create_change_request(NewStudioChangeRequest {
@@ -1142,6 +1227,8 @@ impl Toolset for StudioToolset {
                                 title,
                                 brief,
                                 acceptance_criteria,
+                                depends_on,
+                                owned_paths,
                                 status: StudioChangeRequestStatus::Planned,
                                 priority,
                                 assignee: assignee.clone(),
@@ -1586,12 +1673,24 @@ impl Toolset for StudioToolset {
                             StudioCrSubtaskPatch {
                                 status: Some(StudioSubtaskStatus::Completed),
                                 output_paths: Some(output_paths),
-                                handoff_note: handoff_note.map(Some),
+                                handoff_note: handoff_note.clone().map(Some),
                                 completed_at_ms: Some(Some(now)),
+                                actor: Some(self.role_id.clone()),
                                 ..Default::default()
                             },
                         )
                         .map_err(|e| e.to_string())?;
+                    self.engine.append_cr_log_for_task(
+                        &st.change_request_id,
+                        "info",
+                        &self.role_id,
+                        match handoff_note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            Some(n) => format!("Published deliverable for '{}': {n}", st.title),
+                            None => format!("Published deliverable for '{}'", st.title),
+                        },
+                        st.job_id.clone(),
+                        Some(st.id.clone()),
+                    );
                     self.engine
                         .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
                             project_id: self.project_id.clone(),
@@ -1634,12 +1733,25 @@ impl Toolset for StudioToolset {
                             StudioCrSubtaskPatch {
                                 status: Some(StudioSubtaskStatus::Completed),
                                 output_paths,
-                                handoff_note: Some(Some(note)),
+                                handoff_note: Some(Some(note.clone())),
                                 completed_at_ms: Some(Some(now)),
+                                actor: Some(self.role_id.clone()),
                                 ..Default::default()
                             },
                         )
                         .map_err(|e| e.to_string())?;
+                    self.engine.append_cr_log_for_task(
+                        &st.change_request_id,
+                        "info",
+                        &self.role_id,
+                        if note.trim().is_empty() {
+                            format!("Completed handoff for '{}'", st.title)
+                        } else {
+                            format!("Completed handoff for '{}': {}", st.title, note.trim())
+                        },
+                        st.job_id.clone(),
+                        Some(st.id.clone()),
+                    );
                     let all = self
                         .engine
                         .list_cr_subtasks(&self.project_id, &st.change_request_id)

@@ -180,7 +180,7 @@ impl StudioEngine {
                 "- Scratch / temp scripts: write under `{STUDIO_PROJECT_TMP_REL_DIR}/` (`TMPDIR`/`TEMP`/`TMP` point there). Never write to `/tmp`."
             ),
             format!("- Outbound network policy: {network_line}."),
-            "- Standalone binaries (`.meerai/bin/` and Studio cache are prepended to `PATH`):"
+            "- Standalone binaries (`.meerai/bin/` and Studio cache are already prepended to `PATH` on every shell command — run them directly by name, e.g. `bun`, `uv`, `rg`, `just`, `ffmpeg`; never `export PATH` or prefix `./.meerai/bin/`):"
                 .to_string(),
         ];
         for bin in binaries {
@@ -240,6 +240,13 @@ impl StudioEngine {
         )
         .await
         .map_err(map_binary_err)?;
+        let _ = self.auto_commit_studio_files(
+            &project.id,
+            crate::commit::StudioCommitType::Chore,
+            "studio",
+            &format!("ignore runtime binaries for {binary_id}"),
+            &[".gitignore".to_string()],
+        );
         self.emit(StudioEvent::ProjectUpdated {
             project_id: project.id,
         });

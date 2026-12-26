@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import 'form_dialog.dart';
+import 'review_card.dart';
 import 'status_badge.dart';
 
 enum ApprovalActionStyle { primary, secondary, destructive }
@@ -72,115 +73,37 @@ class ToolApprovalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return Container(
-      key: cardKey,
-      decoration: BoxDecoration(
-        color: colors.tintFill(colors.warning),
-        borderRadius: AppRadii.radiusLg,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(width: 3, color: colors.warning),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md + 2),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.gpp_maybe_outlined,
-                          size: 16,
-                          color: colors.warning,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        if (effect != null && effect!.isNotEmpty) ...[
-                          const SizedBox(width: 8),
-                          StatusBadge(
-                            label: effect!,
-                            tone: AppTone.warning,
-                          ),
-                        ],
-                        if (headerTrailing != null) ...[
-                          const SizedBox(width: 8),
-                          headerTrailing!,
-                        ],
-                      ],
-                    ),
-                    if (detail.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: colors.background.withValues(alpha: 0.55),
-                          borderRadius: AppRadii.radiusSm,
-                        ),
-                        child: SelectableText(
-                          detail,
-                          style: AppTypography.monoStyle(12.5),
-                        ),
-                      ),
-                    ],
-                    if (extraBody != null) ...[
-                      const SizedBox(height: 8),
-                      extraBody!,
-                    ],
-                    if (actions.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          for (final action in actions)
-                            switch (action.style) {
-                              ApprovalActionStyle.primary => FilledButton(
-                                key: action.key,
-                                style: AppButtonStyles.compactFilled(context),
-                                onPressed: busy ? null : action.onPressed,
-                                child: Text(action.label),
-                              ),
-                              ApprovalActionStyle.secondary => OutlinedButton(
-                                key: action.key,
-                                style: AppButtonStyles.compactOutlined(context),
-                                onPressed: busy ? null : action.onPressed,
-                                child: Text(action.label),
-                              ),
-                              ApprovalActionStyle.destructive => OutlinedButton(
-                                key: action.key,
-                                style: AppButtonStyles.compactDestructive(
-                                  context,
-                                ),
-                                onPressed: busy ? null : action.onPressed,
-                                child: Text(action.label),
-                              ),
-                            },
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    final hasEffect = effect != null && effect!.isNotEmpty;
+    return ReviewCard(
+      cardKey: cardKey,
+      tone: AppTone.warning,
+      icon: Icons.gpp_maybe_outlined,
+      busy: busy,
+      title: title,
+      headerTrailing: headerTrailing ??
+          (hasEffect
+              ? StatusBadge(label: effect!, tone: AppTone.warning)
+              : null),
+      metaBadges: [
+        if (headerTrailing != null && hasEffect)
+          StatusBadge(label: effect!, tone: AppTone.warning),
+      ],
+      detail: detail.isNotEmpty ? detail : null,
+      body: extraBody,
+      actions: [
+        for (final action in actions)
+          ReviewCardAction(
+            key: action.key,
+            label: action.label,
+            style: switch (action.style) {
+              ApprovalActionStyle.primary => ReviewCardActionStyle.primary,
+              ApprovalActionStyle.secondary => ReviewCardActionStyle.secondary,
+              ApprovalActionStyle.destructive =>
+                ReviewCardActionStyle.destructive,
+            },
+            onPressed: action.onPressed,
+          ),
+      ],
     );
   }
 }
@@ -271,26 +194,46 @@ class SessionToolApprovalCard extends StatefulWidget {
     required this.title,
     this.detail = '',
     this.effect,
+    this.headerTrailing,
+    this.extraBody,
     this.shortcuts = ApprovalActionShortcuts.none,
+    this.allowOnceLabel,
+    this.allowTurnLabel,
+    this.allowSessionLabel,
+    this.declineLabel,
+    this.declineWithReasonLabel,
+    this.denyDialogTitle = 'Deny with reason',
+    this.denyDialogHint = 'Explain why this action should not run…',
+    this.denyDialogConfirmLabel = 'Deny',
     required this.onAllowOnce,
     required this.onAllowTurn,
     required this.onAllowSession,
     required this.onDecline,
     required this.onDeclineWithReason,
-    required this.onCancelTurn,
+    this.onCancelTurn,
   });
 
   final SessionApprovalKeys keys;
   final String title;
   final String detail;
   final String? effect;
+  final Widget? headerTrailing;
+  final Widget? extraBody;
   final ApprovalActionShortcuts shortcuts;
+  final String? allowOnceLabel;
+  final String? allowTurnLabel;
+  final String? allowSessionLabel;
+  final String? declineLabel;
+  final String? declineWithReasonLabel;
+  final String denyDialogTitle;
+  final String denyDialogHint;
+  final String denyDialogConfirmLabel;
   final Future<void> Function() onAllowOnce;
   final Future<void> Function() onAllowTurn;
   final Future<void> Function() onAllowSession;
   final Future<void> Function() onDecline;
   final Future<void> Function(String reason) onDeclineWithReason;
-  final Future<void> Function() onCancelTurn;
+  final Future<void> Function()? onCancelTurn;
 
   @override
   State<SessionToolApprovalCard> createState() =>
@@ -316,6 +259,9 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
       context,
       inputKey: widget.keys.denyInputKey,
       submitKey: widget.keys.denySubmitKey,
+      title: widget.denyDialogTitle,
+      hintText: widget.denyDialogHint,
+      confirmLabel: widget.denyDialogConfirmLabel,
     );
     if (reason == null || !mounted) return;
     final trimmed = reason.trim();
@@ -330,49 +276,56 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
   Widget build(BuildContext context) {
     final keys = widget.keys;
     final withKeys = widget.shortcuts == ApprovalActionShortcuts.keyboard;
+    final onCancelTurn = widget.onCancelTurn;
     return ToolApprovalCard(
       cardKey: keys.cardKey,
       title: widget.title,
       detail: widget.detail,
       effect: widget.effect,
+      headerTrailing: widget.headerTrailing,
+      extraBody: widget.extraBody,
       busy: _busy,
       actions: [
         ApprovalCardAction(
           key: keys.onceKey,
-          label: withKeys ? 'Allow once (y)' : 'Allow once',
+          label: widget.allowOnceLabel ??
+              (withKeys ? 'Allow once (y)' : 'Allow once'),
           style: ApprovalActionStyle.primary,
           onPressed: () => unawaited(_run(widget.onAllowOnce)),
         ),
         ApprovalCardAction(
           key: keys.turnKey,
-          label: withKeys ? 'Allow turn (t)' : 'Allow turn',
+          label: widget.allowTurnLabel ??
+              (withKeys ? 'Allow turn (t)' : 'Allow turn'),
           style: ApprovalActionStyle.secondary,
           onPressed: () => unawaited(_run(widget.onAllowTurn)),
         ),
         ApprovalCardAction(
           key: keys.sessionKey,
-          label: withKeys ? 'Allow session (a)' : 'Allow session',
+          label: widget.allowSessionLabel ??
+              (withKeys ? 'Allow session (a)' : 'Allow session'),
           style: ApprovalActionStyle.secondary,
           onPressed: () => unawaited(_run(widget.onAllowSession)),
         ),
         ApprovalCardAction(
           key: keys.denyKey,
-          label: withKeys ? 'Decline (n)' : 'Decline',
+          label: widget.declineLabel ?? (withKeys ? 'Decline (n)' : 'Decline'),
           style: ApprovalActionStyle.destructive,
           onPressed: () => unawaited(_run(widget.onDecline)),
         ),
         ApprovalCardAction(
           key: keys.reasonKey,
-          label: 'Deny with reason…',
+          label: widget.declineWithReasonLabel ?? 'Deny with reason…',
           style: ApprovalActionStyle.secondary,
           onPressed: () => unawaited(_denyWithReason()),
         ),
-        ApprovalCardAction(
-          key: keys.cancelKey,
-          label: 'Cancel turn',
-          style: ApprovalActionStyle.secondary,
-          onPressed: () => unawaited(_run(widget.onCancelTurn)),
-        ),
+        if (onCancelTurn != null)
+          ApprovalCardAction(
+            key: keys.cancelKey,
+            label: 'Cancel turn',
+            style: ApprovalActionStyle.secondary,
+            onPressed: () => unawaited(_run(onCancelTurn)),
+          ),
       ],
     );
   }

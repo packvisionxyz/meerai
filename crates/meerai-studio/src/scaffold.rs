@@ -24,21 +24,51 @@ dist/
 .meerai/board-runtime.json
 .meerai/checkpoints/
 .meerai/notifications.jsonc
-studio/proxies/
+studio/renders/*
+!studio/renders/.gitkeep
+!studio/renders/baseline/
 ";
 
 pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Studio)\n\n\
-- `studio.jsonc` — Project manifest, modules, asset roots, and budgets.\n\
+- `studio.jsonc` — Project manifest, `issue_key_prefix`, modules, asset roots, and budgets.\n\
 - `CONSTITUTION.md` — Creative & technical rules followed by every worker.\n\
-- `src/` — Runnable application code (`src/generated/` holds Studio bindings).\n\
+- `src/` — Runnable application code (`src/generated/studio/` holds Studio bindings).\n\
+- `tsconfig.json` & `vite.config.ts` — TypeScript compiler and Vite build config (`base: './'`) for Three.js projects.\n\
 - `assets/` — 3D models, sprites, textures, shaders, audio, design, and generated media.\n\
-- `studio/roles/` — Custom worker role specs (`*.yml`).\n\
-- `studio/prompts/` — Role-specific instruction overrides (`<role>.md`).\n\
-- `studio/renders/` — Turntable and viewport QA renders.\n\
+- `studio/roles/` — Custom worker role metadata (`*.yml`, no inline prompt text).\n\
+- `studio/prompts/` — Role-specific instructions (`<role>.md`) for built-in and custom roles.\n\
+- `studio/renders/` — Turntable, viewport, browser probe, and video renders (gitignored except `.gitkeep` and `studio/renders/baseline/`).\n\
 - `studio/plan.json` — Git-tracked milestones, change requests, and subtasks.\n\
 - `studio/reviews.json` — Git-tracked anchored review pins and comments.\n\
+- `.meerai/` — Created on demand; gitignored local runtime (`bin/`, `tmp/`, `board-runtime.json`, `checkpoints/`) and workspace extensions (`mcp.json`, `tools/`, `skills/`, `hooks.json`).\n\
 - `docs/WORKERS_GUIDE.md` — Per-worker LLM tier, optional MCP list, built-in skills, and customization steps.\n\
 - `docs/` — Project documentation and design notes.\n";
+
+pub(crate) const THREEJS_VITE_CONFIG_TS: &str = "\
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  base: './',
+});
+";
+
+pub(crate) const THREEJS_TSCONFIG_JSON: &str = r#"{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "strict": true
+  },
+  "include": ["src", "vite.config.ts"]
+}
+"#;
 
 pub(crate) const THREEJS_MAIN_TS: &str = r#"import * as THREE from 'three';
 
@@ -295,7 +325,7 @@ pub fn ensure_scaffold_files(
         git_author,
         "Meerai Studio",
         "studio@meerai.local",
-        "Initial Studio scaffold",
+        "chore(studio): initial project scaffold",
     );
     read_manifest_sha256(root)
 }
@@ -318,6 +348,7 @@ fn scaffold_threejs_starter(root: &Path, project_name: &str) -> Result<(), Studi
                 "three": "^0.174.0"
             },
             "devDependencies": {
+                "@types/bun": "^1.2.0",
                 "@types/three": "^0.174.0",
                 "typescript": "^5.8.0",
                 "vite": "^6.2.0"
@@ -336,6 +367,14 @@ fn scaffold_threejs_starter(root: &Path, project_name: &str) -> Result<(), Studi
             "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>{project_name}</title>\n  <style>html,body,#app{{margin:0;height:100%;overflow:hidden;background:#0e1014;}}</style>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/src/main.ts\"></script>\n</body>\n</html>\n"
         );
         write_file_atomic(&html_path, html.as_bytes())?;
+    }
+    let tsconfig_path = root.join("tsconfig.json");
+    if !tsconfig_path.exists() {
+        write_file_atomic(&tsconfig_path, THREEJS_TSCONFIG_JSON.as_bytes())?;
+    }
+    let vite_config_path = root.join("vite.config.ts");
+    if !vite_config_path.exists() {
+        write_file_atomic(&vite_config_path, THREEJS_VITE_CONFIG_TS.as_bytes())?;
     }
     let main_path = root.join("src/main.ts");
     if !main_path.exists() {
@@ -453,8 +492,8 @@ External MCPs stay optional; workers build code, Three.js, SVG, shaders, and DSP
 - **Models & tier defaults:** Project Settings -> Models & Routing.\n\
 - **Per-worker overrides:** Project Settings -> Workers -> Configure (`provider`, `model`, `effort`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`).\n\
 - **MCP servers:** Project Settings -> MCPs & Tools -> Open MCP Vault, or `.meerai/mcp.json`.\n\
-- **Custom role instructions:** `studio/prompts/<role_id>.md`.\n\
-- **Custom roles:** `studio/roles/<role_id>.yml` (`role_id`, `label`, `discipline_group`, `summary`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`, `instructions`).\n\
+- **Custom role instructions:** `studio/prompts/<role_id>.md` (used for both built-in and custom roles).\n\
+- **Custom roles:** `studio/roles/<role_id>.yml` (`role_id`, `label`, `discipline_group`, `summary`, `tool_profile`, `approval_mode`, `mcp_servers`, `max_cost_usd`). Put instructions in `studio/prompts/<role_id>.md`.\n\
 - **Media endpoints (`studio_generate_media`):** Studio Settings -> Media Providers.\n",
     );
     out
@@ -497,16 +536,30 @@ mod tests {
             "CONSTITUTION.md",
             "package.json",
             "index.html",
+            "tsconfig.json",
+            "vite.config.ts",
             "src/main.ts",
             "docs/PROJECT_STRUCTURE.md",
             "docs/WORKERS_GUIDE.md",
         ] {
             assert!(root.join(rel).is_file(), "missing {rel}");
         }
+        let manifest_raw = fs::read_to_string(root.join("studio.jsonc")).unwrap();
+        assert!(manifest_raw.contains("\"issue_key_prefix\": \"VIS\""));
+        let pkg_raw = fs::read_to_string(root.join("package.json")).unwrap();
+        assert!(pkg_raw.contains("\"@types/bun\""));
+        let tsconfig = fs::read_to_string(root.join("tsconfig.json")).unwrap();
+        assert!(tsconfig.contains("\"strict\": true"));
+        assert!(tsconfig.contains("\"moduleResolution\": \"bundler\""));
+        let vite_config = fs::read_to_string(root.join("vite.config.ts")).unwrap();
+        assert!(vite_config.contains("base: './'"));
         let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
         assert!(gitignore.contains("node_modules/"));
         assert!(gitignore.contains(".env"));
-        assert!(!gitignore.contains("studio/renders/"));
+        assert!(gitignore.contains("studio/renders/*"));
+        assert!(gitignore.contains("!studio/renders/.gitkeep"));
+        assert!(gitignore.contains("!studio/renders/baseline/"));
+        assert!(!gitignore.contains("studio/proxies/"));
         assert!(root.join(".git").exists(), "expected initialized .git dir");
         let head = Command::new("git")
             .arg("-C")
@@ -588,6 +641,20 @@ mod tests {
         assert!(tracked_str.contains("studio/renders/.gitkeep"));
         assert!(tracked_str.contains("studio/roles/.gitkeep"));
         assert!(tracked_str.contains(&format!("{}/.gitkeep", manifest.asset_roots[0])));
+        let ignored_probe = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["check-ignore", "studio/renders/probe.png"])
+            .output()
+            .unwrap();
+        assert!(ignored_probe.status.success(), "studio/renders/probe.png should be ignored");
+        let ignored_baseline = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["check-ignore", "studio/renders/baseline/hero.png"])
+            .output()
+            .unwrap();
+        assert!(!ignored_baseline.status.success(), "studio/renders/baseline/hero.png should not be ignored");
         let guide = fs::read_to_string(root.join("docs/WORKERS_GUIDE.md")).unwrap();
         assert!(guide.contains("artist-3d"));
         assert!(guide.contains("Modify Workers, Models & MCPs"));

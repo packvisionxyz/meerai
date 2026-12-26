@@ -343,7 +343,9 @@ impl HubRunner {
         let cost_window = hub_ws
             .as_ref()
             .map_or(HubCostWindow::Lifetime, |ws| ws.cost_window);
-        let network_policy = hub_ws.as_ref().and_then(|ws| ws.network_policy.clone());
+        let network_policy = Some(crate::runner::effective_workspace_network_policy(
+            hub_ws.as_ref(),
+        ));
         let dispatch_held = hub_ws.as_ref().is_some_and(|ws| ws.dispatch_held);
         let connectors = self.workspace_connectors(&canonical);
         let connector_packs = self.workspace_connector_packs(&canonical);

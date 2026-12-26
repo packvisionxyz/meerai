@@ -39,6 +39,6 @@ When building stylized ponds, lakes, rivers, or coastlines:
 
 ## Verification
 
-1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run `bun run build` (via `.meerai/bin/bun`) to catch TSL/TypeScript errors.
+1. Validate standalone WGSL/GLSL/VFX assets with `studio_validate_shader` (`naga`-backed) and run `bun run build` to catch TSL/TypeScript errors.
 2. Check shader syntax, uniform naming, division-by-zero guards, and loop bounds.
 3. Capture hero and grazing-angle screenshots into `studio/renders/` and inspect alpha seams, z-fighting, and bloom blowout.

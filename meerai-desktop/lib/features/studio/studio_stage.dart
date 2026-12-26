@@ -155,6 +155,7 @@ class StudioStage extends StatelessWidget {
     this.splitDesk = const StudioSplitDeskState(),
     this.chatContext = const StudioChatContextBridge(),
     this.navigation = const StudioNavigationCallbacks(),
+    this.topBanner,
   });
 
   final StudioController controller;
@@ -169,6 +170,7 @@ class StudioStage extends StatelessWidget {
   final StudioSplitDeskState splitDesk;
   final StudioChatContextBridge chatContext;
   final StudioNavigationCallbacks navigation;
+  final Widget? topBanner;
 
   Widget _buildViewport(
     BuildContext context,
@@ -182,6 +184,7 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         projectId: current.id,
         refreshRevision: controller.boardRevision,
+        detailRefreshRevision: controller.crDetailRevision,
         onRequestAiEdit: askWithContext == null
             ? null
             : (prompt, {roleId, contextLabel}) => askWithContext(
@@ -711,6 +714,7 @@ class StudioStage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           header,
+          if (topBanner != null) topBanner!,
           Expanded(child: chatPane),
         ],
       );
@@ -725,6 +729,7 @@ class StudioStage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         header,
+        if (topBanner != null) topBanner!,
         Expanded(
           child: !splitDesk.enabled
               ? stageViewport

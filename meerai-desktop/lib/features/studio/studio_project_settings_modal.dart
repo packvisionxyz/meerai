@@ -6,6 +6,7 @@ import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/governance_forms.dart';
+import '../../ui/shared/network_policy_editor.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/field.dart';
@@ -166,7 +167,7 @@ class _StudioProjectSettingsModalState
   bool _autoCommit = true;
   String _reviewerRole = 'critic-qa';
   bool _savingAutomation = false;
-  String _networkMode = 'deny';
+  String _networkMode = 'allowlist';
   bool _savingNetwork = false;
   String? _installingBinaryId;
   bool _savingName = false;
@@ -206,6 +207,13 @@ class _StudioProjectSettingsModalState
     if (trimmed.isEmpty) {
       setState(() {
         _error = 'Project name cannot be empty.';
+        _status = null;
+      });
+      return;
+    }
+    if (RegExp(r'[A-Za-z]').allMatches(trimmed).length < 3) {
+      setState(() {
+        _error = 'Project name must contain at least 3 letters for ticket keys.';
         _status = null;
       });
       return;
@@ -312,11 +320,7 @@ class _StudioProjectSettingsModalState
       _error = null;
       _status = null;
     });
-    final allowlist = _networkAllowlistCtrl.text
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .toList(growable: false);
+    final allowlist = parseNetworkAllowlistText(_networkAllowlistCtrl.text);
     try {
       final saved = await client.updateProjectNetworkPolicy(
         widget.project.id,
@@ -337,21 +341,6 @@ class _StudioProjectSettingsModalState
         _error = err.toString();
       });
     }
-  }
-
-  void _addNetworkPresets(List<String> patterns) {
-    final existing = _networkAllowlistCtrl.text
-        .split('\n')
-        .map((line) => line.trim())
-        .where((line) => line.isNotEmpty)
-        .toList();
-    for (final p in patterns) {
-      if (!existing.contains(p)) existing.add(p);
-    }
-    setState(() {
-      if (_networkMode == 'deny') _networkMode = 'allowlist';
-      _networkAllowlistCtrl.text = existing.join('\n');
-    });
   }
 
   Future<void> _installBinary(String binaryId) async {
@@ -607,76 +596,15 @@ class _StudioProjectSettingsModalState
           children: [
             Padding(
               padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Field(
-                    label: 'Mode',
-                    child: Select<String>(
-                      value: _networkMode,
-                      onChanged: (next) {
-                        if (next != null) setState(() => _networkMode = next);
-                      },
-                      options: const [
-                        SelectOption(value: 'deny', label: 'Deny (offline)'),
-                        SelectOption(value: 'allowlist', label: 'Allowlist hosts'),
-                        SelectOption(value: 'allow_all', label: 'Allow all'),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      OutlinedButton(
-                        style: AppButtonStyles.compactOutlined(context),
-                        onPressed: () =>
-                            _addNetworkPresets(const [r'^registry\.npmjs\.org$']),
-                        child: const Text('+ npm'),
-                      ),
-                      OutlinedButton(
-                        style: AppButtonStyles.compactOutlined(context),
-                        onPressed: () => _addNetworkPresets(const [
-                          r'^pypi\.org$',
-                          r'^files\.pythonhosted\.org$',
-                        ]),
-                        child: const Text('+ PyPI'),
-                      ),
-                      OutlinedButton(
-                        style: AppButtonStyles.compactOutlined(context),
-                        onPressed: () =>
-                            _addNetworkPresets(const [r'^github\.com$']),
-                        child: const Text('+ GitHub'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  Field(
-                    label: 'Allowed host regexes (one per line)',
-                    child: TextField(
-                      key: const Key('studio-network-allowlist-input'),
-                      controller: _networkAllowlistCtrl,
-                      maxLines: 4,
-                      style: AppTypography.monoStyle(12),
-                      decoration: const InputDecoration(
-                        hintText: r'^registry\.npmjs\.org$',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: FilledButton(
-                      key: const Key('studio-network-save-btn'),
-                      style: AppButtonStyles.fieldFilled(context),
-                      onPressed: _savingNetwork
-                          ? null
-                          : () => unawaited(_saveNetworkPolicy()),
-                      child: const Text('Save network policy'),
-                    ),
-                  ),
-                ],
+              child: NetworkPolicyEditor(
+                mode: _networkMode,
+                allowlistController: _networkAllowlistCtrl,
+                allowlistFieldKey: const Key('studio-network-allowlist-input'),
+                saveButtonKey: const Key('studio-network-save-btn'),
+                saving: _savingNetwork,
+                onModeChanged: (next) => setState(() => _networkMode = next),
+                onAllowlistChanged: () => setState(() {}),
+                onSave: () => unawaited(_saveNetworkPolicy()),
               ),
             ),
           ],

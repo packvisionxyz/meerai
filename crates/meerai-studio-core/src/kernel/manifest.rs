@@ -36,7 +36,6 @@ pub enum StudioKindId {
     Video,
     Audio,
     Design,
-    #[serde(alias = "ai_dev")]
     Dev,
     Motion,
     #[serde(rename = "spatial_3d")]
@@ -85,7 +84,6 @@ pub enum StudioModuleId {
     Video,
     Audio,
     Design,
-    #[serde(alias = "ai_dev")]
     Dev,
     Motion,
     #[serde(rename = "spatial_3d")]
@@ -203,6 +201,8 @@ fn default_cwd() -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioManifest {
     pub project_name: String,
+    #[serde(default)]
+    pub issue_key_prefix: String,
     #[serde(default = "default_legacy_schema_version")]
     pub studio_schema_version: u32,
     pub studio_kind: StudioKindId,
@@ -238,6 +238,47 @@ fn default_constitution_path() -> String {
     STUDIO_CONSTITUTION_REL_PATH.to_string()
 }
 
+pub fn validate_project_name(raw: &str) -> Result<String, KernelError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(KernelError::Validation(
+            "project_name is required".to_string(),
+        ));
+    }
+    if trimmed.chars().count() > 120 {
+        return Err(KernelError::Validation(
+            "project_name must be 120 characters or fewer".to_string(),
+        ));
+    }
+    let letter_count = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+    if letter_count < 3 {
+        return Err(KernelError::Validation(
+            "project_name must contain at least 3 ASCII letters to extract a ticket prefix"
+                .to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn extract_issue_key_prefix(project_name: &str) -> Result<String, KernelError> {
+    let validated = validate_project_name(project_name)?;
+    Ok(validated
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect())
+}
+
+pub fn default_issue_key_prefix(project_name: &str) -> String {
+    project_name
+        .chars()
+        .filter(|c| c.is_ascii_alphabetic())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
 pub fn parse_manifest(raw: &str) -> Result<StudioManifest, KernelError> {
     if raw.len() > MAX_MANIFEST_BYTES {
         return Err(KernelError::ManifestTooLarge {
@@ -245,13 +286,19 @@ pub fn parse_manifest(raw: &str) -> Result<StudioManifest, KernelError> {
         });
     }
     let mut manifest: StudioManifest = parse_jsonc(raw)?;
-    let trimmed_name = manifest.project_name.trim().to_string();
-    if trimmed_name.is_empty() {
-        return Err(KernelError::Validation(
-            "project_name must not be empty".to_string(),
-        ));
+    manifest.project_name = validate_project_name(&manifest.project_name)?;
+    let raw_prefix = manifest.issue_key_prefix.trim();
+    if raw_prefix.is_empty() {
+        manifest.issue_key_prefix = extract_issue_key_prefix(&manifest.project_name)?;
+    } else {
+        let upper = raw_prefix.to_ascii_uppercase();
+        if !(2..=10).contains(&upper.len()) || !upper.bytes().all(|b| b.is_ascii_uppercase()) {
+            return Err(KernelError::Validation(
+                "issue_key_prefix must be 2-10 ASCII letters".to_string(),
+            ));
+        }
+        manifest.issue_key_prefix = upper;
     }
-    manifest.project_name = trimmed_name;
     let mut deduped = Vec::with_capacity(manifest.modules.len());
     for module in manifest.modules {
         if !deduped.contains(&module) {
@@ -291,6 +338,7 @@ mod tests {
         }"#;
         let parsed = parse_manifest(raw).unwrap();
         assert_eq!(parsed.project_name, "Starlight");
+        assert_eq!(parsed.issue_key_prefix, "STA");
         assert_eq!(parsed.studio_schema_version, 1);
         assert_eq!(parsed.studio_kind, StudioKindId::Game);
         assert_eq!(parsed.default_provider.as_deref(), Some("openai"));
@@ -316,11 +364,33 @@ mod tests {
             Err(KernelError::Validation(_))
         ));
 
-        let legacy =
-            r#"{ "project_name": "Legacy", "studio_kind": "ai_dev", "modules": ["ai_dev"] }"#;
-        let parsed = parse_manifest(legacy).unwrap();
+        let dev =
+            r#"{ "project_name": "Dev", "studio_kind": "dev", "modules": ["dev"] }"#;
+        let parsed = parse_manifest(dev).unwrap();
         assert_eq!(parsed.studio_kind, StudioKindId::Dev);
         assert_eq!(parsed.modules, vec![StudioModuleId::Dev]);
+
+        let legacy =
+            r#"{ "project_name": "Legacy", "studio_kind": "ai_dev", "modules": ["ai_dev"] }"#;
+        assert!(matches!(parse_manifest(legacy), Err(KernelError::Parse(_))));
+
+        let custom_prefix = r#"{ "project_name": "DefenceInDepth", "issue_key_prefix": " did ", "studio_kind": "game" }"#;
+        assert_eq!(parse_manifest(custom_prefix).unwrap().issue_key_prefix, "DID");
+        assert!(matches!(extract_issue_key_prefix("1"), Err(KernelError::Validation(_))));
+        assert!(matches!(extract_issue_key_prefix("AB"), Err(KernelError::Validation(_))));
+        assert_eq!(extract_issue_key_prefix("DefenceInDepth").unwrap(), "DEF");
+        for bad_name in ["", "   ", "123", "A1"] {
+            let raw = format!(
+                r#"{{ "project_name": "{bad_name}", "studio_kind": "dev" }}"#
+            );
+            assert!(matches!(parse_manifest(&raw), Err(KernelError::Validation(_))));
+        }
+        for bad in ["A", "12", "DEF-1"] {
+            let raw = format!(
+                r#"{{ "project_name": "Test", "issue_key_prefix": "{bad}", "studio_kind": "dev" }}"#
+            );
+            assert!(matches!(parse_manifest(&raw), Err(KernelError::Validation(_))));
+        }
 
         let huge = " ".repeat(MAX_MANIFEST_BYTES + 1);
         assert!(matches!(

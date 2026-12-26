@@ -36,8 +36,7 @@ studio_enum!(StudioKind {
     Video => "video",
     Audio => "audio",
     Design => "design",
-    #[serde(alias = "ai_dev")]
-    Dev => "dev" | "ai_dev",
+    Dev => "dev",
     Motion => "motion",
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
@@ -50,8 +49,7 @@ studio_enum!(StudioModule {
     Video => "video",
     Audio => "audio",
     Design => "design",
-    #[serde(alias = "ai_dev")]
-    Dev => "dev" | "ai_dev",
+    Dev => "dev",
     Motion => "motion",
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
@@ -296,6 +294,10 @@ impl StudioNetworkPolicy {
             mode: NetworkAccessMode::Allowlist,
             allowlist: patterns,
         }
+    }
+
+    pub fn default_trusted() -> Self {
+        Self::allowlist(meerai_core::network::default_trusted_network_allowlist())
     }
 
     pub fn to_network_policy(&self) -> NetworkPolicy {

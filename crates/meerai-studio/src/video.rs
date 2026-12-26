@@ -210,6 +210,7 @@ impl StudioEngine {
         let bytes = fs::read(&out_full)?;
         let bytes_written = bytes.len() as u64;
         let sha256 = sha256_hex(&bytes);
+        let _ = self.reindex_project(project_id);
         Ok(FfmpegRenderPlan {
             ffmpeg_available: true,
             output_format: fmt,

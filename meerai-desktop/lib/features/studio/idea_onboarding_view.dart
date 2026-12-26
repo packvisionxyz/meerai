@@ -108,11 +108,18 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     final client = widget.client;
     if (client == null) return;
     final pitch = _pitchCtrl.text.trim();
-    final name = _nameCtrl.text.trim().isNotEmpty
-        ? _nameCtrl.text.trim()
-        : (pitch.isNotEmpty
-              ? pitch.split(RegExp(r'\s+')).take(4).join(' ')
-              : 'Untitled Studio Project');
+    final name = _nameCtrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Project name is required.');
+      return;
+    }
+    if (RegExp(r'[A-Za-z]').allMatches(name).length < 3) {
+      setState(
+        () => _error =
+            'Project name must contain at least 3 letters for ticket keys.',
+      );
+      return;
+    }
     final rootPath = _pathCtrl.text.trim();
     if (rootPath.isEmpty) {
       setState(() => _error = 'Choose a project folder path.');
@@ -301,8 +308,26 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                     TextField(
                       key: const Key('studio-idea-name-input'),
                       controller: _nameCtrl,
+                      onChanged: (val) {
+                        final trimmed = val.trim();
+                        if (trimmed.isNotEmpty) {
+                          final home =
+                              Platform.environment['HOME'] ??
+                              Directory.current.path;
+                          final defaultPrefix = p.join(home, 'MeeraiStudio');
+                          if (_pathCtrl.text.trim().isEmpty ||
+                              _pathCtrl.text.trim().startsWith(defaultPrefix)) {
+                            _pathCtrl.text = p.join(
+                              defaultPrefix,
+                              _slugify(trimmed),
+                            );
+                          }
+                        }
+                      },
                       decoration: const InputDecoration(
-                        labelText: 'Project Name (optional)',
+                        labelText: 'Project Name',
+                        hintText:
+                            'At least 3 letters (e.g. DefenceInDepth -> DEF-1)',
                         isDense: true,
                         border: OutlineInputBorder(),
                       ),

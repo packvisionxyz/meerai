@@ -1318,7 +1318,11 @@ impl MultiTurnAgent {
                 self.read_tracker.invalidate_seen();
             }
 
-            if !tool_calls.is_empty() && !plan_mode {
+            let enforce_read_only_drift = !plan_mode
+                && self.harness.as_ref().is_none_or(|harness| {
+                    harness.config.read_only_drift == crate::harness::ReadOnlyDriftPolicy::Enforce
+                });
+            if !tool_calls.is_empty() && enforce_read_only_drift {
                 let read_only_step = tool_calls.iter().all(|call| {
                     let args = call.fn_arguments.to_string();
                     self.tools.iter().any(|tool| {

@@ -19,7 +19,9 @@ use meerai_studio_core::audio::{
 };
 use meerai_studio_core::design::{parse_design_doc, parse_design_tokens};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
-use meerai_studio_core::kernel::{MAX_ASSET_BYTES, parse_manifest, sha256_hex};
+use meerai_studio_core::kernel::{
+    MAX_ASSET_BYTES, STUDIO_RENDERS_DIR, StudioBudgets, parse_manifest, sha256_hex,
+};
 use meerai_studio_core::screen::parse_screen_doc;
 use meerai_studio_core::sprite::{
     AtlasPackOutput, AtlasPackRequest, SpriteSliceRect, inspect_png_header, pack_atlas,
@@ -111,59 +113,134 @@ impl StudioEngine {
         walker.follow_links(false).hidden(false).git_ignore(true);
 
         let mut present_paths = Vec::new();
+        let mut seen_paths = std::collections::HashSet::new();
         let mut indexed_count = 0usize;
         let mut warning_count = 0usize;
         let mut error_count = 0usize;
 
-        for entry_res in walker.build() {
-            let Ok(entry) = entry_res else {
-                continue;
-            };
+        let mut process_entry = |entry: ignore::DirEntry| -> Result<(), StudioError> {
             let path = entry.path();
             if entry.file_type().is_some_and(|ft| ft.is_symlink()) {
-                continue;
+                return Ok(());
             }
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-                continue;
+                return Ok(());
             }
             let Ok(rel) = path.strip_prefix(&root) else {
-                continue;
+                return Ok(());
             };
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if rel_str.starts_with(".git/")
                 || rel_str == ".git"
                 || is_sensitive_rel_path(&rel_str)
                 || ignore_set.is_match(&rel_str)
+                || !seen_paths.insert(rel_str.clone())
             {
-                continue;
+                return Ok(());
             }
-            let Some(kind) = classify_asset_kind(&rel_str) else {
+            let Some(summary_state) =
+                self.index_single_file(project_id, path, &rel_str, &budgets)?
+            else {
+                seen_paths.remove(&rel_str);
+                return Ok(());
+            };
+            if summary_state == StudioParseState::Warning {
+                warning_count += 1;
+            } else if summary_state == StudioParseState::Error {
+                error_count += 1;
+            }
+            present_paths.push(rel_str);
+            indexed_count += 1;
+            Ok(())
+        };
+
+        for entry_res in walker.build() {
+            let Ok(entry) = entry_res else {
                 continue;
             };
-            let Ok(meta) = fs::symlink_metadata(path) else {
-                continue;
-            };
-            let file_size = meta.len();
-            let (sha, metadata_json, mut diagnostics_json, mut parse_state, edges) = if file_size
-                > MAX_ASSET_BYTES
-            {
-                (
-                    sha256_hex(format!("{rel_str}:{file_size}").as_bytes()),
-                    serde_json::json!({ "oversized": true, "sizeBytes": file_size }).to_string(),
-                    "[]".to_string(),
-                    StudioParseState::Warning,
-                    Vec::new(),
-                )
-            } else {
-                let Ok(bytes) = fs::read(path) else {
+            process_entry(entry)?;
+        }
+
+        let renders_root = root.join(STUDIO_RENDERS_DIR);
+        if renders_root.is_dir() {
+            let mut renders_walker = WalkBuilder::new(&renders_root);
+            renders_walker
+                .follow_links(false)
+                .hidden(false)
+                .git_ignore(false);
+            for entry_res in renders_walker.build() {
+                let Ok(entry) = entry_res else {
                     continue;
                 };
-                let sha = sha256_hex(&bytes);
-                let (m, d, ps, e) = inspect_asset(kind, &rel_str, &bytes);
-                (sha, m, d, ps, e)
+                process_entry(entry)?;
+            }
+        }
+
+        let removed_ids = self
+            .store()
+            .studio()
+            .delete_missing_assets(project_id, &present_paths)?;
+        let removed_count = removed_ids.len();
+        for asset_id in removed_ids {
+            self.emit(StudioEvent::AssetRemoved {
+                project_id: project_id.to_string(),
+                asset_id,
+            });
+        }
+
+        self.store().studio().update_project(
+            project_id,
+            StudioProjectPatch {
+                last_indexed_at_ms: Some(Some(now_millis() as i64)),
+                ..Default::default()
+            },
+        )?;
+
+        Ok(StudioIndexSummary {
+            project_id: project_id.to_string(),
+            indexed_count,
+            removed_count,
+            warning_count,
+            error_count,
+        })
+    }
+
+    fn index_single_file(
+        &self,
+        project_id: &str,
+        path: &Path,
+        rel_str: &str,
+        budgets: &StudioBudgets,
+    ) -> Result<Option<StudioParseState>, StudioError> {
+        let Some(kind) = classify_asset_kind(rel_str) else {
+            return Ok(None);
+        };
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return Ok(None);
+        };
+        let file_size = meta.len();
+        let (sha, metadata_json, diagnostics_json, mut parse_state, edges) = if file_size
+            > MAX_ASSET_BYTES
+        {
+            (
+                sha256_hex(format!("{rel_str}:{file_size}").as_bytes()),
+                serde_json::json!({ "oversized": true, "sizeBytes": file_size }).to_string(),
+                "[]".to_string(),
+                StudioParseState::Warning,
+                Vec::new(),
+            )
+        } else {
+            let Ok(bytes) = fs::read(path) else {
+                return Ok(None);
             };
-            let mut diags: Vec<serde_json::Value> =
-                serde_json::from_str(&diagnostics_json).unwrap_or_default();
+            let sha = sha256_hex(&bytes);
+            let (m, d, ps, e) = inspect_asset(kind, rel_str, &bytes);
+            (sha, m, d, ps, e)
+        };
+        let is_render_output = rel_str.starts_with(&format!("{STUDIO_RENDERS_DIR}/"));
+        let mut diags: Vec<serde_json::Value> =
+            serde_json::from_str(&diagnostics_json).unwrap_or_default();
+        if !is_render_output {
             if file_size > budgets.max_asset_bytes {
                 diags.push(serde_json::json!({
                     "level": "warning",
@@ -197,81 +274,47 @@ impl StudioEngine {
                     }
                 }
             }
-            diagnostics_json = serde_json::Value::Array(diags).to_string();
-            if parse_state == StudioParseState::Warning {
-                warning_count += 1;
-            } else if parse_state == StudioParseState::Error {
-                error_count += 1;
-            }
-
-            let asset_id = self
-                .store()
-                .studio()
-                .get_asset_by_path(project_id, &rel_str)?
-                .map(|existing| existing.id)
-                .unwrap_or_else(|| deterministic_asset_id(project_id, &rel_str));
-            let record = self.store().studio().upsert_asset(UpsertStudioAsset {
-                id: asset_id,
-                project_id: project_id.to_string(),
-                rel_path: rel_str.clone(),
-                kind,
-                content_sha256: sha,
-                size_bytes: file_size as i64,
-                metadata_json,
-                diagnostics_json,
-                thumbnail_rel_path: None,
-                parse_state,
-            })?;
-            let _ = self.store().studio().delete_edges_for_asset(&record.id)?;
-            for (to_rel_path, relation) in edges {
-                let to_asset_id = self
-                    .store()
-                    .studio()
-                    .get_asset_by_path(project_id, &to_rel_path)?
-                    .map(|target| target.id);
-                self.store().studio().upsert_edge(StudioAssetEdge {
-                    project_id: project_id.to_string(),
-                    from_asset_id: record.id.clone(),
-                    to_rel_path,
-                    to_asset_id,
-                    relation,
-                })?;
-            }
-            present_paths.push(rel_str);
-            indexed_count += 1;
-            self.emit(StudioEvent::AssetIndexed {
-                project_id: project_id.to_string(),
-                asset_id: record.id,
-            });
         }
+        let diagnostics_json = serde_json::Value::Array(diags).to_string();
 
-        let removed_ids = self
+        let asset_id = self
             .store()
             .studio()
-            .delete_missing_assets(project_id, &present_paths)?;
-        let removed_count = removed_ids.len();
-        for asset_id in removed_ids {
-            self.emit(StudioEvent::AssetRemoved {
-                project_id: project_id.to_string(),
-                asset_id,
-            });
-        }
-
-        self.store().studio().update_project(
-            project_id,
-            StudioProjectPatch {
-                last_indexed_at_ms: Some(Some(now_millis() as i64)),
-                ..Default::default()
-            },
-        )?;
-
-        Ok(StudioIndexSummary {
+            .get_asset_by_path(project_id, rel_str)?
+            .map(|existing| existing.id)
+            .unwrap_or_else(|| deterministic_asset_id(project_id, rel_str));
+        let record = self.store().studio().upsert_asset(UpsertStudioAsset {
+            id: asset_id,
             project_id: project_id.to_string(),
-            indexed_count,
-            removed_count,
-            warning_count,
-            error_count,
-        })
+            rel_path: rel_str.to_string(),
+            kind,
+            content_sha256: sha,
+            size_bytes: file_size as i64,
+            metadata_json,
+            diagnostics_json,
+            thumbnail_rel_path: None,
+            parse_state,
+        })?;
+        let _ = self.store().studio().delete_edges_for_asset(&record.id)?;
+        for (to_rel_path, relation) in edges {
+            let to_asset_id = self
+                .store()
+                .studio()
+                .get_asset_by_path(project_id, &to_rel_path)?
+                .map(|target| target.id);
+            self.store().studio().upsert_edge(StudioAssetEdge {
+                project_id: project_id.to_string(),
+                from_asset_id: record.id.clone(),
+                to_rel_path,
+                to_asset_id,
+                relation,
+            })?;
+        }
+        self.emit(StudioEvent::AssetIndexed {
+            project_id: project_id.to_string(),
+            asset_id: record.id,
+        });
+        Ok(Some(parse_state))
     }
 
     pub fn list_assets(
@@ -1349,6 +1392,60 @@ mod tests {
             resolve_safe_path(&project.root_path, "assets/concepts/escape.png"),
             Err(StudioError::Forbidden(_))
         ));
+    }
+
+    #[test]
+    fn indexes_gitignored_studio_renders_without_texture_budget_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("render-proj");
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+
+        let project = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Renders".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let mut manifest_doc = engine.read_manifest(&project.id).unwrap();
+        manifest_doc.manifest.budgets.max_texture_px = 64;
+        fs::write(
+            proj_dir.join("studio.jsonc"),
+            meerai_studio_core::kernel::render_manifest_jsonc(&manifest_doc.manifest).unwrap(),
+        )
+        .unwrap();
+
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&128u32.to_be_bytes());
+        png.extend_from_slice(&128u32.to_be_bytes());
+        png.push(8);
+        png.push(6);
+        let render_path = proj_dir.join(STUDIO_RENDERS_DIR).join("probe_hero.png");
+        fs::write(&render_path, &png).unwrap();
+
+        let _summary = engine.reindex_project(&project.id).unwrap();
+        let assets = engine.list_assets(&project.id, None).unwrap();
+        let render = assets
+            .iter()
+            .find(|a| a.rel_path == format!("{STUDIO_RENDERS_DIR}/probe_hero.png"))
+            .expect("gitignored studio render should be indexed");
+        assert_eq!(render.parse_state, StudioParseState::Ok);
+        assert!(!render.diagnostics_json.contains("budget_max_texture_px"));
     }
 
     #[test]

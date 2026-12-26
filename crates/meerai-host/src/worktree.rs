@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use git2::{
-    BranchType, Delta, DiffFormat, DiffOptions, Repository, Status, StatusOptions,
-    WorktreeAddOptions, WorktreePruneOptions,
+    BranchType, Delta, DiffFormat, DiffOptions, MergeFileInput, MergeFileOptions, Repository,
+    Status, StatusOptions, WorktreeAddOptions, WorktreePruneOptions,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -374,6 +374,115 @@ pub fn apply_worktree_to_workspace(
         )));
     }
 
+    let ws_repo = open_repo(&ws_canon)?;
+    let wt_repo = open_repo(&target)?;
+    let ws_head_tree = ws_repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+    let wt_base_tree = wt_repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+
+    enum PreparedApplyOp {
+        CopyFromWorktree { rel: String },
+        WriteMerged { rel: String, bytes: Vec<u8> },
+        Delete { rel: String },
+        Skip,
+    }
+
+    let mut ops = Vec::with_capacity(changes.len());
+    let mut conflicts = Vec::new();
+    for (rel, kind) in &changes {
+        let rel_path = Path::new(rel);
+        let base_oid = wt_base_tree
+            .as_ref()
+            .and_then(|t| t.get_path(rel_path).ok())
+            .map(|e| e.id());
+        let ws_oid = ws_head_tree
+            .as_ref()
+            .and_then(|t| t.get_path(rel_path).ok())
+            .map(|e| e.id());
+
+        if base_oid == ws_oid {
+            if *kind == CheckpointDiffKind::Deleted {
+                ops.push(PreparedApplyOp::Delete { rel: rel.clone() });
+            } else {
+                ops.push(PreparedApplyOp::CopyFromWorktree { rel: rel.clone() });
+            }
+            continue;
+        }
+
+        if *kind == CheckpointDiffKind::Deleted {
+            if ws_oid.is_none() {
+                ops.push(PreparedApplyOp::Skip);
+            } else {
+                conflicts.push(format!("{rel} (deleted in worktree, modified on main)"));
+            }
+            continue;
+        }
+
+        let src = target.join(rel);
+        let dst = ws_canon.join(rel);
+        let src_is_symlink = fs::symlink_metadata(&src)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        let dst_is_symlink = fs::symlink_metadata(&dst)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if src_is_symlink || dst_is_symlink {
+            conflicts.push(format!(
+                "{rel} (symlink modified on both main and worktree)"
+            ));
+            continue;
+        }
+
+        let wt_bytes = fs::read(&src).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        let ws_bytes = if dst.is_file() {
+            fs::read(&dst).map_err(|err| WorkspaceVcsError::Internal(err.into()))?
+        } else {
+            Vec::new()
+        };
+        if wt_bytes == ws_bytes {
+            ops.push(PreparedApplyOp::Skip);
+            continue;
+        }
+        let base_bytes = base_oid
+            .and_then(|oid| wt_repo.find_blob(oid).ok())
+            .map(|b| b.content().to_vec())
+            .unwrap_or_default();
+        if base_bytes.contains(&0u8) || ws_bytes.contains(&0u8) || wt_bytes.contains(&0u8) {
+            conflicts.push(format!(
+                "{rel} (binary file modified on both main and worktree)"
+            ));
+            continue;
+        }
+
+        let mut base_input = MergeFileInput::new();
+        base_input.content(&base_bytes);
+        let mut ours_input = MergeFileInput::new();
+        ours_input.content(&ws_bytes);
+        let mut theirs_input = MergeFileInput::new();
+        theirs_input.content(&wt_bytes);
+        let mut merge_opts = MergeFileOptions::new();
+        let merged = git2::merge_file(
+            &base_input,
+            &ours_input,
+            &theirs_input,
+            Some(&mut merge_opts),
+        )
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        if merged.is_automergeable() {
+            ops.push(PreparedApplyOp::WriteMerged {
+                rel: rel.clone(),
+                bytes: merged.content().to_vec(),
+            });
+        } else {
+            conflicts.push(format!("{rel} (conflicting edits on main and worktree)"));
+        }
+    }
+    if !conflicts.is_empty() {
+        return Err(WorkspaceVcsError::Conflict(format!(
+            "worktree '{worktree_id}' conflicts with changes committed since it branched: {}",
+            conflicts.join("; ")
+        )));
+    }
+
     let safety_checkpoint = checkpoints::create_checkpoint(
         &ws_canon,
         Some(data_dir),
@@ -390,54 +499,73 @@ pub fn apply_worktree_to_workspace(
 
     let mut files_applied = 0usize;
     let mut files_deleted = 0usize;
-    let mut changed_paths = Vec::with_capacity(changes.len());
-    for (rel, kind) in &changes {
-        ensure_no_symlink_ancestors(&ws_canon, rel)?;
-        let dst = ws_canon.join(rel);
-        changed_paths.push(rel.clone());
-        if *kind == CheckpointDiffKind::Deleted {
-            match fs::symlink_metadata(&dst) {
-                Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.is_dir() {
-                        fs::remove_file(&dst)
-                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
-                    } else {
-                        fs::remove_dir_all(&dst)
-                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let mut changed_paths = Vec::with_capacity(ops.len());
+    for op in ops {
+        match op {
+            PreparedApplyOp::Skip => {}
+            PreparedApplyOp::Delete { rel } => {
+                ensure_no_symlink_ancestors(&ws_canon, &rel)?;
+                let dst = ws_canon.join(&rel);
+                changed_paths.push(rel);
+                match fs::symlink_metadata(&dst) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() || !meta.is_dir() {
+                            fs::remove_file(&dst)
+                                .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        } else {
+                            fs::remove_dir_all(&dst)
+                                .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        }
+                        prune_empty_parents(&ws_canon, dst.parent());
+                        files_deleted += 1;
                     }
-                    prune_empty_parents(&ws_canon, dst.parent());
-                    files_deleted += 1;
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(WorkspaceVcsError::Internal(err.into())),
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(WorkspaceVcsError::Internal(err.into())),
             }
-        } else {
-            let src = target.join(rel);
-            let meta = fs::symlink_metadata(&src)
-                .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)
+            PreparedApplyOp::CopyFromWorktree { rel } => {
+                ensure_no_symlink_ancestors(&ws_canon, &rel)?;
+                let src = target.join(&rel);
+                let dst = ws_canon.join(&rel);
+                changed_paths.push(rel);
+                let meta = fs::symlink_metadata(&src)
                     .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
-            }
-            if meta.file_type().is_symlink() {
-                #[cfg(unix)]
-                {
-                    if dst.exists() || fs::symlink_metadata(&dst).is_ok() {
-                        let _ = fs::remove_file(&dst);
-                    }
-                    let link_target = fs::read_link(&src)
-                        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
-                    std::os::unix::fs::symlink(link_target, &dst)
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)
                         .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
                 }
-                #[cfg(not(unix))]
-                {
+                if meta.file_type().is_symlink() {
+                    #[cfg(unix)]
+                    {
+                        if dst.exists() || fs::symlink_metadata(&dst).is_ok() {
+                            let _ = fs::remove_file(&dst);
+                        }
+                        let link_target = fs::read_link(&src)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        std::os::unix::fs::symlink(link_target, &dst)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        fs::copy(&src, &dst)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                    }
+                } else {
                     fs::copy(&src, &dst).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
                 }
-            } else {
-                fs::copy(&src, &dst).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                files_applied += 1;
             }
-            files_applied += 1;
+            PreparedApplyOp::WriteMerged { rel, bytes } => {
+                ensure_no_symlink_ancestors(&ws_canon, &rel)?;
+                let dst = ws_canon.join(&rel);
+                changed_paths.push(rel);
+                if let Some(parent) = dst.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                }
+                fs::write(&dst, &bytes).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                files_applied += 1;
+            }
         }
     }
 
@@ -759,6 +887,108 @@ mod tests {
         assert_eq!(
             fs::read_to_string(ws.join("README.md")).unwrap(),
             "ws edit\n"
+        );
+    }
+
+    fn commit_ws_file(ws: &Path, rel: &str, content: &str, msg: &str) {
+        fs::write(ws.join(rel), content).unwrap();
+        let repo = Repository::open(ws).unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new(rel)).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &[&parent])
+            .unwrap();
+    }
+
+    #[test]
+    fn apply_worktree_three_way_merges_non_overlapping_committed_edits() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let base = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n";
+        commit_ws_file(&ws, "shared.txt", base, "add shared");
+
+        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-merge-ok").unwrap();
+        commit_ws_file(
+            &ws,
+            "shared.txt",
+            "line1-main\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+            "ticket A top edit",
+        );
+        fs::write(
+            wt.join("shared.txt"),
+            "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8-wt\n",
+        )
+        .unwrap();
+
+        let report =
+            apply_worktree_to_workspace(&data_dir, &ws, "worker-merge-ok", "operator", true)
+                .unwrap();
+        assert_eq!(report.files_applied, 1);
+        assert_eq!(
+            fs::read_to_string(ws.join("shared.txt")).unwrap(),
+            "line1-main\nline2\nline3\nline4\nline5\nline6\nline7\nline8-wt\n"
+        );
+    }
+
+    #[test]
+    fn apply_worktree_rejects_conflicting_committed_edits_without_overwriting() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-merge-conflict").unwrap();
+        commit_ws_file(&ws, "README.md", "ticket A line 1\n", "ticket A edit");
+        fs::write(wt.join("README.md"), "ticket B line 1\n").unwrap();
+
+        let err = apply_worktree_to_workspace(
+            &data_dir,
+            &ws,
+            "worker-merge-conflict",
+            "operator",
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
+        assert_eq!(
+            fs::read_to_string(ws.join("README.md")).unwrap(),
+            "ticket A line 1\n"
+        );
+    }
+
+    #[test]
+    fn apply_worktree_rejects_delete_vs_modify_committed_conflict() {
+        let dir = TempDir::new().unwrap();
+        let ws = dir.path().join("repo");
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&ws).unwrap();
+        init_git_repo(&ws);
+
+        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-del-conflict").unwrap();
+        commit_ws_file(&ws, "remove_me.txt", "kept and edited\n", "modify on main");
+        fs::remove_file(wt.join("remove_me.txt")).unwrap();
+
+        let err = apply_worktree_to_workspace(
+            &data_dir,
+            &ws,
+            "worker-del-conflict",
+            "operator",
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
+        assert_eq!(
+            fs::read_to_string(ws.join("remove_me.txt")).unwrap(),
+            "kept and edited\n"
         );
     }
 }

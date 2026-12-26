@@ -256,6 +256,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
                       ),
                     ],
                     if (!worker.isTerminated &&
+                        !worker.isPaused &&
                         run != null &&
                         (run.state == 'failed' ||
                             run.state == 'cancelled' ||

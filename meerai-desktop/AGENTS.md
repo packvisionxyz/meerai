@@ -1,6 +1,6 @@
-# Meerai Desktop UI Spec
+# Meerai Desktop Agent & UI Guide
 
-Unified minimalist design specification for `meerai-desktop` (Flutter), covering both **Agent** and **Hub** modes.
+Unified minimalist design specification and agent rules for `meerai-desktop` (Flutter), covering **Agent**, **Hub**, and **Studio** modes.
 
 ## Visual Direction
 
@@ -22,6 +22,14 @@ Unified minimalist design specification for `meerai-desktop` (Flutter), covering
   - Shared building blocks keep Agent and Hub at parity and must be reused instead of copied: `MeeraiDivider` / `MeeraiVerticalDivider` (hairline rules), `MeeraiTapSurface` (hover + focus ring + Enter/Space activation + tooltip + semantics for every tappable row), `MeeraiStarterPromptList` + `MeeraiStarterPrompt` (empty-state openers), `MeeraiRailPrimaryAction` (sidebar `+ New task` / `+ New chat`), `showMeeraiPathPickerDialog` (folder picker with Browse), `showMeeraiMergeContextDialog` (merge-context target picker), and `formatMeeraiRelativeTime` (`lib/ui/format/relative_time.dart`) for rail timestamps.
   - Every icon-only control carries a `tooltip`. Tappable rows must be reachable by keyboard and expose `Semantics` labels. Interactive buttons, chips, menu triggers, and icon buttons animate hover feedback over `120ms` (`Curves.easeOut`).
   - Design tokens (`MeeraiRadii`, `MeeraiBorderWidth`, `MeeraiInsets`, `MeeraiTypography`, `MeeraiColors` including `codeStage*` / `switchTrackOff*` / `composerShadow` / `inlineCodeBackground`) are the single source of truth for spacing, radii, borders, colors, and typography.
+
+### Button & Interactive Control Hover Rule
+
+- Every interactive button, icon button, segmented pill control, toolbar action, chip, and clickable surface must render visible hover feedback (`120ms`, `Curves.easeOut`) and a pointer cursor when enabled, and suppress both hover fill and click cursor when disabled (`onTap: null` / `onPressed: null`).
+- Never place a bare `InkWell` inside an opaque `Container`. `InkWell` paints its hover highlight on the nearest ancestor `Material` behind the container, which completely occludes the hover effect.
+- Never nest an opaque `Container` inside an `InkWell` or `TapSurface`. An opaque child fill covers the hover surface underneath it; pass `selected` / `selectedColor` / `color` to `TapSurface` instead.
+- Build custom interactive controls and toolbar/pill buttons with `TapSurface` (`lib/ui/widgets/tap_surface.dart`) or standard themed Material buttons (`FilledButton`, `OutlinedButton`, `TextButton`, `IconButton`).
+- Every icon-only control must carry a `tooltip`, keyboard focus support, and `Semantics`.
 
 ## Unified Shell Layout
 
@@ -112,6 +120,7 @@ Agent, Hub, and Studio stay strictly isolated (zero cross-imports between `lib/f
   - Shared panels (`lib/ui/shared/`): `local_model_runtime.dart`, `oauth_completion_card.dart`, `mcp_dialogs.dart`, and `governance_forms.dart` (`showCustomToolFormDialog`, `showCustomRoleFormDialog`).
   - `WorkbenchHeader` (`40px`, optional bottom hairline) and `NoticeBanner` (`actions` + nullable `onDismiss`) drive consistent headers and status/error banners across Agent, Hub, and Studio.
   - `ToolApprovalCard` + `showDenyReasonDialog` (`FormDialog`, selectable monospace details) and `InteractiveQuestionCard` (preserving header casing and supporting `requireAllAnswers`) back inline approval and question cards in all three modes.
+  - `ReviewCard` and `PermissionReviewCard` (`review_card.dart`) unify the tinted left-accent review shell, icon badge, responsive header/badge/detail layout, busy locking, and compact actions across Agent, Hub, and Studio (backing `ToolApprovalCard`, `SessionToolApprovalCard`, `InteractiveQuestionCard`, Hub's `InlinePermissionCard`/`InlineEnvCard`, and Studio's Needs Review drawer including Change Request cards).
   - `ApprovalModeMenu` (`Auto` / `Ask` / `Plan` dropdown) and `ComposerHeaderAction` unify composer controls across Agent, Hub, and Studio.
   - `ChatSection`, `ChatTranscriptView`, `ChatTimelineSource`, `ChatStreamingState`, and `scrollChatToBottom` unify the chat shell layout, empty/loading state handling, folded transcript caching, streaming turns, and banners across Agent, Hub, and Studio.
   - `ComposerModelChip` unifies model origin/status chip rendering across Agent, Hub, and Studio composers.
@@ -127,4 +136,3 @@ Agent, Hub, and Studio stay strictly isolated (zero cross-imports between `lib/f
   - `lib/features/agent/`: `agent_mode_view.dart`, `agent_chat_canvas.dart`, `agent_drawer_panel.dart` + `drawer/{agent_drawer_paths,agent_diff_tab,agent_artifact_tab,agent_context_tab,agent_memory_tab,agent_mcp_tab,agent_runs_tab}.dart`.
   - `lib/features/hub/`: `hub_mode_view.dart`, `hub_chat_canvas.dart`, `hub_worker_card.dart`, `hub_attention_cards.dart` (re-exported via `hub_inline_cards.dart`), `hub_agent_inspector.dart` + `inspector/{hub_inspector_sessions_tab,hub_inspector_behaviors_tab,hub_inspector_memory_tab}.dart` (fixing duplicate `"Delete helper"` action).
   - `lib/features/studio/`: `studio_mode_view.dart`, `studio_left_rail.dart`, `studio_stage.dart`, `studio_thread_scope.dart`, `studio_project_files_fallback.dart`, `drawer/{studio_review_tab,studio_project_tab}.dart`, and `viewports/studio_starter_prompts.dart`.
-

@@ -34,6 +34,13 @@ impl TokenPricing {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReadOnlyDriftPolicy {
+    #[default]
+    Enforce,
+    Exempt,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct HarnessConfig {
     pub context_window_tokens: u64,
@@ -48,6 +55,7 @@ pub struct HarnessConfig {
     pub recovery_model: Option<String>,
     pub max_steps_per_turn: usize,
     pub no_progress_fail_steps: usize,
+    pub read_only_drift: ReadOnlyDriftPolicy,
     pub step_limit_continuations: usize,
     pub auto_memory: bool,
     pub auto_title: bool,
@@ -77,6 +85,7 @@ impl Default for HarnessConfig {
             recovery_model: None,
             max_steps_per_turn: 0,
             no_progress_fail_steps: 12,
+            read_only_drift: ReadOnlyDriftPolicy::Enforce,
             step_limit_continuations: 2,
             auto_memory: true,
             auto_title: false,

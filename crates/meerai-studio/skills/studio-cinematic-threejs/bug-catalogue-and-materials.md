@@ -28,7 +28,7 @@ Never leave hero surfaces at uniform constant roughness or albedo:
 ## 4. Deterministic Offline 4K Frame Export
 
 - Expose `window.__MEERAI_STUDIO__.renderAt(timeSec)` driving camera, particles, foliage wind, and shader uniforms strictly from `timeSec`.
-- Step at fixed `1 / 24` or `1 / 30` s per frame, read back PNG/WebP frames into `.meerai/tmp/frames/`, and encode with opt-in `.meerai/bin/ffmpeg` (`-framerate 24 -c:v libx264 -pix_fmt yuv420p -crf 16 -movflags +faststart`).
+- Step at fixed `1 / 24` or `1 / 30` s per frame, read back PNG/WebP frames into `.meerai/tmp/frames/`, and encode with opt-in `ffmpeg` (`-framerate 24 -c:v libx264 -pix_fmt yuv420p -crf 16 -movflags +faststart`).
 - Never mix wall-clock `performance.now()` or unseeded `Math.random()` inside offline capture frames.
 
 ## 5. Three.js / WebGL Bug Catalogue

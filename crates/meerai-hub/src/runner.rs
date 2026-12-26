@@ -16,7 +16,7 @@ use meerai_policy::{
     PermissionRule, ToolPermissionRule, rules_from_yaml,
 };
 use meerai_session::{
-    ApprovalDecision, GrantScope, RequestId, SessionEvent, SessionId,
+    ApprovalDecision, ContentBlock, GrantScope, RequestId, SessionEvent, SessionId,
     replay::{ReplayEntry, replay_from_events, unresolved_inputs_from_events},
 };
 use meerai_store::{
@@ -2423,9 +2423,8 @@ impl HubRunner {
         if effective_read_only || mode == ApprovalMode::Plan {
             return meerai_core::network::NetworkPolicy::Deny;
         }
-        let ws_net = hub_workspace
-            .as_ref()
-            .and_then(|ws| ws.network_policy.as_ref());
+        let effective_ws_net = effective_workspace_network_policy(hub_workspace.as_ref());
+        let ws_net = Some(&effective_ws_net);
         let effective_caps = if let Some(orch) = &hub_orchestrator {
             let ws_dirs = hub_workspace
                 .as_ref()
@@ -3028,13 +3027,10 @@ impl HubRunner {
                     .await?;
             } else if req.kind == HubPermissionRequestKind::Network {
                 let existing_ws = hub.get_workspace_by_path(&req.workspace)?;
-                let widened_ws_net = widen_network_policy_with_target(
-                    existing_ws
-                        .as_ref()
-                        .and_then(|ws| ws.network_policy.as_ref()),
-                    &req.target,
-                )
-                .map_err(HubError::BadRequest)?;
+                let base_ws_net = effective_workspace_network_policy(existing_ws.as_ref());
+                let widened_ws_net =
+                    widen_network_policy_with_target(Some(&base_ws_net), &req.target)
+                        .map_err(HubError::BadRequest)?;
                 if let Some(ws) = existing_ws {
                     hub.update_workspace(
                         &ws.id,
@@ -3116,8 +3112,7 @@ impl HubRunner {
                     }
                 }
 
-                let skip_orch_network_pin = req.kind == HubPermissionRequestKind::Network
-                    && worker.role == HubAgentRole::Orchestrator
+                let skip_network_pin = req.kind == HubPermissionRequestKind::Network
                     && worker
                         .capabilities
                         .as_ref()
@@ -3125,7 +3120,7 @@ impl HubRunner {
                         .is_none()
                     && worker.tool_profile != HubToolProfile::Readonly
                     && !worker.approval_mode.eq_ignore_ascii_case("plan");
-                if !skip_orch_network_pin {
+                if !skip_network_pin {
                     let mut worker_caps = worker.capabilities.clone().unwrap_or_default();
                     apply_grant_to_capabilities(
                         &mut worker_caps,
@@ -4832,56 +4827,80 @@ impl HubRunner {
                     }
                     agent
                 }
-                _ => {
-                    let Some(target_wt) = trigger
+                existing => {
+                    let target_wt = trigger
                         .target_worker_type
                         .as_deref()
                         .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
+                        .filter(|s| !s.is_empty());
+                    if let Some(target_wt) = target_wt {
+                        let Some(ws) = trigger
+                            .workspace
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            return Err(HubError::BadRequest(
+                                "webhook trigger missing workspace".to_string(),
+                            ));
+                        };
+                        if target_wt.eq_ignore_ascii_case("orchestrator") {
+                            hub.active_orchestrator_for_workspace(ws)?.ok_or_else(|| {
+                                HubError::NotFound(format!(
+                                    "no active orchestrator for workspace {ws}"
+                                ))
+                            })?
+                        } else {
+                            let reusable = thread_key.as_deref().and_then(|tk| {
+                                hub.list_agents(Some(ws)).ok().and_then(|agents| {
+                                    agents.into_iter().find(|a| {
+                                        a.state == HubAgentState::Active
+                                            && a.role == HubAgentRole::Worker
+                                            && a.worker_type.as_deref() == Some(target_wt)
+                                            && hub
+                                                .find_thread_by_key(&a.id, tk)
+                                                .ok()
+                                                .flatten()
+                                                .is_some()
+                                    })
+                                })
+                            });
+                            if let Some(found) = reusable {
+                                found
+                            } else {
+                                let spawned = self.spawn_ephemeral_worker(
+                                    ws, target_wt, None, None, None, None, None, None,
+                                )?;
+                                spawned_worker_id = Some(spawned.id.clone());
+                                spawned
+                            }
+                        }
+                    } else if let Some(terminated) = existing {
+                        if terminated.role != HubAgentRole::Worker {
+                            return Err(HubError::Conflict(format!(
+                                "agent '{}' is terminated",
+                                terminated.name
+                            )));
+                        }
+                        let ttl = terminated
+                            .idle_ttl_secs
+                            .filter(|&v| v > 0)
+                            .or(Some(self.runtime.default_worker_idle_ttl_secs));
+                        let spawned = spawn_replacement_worker_from_terminated(
+                            &self.store,
+                            &self.sse_tx,
+                            &self.runtime,
+                            &terminated,
+                            HubAgentLifecycle::Ephemeral,
+                            ttl,
+                        )?;
+                        spawned_worker_id = Some(spawned.id.clone());
+                        spawned
+                    } else {
                         return Err(HubError::NotFound(format!(
                             "agent {} not found",
                             trigger.agent_id
                         )));
-                    };
-                    let Some(ws) = trigger
-                        .workspace
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        return Err(HubError::BadRequest(
-                            "webhook trigger missing workspace".to_string(),
-                        ));
-                    };
-                    if target_wt.eq_ignore_ascii_case("orchestrator") {
-                        hub.active_orchestrator_for_workspace(ws)?.ok_or_else(|| {
-                            HubError::NotFound(format!("no active orchestrator for workspace {ws}"))
-                        })?
-                    } else {
-                        let reusable = thread_key.as_deref().and_then(|tk| {
-                            hub.list_agents(Some(ws)).ok().and_then(|agents| {
-                                agents.into_iter().find(|a| {
-                                    a.state == HubAgentState::Active
-                                        && a.role == HubAgentRole::Worker
-                                        && a.worker_type.as_deref() == Some(target_wt)
-                                        && hub
-                                            .find_thread_by_key(&a.id, tk)
-                                            .ok()
-                                            .flatten()
-                                            .is_some()
-                                })
-                            })
-                        });
-                        if let Some(found) = reusable {
-                            found
-                        } else {
-                            let spawned = self.spawn_ephemeral_worker(
-                                ws, target_wt, None, None, None, None, None, None,
-                            )?;
-                            spawned_worker_id = Some(spawned.id.clone());
-                            spawned
-                        }
                     }
                 }
             };
@@ -6237,12 +6256,13 @@ impl HubRunner {
         &self,
         workspace: &str,
     ) -> Option<meerai_store::HubNetworkPolicy> {
-        self.store
+        let ws = self
+            .store
             .hub()
             .get_workspace_by_path(workspace)
             .ok()
-            .flatten()
-            .and_then(|ws| ws.network_policy)
+            .flatten();
+        Some(effective_workspace_network_policy(ws.as_ref()))
     }
 
     fn open_live_thread(&self, session_id: &str) -> Result<(SessionId, String), HubError> {
@@ -6588,14 +6608,12 @@ impl HubRunner {
         let agent = hub
             .get_agent(&run.agent_id)?
             .ok_or_else(|| HubError::NotFound(format!("agent {} not found", run.agent_id)))?;
-        if agent.state != HubAgentState::Active {
+        if agent.state == HubAgentState::Paused {
             return Err(HubError::Conflict(format!(
-                "agent '{}' is {}",
-                agent.name,
-                agent.state.as_str()
+                "agent '{}' is paused",
+                agent.name
             )));
         }
-        check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
 
         let sid = SessionId::from(run.session_id.as_str());
         let events = self
@@ -6616,52 +6634,149 @@ impl HubRunner {
             }
         }
 
-        if !self.registry.has_session(&sid) {
-            let opened = self
-                .opener
-                .open_hub_session(&sid, &agent.id, DEFAULT_RUN_MAX_TURN_SECS)
-                .await?;
-            self.registry.register_opened(opened);
+        match agent.state {
+            HubAgentState::Active => {
+                check_agent_and_workspace_budget(&self.store, &agent, now_millis())?;
+                if !self.registry.has_session(&sid) {
+                    let opened = self
+                        .opener
+                        .open_hub_session(&sid, &agent.id, DEFAULT_RUN_MAX_TURN_SECS)
+                        .await?;
+                    self.registry.register_opened(opened);
+                }
+                let full_prompt = match req
+                    .inspection_note
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
+                    None => prompt,
+                };
+                let next_run = self.supervisor.enqueue_run_with_details(
+                    &agent,
+                    sid,
+                    full_prompt,
+                    Vec::new(),
+                    HubRunOrigin::Manual,
+                    None,
+                    run.task_id.clone(),
+                    Some(run.id.clone()),
+                    next_depth,
+                )?;
+                if let Some(tid) = next_run.task_id.as_deref() {
+                    self.upsert_task(UpsertTaskRequest {
+                        id: Some(tid.to_string()),
+                        workspace: agent.workspace.clone(),
+                        title: String::new(),
+                        goal: String::new(),
+                        status: Some(HubTaskStatus::InProgress),
+                        assigned_agent_id: None,
+                        active_run_id: Some(Some(next_run.id.clone())),
+                        summary: None,
+                    })?;
+                }
+                self.record_audit(
+                    AuditEvent::operator(ACTION_RUN_CONTINUE)
+                        .workspace(agent.workspace.clone())
+                        .target(TARGET_RUN, next_run.id.clone())
+                        .detail(format!("continued from {}", run.id)),
+                );
+                Ok(next_run)
+            }
+            HubAgentState::Terminated => {
+                let ttl = agent
+                    .idle_ttl_secs
+                    .filter(|&v| v > 0)
+                    .or(Some(self.runtime.default_worker_idle_ttl_secs));
+                let replacement = spawn_replacement_worker_from_terminated(
+                    &self.store,
+                    &self.sse_tx,
+                    &self.runtime,
+                    &agent,
+                    HubAgentLifecycle::Ephemeral,
+                    ttl,
+                )?;
+                if let Err(err) =
+                    check_agent_and_workspace_budget(&self.store, &replacement, now_millis())
+                {
+                    let _ = self
+                        .supervisor
+                        .terminate_worker(&replacement.id, "budget_exceeded")
+                        .await;
+                    return Err(err);
+                }
+                let new_sid = match open_or_create_thread(
+                    &self.store,
+                    &self.registry,
+                    &self.opener,
+                    self.data_dir.as_deref(),
+                    &replacement,
+                    None,
+                    DEFAULT_RUN_MAX_TURN_SECS,
+                )
+                .await
+                {
+                    Ok(sid) => sid,
+                    Err(err) => {
+                        let _ = self
+                            .supervisor
+                            .terminate_worker(&replacement.id, "session_open_failed")
+                            .await;
+                        return Err(err);
+                    }
+                };
+                let full_prompt = build_respawned_continuation_prompt(
+                    &run,
+                    &events,
+                    &prompt,
+                    req.inspection_note.as_deref(),
+                );
+                let next_run = match self.supervisor.enqueue_run_with_details(
+                    &replacement,
+                    new_sid,
+                    full_prompt,
+                    Vec::new(),
+                    HubRunOrigin::Manual,
+                    None,
+                    run.task_id.clone(),
+                    Some(run.id.clone()),
+                    next_depth,
+                ) {
+                    Ok(next) => next,
+                    Err(err) => {
+                        let _ = self
+                            .supervisor
+                            .terminate_worker(&replacement.id, "continue_enqueue_failed")
+                            .await;
+                        return Err(err);
+                    }
+                };
+                if let Some(tid) = next_run.task_id.as_deref() {
+                    self.upsert_task(UpsertTaskRequest {
+                        id: Some(tid.to_string()),
+                        workspace: replacement.workspace.clone(),
+                        title: String::new(),
+                        goal: String::new(),
+                        status: Some(HubTaskStatus::InProgress),
+                        assigned_agent_id: Some(Some(replacement.id.clone())),
+                        active_run_id: Some(Some(next_run.id.clone())),
+                        summary: None,
+                    })?;
+                }
+                self.record_audit(
+                    AuditEvent::operator(ACTION_RUN_CONTINUE)
+                        .workspace(replacement.workspace.clone())
+                        .target(TARGET_RUN, next_run.id.clone())
+                        .detail(format!("continued from {} via {}", run.id, replacement.id)),
+                );
+                Ok(next_run)
+            }
+            HubAgentState::Paused => Err(HubError::Conflict(format!(
+                "agent '{}' is paused",
+                agent.name
+            ))),
         }
-        let full_prompt = match req
-            .inspection_note
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(note) => format!("[Inspection note: {note}]\n{prompt}"),
-            None => prompt,
-        };
-        let next_run = self.supervisor.enqueue_run_with_details(
-            &agent,
-            sid,
-            full_prompt,
-            Vec::new(),
-            HubRunOrigin::Manual,
-            None,
-            run.task_id.clone(),
-            Some(run.id.clone()),
-            next_depth,
-        )?;
-        if let Some(tid) = next_run.task_id.as_deref() {
-            self.upsert_task(UpsertTaskRequest {
-                id: Some(tid.to_string()),
-                workspace: agent.workspace.clone(),
-                title: String::new(),
-                goal: String::new(),
-                status: Some(HubTaskStatus::InProgress),
-                assigned_agent_id: None,
-                active_run_id: Some(Some(next_run.id.clone())),
-                summary: None,
-            })?;
-        }
-        self.record_audit(
-            AuditEvent::operator(ACTION_RUN_CONTINUE)
-                .workspace(agent.workspace.clone())
-                .target(TARGET_RUN, next_run.id.clone())
-                .detail(format!("continued from {}", run.id)),
-        );
-        Ok(next_run)
     }
 
     pub async fn follow_worker(
@@ -7609,6 +7724,13 @@ pub(crate) struct SpawnWorkerRequest {
     pub workspace_isolation: Option<HubWorkspaceIsolation>,
 }
 
+pub(crate) fn effective_workspace_network_policy(
+    ws: Option<&meerai_store::HubWorkspace>,
+) -> meerai_store::HubNetworkPolicy {
+    ws.and_then(|w| w.network_policy.clone())
+        .unwrap_or_else(meerai_store::HubNetworkPolicy::default_trusted)
+}
+
 pub(crate) fn spawn_worker_for_type(
     store: &Store,
     sse_tx: &broadcast::Sender<HubSseEvent>,
@@ -7639,7 +7761,7 @@ pub(crate) fn spawn_worker_for_type(
         .as_ref()
         .map(|ws| ws.dirs.clone())
         .unwrap_or_default();
-    let ws_net = ws_record.and_then(|ws| ws.network_policy);
+    let ws_net = Some(effective_workspace_network_policy(ws_record.as_ref()));
     let (tool_profile, approval_mode) = if let Some(orch) = workspace_orch.as_ref() {
         let profile = crate::tools::clamp_tool_profile(spec.tool_profile, orch.tool_profile);
         let requested_mode = if profile == HubToolProfile::Readonly {
@@ -7768,6 +7890,251 @@ pub(crate) fn spawn_worker_for_type(
         target_id: Some(agent.id.clone()),
         outcome: meerai_store::HubAuditOutcome::Allowed,
         detail: Some(format!("{} ({})", spec.id, agent.lifecycle.as_str())),
+        source_ip: None,
+    });
+    Ok(agent)
+}
+
+fn strip_hex_suffix(name: &str) -> &str {
+    if let Some((base, suffix)) = name.rsplit_once('-')
+        && !base.is_empty()
+        && suffix.len() == 8
+        && suffix.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        base
+    } else {
+        name
+    }
+}
+
+fn build_respawned_continuation_prompt(
+    run: &HubRun,
+    events: &[meerai_session::LoggedEvent],
+    prompt: &str,
+    inspection_note: Option<&str>,
+) -> String {
+    const MAX_PRIOR_PROGRESS_CHARS: usize = 2_000;
+    let mut sections = Vec::new();
+    if let Some(note) = inspection_note.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("[Inspection note: {note}]"));
+    }
+    let orig = run.prompt.trim();
+    if !orig.is_empty() {
+        sections.push(format!("Original task:\n{orig}"));
+    }
+    if let Some(err) = run
+        .error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sections.push(format!(
+            "Previous run ended ({}): {err}",
+            run.state.as_str()
+        ));
+    }
+    let last_assistant = events.iter().rev().find_map(|entry| {
+        if let SessionEvent::AssistantMessage { content, .. } = &entry.event {
+            let parts: Vec<&str> = content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) if !text.trim().is_empty() => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some(parts.join("\n"))
+            }
+        } else {
+            None
+        }
+    });
+    if let Some(text) = last_assistant {
+        let total_chars = text.chars().count();
+        let excerpt = if total_chars > MAX_PRIOR_PROGRESS_CHARS {
+            let start_byte = text
+                .char_indices()
+                .nth(total_chars - MAX_PRIOR_PROGRESS_CHARS)
+                .map_or(0, |(idx, _)| idx);
+            format!("...{}", &text[start_byte..])
+        } else {
+            text
+        };
+        sections.push(format!("Prior progress:\n{excerpt}"));
+    }
+    sections.push(format!("Continuation instructions:\n{prompt}"));
+    sections.join("\n\n")
+}
+
+pub(crate) fn spawn_replacement_worker_from_terminated(
+    store: &Store,
+    sse_tx: &broadcast::Sender<HubSseEvent>,
+    runtime: &HubRuntimeConfig,
+    terminated: &HubAgent,
+    lifecycle: HubAgentLifecycle,
+    idle_ttl_secs: Option<u64>,
+) -> Result<HubAgent, HubError> {
+    if terminated.role != HubAgentRole::Worker {
+        return Err(HubError::Conflict(format!(
+            "agent '{}' is terminated",
+            terminated.name
+        )));
+    }
+    let canonical = canonicalize_workspace(Path::new(&terminated.workspace))
+        .map_err(|err| HubError::BadRequest(err.to_string()))?;
+    let hub = store.hub();
+    let existing_workers = hub
+        .list_agents(Some(&canonical))?
+        .into_iter()
+        .filter(|a| a.role == HubAgentRole::Worker)
+        .count();
+    if existing_workers >= runtime.max_workers {
+        return Err(HubError::Conflict(format!(
+            "workspace worker limit reached ({existing_workers} / {})",
+            runtime.max_workers
+        )));
+    }
+    let workspace_orch = hub.active_orchestrator_for_workspace(&canonical)?;
+    let ws_record = hub.get_workspace_by_path(&canonical)?;
+    let workspace_dirs = ws_record
+        .as_ref()
+        .map(|ws| ws.dirs.clone())
+        .unwrap_or_default();
+    let ws_net = Some(effective_workspace_network_policy(ws_record.as_ref()));
+    let (tool_profile, approval_mode) = if let Some(orch) = workspace_orch.as_ref() {
+        let profile = crate::tools::clamp_tool_profile(terminated.tool_profile, orch.tool_profile);
+        let requested_mode = if profile == HubToolProfile::Readonly {
+            "ask"
+        } else {
+            terminated.approval_mode.as_str()
+        };
+        let mode = clamp_approval_mode_str(requested_mode, &orch.approval_mode);
+        (profile, mode)
+    } else {
+        let mode = if terminated.tool_profile == HubToolProfile::Readonly {
+            "ask".to_string()
+        } else {
+            terminated.approval_mode.clone()
+        };
+        (terminated.tool_profile, mode)
+    };
+    let resolved_spec = terminated
+        .worker_type
+        .as_deref()
+        .and_then(|wt| crate::templates::resolve_worker_type_spec(Path::new(&canonical), wt));
+    let requested_caps = match terminated.capabilities.clone() {
+        Some(mut caps) => {
+            if let Some(net) = caps.network.take() {
+                caps.network =
+                    Some(validate_hub_network_policy(net).map_err(HubError::BadRequest)?);
+            }
+            Some(caps)
+        }
+        None => resolved_spec.as_ref().map(|spec| {
+            let cap_template_id = if spec.builtin {
+                spec.id.as_str()
+            } else {
+                "implementer"
+            };
+            crate::permissions::default_capabilities_for_template_with_mode(
+                cap_template_id,
+                &canonical,
+                &approval_mode,
+            )
+        }),
+    };
+    let capabilities = requested_caps.map(|caps| match workspace_orch.as_ref() {
+        Some(orch) => clamp_worker_capabilities_with_workspace_network(
+            &caps,
+            orch,
+            &workspace_dirs,
+            ws_net,
+            tool_profile,
+            &approval_mode,
+        ),
+        None => clamp_worker_capabilities_for_workspace_with_network(
+            &caps,
+            &canonical,
+            &workspace_dirs,
+            ws_net,
+            tool_profile,
+            &approval_mode,
+        ),
+    });
+    let raw_key = meerai_store::new_hub_thread_key()?;
+    let short_id: String = raw_key
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(8)
+        .collect();
+    let name = if let Some(spec) = resolved_spec.as_ref() {
+        format!("{}-{short_id}", spec.id)
+    } else if hub
+        .get_agent_by_name_in_workspace(&canonical, &terminated.name)?
+        .is_none()
+    {
+        terminated.name.clone()
+    } else {
+        format!("{}-{short_id}", strip_hex_suffix(&terminated.name))
+    };
+    let requested_budget = terminated
+        .max_cost_usd
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let max_cost_usd = match (
+        requested_budget,
+        workspace_orch.as_ref().and_then(|o| o.max_cost_usd),
+    ) {
+        (Some(requested), Some(ceil)) => Some(requested.min(ceil)),
+        (Some(requested), None) => Some(requested),
+        (None, Some(ceil)) => Some(ceil),
+        (None, None) => None,
+    };
+    let agent = hub.create_agent(&NewHubAgent {
+        name,
+        workspace: canonical.clone(),
+        role: HubAgentRole::Worker,
+        worker_type: terminated.worker_type.clone(),
+        lifecycle,
+        state: HubAgentState::Active,
+        idle_ttl_secs,
+        managed_by: workspace_orch.as_ref().map(|o| o.id.clone()),
+        agent_definition: terminated.agent_definition.clone(),
+        instructions: terminated.instructions.clone(),
+        provider: terminated.provider.clone(),
+        model: terminated.model.clone(),
+        approval_mode,
+        tool_profile,
+        allowed_tools: terminated.allowed_tools.clone(),
+        permissions_yaml: terminated.permissions_yaml.clone(),
+        capabilities,
+        workspace_isolation: terminated.workspace_isolation,
+        notify_manager: terminated.notify_manager,
+        run_deadline_secs: terminated.run_deadline_secs,
+        max_cost_usd,
+        cost_window: terminated.cost_window,
+        max_concurrency: terminated.max_concurrency,
+        effort: terminated.effort.clone(),
+        temperature: terminated.temperature,
+    })?;
+    let _ = sse_tx.send(HubSseEvent::AgentUpdated {
+        agent: Box::new(agent.clone()),
+    });
+    let _ = store.hub_audit().append(meerai_store::NewHubAuditEntry {
+        workspace: Some(canonical),
+        actor_kind: meerai_store::HubAuditActorKind::System,
+        actor_id: workspace_orch.map(|o| o.id),
+        action: ACTION_WORKER_SPAWN.to_string(),
+        target_kind: Some(TARGET_AGENT.to_string()),
+        target_id: Some(agent.id.clone()),
+        outcome: meerai_store::HubAuditOutcome::Allowed,
+        detail: Some(format!(
+            "{} ({}; respawned from {})",
+            agent.name,
+            agent.lifecycle.as_str(),
+            terminated.id
+        )),
         source_ip: None,
     });
     Ok(agent)
@@ -8027,9 +8394,7 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
             .as_ref()
             .map(|ws| ws.dirs.as_slice())
             .unwrap_or(&[]);
-        let ws_net = hub_workspace
-            .as_ref()
-            .and_then(|ws| ws.network_policy.clone());
+        let ws_net = Some(effective_workspace_network_policy(hub_workspace.as_ref()));
         let effective_mode = mode.label();
         agent
             .capabilities

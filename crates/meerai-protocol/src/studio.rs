@@ -2127,6 +2127,15 @@ fn default_subtask_kind_str() -> String {
     "implementation".to_string()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioTicketCommitDto {
+    pub sha: String,
+    pub short_sha: String,
+    pub summary: String,
+    pub committed_at_ms: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChangeRequestDto {
@@ -2140,6 +2149,12 @@ pub struct StudioChangeRequestDto {
     pub brief: String,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_queue_position: Option<u32>,
     pub status: String,
     #[serde(default = "default_issue_priority_str")]
     pub priority: String,
@@ -2160,6 +2175,8 @@ pub struct StudioChangeRequestDto {
     pub thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<StudioTicketCommitDto>,
     #[serde(default)]
     pub review_round: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2189,6 +2206,10 @@ pub struct StudioCrLogEntryDto {
     pub level: String,
     pub source: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2215,6 +2236,10 @@ pub struct CreateStudioChangeRequestRequest {
     pub milestone_id: Option<String>,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2239,6 +2264,10 @@ pub struct UpdateStudioChangeRequestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance_criteria: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depends_on: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owned_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
@@ -2250,6 +2279,26 @@ pub struct UpdateStudioChangeRequestRequest {
     pub execution_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkScheduleStudioCrsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cr_ids: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkScheduleStudioCrsResponse {
+    #[serde(default)]
+    pub started: Vec<StudioChangeRequestDto>,
+    #[serde(default)]
+    pub queued: Vec<StudioChangeRequestDto>,
+    #[serde(default)]
+    pub skipped: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

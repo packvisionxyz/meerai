@@ -39,4 +39,4 @@ Load `bug-catalogue-and-materials.md` for weathered hero PBR rules, volumetric c
 - Capture one hero frame per shot into `studio/renders/` via `studio_browser_probe` and compare silhouette, mood, exposure, and color grade against the brief.
 - Check transitions for camera snaps, fog pops, missing LODs, shadow acne, or double-gamma textures against `bug-catalogue-and-materials.md`.
 - Raise anchored pins via `studio_create_review` for remaining defects before sign-off.
-- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) when exporting high-bitrate 1080p/4K video via opt-in `.meerai/bin/ffmpeg`.
+- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) when exporting high-bitrate 1080p/4K video via opt-in `ffmpeg` (on `PATH` once installed).

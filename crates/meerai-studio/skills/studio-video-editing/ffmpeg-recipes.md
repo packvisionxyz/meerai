@@ -1,6 +1,6 @@
 # FFmpeg Filtergraph & Delivery Recipes
 
-Safe, compatible CLI patterns for opt-in user-installed `ffmpeg` (`.meerai/bin/ffmpeg`).
+Safe, compatible CLI patterns for opt-in user-installed `ffmpeg` (already on `PATH`).
 
 ## 1. Universal H.264 MP4 (Web, Desktop, Social)
 

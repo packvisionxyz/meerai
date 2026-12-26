@@ -91,6 +91,141 @@ impl NetworkPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrustedNetworkPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub patterns: &'static [&'static str],
+}
+
+pub const TRUSTED_NETWORK_PRESETS: &[TrustedNetworkPreset] = &[
+    TrustedNetworkPreset {
+        id: "npm",
+        label: "npm",
+        patterns: &[r"^registry\.npmjs\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "pypi",
+        label: "PyPI",
+        patterns: &[r"^pypi\.org$", r"^files\.pythonhosted\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "github",
+        label: "GitHub",
+        patterns: &[
+            r"^github\.com$",
+            r"^api\.github\.com$",
+            r"^raw\.githubusercontent\.com$",
+            r"^objects\.githubusercontent\.com$",
+            r"^codeload\.github\.com$",
+        ],
+    },
+    TrustedNetworkPreset {
+        id: "crates",
+        label: "crates.io",
+        patterns: &[
+            r"^crates\.io$",
+            r"^index\.crates\.io$",
+            r"^static\.crates\.io$",
+        ],
+    },
+    TrustedNetworkPreset {
+        id: "pub_dev",
+        label: "pub.dev",
+        patterns: &[r"^pub\.dev$", r"^storage\.googleapis\.com$"],
+    },
+    TrustedNetworkPreset {
+        id: "golang",
+        label: "Go Modules",
+        patterns: &[r"^proxy\.golang\.org$", r"^sum\.golang\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "js_cdns",
+        label: "JS CDNs",
+        patterns: &[
+            r"^cdn\.jsdelivr\.net$",
+            r"^unpkg\.com$",
+            r"^esm\.sh$",
+            r"^cdnjs\.cloudflare\.com$",
+        ],
+    },
+    TrustedNetworkPreset {
+        id: "huggingface",
+        label: "Hugging Face",
+        patterns: &[
+            r"^huggingface\.co$",
+            r"^cdn-lfs\.huggingface\.co$",
+            r"^cdn-lfs-us-1\.huggingface\.co$",
+        ],
+    },
+    TrustedNetworkPreset {
+        id: "docker",
+        label: "Docker Hub",
+        patterns: &[
+            r"^registry-1\.docker\.io$",
+            r"^auth\.docker\.io$",
+            r"^production\.cloudflare\.docker\.com$",
+        ],
+    },
+    TrustedNetworkPreset {
+        id: "docs",
+        label: "Docs & MDN",
+        patterns: &[r"^developer\.mozilla\.org$", r"^docs\.rs$"],
+    },
+    TrustedNetworkPreset {
+        id: "google_fonts",
+        label: "Google Fonts",
+        patterns: &[r"^fonts\.googleapis\.com$", r"^fonts\.gstatic\.com$"],
+    },
+    TrustedNetworkPreset {
+        id: "gitlab",
+        label: "GitLab",
+        patterns: &[r"^gitlab\.com$"],
+    },
+    TrustedNetworkPreset {
+        id: "maven",
+        label: "Maven",
+        patterns: &[r"^repo1\.maven\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "nuget",
+        label: "NuGet",
+        patterns: &[r"^api\.nuget\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "rubygems",
+        label: "RubyGems",
+        patterns: &[r"^rubygems\.org$"],
+    },
+    TrustedNetworkPreset {
+        id: "cloudflare",
+        label: "Cloudflare",
+        patterns: &[r"^api\.cloudflare\.com$"],
+    },
+    TrustedNetworkPreset {
+        id: "vercel",
+        label: "Vercel",
+        patterns: &[r"^api\.vercel\.com$"],
+    },
+    TrustedNetworkPreset {
+        id: "wikimedia",
+        label: "Wikimedia",
+        patterns: &[r"^upload\.wikimedia\.org$", r"^en\.wikipedia\.org$"],
+    },
+];
+
+pub fn default_trusted_network_allowlist() -> Vec<String> {
+    let mut out = Vec::new();
+    for preset in TRUSTED_NETWORK_PRESETS {
+        for pattern in preset.patterns {
+            if !out.iter().any(|existing: &String| existing == pattern) {
+                out.push((*pattern).to_string());
+            }
+        }
+    }
+    out
+}
+
 pub fn compile_network_allowlist_pattern(raw: &str) -> Result<Regex, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -416,5 +551,18 @@ mod tests {
             &[wild],
             "evilfacebook.com"
         ));
+    }
+
+    #[test]
+    fn default_trusted_allowlist_validates_and_matches_expected_hosts() {
+        let allowlist = default_trusted_network_allowlist();
+        let validated = validate_network_allowlist(&allowlist).unwrap();
+        assert_eq!(validated, allowlist);
+        let compiled = CompiledNetworkAllowlist::compile(&[allowlist]).unwrap();
+        assert!(compiled.is_allowed("registry.npmjs.org", 443));
+        assert!(compiled.is_allowed("github.com", 443));
+        assert!(compiled.is_allowed("crates.io", 443));
+        assert!(compiled.is_allowed("huggingface.co", 443));
+        assert!(!compiled.is_allowed("evil.example.com", 443));
     }
 }

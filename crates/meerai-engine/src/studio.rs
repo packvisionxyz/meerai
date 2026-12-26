@@ -97,7 +97,7 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
     if let Ok(projects) = engine.list_projects() {
         for project in projects {
             let _ = engine.start_project_watcher(&project.id, None);
-            let _ = engine.resume_active_change_requests(&project.id);
+            let _ = engine.reconcile_interrupted_change_requests(&project.id);
         }
     }
 
@@ -544,6 +544,7 @@ mod tests {
             ask_mcp_servers: Vec::new(),
             max_cost_usd: Some(0.5),
             allow_custom_workspace_tools: false,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
         };
         let ro_agent = studio
             .profile
@@ -563,6 +564,10 @@ mod tests {
             .unwrap();
         let ro_names = ro_agent.registered_tool_names();
         let ro_harness = ro_agent.harness().unwrap();
+        assert_eq!(
+            ro_harness.config.read_only_drift,
+            meerai_agents::ReadOnlyDriftPolicy::Exempt
+        );
         assert!(
             ro_names
                 .iter()
@@ -611,6 +616,7 @@ mod tests {
             ask_mcp_servers: Vec::new(),
             max_cost_usd: None,
             allow_custom_workspace_tools: true,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
         };
         let full_agent = studio
             .profile
@@ -659,6 +665,7 @@ mod tests {
             ask_mcp_servers: Vec::new(),
             max_cost_usd: None,
             allow_custom_workspace_tools: true,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
         };
         let auto_director_agent = studio
             .profile
@@ -731,6 +738,7 @@ mod tests {
             ask_mcp_servers: vec!["aseprite".to_string()],
             max_cost_usd: None,
             allow_custom_workspace_tools: false,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
         };
         let artist_agent = studio
             .profile
@@ -881,6 +889,7 @@ mod tests {
                     ask_mcp_servers: Vec::new(),
                     max_cost_usd: None,
                     allow_custom_workspace_tools: false,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
                 }),
             )
             .await
@@ -899,5 +908,97 @@ mod tests {
                 .any(|n| n == "skill-load")
         );
         assert!(!sys.contains("no-desc"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn studio_code_shell_runs_project_and_cache_binaries_by_bare_name() {
+        use meerai_core::{ToolOutput, Toolset};
+        use meerai_store::{StudioKind, StudioModule};
+        use meerai_studio::CreateStudioProjectInput;
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data/studio");
+        let studio_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Studio,
+            Some(tmp.path().join("cfg/studio")),
+            Some(data_dir.clone()),
+            Some(data_dir.join("meerai.db")),
+        );
+        let proj_dir = tmp.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let studio = boot_studio_runtime(StudioBootConfig {
+            paths: Some(studio_paths),
+            cli_provider: None,
+            cli_model: None,
+        })
+        .await
+        .unwrap();
+        let project = studio
+            .engine
+            .create_project(CreateStudioProjectInput {
+                name: "Path Probe Test".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let canon_proj = proj_dir.canonicalize().unwrap();
+        let proj_bin = meerai_studio::studio_project_bin_dir(&canon_proj);
+        let cache_bin = meerai_studio::studio_cache_bin_dir(&data_dir);
+        std::fs::create_dir_all(&proj_bin).unwrap();
+        std::fs::create_dir_all(&cache_bin).unwrap();
+
+        let proj_script = proj_bin.join("meerai-studio-probe");
+        std::fs::write(&proj_script, "#!/bin/sh\necho from-studio-project-bin\n").unwrap();
+        let mut perms = std::fs::metadata(&proj_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&proj_script, perms).unwrap();
+
+        let cache_script = cache_bin.join("meerai-cache-probe");
+        std::fs::write(&cache_script, "#!/bin/sh\necho from-studio-cache-bin\n").unwrap();
+        let mut perms = std::fs::metadata(&cache_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&cache_script, perms).unwrap();
+
+        let resolver = studio
+            .profile
+            .host
+            .studio_env_resolver_slot
+            .as_ref()
+            .and_then(|s| s.get())
+            .and_then(|f| f(&project.id))
+            .expect("studio_env_resolver_slot should be wired");
+        let tools = meerai_tools::CodeTools::new(canon_proj.clone())
+            .with_writable_roots(vec![canon_proj])
+            .with_execution_world(studio.profile.host.execution_world.clone())
+            .with_env_resolver(resolver);
+
+        let output = tools
+            .invoke(
+                "code-shell",
+                r#"{"command":"meerai-studio-probe && meerai-cache-probe"}"#,
+            )
+            .await
+            .unwrap();
+        match output {
+            ToolOutput::Text(text) => {
+                assert!(
+                    text.contains("from-studio-project-bin"),
+                    "missing project bin output: {text}"
+                );
+                assert!(
+                    text.contains("from-studio-cache-bin"),
+                    "missing cache bin output: {text}"
+                );
+            }
+            other => panic!("expected ToolOutput::Text, got {other:?}"),
+        }
     }
 }

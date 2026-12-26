@@ -309,7 +309,14 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   StudioApiClient? _client;
   StreamSubscription<SseEvent>? _sseSub;
   int boardRevision = 0;
+  int crDetailRevision = 0;
   int needsReviewRevision = 0;
+
+  void bumpBoardRevision() {
+    boardRevision++;
+    crDetailRevision++;
+    safeNotify();
+  }
   bool loading = false;
   set error(String? value) => setError(value, notify: false);
   List<StudioTemplateInfo> templates = const [];
@@ -440,6 +447,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
           onOpen: (isReconnect) {
             if (isReconnect && !isDisposed) {
               boardRevision++;
+              crDetailRevision++;
               needsReviewRevision++;
               safeNotify();
             }
@@ -470,10 +478,15 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       case 'milestone_updated':
       case 'job_updated':
         boardRevision++;
+        crDetailRevision++;
         safeNotify();
       case 'change_request_updated':
-        boardRevision++;
-        needsReviewRevision++;
+        final status = data?['status']?.toString();
+        crDetailRevision++;
+        if (status != 'log') {
+          boardRevision++;
+          needsReviewRevision++;
+        }
         safeNotify();
       case 'approval_requested':
       case 'question_requested':

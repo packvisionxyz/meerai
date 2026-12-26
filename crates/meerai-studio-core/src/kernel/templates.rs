@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::kernel::manifest::{
     CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_CONSTITUTION_REL_PATH, StudioBudgets,
-    StudioCodegenConfig, StudioKindId, StudioManifest, StudioModuleId,
+    StudioCodegenConfig, StudioKindId, StudioManifest, StudioModuleId, default_issue_key_prefix,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,7 +177,6 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
                 "assets/models".to_string(),
                 "assets/splats".to_string(),
                 "assets/lighting".to_string(),
-                "assets/renders".to_string(),
                 "assets/design".to_string(),
                 "assets/video".to_string(),
             ],
@@ -245,15 +244,9 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
 
 pub fn find_template(id: &str) -> Option<StudioTemplate> {
     let needle = id.trim().to_ascii_lowercase();
-    let normalized = match needle.as_str() {
-        "ai_dev" | "ai_product_launch" => "dev",
-        "indie_game_launch" => "game",
-        "youtube_podcast" => "video",
-        other => other,
-    };
     built_in_templates()
         .into_iter()
-        .find(|template| template.id == normalized)
+        .find(|template| template.id == needle)
 }
 
 pub fn default_manifest_for_template(
@@ -275,6 +268,7 @@ pub fn default_manifest_for_template(
     };
     StudioManifest {
         project_name: project_name.trim().to_string(),
+        issue_key_prefix: default_issue_key_prefix(project_name),
         studio_schema_version: CURRENT_STUDIO_SCHEMA_VERSION,
         studio_kind: template.studio_kind,
         modules,
@@ -301,7 +295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn includes_flagship_extended_templates_and_legacy_aliases() {
+    fn includes_flagship_and_extended_templates() {
         let templates = built_in_templates();
         assert_eq!(templates.len(), 10);
         assert_eq!(
@@ -388,16 +382,6 @@ mod tests {
                 manifest.modules, expected_modules,
                 "unexpected default modules for {id}"
             );
-        }
-
-        for (alias, canonical) in [
-            ("ai_dev", "dev"),
-            ("ai_product_launch", "dev"),
-            ("indie_game_launch", "game"),
-            ("youtube_podcast", "video"),
-        ] {
-            let resolved = find_template(alias).unwrap_or_else(|| panic!("missing alias {alias}"));
-            assert_eq!(resolved.id, canonical, "unexpected target for {alias}");
         }
     }
 }

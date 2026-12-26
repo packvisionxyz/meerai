@@ -6,6 +6,7 @@ pub mod browser;
 pub mod change_requests;
 pub mod chat;
 pub mod checkpoints;
+pub mod commit;
 pub mod design;
 pub mod engine;
 pub mod error;
@@ -40,7 +41,7 @@ pub use board_store::{
     StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
     StudioMilestonePatch, StudioMilestoneStatus, StudioReview, StudioReviewComment,
     StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind,
-    StudioSubtaskStatus, StudioTicketHistoryEntry, StudioTicketOrigin,
+    StudioSubtaskStatus, StudioTicketCommit, StudioTicketHistoryEntry, StudioTicketOrigin,
 };
 pub use browser::{
     StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,
@@ -48,7 +49,8 @@ pub use browser::{
     detect_browser_status, validate_loopback_probe_url,
 };
 pub use change_requests::{
-    StudioCrDiff, StudioCrResumeReport, StudioCrScheduleMode, StudioCrScheduleOutcome,
+    MAX_PARALLEL_CRS, StudioBulkScheduleOutcome, StudioCrDiff, StudioCrReconcileReport,
+    StudioCrScheduleMode, StudioCrScheduleOutcome,
 };
 pub use chat::{
     StudioChatApproval, StudioChatEntry, StudioChatQuestion, StudioChatQuestionOption,
@@ -58,6 +60,10 @@ pub use chat::{
 pub use checkpoints::{
     CheckpointCreateRequest, CheckpointDiff, CheckpointDiffEntry, CheckpointDiffKind,
     CheckpointRestoreReport, CheckpointSummary,
+};
+pub use commit::{
+    StudioCommitRule, StudioCommitType, format_semantic_commit, format_ticket_commit,
+    validate_commit_message,
 };
 pub use design::ScreenLayoutOutput;
 pub use meerai_studio_core::ai_dev::{
@@ -98,7 +104,8 @@ pub use meerai_studio_core::kernel::{
     STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioMcpAuthMode,
     StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
     StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec, built_in_mcp_presets,
-    built_in_templates, built_in_worker_roles, find_mcp_preset, find_template, find_worker_role,
+    built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
+    find_mcp_preset, find_template, find_worker_role, validate_project_name,
     is_editor_mcp, roles_for_modules,
 };
 pub use meerai_studio_core::sprite::{

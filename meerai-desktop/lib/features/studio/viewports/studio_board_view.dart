@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
@@ -29,12 +32,14 @@ class StudioBoardView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.refreshRevision = 0,
+    this.detailRefreshRevision = 0,
     this.onRequestAiEdit,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final int refreshRevision;
+  final int detailRefreshRevision;
   final void Function(String prompt, {String? roleId, String? contextLabel})?
   onRequestAiEdit;
 
@@ -43,6 +48,10 @@ class StudioBoardView extends StatefulWidget {
 }
 
 class _StudioBoardViewState extends State<StudioBoardView> {
+  static const double _minZoom = 0.5;
+  static const double _maxZoom = 1.5;
+  static const double _zoomStep = 0.1;
+
   List<StudioBoardColumnInfo> _columns = StudioBoardColumnInfo.defaultColumns;
   List<StudioMilestoneInfo> _milestones = const [];
   List<StudioChangeRequestInfo> _changeRequests = const [];
@@ -66,24 +75,266 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   String? _editingSubtaskId;
   final TextEditingController _editSubtaskCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
+  final ScrollController _boardHorizontalCtrl = ScrollController();
+  final ScrollController _boardVerticalCtrl = ScrollController();
   String? _draggingSubtaskId;
   String? _error;
   String? _notice;
+  final ValueNotifier<int> _detailRefreshNotifier = ValueNotifier<int>(0);
+  double _zoom = 1.0;
+  bool _spacePressed = false;
+  bool _handMode = false;
+  bool _panning = false;
+  Offset? _lastPanPosition;
+
+  bool get _isPanModeActive => _spacePressed || _handMode || _panning;
 
   @override
   void initState() {
     super.initState();
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     unawaited(_load());
   }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
+    _boardHorizontalCtrl.dispose();
+    _boardVerticalCtrl.dispose();
     _quickAddCtrl.dispose();
     _newColumnCtrl.dispose();
     _addSubtaskCtrl.dispose();
     _editSubtaskCtrl.dispose();
     _searchCtrl.dispose();
+    _detailRefreshNotifier.dispose();
     super.dispose();
+  }
+
+  bool _isTextInputFocused() {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return false;
+    if (focusContext.widget is EditableText) return true;
+    return focusContext.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _isBoardRouteCurrent() {
+    if (!mounted) return false;
+    return ModalRoute.of(context)?.isCurrent ?? true;
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted) return false;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.space) {
+      if (event is KeyDownEvent) {
+        if (_isTextInputFocused() || !_isBoardRouteCurrent()) return false;
+        if (!_spacePressed) {
+          setState(() => _spacePressed = true);
+        }
+        return true;
+      }
+      if (event is KeyRepeatEvent) {
+        return _spacePressed;
+      }
+      if (event is KeyUpEvent) {
+        if (_spacePressed || _panning) {
+          setState(() {
+            _spacePressed = false;
+            if (!_handMode) {
+              _panning = false;
+              _lastPanPosition = null;
+            }
+          });
+          return true;
+        }
+        return false;
+      }
+      return false;
+    }
+
+    if (event is! KeyDownEvent) return false;
+    if (_isTextInputFocused() || !_isBoardRouteCurrent()) return false;
+
+    if (key == LogicalKeyboardKey.escape) {
+      if (_handMode || _spacePressed || _panning) {
+        setState(() {
+          _handMode = false;
+          _spacePressed = false;
+          _panning = false;
+          _lastPanPosition = null;
+        });
+        return true;
+      }
+      return false;
+    }
+
+    final ctrlOrMeta =
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    final alt = HardwareKeyboard.instance.isAltPressed;
+
+    if (key == LogicalKeyboardKey.keyH && !ctrlOrMeta && !alt) {
+      setState(() {
+        _handMode = !_handMode;
+        if (!_handMode) {
+          _panning = false;
+          _lastPanPosition = null;
+        }
+      });
+      return true;
+    }
+
+    if (ctrlOrMeta) {
+      if (key == LogicalKeyboardKey.equal ||
+          key == LogicalKeyboardKey.add ||
+          key == LogicalKeyboardKey.numpadAdd) {
+        _setZoom(_zoom + _zoomStep);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.minus ||
+          key == LogicalKeyboardKey.numpadSubtract) {
+        _setZoom(_zoom - _zoomStep);
+        return true;
+      }
+      if (key == LogicalKeyboardKey.digit0 ||
+          key == LogicalKeyboardKey.numpad0) {
+        _setZoom(1.0);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _panBy(Offset delta) {
+    if (_boardHorizontalCtrl.hasClients) {
+      final pos = _boardHorizontalCtrl.position;
+      _boardHorizontalCtrl.jumpTo(
+        (_boardHorizontalCtrl.offset - delta.dx).clamp(0.0, pos.maxScrollExtent),
+      );
+    }
+    if (_boardVerticalCtrl.hasClients) {
+      final pos = _boardVerticalCtrl.position;
+      _boardVerticalCtrl.jumpTo(
+        (_boardVerticalCtrl.offset - delta.dy).clamp(0.0, pos.maxScrollExtent),
+      );
+    }
+  }
+
+  void _scrollBy(double dx, double dy) {
+    if (dx != 0 && _boardHorizontalCtrl.hasClients) {
+      final pos = _boardHorizontalCtrl.position;
+      _boardHorizontalCtrl.jumpTo(
+        (_boardHorizontalCtrl.offset + dx).clamp(0.0, pos.maxScrollExtent),
+      );
+    }
+    if (dy != 0 && _boardVerticalCtrl.hasClients) {
+      final pos = _boardVerticalCtrl.position;
+      _boardVerticalCtrl.jumpTo(
+        (_boardVerticalCtrl.offset + dy).clamp(0.0, pos.maxScrollExtent),
+      );
+    }
+  }
+
+  void _setZoom(double targetZoom, {Offset? focalPoint}) {
+    final next = ((targetZoom * 100).round() / 100.0).clamp(_minZoom, _maxZoom);
+    if ((next - _zoom).abs() < 0.001) return;
+    final oldZoom = _zoom;
+    final oldX = _boardHorizontalCtrl.hasClients
+        ? _boardHorizontalCtrl.offset
+        : 0.0;
+    final oldY = _boardVerticalCtrl.hasClients
+        ? _boardVerticalCtrl.offset
+        : 0.0;
+    setState(() => _zoom = next);
+    if (focalPoint != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_boardHorizontalCtrl.hasClients) {
+          final targetX =
+              ((oldX + focalPoint.dx) / oldZoom) * next - focalPoint.dx;
+          _boardHorizontalCtrl.jumpTo(
+            targetX.clamp(0.0, _boardHorizontalCtrl.position.maxScrollExtent),
+          );
+        }
+        if (_boardVerticalCtrl.hasClients) {
+          final targetY =
+              ((oldY + focalPoint.dy) / oldZoom) * next - focalPoint.dy;
+          _boardVerticalCtrl.jumpTo(
+            targetY.clamp(0.0, _boardVerticalCtrl.position.maxScrollExtent),
+          );
+        }
+      });
+    }
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is PointerScaleEvent) {
+      GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+        _setZoom(_zoom * event.scale, focalPoint: event.localPosition);
+      });
+      return;
+    }
+    if (event is PointerScrollEvent) {
+      final ctrlOrMeta =
+          HardwareKeyboard.instance.isControlPressed ||
+          HardwareKeyboard.instance.isMetaPressed;
+      final shift = HardwareKeyboard.instance.isShiftPressed;
+      if (ctrlOrMeta) {
+        GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+          _setZoom(
+            _zoom * math.exp(-event.scrollDelta.dy * 0.002),
+            focalPoint: event.localPosition,
+          );
+        });
+      } else if (shift) {
+        GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+          _scrollBy(event.scrollDelta.dy + event.scrollDelta.dx, 0);
+        });
+      } else {
+        GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+          _scrollBy(event.scrollDelta.dx, event.scrollDelta.dy);
+        });
+      }
+    }
+  }
+
+  void _onMiddlePointerDown(PointerDownEvent event) {
+    if ((event.buttons & kMiddleMouseButton) != 0) {
+      setState(() {
+        _panning = true;
+        _lastPanPosition = event.position;
+      });
+    }
+  }
+
+  void _onOverlayPointerDown(PointerDownEvent event) {
+    if ((event.buttons & (kPrimaryButton | kMiddleMouseButton)) != 0) {
+      setState(() {
+        _panning = true;
+        _lastPanPosition = event.position;
+      });
+    }
+  }
+
+  void _onPanPointerMove(PointerMoveEvent event) {
+    if (!_panning || _lastPanPosition == null) return;
+    final delta = event.position - _lastPanPosition!;
+    _lastPanPosition = event.position;
+    _panBy(delta);
+  }
+
+  void _onPanPointerEnd(PointerEvent _) {
+    if (!_panning) return;
+    final spaceStillDown = HardwareKeyboard.instance.isLogicalKeyPressed(
+      LogicalKeyboardKey.space,
+    );
+    setState(() {
+      _panning = false;
+      _lastPanPosition = null;
+      if (!spaceStillDown && _spacePressed) {
+        _spacePressed = false;
+      }
+    });
   }
 
   @override
@@ -96,7 +347,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       unawaited(_load());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
         !identical(oldWidget.client, widget.client)) {
+      _detailRefreshNotifier.value++;
       unawaited(_load(silent: true));
+    } else if (oldWidget.detailRefreshRevision !=
+        widget.detailRefreshRevision) {
+      _detailRefreshNotifier.value++;
     }
   }
 
@@ -241,8 +496,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       return cr.columnId!;
     }
     return switch (cr.status) {
-      'queued' || 'paused' => 'todo',
-      'in_progress' => 'in_progress',
+      'queued' => 'todo',
+      'in_progress' || 'paused' => 'in_progress',
       'in_review' => 'in_review',
       'applied' || 'cancelled' => 'done',
       _ => 'backlog',
@@ -448,6 +703,31 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         _notice = updated.status == 'queued'
             ? 'Queued "${updated.title}" in To Do — will start after ongoing ticket completes'
             : 'Started "${updated.title}" (${updated.executionMode == 'git_worktree' ? 'worktree' : 'checkpoint'})';
+      });
+      await _load(silent: true);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _scheduleBacklogAll(String schedule) async {
+    final client = widget.client;
+    if (client == null) return;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await client.scheduleBulkChangeRequests(
+        widget.projectId,
+        schedule: schedule,
+      );
+      if (!mounted) return;
+      final skippedNote =
+          res.skipped.isNotEmpty ? ', ${res.skipped.length} skipped' : '';
+      setState(() {
+        _notice =
+            'Scheduled Backlog: ${res.started.length} started, ${res.queued.length} queued$skippedNote';
       });
       await _load(silent: true);
     } catch (err) {
@@ -783,7 +1063,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         initialCr: cr,
         columns: _columns,
         availableAgents: _availableAgents,
-        fallbackIssueKey: keyMap[cr.id] ?? 'KAN-101',
+        fallbackIssueKey: keyMap[cr.id] ?? 'KAN-1',
         onShowDiff: _showDiff,
         onApply: _applyCr,
         onStop: _stopCr,
@@ -792,6 +1072,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         onRetrySubtask: _retrySubtask,
         onRequestChanges: _requestChanges,
         onMoveToColumn: _onDropToColumn,
+        refreshListenable: _detailRefreshNotifier,
         onChanged: () => unawaited(_load(silent: true)),
       ),
     );
@@ -963,9 +1244,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
     switch (targetCol.id) {
       case 'todo':
-        if (cr.status != 'in_progress' &&
-            cr.status != 'queued' &&
-            cr.status != 'paused') {
+        if (cr.status == 'paused') {
+          await _updateCrStatus(cr, 'queued');
+        } else if (cr.status != 'in_progress' && cr.status != 'queued') {
           setState(() => _startingCrIds.add(cr.id));
           try {
             await _executeCr(cr, schedule: 'auto');
@@ -978,7 +1259,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           }
         }
       case 'in_progress':
-        if (cr.status != 'in_progress') {
+        if (cr.status == 'paused') {
+          await _continueCr(cr);
+        } else if (cr.status != 'in_progress') {
           await _executeCr(cr, schedule: 'parallel');
         }
       case 'in_review':
@@ -1325,6 +1608,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final isDone = cr.status == 'applied' || cr.status == 'cancelled';
     final isRunning = cr.status == 'in_progress';
     final isInReview = cr.status == 'in_review';
+    final hasRunningReview =
+        isInReview &&
+        cr.subtasks.any((s) => s.kind == 'review' && s.status == 'running');
     final hasDiffSource =
         isRunning ||
         isInReview ||
@@ -1572,6 +1858,27 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           },
                           tone: toneForCrStatus(cr.status),
                         ),
+                      if (hasRunningReview)
+                        const StatusBadge(
+                          label: 'AI Reviewing',
+                          tone: AppTone.info,
+                        )
+                      else if (cr.status == 'in_review' &&
+                          cr.reviewQueuePosition != null)
+                        StatusBadge(
+                          label: 'Review queue #${cr.reviewQueuePosition}',
+                          tone: AppTone.info,
+                        ),
+                      if (cr.dependsOn.isNotEmpty)
+                        StatusBadge(
+                          label: 'Deps: ${cr.dependsOn.length}',
+                          tone: AppTone.neutral,
+                        ),
+                      if (cr.ownedPaths.isNotEmpty)
+                        StatusBadge(
+                          label: 'Scope: ${cr.ownedPaths.length}',
+                          tone: AppTone.neutral,
+                        ),
                     ],
                   ),
                 ),
@@ -1646,7 +1953,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 spacing: 6,
                 runSpacing: 4,
                 children: [
-                  if (cr.lastReviewVerdict != null || cr.reviewRound > 0)
+                  if (hasRunningReview)
+                    Text(
+                      'AI Review R${cr.reviewRound > 0 ? cr.reviewRound : 1}',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: colors.info,
+                      ),
+                    )
+                  else if (cr.lastReviewVerdict != null || cr.reviewRound > 0)
                     Text(
                       switch (cr.lastReviewVerdict) {
                         'approved' => 'AI Approved${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
@@ -1966,8 +2282,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     StudioBoardColumnInfo col,
     List<StudioChangeRequestInfo> items,
     Map<String, String> keyMap,
-    double width,
-  ) {
+    double width, {
+    required double minHeight,
+  }) {
     final colors = AppColors.of(context);
     final dotColor = _dotColorForColumn(colors, col.id);
     final isQuickAdding = _quickAddColumnId == col.id;
@@ -1982,6 +2299,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           key: Key('studio-board-col-${col.id}'),
           duration: const Duration(milliseconds: 150),
           width: width,
+          constraints: BoxConstraints(minHeight: minHeight),
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: isHovered
@@ -1993,6 +2311,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           ),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Padding(
@@ -2041,6 +2360,34 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       ),
                     ),
                     if (widget.client != null) ...[
+                      if (col.id == 'backlog' && items.isNotEmpty) ...[
+                        const SizedBox(width: 2),
+                        PopupMenu<String>(
+                          key: const Key('studio-backlog-schedule-all'),
+                          tooltip: 'Schedule all backlog tickets',
+                          borderRadius: AppRadii.radiusXs,
+                          onSelected: (mode) =>
+                              unawaited(_scheduleBacklogAll(mode)),
+                          items: const [
+                            MenuItem(
+                              value: 'auto',
+                              label: 'Run all (Director auto)',
+                            ),
+                            MenuItem(
+                              value: 'queue',
+                              label: 'Queue all in To Do',
+                            ),
+                          ],
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              Icons.playlist_play,
+                              size: 16,
+                              color: colors.info,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(width: 2),
                       TapSurface(
                         key: Key('studio-board-col-rename-${col.id}'),
@@ -2073,34 +2420,36 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ],
                 ),
               ),
-              Expanded(
-                child: items.isEmpty
-                    ? Center(
-                        child: Text(
-                          _emptyHintForColumn(col.id),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: isHovered
-                                ? colors.info
-                                : colors.mutedForeground.withValues(alpha: 0.8),
-                          ),
-                        ),
-                      )
-                    : ListView(
-                        children: [
-                          for (var idx = 0; idx < items.length; idx++) ...[
-                            _buildDropSlot(context, col, idx),
-                            _buildBoardCard(
-                              context,
-                              items[idx],
-                              keyMap[items[idx].id] ?? 'KAN-${101 + idx}',
-                            ),
-                          ],
-                          _buildDropSlot(context, col, items.length),
-                        ],
+              if (items.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 36,
+                    horizontal: 8,
+                  ),
+                  child: Center(
+                    child: Text(
+                      _emptyHintForColumn(col.id),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isHovered
+                            ? colors.info
+                            : colors.mutedForeground.withValues(alpha: 0.8),
                       ),
-              ),
+                    ),
+                  ),
+                )
+              else ...[
+                for (var idx = 0; idx < items.length; idx++) ...[
+                  _buildDropSlot(context, col, idx),
+                  _buildBoardCard(
+                    context,
+                    items[idx],
+                    keyMap[items[idx].id] ?? 'KAN-${1 + idx}',
+                  ),
+                ],
+                _buildDropSlot(context, col, items.length),
+              ],
               if (widget.client != null) ...[
                 const SizedBox(height: 6),
                 if (isQuickAdding)
@@ -2450,6 +2799,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             Wrap(
               spacing: 8,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 if (widget.onRequestAiEdit != null)
                   OutlinedButton.icon(
@@ -2498,8 +2848,131 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   icon: const Icon(Icons.add, size: 15),
                   label: const Text('New Change Request'),
                 ),
+                Container(
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  decoration: BoxDecoration(
+                    color: colors.card,
+                    borderRadius: AppRadii.radiusMd,
+                    border: Border.all(color: colors.hairline),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      TapSurface(
+                        key: const Key('studio-board-pan-toggle'),
+                        tooltip:
+                            'Hand tool (H) or hold Space + drag / middle-click drag',
+                        semanticLabel: 'Hand tool',
+                        borderRadius: AppRadii.radiusSm,
+                        selected: _isPanModeActive,
+                        selectedColor: colors.tintFill(colors.info),
+                        onTap: () => setState(() {
+                          _handMode = !_handMode;
+                          if (!_handMode) {
+                            _panning = false;
+                            _lastPanPosition = null;
+                          }
+                        }),
+                        child: SizedBox(
+                          width: 26,
+                          height: 26,
+                          child: Center(
+                            child: Icon(
+                              Icons.pan_tool_outlined,
+                              size: 14,
+                              color: _isPanModeActive
+                                  ? colors.info
+                                  : colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 16,
+                        margin: const EdgeInsets.symmetric(horizontal: 2),
+                        color: colors.hairline,
+                      ),
+                      TapSurface(
+                        key: const Key('studio-board-zoom-out'),
+                        tooltip: 'Zoom out (Cmd/Ctrl -)',
+                        semanticLabel: 'Zoom out',
+                        borderRadius: AppRadii.radiusSm,
+                        onTap: _zoom <= _minZoom
+                            ? null
+                            : () => _setZoom(_zoom - _zoomStep),
+                        child: SizedBox(
+                          width: 24,
+                          height: 26,
+                          child: Center(
+                            child: Icon(
+                              Icons.remove,
+                              size: 14,
+                              color: _zoom <= _minZoom
+                                  ? colors.mutedForeground.withValues(alpha: 0.4)
+                                  : colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                      ),
+                      TapSurface(
+                        key: const Key('studio-board-zoom-reset'),
+                        tooltip: 'Reset zoom (Cmd/Ctrl 0)',
+                        semanticLabel: 'Reset zoom',
+                        borderRadius: AppRadii.radiusSm,
+                        onTap: () => _setZoom(1.0),
+                        child: SizedBox(
+                          height: 26,
+                          child: Center(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                              ),
+                              child: Text(
+                                '${(_zoom * 100).round()}%',
+                                style: AppTypography.monoStyle(
+                                  11,
+                                  color: colors.foregroundStrong,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      TapSurface(
+                        key: const Key('studio-board-zoom-in'),
+                        tooltip: 'Zoom in (Cmd/Ctrl +)',
+                        semanticLabel: 'Zoom in',
+                        borderRadius: AppRadii.radiusSm,
+                        onTap: _zoom >= _maxZoom
+                            ? null
+                            : () => _setZoom(_zoom + _zoomStep),
+                        child: SizedBox(
+                          width: 24,
+                          height: 26,
+                          child: Center(
+                            child: Icon(
+                              Icons.add,
+                              size: 14,
+                              color: _zoom >= _maxZoom
+                                  ? colors.mutedForeground.withValues(alpha: 0.4)
+                                  : colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 IconButton(
                   tooltip: 'Refresh board',
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 32,
+                    height: 32,
+                  ),
                   onPressed: widget.client == null || _loading
                       ? null
                       : () => unawaited(_load()),
@@ -2540,10 +3013,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     const gap = 10.0;
                     const minColWidth = 280.0;
                     const addColWidth = 240.0;
+                    const scrollbarGutter = 12.0;
                     final colCount = _columns.length;
                     final totalGaps = gap * colCount;
                     final computedWidth =
-                        (constraints.maxWidth - totalGaps - 220.0) / colCount;
+                        (constraints.maxWidth - scrollbarGutter - totalGaps - 220.0) /
+                        colCount;
                     final colWidth = computedWidth > minColWidth
                         ? computedWidth
                         : minColWidth;
@@ -2551,33 +3026,108 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         colWidth * colCount +
                         totalGaps +
                         (_addingColumn ? addColWidth : 220.0);
-                    return SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: SizedBox(
-                        width: totalWidth,
-                        height: constraints.maxHeight,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (var i = 0; i < colCount; i++) ...[
-                              if (i > 0) const SizedBox(width: gap),
-                              _buildKanbanColumn(
-                                context,
-                                _columns[i],
-                                filteredCrs
-                                    .where(
-                                      (cr) =>
-                                          _columnIdForCr(cr) == _columns[i].id,
-                                    )
-                                    .toList(growable: false),
-                                keyMap,
-                                colWidth,
-                              ),
-                            ],
-                            const SizedBox(width: gap),
-                            _buildAddColumnPanel(colors),
+                    final minColHeight = math.max(
+                      (constraints.maxHeight - scrollbarGutter) / _zoom,
+                      240.0,
+                    );
+                    final boardContent = ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minWidth: totalWidth,
+                        minHeight: minColHeight,
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (var i = 0; i < colCount; i++) ...[
+                            if (i > 0) const SizedBox(width: gap),
+                            _buildKanbanColumn(
+                              context,
+                              _columns[i],
+                              filteredCrs
+                                  .where(
+                                    (cr) =>
+                                        _columnIdForCr(cr) == _columns[i].id,
+                                  )
+                                  .toList(growable: false),
+                              keyMap,
+                              colWidth,
+                              minHeight: minColHeight,
+                            ),
                           ],
-                        ),
+                          const SizedBox(width: gap),
+                          _buildAddColumnPanel(colors),
+                        ],
+                      ),
+                    );
+                    final scaledContent = Align(
+                      alignment: Alignment.topLeft,
+                      widthFactor: _zoom,
+                      heightFactor: _zoom,
+                      child: Transform.scale(
+                        scale: _zoom,
+                        alignment: Alignment.topLeft,
+                        child: boardContent,
+                      ),
+                    );
+                    return Listener(
+                      onPointerSignal: _handlePointerSignal,
+                      onPointerDown: _onMiddlePointerDown,
+                      onPointerMove: _onPanPointerMove,
+                      onPointerUp: _onPanPointerEnd,
+                      onPointerCancel: _onPanPointerEnd,
+                      child: Stack(
+                        children: [
+                          Scrollbar(
+                            key: const Key('studio-board-v-scrollbar'),
+                            controller: _boardVerticalCtrl,
+                            thumbVisibility: true,
+                            interactive: true,
+                            notificationPredicate: (n) =>
+                                n.metrics.axis == Axis.vertical,
+                            child: Scrollbar(
+                              key: const Key('studio-board-h-scrollbar'),
+                              controller: _boardHorizontalCtrl,
+                              thumbVisibility: true,
+                              interactive: true,
+                              notificationPredicate: (n) =>
+                                  n.metrics.axis == Axis.horizontal,
+                              child: SingleChildScrollView(
+                                key: const Key('studio-board-v-scroll'),
+                                controller: _boardVerticalCtrl,
+                                scrollDirection: Axis.vertical,
+                                primary: false,
+                                child: SingleChildScrollView(
+                                  key: const Key('studio-board-h-scroll'),
+                                  controller: _boardHorizontalCtrl,
+                                  scrollDirection: Axis.horizontal,
+                                  primary: false,
+                                  padding: const EdgeInsets.only(
+                                    right: scrollbarGutter,
+                                    bottom: scrollbarGutter,
+                                  ),
+                                  child: scaledContent,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (_isPanModeActive)
+                            Positioned.fill(
+                              child: MouseRegion(
+                                key: const Key('studio-board-pan-overlay'),
+                                cursor: _panning
+                                    ? SystemMouseCursors.grabbing
+                                    : SystemMouseCursors.grab,
+                                child: Listener(
+                                  behavior: HitTestBehavior.opaque,
+                                  onPointerDown: _onOverlayPointerDown,
+                                  onPointerMove: _onPanPointerMove,
+                                  onPointerUp: _onPanPointerEnd,
+                                  onPointerCancel: _onPanPointerEnd,
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     );
                   },

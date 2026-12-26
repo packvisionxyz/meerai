@@ -59,6 +59,7 @@ fn convert_studio_policy(policy: StudioSessionPolicy) -> EngineStudioPolicy {
         ask_mcp_servers: policy.ask_mcp_servers,
         max_cost_usd: policy.max_cost_usd,
         allow_custom_workspace_tools: policy.allow_custom_workspace_tools,
+        read_only_drift: policy.read_only_drift,
     }
 }
 

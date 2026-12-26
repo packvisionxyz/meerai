@@ -73,6 +73,7 @@ pub struct EngineStudioPolicy {
     pub ask_mcp_servers: Vec<String>,
     pub max_cost_usd: Option<f64>,
     pub allow_custom_workspace_tools: bool,
+    pub read_only_drift: meerai_agents::ReadOnlyDriftPolicy,
 }
 
 pub type HubToolsetFactory =
@@ -1727,6 +1728,13 @@ impl SessionHost {
         }
         if effective_read_only {
             config.auto_memory = false;
+        }
+        if structurally_read_only
+            || studio_policy
+                .as_ref()
+                .is_some_and(|s| s.read_only_drift == meerai_agents::ReadOnlyDriftPolicy::Exempt)
+        {
+            config.read_only_drift = meerai_agents::ReadOnlyDriftPolicy::Exempt;
         }
         if let Some(max_secs) = max_turn_secs_override {
             config.max_turn_secs = max_secs;

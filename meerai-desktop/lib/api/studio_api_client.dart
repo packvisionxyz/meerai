@@ -1732,6 +1732,8 @@ class StudioApiClient
     String brief = '',
     String? milestoneId,
     List<String> acceptanceCriteria = const [],
+    List<String> dependsOn = const [],
+    List<String> ownedPaths = const [],
     String? status,
     String? priority,
     String? assignee,
@@ -1747,6 +1749,8 @@ class StudioApiClient
           'brief': brief,
           'milestoneId': ?milestoneId,
           'acceptanceCriteria': acceptanceCriteria,
+          if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
+          if (ownedPaths.isNotEmpty) 'ownedPaths': ownedPaths,
           'status': ?status,
           'priority': ?priority,
           'assignee': ?assignee,
@@ -1798,6 +1802,8 @@ class StudioApiClient
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
+    List<String>? dependsOn,
+    List<String>? ownedPaths,
     String? status,
     String? priority,
     String? assignee,
@@ -1813,6 +1819,8 @@ class StudioApiClient
           'title': ?title,
           'brief': ?brief,
           'acceptanceCriteria': ?acceptanceCriteria,
+          'dependsOn': ?dependsOn,
+          'ownedPaths': ?ownedPaths,
           'status': ?status,
           'priority': ?priority,
           'assignee': ?assignee,
@@ -2053,6 +2061,37 @@ class StudioApiClient
       'executeChangeRequest',
     );
     return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  scheduleBulkChangeRequests(
+    String projectId, {
+    String schedule = 'auto',
+    List<String>? crIds,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/schedule-bulk',
+        body: {
+          'schedule': schedule,
+          if (crIds != null && crIds.isNotEmpty) 'crIds': crIds,
+        },
+      ),
+      'scheduleBulkChangeRequests',
+    );
+    final started = (json['started'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StudioChangeRequestInfo.fromJson)
+        .toList(growable: false);
+    final queued = (json['queued'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StudioChangeRequestInfo.fromJson)
+        .toList(growable: false);
+    final skipped = (json['skipped'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false);
+    return (started: started, queued: queued, skipped: skipped);
   }
 
   Future<StudioCrDiffInfo> diffChangeRequest(
@@ -4433,6 +4472,45 @@ class StudioJobInfo {
   final int createdAtMs;
   final int? completedAtMs;
 
+  Map<String, dynamic>? get _decodedParams {
+    try {
+      final decoded = jsonDecode(paramsJson);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  String? get subtaskId {
+    final value = _decodedParams?['subtaskId']?.toString().trim();
+    return (value == null || value.isEmpty) ? null : value;
+  }
+
+  List<StudioCrLogEntryInfo> get embeddedLogs {
+    final raw = _decodedParams?['logs'];
+    if (raw is! List) return const [];
+    final linkedSubtaskId = subtaskId;
+    return raw
+        .whereType<Map>()
+        .map((item) {
+          final map = Map<String, dynamic>.from(item);
+          final entry = StudioCrLogEntryInfo.fromJson(map);
+          if (entry.jobId != null && entry.subtaskId != null) {
+            return entry;
+          }
+          return StudioCrLogEntryInfo(
+            timestampMs: entry.timestampMs,
+            level: entry.level,
+            source: entry.source,
+            message: entry.message,
+            jobId: entry.jobId ?? id,
+            subtaskId: entry.subtaskId ?? linkedSubtaskId,
+          );
+        })
+        .toList(growable: false);
+  }
+
   factory StudioJobInfo.fromJson(Map<String, dynamic> json) {
     return StudioJobInfo(
       id: json['id']?.toString() ?? '',
@@ -5521,6 +5599,33 @@ class StudioCrSubtaskInfo {
   }
 }
 
+class StudioTicketCommitInfo {
+  const StudioTicketCommitInfo({
+    required this.sha,
+    required this.shortSha,
+    this.summary = '',
+    this.committedAtMs = 0,
+  });
+
+  final String sha;
+  final String shortSha;
+  final String summary;
+  final int committedAtMs;
+
+  factory StudioTicketCommitInfo.fromJson(Map<String, dynamic> json) {
+    final sha = json['sha']?.toString() ?? '';
+    final short = json['shortSha']?.toString() ?? '';
+    return StudioTicketCommitInfo(
+      sha: sha,
+      shortSha: short.isNotEmpty
+          ? short
+          : (sha.length > 7 ? sha.substring(0, 7) : sha),
+      summary: json['summary']?.toString() ?? '',
+      committedAtMs: (json['committedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioChangeRequestInfo {
   const StudioChangeRequestInfo({
     required this.id,
@@ -5530,6 +5635,9 @@ class StudioChangeRequestInfo {
     required this.title,
     this.brief = '',
     this.acceptanceCriteria = const [],
+    this.dependsOn = const [],
+    this.ownedPaths = const [],
+    this.reviewQueuePosition,
     this.status = 'planned',
     this.priority = 'medium',
     this.assignee,
@@ -5541,6 +5649,7 @@ class StudioChangeRequestInfo {
     this.headCheckpointId,
     this.threadId,
     this.commitSha,
+    this.commits = const [],
     this.reviewRound = 0,
     this.lastReviewVerdict,
     this.lastReviewSummary,
@@ -5558,6 +5667,9 @@ class StudioChangeRequestInfo {
   final String title;
   final String brief;
   final List<String> acceptanceCriteria;
+  final List<String> dependsOn;
+  final List<String> ownedPaths;
+  final int? reviewQueuePosition;
   final String status;
   final String priority;
   final String? assignee;
@@ -5569,6 +5681,7 @@ class StudioChangeRequestInfo {
   final String? headCheckpointId;
   final String? threadId;
   final String? commitSha;
+  final List<StudioTicketCommitInfo> commits;
   final int reviewRound;
   final String? lastReviewVerdict;
   final String? lastReviewSummary;
@@ -5586,6 +5699,10 @@ class StudioChangeRequestInfo {
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
+    List<String>? dependsOn,
+    List<String>? ownedPaths,
+    int? reviewQueuePosition,
+    bool clearReviewQueuePosition = false,
     String? status,
     String? priority,
     String? assignee,
@@ -5599,6 +5716,7 @@ class StudioChangeRequestInfo {
     String? headCheckpointId,
     String? threadId,
     String? commitSha,
+    List<StudioTicketCommitInfo>? commits,
     int? reviewRound,
     String? lastReviewVerdict,
     String? lastReviewSummary,
@@ -5616,6 +5734,11 @@ class StudioChangeRequestInfo {
       title: title ?? this.title,
       brief: brief ?? this.brief,
       acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
+      dependsOn: dependsOn ?? this.dependsOn,
+      ownedPaths: ownedPaths ?? this.ownedPaths,
+      reviewQueuePosition: clearReviewQueuePosition
+          ? null
+          : (reviewQueuePosition ?? this.reviewQueuePosition),
       status: status ?? this.status,
       priority: priority ?? this.priority,
       assignee: clearAssignee ? null : (assignee ?? this.assignee),
@@ -5627,6 +5750,7 @@ class StudioChangeRequestInfo {
       headCheckpointId: headCheckpointId ?? this.headCheckpointId,
       threadId: threadId ?? this.threadId,
       commitSha: commitSha ?? this.commitSha,
+      commits: commits ?? this.commits,
       reviewRound: reviewRound ?? this.reviewRound,
       lastReviewVerdict: lastReviewVerdict ?? this.lastReviewVerdict,
       lastReviewSummary: lastReviewSummary ?? this.lastReviewSummary,
@@ -5639,6 +5763,11 @@ class StudioChangeRequestInfo {
   }
 
   factory StudioChangeRequestInfo.fromJson(Map<String, dynamic> json) {
+    final commits = (json['commits'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StudioTicketCommitInfo.fromJson)
+        .toList(growable: false);
+    final rawCommitSha = json['commitSha']?.toString();
     return StudioChangeRequestInfo(
       id: json['id']?.toString() ?? '',
       projectId: json['projectId']?.toString() ?? '',
@@ -5650,6 +5779,13 @@ class StudioChangeRequestInfo {
           (json['acceptanceCriteria'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toList(growable: false),
+      dependsOn: (json['dependsOn'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      ownedPaths: (json['ownedPaths'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      reviewQueuePosition: (json['reviewQueuePosition'] as num?)?.toInt(),
       status: json['status']?.toString() ?? 'planned',
       priority: json['priority']?.toString() ?? 'medium',
       assignee: json['assignee']?.toString(),
@@ -5660,7 +5796,10 @@ class StudioChangeRequestInfo {
       baseCheckpointId: json['baseCheckpointId']?.toString(),
       headCheckpointId: json['headCheckpointId']?.toString(),
       threadId: json['threadId']?.toString(),
-      commitSha: json['commitSha']?.toString(),
+      commitSha: (rawCommitSha != null && rawCommitSha.isNotEmpty)
+          ? rawCommitSha
+          : (commits.isNotEmpty ? commits.first.sha : null),
+      commits: commits,
       reviewRound: (json['reviewRound'] as num?)?.toInt() ?? 0,
       lastReviewVerdict: json['lastReviewVerdict']?.toString(),
       lastReviewSummary: json['lastReviewSummary']?.toString(),
@@ -5682,19 +5821,27 @@ class StudioCrLogEntryInfo {
     required this.level,
     required this.source,
     required this.message,
+    this.jobId,
+    this.subtaskId,
   });
 
   final int timestampMs;
   final String level;
   final String source;
   final String message;
+  final String? jobId;
+  final String? subtaskId;
 
   factory StudioCrLogEntryInfo.fromJson(Map<String, dynamic> json) {
+    final jobId = json['jobId']?.toString().trim();
+    final subtaskId = json['subtaskId']?.toString().trim();
     return StudioCrLogEntryInfo(
       timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
       level: json['level']?.toString() ?? 'info',
       source: json['source']?.toString() ?? 'scheduler',
       message: json['message']?.toString() ?? '',
+      jobId: (jobId == null || jobId.isEmpty) ? null : jobId,
+      subtaskId: (subtaskId == null || subtaskId.isEmpty) ? null : subtaskId,
     );
   }
 }

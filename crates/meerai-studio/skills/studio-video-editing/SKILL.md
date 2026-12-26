@@ -1,6 +1,6 @@
 # Studio Video Editing & FFmpeg Mastering
 
-Assemble, grade, caption, and master non-linear video timelines deterministically with `.timeline.json`, OpenTimelineIO (`.otio`), `.cube` LUTs, and opt-in `.meerai/bin/ffmpeg`.
+Assemble, grade, caption, and master non-linear video timelines deterministically with `.timeline.json`, OpenTimelineIO (`.otio`), `.cube` LUTs, and opt-in `ffmpeg`.
 
 ## 1. Zero-GPL Policy & Binary Discovery
 

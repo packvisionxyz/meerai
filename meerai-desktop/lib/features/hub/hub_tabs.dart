@@ -1042,6 +1042,28 @@ class _HubWorkTabState extends State<HubWorkTab> {
     ];
   }
 
+  HubAgent? _agentForRun(HubRun run) {
+    for (final a in widget.controller.agents) {
+      if (a.id == run.agentId) return a;
+    }
+    return null;
+  }
+
+  bool _canContinueRun(HubRun run) {
+    if (run.isActive) return false;
+    if (run.state != 'failed' &&
+        run.state != 'cancelled' &&
+        run.state != 'interrupted') {
+      return false;
+    }
+    final agent = _agentForRun(run);
+    if (agent != null && agent.isPaused) return false;
+    if (agent != null && agent.isOrchestrator && agent.isTerminated) {
+      return false;
+    }
+    return true;
+  }
+
   Widget _buildRunsContent(BuildContext context, List<HubRun> runs) {
     if (runs.isEmpty) {
       return Text(
@@ -1050,13 +1072,7 @@ class _HubWorkTabState extends State<HubWorkTab> {
       );
     }
     final hasParked = runs.any((r) => r.state.toLowerCase() == 'parked');
-    final hasContinue = runs.any(
-      (r) =>
-          !r.isActive &&
-          (r.state == 'failed' ||
-              r.state == 'cancelled' ||
-              r.state == 'interrupted'),
-    );
+    final hasContinue = runs.any(_canContinueRun);
     final badgeWidth = hasParked ? 124.0 : 92.0;
     final trailingWidth = hasContinue ? 168.0 : 76.0;
     return Column(
@@ -1102,9 +1118,7 @@ class _HubWorkTabState extends State<HubWorkTab> {
                         child: const Text('Stop'),
                       )
                     else ...[
-                      if (run.state == 'failed' ||
-                          run.state == 'cancelled' ||
-                          run.state == 'interrupted')
+                      if (_canContinueRun(run))
                         OutlinedButton(
                           style: AppButtonStyles.compactOutlined(context),
                           onPressed: () => widget.controller.continueRun(run.id),

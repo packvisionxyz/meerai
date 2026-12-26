@@ -121,8 +121,8 @@ All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, 
 ### C. Customize Role Instructions
 Create or edit `studio/prompts/<role_id>.md` (for example `studio/prompts/artist-3d.md`). Studio appends this file to the role prompt automatically.
 
-### D. Add or Override Custom Roles
-Create `studio/roles/<role_id>.yml`:
+### D. Add Custom Roles
+Create `studio/roles/<role_id>.yml` with metadata only (custom role IDs cannot override built-in roles):
 
 ```yaml
 role_id: shader-specialist
@@ -133,10 +133,9 @@ tool_profile: creative
 approval_mode: auto
 mcp_servers: []
 max_cost_usd: 2.5
-instructions: |
-  Target WebGPU TSL first with clean GLSL fallback notes.
-  Store shaders under assets/shaders/ and verify with npm run build.
 ```
+
+Put the role instructions in `studio/prompts/<role_id>.md`. Studio appends that file for both built-in and custom roles.
 
 ### E. Adjust Budgets & Approval Mode
 - Set per-worker caps in **Project Settings → Workers → Configure → Max Cost (USD)**.

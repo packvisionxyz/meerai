@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
+import 'review_card.dart';
 
 class QuestionOptionSpec {
   const QuestionOptionSpec({
@@ -42,6 +43,8 @@ class InteractiveQuestionCard extends StatefulWidget {
     this.externalBusy = false,
     this.requireAllAnswers = false,
     this.title,
+    this.headerTrailing,
+    this.metaBadges = const [],
   });
 
   final Key? cardKey;
@@ -55,6 +58,8 @@ class InteractiveQuestionCard extends StatefulWidget {
   final bool externalBusy;
   final bool requireAllAnswers;
   final String? title;
+  final Widget? headerTrailing;
+  final List<Widget> metaBadges;
 
   @override
   State<InteractiveQuestionCard> createState() =>
@@ -137,155 +142,114 @@ class _InteractiveQuestionCardState extends State<InteractiveQuestionCard> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return Container(
-      key: widget.cardKey,
-      decoration: BoxDecoration(
-        color: colors.tintFill(colors.info),
-        borderRadius: AppRadii.radiusLg,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(width: 3, color: colors.info),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.md + 2),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (widget.title != null && widget.title!.isNotEmpty) ...[
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.help_outline,
-                            size: 16,
-                            color: colors.info,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              widget.title!,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    for (final q in widget.questions) ...[
-                      if (q.header.trim().isNotEmpty) ...[
-                        Text(
-                          q.header.trim(),
-                          style: AppTypography.sectionLabelStyle(
-                            colors.mutedForeground,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                      ],
-                      Text(
-                        q.question,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      if (q.options.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final opt in q.options)
-                              Tooltip(
-                                message: opt.description ?? '',
-                                child: FilterChip(
-                                  label: Text(opt.label),
-                                  selected:
-                                      _selected[q.header]?.contains(
-                                        opt.label,
-                                      ) ==
-                                      true,
-                                  onSelected: _isBusy
-                                      ? null
-                                      : (selected) {
-                                          setState(() {
-                                            _validationError = null;
-                                            final set = _selected.putIfAbsent(
-                                              q.header,
-                                              () => <String>{},
-                                            );
-                                            if (!q.multiSelect) set.clear();
-                                            if (selected) {
-                                              set.add(opt.label);
-                                            } else {
-                                              set.remove(opt.label);
-                                            }
-                                          });
-                                        },
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      TextField(
-                        key: q.inputKey,
-                        controller: _ctrlFor(q.header),
-                        enabled: !_isBusy,
-                        onChanged: (_) {
-                          if (_validationError != null) {
-                            setState(() => _validationError = null);
-                          }
-                        },
-                        decoration: const InputDecoration(
-                          hintText: 'Other (optional)…',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                    if (_validationError != null) ...[
-                      Text(
-                        _validationError!,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.destructive,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        OutlinedButton(
-                          key: widget.cancelKey,
-                          style: AppButtonStyles.compactOutlined(context),
-                          onPressed: _isBusy ? null : _cancel,
-                          child: Text(widget.cancelLabel),
-                        ),
-                        const SizedBox(width: 8),
-                        FilledButton(
-                          key: widget.submitKey,
-                          style: AppButtonStyles.compactFilled(context),
-                          onPressed:
-                              (_isBusy ||
-                                  (widget.requireAllAnswers && !_allAnswered))
-                              ? null
-                              : _submit,
-                          child: Text(widget.submitLabel),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+    return ReviewCard(
+      cardKey: widget.cardKey,
+      tone: AppTone.info,
+      icon: Icons.help_outline,
+      busy: _isBusy,
+      title: widget.title,
+      headerTrailing: widget.headerTrailing,
+      metaBadges: widget.metaBadges,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var i = 0; i < widget.questions.length; i++) ...[
+            if (widget.questions[i].header.trim().isNotEmpty) ...[
+              Text(
+                widget.questions[i].header.trim(),
+                style: AppTypography.sectionLabelStyle(colors.mutedForeground),
+              ),
+              const SizedBox(height: 3),
+            ],
+            Text(
+              widget.questions[i].question,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
               ),
             ),
+            if (widget.questions[i].options.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final opt in widget.questions[i].options)
+                    Tooltip(
+                      message: opt.description ?? '',
+                      child: FilterChip(
+                        label: Text(opt.label),
+                        selected:
+                            _selected[widget.questions[i].header]?.contains(
+                              opt.label,
+                            ) ==
+                            true,
+                        onSelected: _isBusy
+                            ? null
+                            : (selected) {
+                                final q = widget.questions[i];
+                                setState(() {
+                                  _validationError = null;
+                                  final set = _selected.putIfAbsent(
+                                    q.header,
+                                    () => <String>{},
+                                  );
+                                  if (!q.multiSelect) set.clear();
+                                  if (selected) {
+                                    set.add(opt.label);
+                                  } else {
+                                    set.remove(opt.label);
+                                  }
+                                });
+                              },
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 6),
+            TextField(
+              key: widget.questions[i].inputKey,
+              controller: _ctrlFor(widget.questions[i].header),
+              enabled: !_isBusy,
+              onChanged: (_) {
+                if (_validationError != null || widget.requireAllAnswers) {
+                  setState(() => _validationError = null);
+                }
+              },
+              decoration: const InputDecoration(hintText: 'Other (optional)…'),
+            ),
+            if (i < widget.questions.length - 1) const SizedBox(height: 10),
           ],
-        ),
+          if (_validationError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _validationError!,
+              style: TextStyle(fontSize: 12.5, color: colors.destructive),
+            ),
+          ],
+        ],
+      ),
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          OutlinedButton(
+            key: widget.cancelKey,
+            style: AppButtonStyles.compactOutlined(context),
+            onPressed: _isBusy ? null : _cancel,
+            child: Text(widget.cancelLabel),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: widget.submitKey,
+            style: AppButtonStyles.compactFilled(context),
+            onPressed:
+                (_isBusy || (widget.requireAllAnswers && !_allAnswered))
+                ? null
+                : _submit,
+            child: Text(widget.submitLabel),
+          ),
+        ],
       ),
     );
   }

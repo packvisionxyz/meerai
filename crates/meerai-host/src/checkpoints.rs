@@ -60,7 +60,6 @@ const SHADOW_EXCLUDE_CONTENT: &str = "\
 .meerai/checkpoints/**
 .meerai/notifications.jsonc
 studio/renders/**
-studio/proxies/**
 ";
 
 static REPO_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1491,14 +1490,12 @@ mod tests {
     }
 
     #[test]
-    fn studio_snapshot_and_proxy_caches_are_excluded() {
+    fn studio_renders_are_excluded() {
         let ws = TempDir::new().unwrap();
         let data = TempDir::new().unwrap();
         fs::write(ws.path().join("README.md"), "ok\n").unwrap();
         fs::create_dir_all(ws.path().join("studio/renders")).unwrap();
         fs::write(ws.path().join("studio/renders/render.png"), "png").unwrap();
-        fs::create_dir_all(ws.path().join("studio/proxies")).unwrap();
-        fs::write(ws.path().join("studio/proxies/frame.jpg"), "jpg").unwrap();
 
         let cp = create_checkpoint(
             ws.path(),

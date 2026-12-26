@@ -1264,14 +1264,31 @@ async fn network_egress_request_dedups_approves_live_and_resolves_dynamically() 
     let worker = create_worker_with(&engine, worker_req(&ws, "w-net"));
     let runner = engine.runner();
 
-    assert_eq!(
-        runner.resolve_agent_network_policy(&orch.id),
-        meerai_core::network::NetworkPolicy::Deny
-    );
-    assert_eq!(
-        runner.resolve_agent_network_policy(&worker.id),
-        meerai_core::network::NetworkPolicy::Deny
-    );
+    let initial_orch = runner.resolve_agent_network_policy(&orch.id);
+    let meerai_core::network::NetworkPolicy::AllowHosts {
+        allow_groups: init_orch_groups,
+    } = initial_orch
+    else {
+        panic!("expected default AllowHosts for orch, got {initial_orch:?}");
+    };
+    let compiled_init_orch =
+        meerai_core::network::CompiledNetworkAllowlist::compile(&init_orch_groups).unwrap();
+    assert!(compiled_init_orch.is_allowed("registry.npmjs.org", 443));
+    assert!(!compiled_init_orch.is_allowed("graph.facebook.com", 443));
+    assert!(!compiled_init_orch.is_allowed("evil.com", 443));
+
+    let initial_worker = runner.resolve_agent_network_policy(&worker.id);
+    let meerai_core::network::NetworkPolicy::AllowHosts {
+        allow_groups: init_worker_groups,
+    } = initial_worker
+    else {
+        panic!("expected default AllowHosts for worker, got {initial_worker:?}");
+    };
+    let compiled_init_worker =
+        meerai_core::network::CompiledNetworkAllowlist::compile(&init_worker_groups).unwrap();
+    assert!(compiled_init_worker.is_allowed("registry.npmjs.org", 443));
+    assert!(!compiled_init_worker.is_allowed("rupload.facebook.com", 443));
+    assert!(!compiled_init_worker.is_allowed("evil.com", 443));
 
     let err = runner
         .request_network_egress(
@@ -1334,12 +1351,18 @@ async fn network_egress_request_dedups_approves_live_and_resolves_dynamically() 
         )
         .await
         .unwrap();
-    assert_eq!(
-        runner.resolve_agent_network_policy(&orch.id),
-        meerai_core::network::NetworkPolicy::AllowHosts {
-            allow_groups: vec![vec![r"^graph\.facebook\.com$".to_string()]]
-        }
-    );
+    let orch_net = runner.resolve_agent_network_policy(&orch.id);
+    let meerai_core::network::NetworkPolicy::AllowHosts {
+        allow_groups: orch_groups,
+    } = orch_net
+    else {
+        panic!("expected AllowHosts for orch, got {orch_net:?}");
+    };
+    let compiled_orch =
+        meerai_core::network::CompiledNetworkAllowlist::compile(&orch_groups).unwrap();
+    assert!(compiled_orch.is_allowed("graph.facebook.com", 443));
+    assert!(compiled_orch.is_allowed("registry.npmjs.org", 443));
+    assert!(!compiled_orch.is_allowed("evil.com", 443));
 
     runner
         .decide_permission_request_as_operator(
@@ -1360,7 +1383,25 @@ async fn network_egress_request_dedups_approves_live_and_resolves_dynamically() 
     };
     let compiled = meerai_core::network::CompiledNetworkAllowlist::compile(&allow_groups).unwrap();
     assert!(compiled.is_allowed("rupload.facebook.com", 443));
+    assert!(compiled.is_allowed("registry.npmjs.org", 443));
     assert!(!compiled.is_allowed("evil.com", 443));
+
+    let canonical = ws.canonicalize().unwrap().to_string_lossy().to_string();
+    runner
+        .update_workspace_network(meerai_hub::UpdateWorkspaceNetworkRequest {
+            workspace: canonical,
+            network_policy: meerai_store::HubNetworkPolicy::deny(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        runner.resolve_agent_network_policy(&orch.id),
+        meerai_core::network::NetworkPolicy::Deny
+    );
+    assert_eq!(
+        runner.resolve_agent_network_policy(&worker.id),
+        meerai_core::network::NetworkPolicy::Deny
+    );
 
     engine.shutdown();
 }

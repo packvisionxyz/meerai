@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
@@ -18,9 +19,11 @@ import 'package:meerai_desktop/features/hub/hub_dialogs.dart';
 import 'package:meerai_desktop/features/hub/hub_inline_cards.dart';
 import 'package:meerai_desktop/features/hub/hub_mode_view.dart';
 import 'package:meerai_desktop/features/hub/hub_settings_sections.dart';
+import 'package:meerai_desktop/features/hub/hub_tabs.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_rail.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_settings_dialog.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
+import 'package:meerai_desktop/ui/shared/network_policy_editor.dart';
 import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
 import 'package:meerai_desktop/ui/widgets/copy_button.dart';
 
@@ -2062,6 +2065,249 @@ void main() {
       );
     },
   );
+
+  test('HubApiClient.continueRun unwraps RunStartedResponse', () async {
+    await HttpOverrides.runWithHttpOverrides(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      server.listen((req) async {
+        req.response.statusCode = 202;
+        req.response.headers.contentType = ContentType.json;
+        req.response.write(
+          jsonEncode({
+            'run': {
+              'id': 'run-next',
+              'agent_id': 'agent-2',
+              'session_id': 'sess-2',
+              'prompt': 'Continue from where you left off.',
+              'state': 'queued',
+            },
+            'session_id': 'sess-2',
+          }),
+        );
+        await req.response.close();
+      });
+
+      final client = HubApiClient(target: ServerTarget.local(port: server.port));
+      addTearDown(client.close);
+
+      final run = await client.continueRun('run-1');
+      expect(run.id, 'run-next');
+      expect(run.agentId, 'agent-2');
+      expect(run.sessionId, 'sess-2');
+      expect(run.state, 'queued');
+    }, _RealHttpOverrides());
+  });
+
+  testWidgets(
+    'HubWorkTab shows Continue for active and terminated workers and hides it for paused agents',
+    (tester) async {
+      final client = FakeHubApiClient(target: ServerTarget.local(port: 1));
+      client.workspaces.add(
+        const HubWorkspace(workspace: '/ws', name: 'ws'),
+      );
+      client.agents.addAll(const [
+        HubAgent(
+          id: 'w-active',
+          name: 'Active Helper',
+          workspace: '/ws',
+          role: 'worker',
+          state: 'active',
+        ),
+        HubAgent(
+          id: 'w-term',
+          name: 'Terminated Helper',
+          workspace: '/ws',
+          role: 'worker',
+          state: 'terminated',
+        ),
+        HubAgent(
+          id: 'w-paused',
+          name: 'Paused Helper',
+          workspace: '/ws',
+          role: 'worker',
+          state: 'paused',
+        ),
+        HubAgent(
+          id: 'o-term',
+          name: 'Terminated Orch',
+          workspace: '/ws',
+          role: 'orchestrator',
+          state: 'terminated',
+        ),
+      ]);
+      client.runs.addAll(const [
+        HubRun(
+          id: 'r-active',
+          agentId: 'w-active',
+          sessionId: 's-1',
+          prompt: 'Active failed task',
+          state: 'failed',
+        ),
+        HubRun(
+          id: 'r-term',
+          agentId: 'w-term',
+          sessionId: 's-2',
+          prompt: 'Terminated interrupted task',
+          state: 'interrupted',
+        ),
+        HubRun(
+          id: 'r-paused',
+          agentId: 'w-paused',
+          sessionId: 's-3',
+          prompt: 'Paused failed task',
+          state: 'failed',
+        ),
+        HubRun(
+          id: 'r-orch-term',
+          agentId: 'o-term',
+          sessionId: 's-4',
+          prompt: 'Terminated orch failed task',
+          state: 'failed',
+        ),
+      ]);
+
+      final controller = HubController(client: client);
+      addTearDown(controller.dispose);
+      await controller.refreshWorkspaces();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: Scaffold(
+            body: HubWorkTab(controller: controller),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Continue'), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Active failed task'),
+            matching: find.byType(Row),
+          ).first,
+          matching: find.text('Continue'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Terminated interrupted task'),
+            matching: find.byType(Row),
+          ).first,
+          matching: find.text('Continue'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Paused failed task'),
+            matching: find.byType(Row),
+          ).first,
+          matching: find.text('Continue'),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Terminated orch failed task'),
+            matching: find.byType(Row),
+          ).first,
+          matching: find.text('Continue'),
+        ),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'HubNetworkPolicySection uses NetworkPolicyEditor with default trusted allowlist',
+    (tester) async {
+      final client = _NetworkRecordingHubClient(
+        target: ServerTarget.local(port: 1),
+      );
+      client.workspaces.add(const HubWorkspace(workspace: '/ws', name: 'ws'));
+      client.catalog = HubWorkspaceCatalog(
+        workspace: '/ws',
+        networkMode: 'allowlist',
+        networkAllowlist: defaultTrustedNetworkAllowlist,
+      );
+      final controller = HubController(client: client);
+      addTearDown(controller.dispose);
+      await controller.refreshWorkspaces();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HubNetworkPolicySection(controller: controller),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Trusted URLs'), findsOneWidget);
+      expect(
+        find.byKey(const Key('hub-network-allowlist-input')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('network-preset-npm')),
+          matching: find.byIcon(Icons.check),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('network-preset-github')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('hub-network-save-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.savedNetwork.length, 1);
+      expect(client.savedNetwork.first.$2, 'allowlist');
+      expect(
+        client.savedNetwork.first.$3,
+        contains(r'^registry\.npmjs\.org$'),
+      );
+      expect(
+        client.savedNetwork.first.$3,
+        isNot(contains(r'^github\.com$')),
+      );
+    },
+  );
+}
+
+class _RealHttpOverrides extends HttpOverrides {}
+
+class _NetworkRecordingHubClient extends FakeHubApiClient {
+  _NetworkRecordingHubClient({required super.target});
+
+  final List<(String, String, List<String>)> savedNetwork = [];
+
+  @override
+  Future<HubWorkspaceCatalog> updateWorkspaceNetwork({
+    required String workspace,
+    required String mode,
+    List<String> allowlist = const [],
+  }) async {
+    savedNetwork.add((workspace, mode, allowlist));
+    final updated = HubWorkspaceCatalog(
+      workspace: workspace,
+      networkMode: mode,
+      networkAllowlist: allowlist,
+    );
+    catalog = updated;
+    return updated;
+  }
 }
 
 class _EnvRecordingHubClient extends FakeHubApiClient {

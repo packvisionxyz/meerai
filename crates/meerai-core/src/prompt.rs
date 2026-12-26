@@ -192,12 +192,13 @@ pub const STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS: &str = "Autonomous Studio age
 
 pub const STUDIO_AGENTIC_CHARTER: &str = "\
 ## Agentic Studio Operating Charter
-- Agentic Studio (`auto` approval default). Use code, shell, Three.js, SVG/Canvas, WGSL/TSL, audio/DSP, tests, and `studio_*` tools autonomously.
-- Temp scripts go in `.meerai/tmp/` (never `/tmp`), inside the sandbox.
-- Prefer standalone binaries in `.meerai/bin/` (gitignored): `bun` over `npm`/`node`, `uv` over `pip`, `rg`, `just`, `ffmpeg`. Check `studio_list_binaries`.
-- Blocked by network, missing binary, or disabled MCP? Call `studio_request_permission` (`network`, `binary`, or `mcp`).
+- Auto approval default. Use code, shell, Three.js, SVG/Canvas, WGSL/TSL, audio/DSP, tests, and `studio_*` tools.
+- Temp scripts go in `.meerai/tmp/` (never `/tmp`).
+- Curated binaries (`bun`, `uv`, `rg`, `just`, `ffmpeg`) are on `PATH`; run by name (never `export PATH`). Check `studio_list_binaries`.
+- Missing network, binary, or MCP? Call `studio_request_permission`.
 - DCC MCPs (Blender, Aseprite) are optional; build procedural assets directly.
-- Layout: `studio.jsonc`, `CONSTITUTION.md`, `src/`, `assets/`, `studio/`, `docs/`. Only tool binaries go in `.meerai/bin/`; never deliverables.";
+- Layout: `studio.jsonc`, `CONSTITUTION.md`, `src/`, `assets/`, `studio/`, `docs/`. Only binaries go in `.meerai/bin/`.
+- Commits: Conventional Commits (`<type>(<scope>): <desc> (<TICKET>)`).";
 
 pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "You are a Studio scheduler deciding whether a \
                                               new Change Request can run in parallel with \

@@ -8,12 +8,14 @@ use meerai_studio_core::kernel::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use meerai_host::WorkspaceTicketCommit as StudioTicketCommit;
+
 use crate::engine::StudioEngine;
 use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
 
 const PORTABLE_SCHEMA_VERSION: u32 = 1;
-const DEFAULT_FIRST_ISSUE_NUMBER: u32 = 101;
+const DEFAULT_FIRST_ISSUE_NUMBER: u32 = 1;
 const BUILT_IN_COLUMN_IDS: &[&str] = &["backlog", "todo", "in_progress", "in_review", "done"];
 
 fn default_schema_version() -> u32 {
@@ -22,6 +24,77 @@ fn default_schema_version() -> u32 {
 
 fn default_next_issue_number() -> u32 {
     DEFAULT_FIRST_ISSUE_NUMBER
+}
+
+pub(crate) fn normalize_owned_paths(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in raw {
+        let mut norm = item.trim().replace('\\', "/");
+        while let Some(stripped) = norm.strip_prefix("./") {
+            norm = stripped.to_string();
+        }
+        let norm = norm.trim_matches('/').to_string();
+        if !norm.is_empty() && !out.iter().any(|existing: &String| existing == &norm) {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn resolve_and_validate_cr_depends_on(
+    existing: &[StoredChangeRequest],
+    cr_id: &str,
+    raw_deps: &[String],
+) -> Result<Vec<String>, StudioError> {
+    let mut resolved = Vec::new();
+    for raw in raw_deps {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let dep_id = if let Some(found) = existing
+            .iter()
+            .find(|c| c.id == trimmed || c.issue_key.eq_ignore_ascii_case(trimmed))
+        {
+            found.id.clone()
+        } else {
+            trimmed.to_string()
+        };
+        if dep_id == cr_id {
+            return Err(StudioError::InvalidInput(format!(
+                "change request '{cr_id}' cannot depend on itself"
+            )));
+        }
+        if !resolved.iter().any(|existing_id: &String| existing_id == &dep_id) {
+            resolved.push(dep_id);
+        }
+    }
+
+    let dep_map: BTreeMap<&str, Vec<&str>> = existing
+        .iter()
+        .map(|c| {
+            (
+                c.id.as_str(),
+                c.depends_on.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let mut stack: Vec<&str> = resolved.iter().map(String::as_str).collect();
+    let mut visited = HashSet::new();
+    while let Some(node) = stack.pop() {
+        if node == cr_id {
+            return Err(StudioError::InvalidInput(format!(
+                "dependency cycle detected involving change request '{cr_id}'"
+            )));
+        }
+        if !visited.insert(node) {
+            continue;
+        }
+        if let Some(next_deps) = dep_map.get(node) {
+            stack.extend(next_deps.iter().copied());
+        }
+    }
+    Ok(resolved)
 }
 
 pub fn default_board_columns() -> Vec<StudioBoardColumn> {
@@ -56,20 +129,6 @@ pub fn default_board_columns() -> Vec<StudioBoardColumn> {
 
 pub fn is_built_in_board_column(id: &str) -> bool {
     BUILT_IN_COLUMN_IDS.contains(&id)
-}
-
-fn issue_key_prefix(project_name: &str) -> String {
-    let letters: String = project_name
-        .chars()
-        .filter(|c| c.is_ascii_alphabetic())
-        .take(3)
-        .map(|c| c.to_ascii_uppercase())
-        .collect();
-    if letters.is_empty() {
-        "KAN".to_string()
-    } else {
-        letters
-    }
 }
 
 fn slugify_column_id(label: &str) -> String {
@@ -332,6 +391,10 @@ pub struct StudioChangeRequest {
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owned_paths: Vec<String>,
     pub status: StudioChangeRequestStatus,
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
@@ -344,6 +407,8 @@ pub struct StudioChangeRequest {
     pub head_checkpoint_id: Option<String>,
     pub thread_id: Option<String>,
     pub commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<StudioTicketCommit>,
     pub review_round: u32,
     pub last_review_verdict: Option<StudioReviewVerdict>,
     pub last_review_summary: Option<String>,
@@ -361,6 +426,8 @@ pub struct NewStudioChangeRequest {
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub owned_paths: Vec<String>,
     pub status: StudioChangeRequestStatus,
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
@@ -380,6 +447,8 @@ pub struct StudioChangeRequestPatch {
     pub title: Option<String>,
     pub brief: Option<String>,
     pub acceptance_criteria: Option<Vec<String>>,
+    pub depends_on: Option<Vec<String>>,
+    pub owned_paths: Option<Vec<String>>,
     pub status: Option<StudioChangeRequestStatus>,
     pub priority: Option<StudioIssuePriority>,
     pub assignee: Option<Option<String>>,
@@ -591,6 +660,10 @@ struct StoredChangeRequest {
     brief: String,
     #[serde(default)]
     acceptance_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    owned_paths: Vec<String>,
     #[serde(default = "default_cr_status")]
     status: StudioChangeRequestStatus,
     #[serde(default = "default_issue_priority")]
@@ -673,8 +746,6 @@ struct CrRuntimeEntry {
     head_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    commit_sha: Option<String>,
 }
 
 impl CrRuntimeEntry {
@@ -683,7 +754,6 @@ impl CrRuntimeEntry {
             && self.base_checkpoint_id.is_none()
             && self.head_checkpoint_id.is_none()
             && self.thread_id.is_none()
-            && self.commit_sha.is_none()
     }
 }
 
@@ -891,6 +961,7 @@ fn hydrate_cr(
     fallback_issue_key: String,
     cr: StoredChangeRequest,
     runtime: &BoardRuntimeFile,
+    commit_lookup: Option<&meerai_host::WorkspaceCommitLookup>,
 ) -> StudioChangeRequest {
     let rt = runtime.change_requests.get(&cr.id);
     let issue_key = if cr.issue_key.trim().is_empty() {
@@ -898,6 +969,10 @@ fn hydrate_cr(
     } else {
         cr.issue_key
     };
+    let commits = commit_lookup
+        .map(|lookup| lookup.commits_for(&issue_key))
+        .unwrap_or_default();
+    let commit_sha = commits.first().map(|c| c.sha.clone());
     StudioChangeRequest {
         id: cr.id,
         project_id: project_id.to_string(),
@@ -906,6 +981,8 @@ fn hydrate_cr(
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
+        depends_on: cr.depends_on,
+        owned_paths: cr.owned_paths,
         status: cr.status,
         priority: cr.priority,
         assignee: cr.assignee,
@@ -917,7 +994,8 @@ fn hydrate_cr(
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
         head_checkpoint_id: rt.and_then(|r| r.head_checkpoint_id.clone()),
         thread_id: rt.and_then(|r| r.thread_id.clone()),
-        commit_sha: rt.and_then(|r| r.commit_sha.clone()),
+        commit_sha,
+        commits,
         review_round: cr.review_round,
         last_review_verdict: cr.last_review_verdict,
         last_review_summary: cr.last_review_summary,
@@ -1005,10 +1083,13 @@ impl StudioEngine {
 
     fn project_root_and_prefix(&self, project_id: &str) -> Result<(PathBuf, String), StudioError> {
         let project = self.get_project(project_id)?;
-        Ok((
-            PathBuf::from(project.root_path),
-            issue_key_prefix(&project.name),
-        ))
+        let prefix = self
+            .read_manifest(project_id)
+            .ok()
+            .map(|doc| doc.manifest.issue_key_prefix)
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| meerai_studio_core::kernel::default_issue_key_prefix(&project.name));
+        Ok((PathBuf::from(project.root_path), prefix))
     }
 
     pub(crate) fn store_list_board_columns(
@@ -1246,6 +1327,10 @@ impl StudioEngine {
             let mut plan = load_plan_file(&root)?;
             let runtime = load_runtime_file(&root);
             let fallbacks = fallback_issue_keys(&plan, &prefix);
+            let lookup = root
+                .join(".git")
+                .exists()
+                .then(|| meerai_host::scan_workspace_ticket_commits(&root, 500));
             plan.change_requests.sort_by(|a, b| {
                 (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
             });
@@ -1257,8 +1342,8 @@ impl StudioEngine {
                     let fb = fallbacks
                         .get(&cr.id)
                         .cloned()
-                        .unwrap_or_else(|| format!("{prefix}-101"));
-                    hydrate_cr(project_id, fb, cr, &runtime)
+                        .unwrap_or_else(|| format!("{prefix}-{DEFAULT_FIRST_ISSUE_NUMBER}"));
+                    hydrate_cr(project_id, fb, cr, &runtime, lookup.as_ref())
                 })
                 .collect())
         })
@@ -1292,6 +1377,12 @@ impl StudioEngine {
                 "created",
                 "Created ticket",
             );
+            let normalized_owned = normalize_owned_paths(&input.owned_paths);
+            let normalized_deps = resolve_and_validate_cr_depends_on(
+                &plan.change_requests,
+                &input.id,
+                &input.depends_on,
+            )?;
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
@@ -1299,6 +1390,8 @@ impl StudioEngine {
                 title: input.title,
                 brief: input.brief,
                 acceptance_criteria: input.acceptance_criteria,
+                depends_on: normalized_deps,
+                owned_paths: normalized_owned,
                 status: input.status,
                 priority: input.priority,
                 assignee: input.assignee,
@@ -1320,12 +1413,11 @@ impl StudioEngine {
                 base_checkpoint_id: input.base_checkpoint_id,
                 head_checkpoint_id: input.head_checkpoint_id,
                 thread_id: input.thread_id,
-                commit_sha: None,
             };
             if !rt_entry.is_empty() {
                 runtime.change_requests.insert(input.id.clone(), rt_entry);
             }
-            let out = hydrate_cr(&input.project_id, issue_key, stored.clone(), &runtime);
+            let out = hydrate_cr(&input.project_id, issue_key, stored.clone(), &runtime, None);
             plan.change_requests.push(stored);
             save_plan_file(&root, &mut plan)?;
             save_runtime_file(&root, &plan, &mut runtime)?;
@@ -1351,8 +1443,12 @@ impl StudioEngine {
                     let fb = fallbacks
                         .get(&c.id)
                         .cloned()
-                        .unwrap_or_else(|| format!("{prefix}-101"));
-                    hydrate_cr(project_id, fb, c, &runtime)
+                        .unwrap_or_else(|| format!("{prefix}-{DEFAULT_FIRST_ISSUE_NUMBER}"));
+                    let lookup = root
+                        .join(".git")
+                        .exists()
+                        .then(|| meerai_host::scan_workspace_ticket_commits(&root, 500));
+                    hydrate_cr(project_id, fb, c, &runtime, lookup.as_ref())
                 }))
         })
     }
@@ -1388,6 +1484,18 @@ impl StudioEngine {
             let mut plan = load_plan_file(&root)?;
             let mut runtime = load_runtime_file(&root);
             let fallbacks = fallback_issue_keys(&plan, &prefix);
+            let validated_deps = match patch.depends_on {
+                Some(raw_deps) => {
+                    let others: Vec<StoredChangeRequest> = plan
+                        .change_requests
+                        .iter()
+                        .filter(|c| c.id != id)
+                        .cloned()
+                        .collect();
+                    Some(resolve_and_validate_cr_depends_on(&others, id, &raw_deps)?)
+                }
+                None => None,
+            };
             let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == id) else {
                 return Ok(None);
             };
@@ -1425,6 +1533,33 @@ impl StudioEngine {
             }
             if let Some(ac) = patch.acceptance_criteria {
                 cr.acceptance_criteria = ac;
+                portable_changed = true;
+            }
+            if let Some(next_deps) = validated_deps {
+                if cr.depends_on != next_deps {
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "updated",
+                        format!("Dependencies updated ({})", next_deps.len()),
+                    );
+                }
+                cr.depends_on = next_deps;
+                portable_changed = true;
+            }
+            if let Some(raw_paths) = patch.owned_paths {
+                let next_paths = normalize_owned_paths(&raw_paths);
+                if cr.owned_paths != next_paths {
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "updated",
+                        format!("Owned paths updated ({})", next_paths.len()),
+                    );
+                }
+                cr.owned_paths = next_paths;
                 portable_changed = true;
             }
             if let Some(status) = patch.status {
@@ -1530,8 +1665,8 @@ impl StudioEngine {
             let fb = fallbacks
                 .get(id)
                 .cloned()
-                .unwrap_or_else(|| format!("{prefix}-101"));
-            let out = hydrate_cr(project_id, fb, cr.clone(), &runtime);
+                .unwrap_or_else(|| format!("{prefix}-{DEFAULT_FIRST_ISSUE_NUMBER}"));
+            let out = hydrate_cr(project_id, fb, cr.clone(), &runtime, None);
             if portable_changed {
                 save_plan_file(&root, &mut plan)?;
             }
@@ -1539,25 +1674,6 @@ impl StudioEngine {
                 save_runtime_file(&root, &plan, &mut runtime)?;
             }
             Ok(Some(out))
-        })
-    }
-
-    pub(crate) fn store_set_cr_commit_sha(
-        &self,
-        project_id: &str,
-        id: &str,
-        commit_sha: Option<String>,
-    ) -> Result<(), StudioError> {
-        let root = self.project_root_for_board(project_id)?;
-        self.with_board_lock(|| {
-            let plan = load_plan_file(&root)?;
-            if !plan.change_requests.iter().any(|c| c.id == id) {
-                return Ok(());
-            }
-            let mut runtime = load_runtime_file(&root);
-            let rt = runtime.change_requests.entry(id.to_string()).or_default();
-            rt.commit_sha = commit_sha;
-            save_runtime_file(&root, &plan, &mut runtime)
         })
     }
 

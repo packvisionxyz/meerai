@@ -7,11 +7,12 @@ use meerai_studio_core::kernel::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::commit::StudioCommitType;
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 use crate::scaffold::{
-    PROJECT_STRUCTURE_DOC, THREEJS_MAIN_TS, render_workers_guide, safe_package_name,
-    write_file_atomic,
+    PROJECT_STRUCTURE_DOC, THREEJS_MAIN_TS, THREEJS_TSCONFIG_JSON, THREEJS_VITE_CONFIG_TS,
+    render_workers_guide, safe_package_name, write_file_atomic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,10 +26,13 @@ pub enum StudioMigrationAction {
 #[serde(rename_all = "snake_case")]
 pub enum StudioMigrationItemKind {
     ManifestVersion,
+    IssueKeyPrefix,
     MissingDirs,
     WorkersGuide,
     ProjectStructureDoc,
     PackageName,
+    TsConfig,
+    ViteConfig,
     ThreeJsStarter,
     VfxSchemaUpgrade,
 }
@@ -154,6 +158,8 @@ impl StudioEngine {
         let mut create_dirs: Vec<String> = Vec::new();
         let mut write_structure_doc = false;
         let mut write_workers_guide = false;
+        let mut write_tsconfig = false;
+        let mut write_vite_config = false;
         let mut updated_pkg_json: Option<String> = None;
         let mut replace_main_ts = false;
 
@@ -165,6 +171,21 @@ impl StudioEngine {
                 rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
                 summary: format!(
                     "Upgrade studio_schema_version from {from_version} to {to_version}."
+                ),
+                guidance: None,
+                applied: false,
+            });
+        }
+
+        if !manifest_doc.content.contains("\"issue_key_prefix\"") {
+            update_manifest = true;
+            items.push(StudioMigrationItem {
+                kind: StudioMigrationItemKind::IssueKeyPrefix,
+                action: StudioMigrationAction::AutoApply,
+                rel_path: STUDIO_MANIFEST_REL_PATH.to_string(),
+                summary: format!(
+                    "Persist issue_key_prefix '{}' in studio.jsonc.",
+                    manifest.issue_key_prefix
                 ),
                 guidance: None,
                 applied: false,
@@ -188,13 +209,18 @@ impl StudioEngine {
         }
 
         let structure_path = root.join("docs/PROJECT_STRUCTURE.md");
-        if !structure_path.is_file() {
+        let current_structure = fs::read_to_string(&structure_path).unwrap_or_default();
+        if current_structure != PROJECT_STRUCTURE_DOC {
             write_structure_doc = true;
             items.push(StudioMigrationItem {
                 kind: StudioMigrationItemKind::ProjectStructureDoc,
                 action: StudioMigrationAction::AutoApply,
                 rel_path: "docs/PROJECT_STRUCTURE.md".to_string(),
-                summary: "Create docs/PROJECT_STRUCTURE.md.".to_string(),
+                summary: if structure_path.is_file() {
+                    "Refresh docs/PROJECT_STRUCTURE.md.".to_string()
+                } else {
+                    "Create docs/PROJECT_STRUCTURE.md.".to_string()
+                },
                 guidance: None,
                 applied: false,
             });
@@ -238,6 +264,36 @@ impl StudioEngine {
                     applied: false,
                 });
             }
+        }
+
+        let tsconfig_path = root.join("tsconfig.json");
+        if manifest.target_runtime.as_deref() == Some("threejs_webgpu")
+            && !tsconfig_path.is_file()
+        {
+            write_tsconfig = true;
+            items.push(StudioMigrationItem {
+                kind: StudioMigrationItemKind::TsConfig,
+                action: StudioMigrationAction::AutoApply,
+                rel_path: "tsconfig.json".to_string(),
+                summary: "Create tsconfig.json for strict TypeScript checking.".to_string(),
+                guidance: None,
+                applied: false,
+            });
+        }
+
+        let vite_config_path = root.join("vite.config.ts");
+        if manifest.target_runtime.as_deref() == Some("threejs_webgpu")
+            && !vite_config_path.is_file()
+        {
+            write_vite_config = true;
+            items.push(StudioMigrationItem {
+                kind: StudioMigrationItemKind::ViteConfig,
+                action: StudioMigrationAction::AutoApply,
+                rel_path: "vite.config.ts".to_string(),
+                summary: "Create vite.config.ts with relative base './'.".to_string(),
+                guidance: None,
+                applied: false,
+            });
         }
 
         let main_path = root.join("src/main.ts");
@@ -319,31 +375,57 @@ impl StudioEngine {
                 .ok()
                 .map(|cp| cp.id);
 
+            let mut migrated_paths = Vec::new();
             for dir in &create_dirs {
-                fs::create_dir_all(root.join(dir))?;
+                let full_dir = root.join(dir);
+                fs::create_dir_all(&full_dir)?;
+                meerai_host::ensure_gitkeep_if_empty(&full_dir);
+                let gitkeep_rel = format!("{dir}/.gitkeep");
+                if root.join(&gitkeep_rel).is_file() {
+                    migrated_paths.push(gitkeep_rel);
+                }
             }
             if write_structure_doc {
                 write_file_atomic(
                     &root.join("docs/PROJECT_STRUCTURE.md"),
                     PROJECT_STRUCTURE_DOC.as_bytes(),
                 )?;
+                migrated_paths.push("docs/PROJECT_STRUCTURE.md".to_string());
             }
             if write_workers_guide {
                 write_file_atomic(
                     &root.join("docs/WORKERS_GUIDE.md"),
                     expected_guide.as_bytes(),
                 )?;
+                migrated_paths.push("docs/WORKERS_GUIDE.md".to_string());
+            }
+            if write_tsconfig {
+                write_file_atomic(
+                    &root.join("tsconfig.json"),
+                    THREEJS_TSCONFIG_JSON.as_bytes(),
+                )?;
+                migrated_paths.push("tsconfig.json".to_string());
+            }
+            if write_vite_config {
+                write_file_atomic(
+                    &root.join("vite.config.ts"),
+                    THREEJS_VITE_CONFIG_TS.as_bytes(),
+                )?;
+                migrated_paths.push("vite.config.ts".to_string());
             }
             if let Some(pkg_json) = &updated_pkg_json {
                 write_file_atomic(&root.join("package.json"), pkg_json.as_bytes())?;
+                migrated_paths.push("package.json".to_string());
             }
             if replace_main_ts {
                 write_file_atomic(&root.join("src/main.ts"), THREEJS_MAIN_TS.as_bytes())?;
+                migrated_paths.push("src/main.ts".to_string());
             }
             if update_manifest {
                 manifest.studio_schema_version = to_version;
                 let rendered = render_manifest_jsonc(&manifest)?;
                 write_file_atomic(&root.join(STUDIO_MANIFEST_REL_PATH), rendered.as_bytes())?;
+                migrated_paths.push(STUDIO_MANIFEST_REL_PATH.to_string());
             }
             for item in &mut items {
                 if item.action == StudioMigrationAction::AutoApply {
@@ -351,6 +433,13 @@ impl StudioEngine {
                 }
             }
             let _ = self.reindex_project(project_id);
+            let _ = self.auto_commit_studio_files(
+                project_id,
+                StudioCommitType::Chore,
+                "studio",
+                &format!("migrate project to schema v{to_version}"),
+                &migrated_paths,
+            );
             self.emit(StudioEvent::ProjectUpdated {
                 project_id: project.id.clone(),
             });
@@ -469,6 +558,10 @@ void renderer;
         .unwrap();
         fs::write(tmp.path().join("src/main.ts"), LEGACY_MAIN_TS).unwrap();
         fs::write(tmp.path().join("docs/WORKERS_GUIDE.md"), "# Old Guide\n").unwrap();
+        fs::write(tmp.path().join("docs/PROJECT_STRUCTURE.md"), "# Old Structure\n").unwrap();
+        fs::remove_file(tmp.path().join("tsconfig.json")).unwrap();
+        fs::remove_file(tmp.path().join("vite.config.ts")).unwrap();
+        fs::write(tmp.path().join("unrelated.txt"), "keep uncommitted\n").unwrap();
 
         let dry = engine.migrate_project(&proj.id, false).unwrap();
         assert!(dry.dry_run);
@@ -482,6 +575,16 @@ void renderer;
                 .all(|i| i.action == StudioMigrationAction::AutoApply && !i.applied)
         );
         assert!(
+            dry.items
+                .iter()
+                .any(|i| i.kind == StudioMigrationItemKind::TsConfig)
+        );
+        assert!(
+            dry.items
+                .iter()
+                .any(|i| i.kind == StudioMigrationItemKind::ViteConfig)
+        );
+        assert!(
             fs::read_to_string(tmp.path().join("src/main.ts"))
                 .unwrap()
                 .contains("Clock")
@@ -491,6 +594,34 @@ void renderer;
         assert!(!applied.dry_run);
         assert!(applied.up_to_date);
         assert!(applied.checkpoint_id.is_some());
+        assert!(
+            fs::read_to_string(tmp.path().join("tsconfig.json"))
+                .unwrap()
+                .contains("\"strict\": true")
+        );
+        assert!(
+            fs::read_to_string(tmp.path().join("vite.config.ts"))
+                .unwrap()
+                .contains("base: './'")
+        );
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("docs/PROJECT_STRUCTURE.md")).unwrap(),
+            PROJECT_STRUCTURE_DOC
+        );
+        let head_msg = std::process::Command::new("git")
+            .arg("-C")
+            .arg(tmp.path())
+            .args(["log", "-1", "--format=%s"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&head_msg.stdout).trim(),
+            format!("chore(studio): migrate project to schema v{CURRENT_STUDIO_SCHEMA_VERSION}")
+        );
+        let changes = engine.list_project_git_changes(&proj.id).unwrap();
+        assert!(changes.entries.iter().any(|e| e.path == "unrelated.txt"));
+        assert!(!changes.entries.iter().any(|e| e.path == "tsconfig.json"));
+        assert!(!changes.entries.iter().any(|e| e.path == "vite.config.ts"));
         assert!(
             fs::read_to_string(tmp.path().join("src/main.ts"))
                 .unwrap()

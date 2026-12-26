@@ -141,6 +141,13 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
       setState(() => _validationError = 'Project name is required.');
       return;
     }
+    if (RegExp(r'[A-Za-z]').allMatches(name).length < 3) {
+      setState(
+        () => _validationError =
+            'Project name must contain at least 3 letters for ticket keys.',
+      );
+      return;
+    }
     if (rootPath.isEmpty) {
       setState(() => _validationError = 'Project directory is required.');
       return;

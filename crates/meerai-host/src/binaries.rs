@@ -493,7 +493,7 @@ pub fn format_workspace_environment_section(
         ));
     }
     lines.push(
-        "- Standalone binaries (`.meerai/bin/` and profile cache are prepended to `PATH`):"
+        "- Standalone binaries (`.meerai/bin/` and profile cache are already prepended to `PATH` on every shell command — run them directly by name; never `export PATH` or prefix `./.meerai/bin/`):"
             .to_string(),
     );
     for bin in binaries {

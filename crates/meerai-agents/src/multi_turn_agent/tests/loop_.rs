@@ -1109,6 +1109,54 @@ async fn plan_mode_does_not_trip_read_only_drift() {
 }
 
 #[tokio::test]
+async fn exempt_read_only_drift_allows_extended_read_only_inspection_in_auto_mode() {
+    let mut batches: Vec<Vec<ChatStreamEvent>> = (0..26)
+        .map(|index| {
+            vec![ChatStreamEvent::End(tool_end(vec![ToolCall {
+                call_id: format!("read-{index}"),
+                fn_name: "code-read_file".to_string(),
+                fn_arguments: serde_json::json!({ "path": format!("src/{index}.rs") }),
+                thought_signatures: None,
+            }]))]
+        })
+        .collect();
+    batches.push(vec![ChatStreamEvent::End(text_end("qa review complete"))]);
+
+    let streamer = Arc::new(FakeStreamer::new(batches));
+    let session = memory_session();
+    let mut agent = harness_agent(
+        streamer,
+        vec![Box::new(StaticToolset::new(
+            "code",
+            "code-read_file",
+            "content",
+            EffectClass::Read,
+        ))],
+        "system",
+        &session,
+        auto_mode(),
+        HarnessConfig {
+            max_steps_per_turn: 40,
+            read_only_drift: crate::harness::ReadOnlyDriftPolicy::Exempt,
+            ..HarnessConfig::default()
+        },
+    );
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("review all changed files", &tx, CancellationToken::new())
+        .await
+        .expect("exempt read-only drift must allow extended QA inspection in auto mode");
+    assert_eq!(out, "qa review complete");
+    assert!(!session_events(&session).iter().any(|event| matches!(
+        event,
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::ReadOnlyDrift,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
 async fn non_filesystem_write_tool_does_not_trip_no_progress() {
     let mut batches: Vec<Vec<ChatStreamEvent>> = (0..12)
         .map(|index| {

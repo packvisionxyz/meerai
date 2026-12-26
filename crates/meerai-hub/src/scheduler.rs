@@ -6,7 +6,7 @@ use meerai_core::env::now_millis;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_session::SessionId;
 use meerai_store::{
-    HubAgentLifecycle, HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger,
+    HubAgentLifecycle, HubAgentRole, HubAgentState, HubRun, HubRunOrigin, HubRunState, HubTrigger,
     HubTriggerKind, HubWebhookAuthMode, IngressOutcome, NewHubIngress, NewHubRun, Store,
 };
 use tokio::sync::broadcast;
@@ -243,22 +243,49 @@ impl HubScheduler {
                         };
                         orch
                     } else {
-                        match crate::runner::spawn_worker_for_type(
-                            &self.store,
-                            &self.sse_tx,
-                            &self.runtime,
-                            crate::runner::SpawnWorkerRequest {
-                                workspace: workspace.clone(),
-                                worker_type: target.to_string(),
-                                lifecycle: HubAgentLifecycle::Scheduled,
-                                idle_ttl_secs: Some(0),
-                                instructions_extra: None,
-                                provider: None,
-                                model: None,
-                                max_cost_usd: None,
-                                workspace_isolation: None,
-                            },
-                        ) {
+                        let legacy_terminated = if target_worker_type.is_none()
+                            && legacy_agent.is_none()
+                            && crate::templates::resolve_worker_type_spec(ws_path, target).is_none()
+                        {
+                            hub.list_agents_including_terminated(Some(&workspace))?
+                                .into_iter()
+                                .filter(|a| {
+                                    a.role == HubAgentRole::Worker
+                                        && a.state == HubAgentState::Terminated
+                                        && (a.id == target || a.name == target)
+                                })
+                                .max_by_key(|a| (a.terminated_at_ms.unwrap_or(0), a.updated_at_ms))
+                        } else {
+                            None
+                        };
+                        let spawned = if let Some(terminated) = legacy_terminated {
+                            crate::runner::spawn_replacement_worker_from_terminated(
+                                &self.store,
+                                &self.sse_tx,
+                                &self.runtime,
+                                &terminated,
+                                HubAgentLifecycle::Scheduled,
+                                Some(0),
+                            )
+                        } else {
+                            crate::runner::spawn_worker_for_type(
+                                &self.store,
+                                &self.sse_tx,
+                                &self.runtime,
+                                crate::runner::SpawnWorkerRequest {
+                                    workspace: workspace.clone(),
+                                    worker_type: target.to_string(),
+                                    lifecycle: HubAgentLifecycle::Scheduled,
+                                    idle_ttl_secs: Some(0),
+                                    instructions_extra: None,
+                                    provider: None,
+                                    model: None,
+                                    max_cost_usd: None,
+                                    workspace_isolation: None,
+                                },
+                            )
+                        };
+                        match spawned {
                             Ok(spawned) => spawned,
                             Err(err) => {
                                 advance_cron(&mut runtime_map, &mut runtime_dirty, String::new());

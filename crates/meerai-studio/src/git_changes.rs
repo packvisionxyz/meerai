@@ -65,6 +65,10 @@ impl StudioEngine {
         paths: Option<&[String]>,
     ) -> Result<Option<WorkspaceGitCommitReport>, StudioError> {
         let project = self.get_project(project_id)?;
+        crate::commit::validate_commit_message(
+            message,
+            crate::commit::StudioCommitRule::RequireScopeAndTicket,
+        )?;
         let report = meerai_host::commit_workspace_changes(
             Path::new(&project.root_path),
             message,

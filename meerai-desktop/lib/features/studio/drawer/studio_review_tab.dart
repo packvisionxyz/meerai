@@ -4,8 +4,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/app_banner.dart';
+import '../../../ui/widgets/approval_card.dart';
 import '../../../ui/widgets/empty_state.dart';
+import '../../../ui/widgets/inline_diff_box.dart';
+import '../../../ui/widgets/question_prompt_card.dart';
+import '../../../ui/widgets/review_card.dart';
+import '../../../ui/widgets/segmented_control.dart';
+import '../../../ui/widgets/status_badge.dart';
 import '../viewports/studio_board_widgets.dart' show RequestChangesDialog;
+
+enum _StudioReviewFilter { all, changes, approvals, access, questions }
 
 class StudioReviewDrawerTab extends StatefulWidget {
   const StudioReviewDrawerTab({
@@ -29,6 +38,7 @@ class StudioReviewDrawerTab extends StatefulWidget {
 
 class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
   StudioNeedsReviewInfo _needsReview = const StudioNeedsReviewInfo();
+  _StudioReviewFilter _filter = _StudioReviewFilter.all;
   final Map<String, StudioCrDiffInfo> _loadedDiffs = {};
   final Set<String> _expandedDiffIds = {};
   final Set<String> _busyCrIds = {};
@@ -83,13 +93,17 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         approve: approve,
       );
       await _load();
-    } catch (_) {}
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
   }
 
   Future<void> _decideApproval(
     StudioNeedsReviewApprovalInfo item,
-    String decision,
-  ) async {
+    String decision, {
+    String? scope,
+    String? reason,
+  }) async {
     final client = widget.client;
     if (client == null) return;
     try {
@@ -98,9 +112,42 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         item.sessionId,
         requestId: item.requestId,
         decision: decision,
+        scope: scope,
+        reason: reason,
       );
       await _load();
-    } catch (_) {}
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _answerQuestion(
+    StudioNeedsReviewQuestionInfo item,
+    List<Map<String, dynamic>> answers, {
+    bool cancel = false,
+  }) async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      await client.answerSessionQuestion(
+        widget.projectId,
+        item.sessionId,
+        requestId: item.requestId,
+        answers: answers
+            .map(
+              (a) => StudioQuestionAnswerItem(
+                header: (a['header'] as String?) ?? '',
+                selected:
+                    (a['selected'] as List?)?.cast<String>() ?? const [],
+              ),
+            )
+            .toList(growable: false),
+        cancel: cancel,
+      );
+      await _load();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
   }
 
   Future<void> _toggleDiff(String crId) async {
@@ -159,225 +206,290 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     );
   }
 
-  (String, Color) _verdictBadge(
-    AppColors colors,
-    StudioNeedsReviewChangeRequestInfo cr,
-  ) {
+  (String, AppTone) _verdictBadge(StudioNeedsReviewChangeRequestInfo cr) {
     if (cr.reviewerRunning) {
-      return ('AI Reviewing', colors.info);
+      return ('AI Reviewing', AppTone.info);
     }
     return switch (cr.lastReviewVerdict) {
-      'approved' => ('AI Approved', colors.success),
-      'changes_requested' => ('Changes Requested', colors.warning),
-      'escalated' => ('Escalated', colors.destructive),
-      _ => ('In Review', colors.primary),
+      'approved' => ('AI Approved', AppTone.success),
+      'changes_requested' => ('Changes Requested', AppTone.warning),
+      'escalated' => ('Escalated', AppTone.destructive),
+      _ => ('In Review', AppTone.primary),
     };
   }
 
+  Widget _buildCrDiffBody(
+    AppColors colors,
+    StudioCrDiffInfo? diff,
+  ) {
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: colors.background.withValues(alpha: 0.65),
+        borderRadius: AppRadii.radiusSm,
+        border: Border.all(color: colors.hairline),
+      ),
+      child: diff == null
+          ? Text(
+              'Loading diff…',
+              style: AppTypography.caption(colors.mutedForeground),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (diff.files.isEmpty)
+                  Text(
+                    'No changed files reported.',
+                    style: AppTypography.caption(colors.mutedForeground),
+                  )
+                else
+                  for (final f in diff.files.take(20))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 1),
+                      child: Text(
+                        '${f.kind.toUpperCase()}  ${f.path}',
+                        style: AppTypography.monoStyle(
+                          11.5,
+                          color: colors.foreground,
+                        ),
+                      ),
+                    ),
+                if (diff.patch != null && diff.patch!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  InlineDiffBox(
+                    lines: diff.patch!.split('\n'),
+                    maxHeight: 180,
+                    fontSize: 11.5,
+                  ),
+                ],
+              ],
+            ),
+    );
+  }
+
   Widget _buildCrCard(
-    BuildContext context,
     AppColors colors,
     StudioNeedsReviewChangeRequestInfo cr,
   ) {
-    final (badgeLabel, badgeColor) = _verdictBadge(colors, cr);
+    final (badgeLabel, tone) = _verdictBadge(cr);
     final busy = _busyCrIds.contains(cr.id) || cr.reviewerRunning;
     final expanded = _expandedDiffIds.contains(cr.id);
     final diff = _loadedDiffs[cr.id];
     final heading = cr.issueKey.isNotEmpty
         ? '${cr.issueKey} · ${cr.title}'
         : cr.title;
+    final summary = cr.reviewerRunning
+        ? ''
+        : (cr.lastReviewSummary?.trim() ?? '');
+    final hasBody = summary.isNotEmpty || expanded;
 
-    return Container(
-      key: Key('studio-needs-review-cr-${cr.id}'),
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: colors.card,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colors.tintBorder(badgeColor)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  heading,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: colors.foregroundStrong,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: colors.tintFill(badgeColor),
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  badgeLabel,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: badgeColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text(
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: ReviewCard(
+        cardKey: Key('studio-needs-review-cr-${cr.id}'),
+        tone: tone,
+        icon: cr.lastReviewVerdict == 'approved'
+            ? Icons.verified_outlined
+            : Icons.difference_outlined,
+        busy: busy,
+        title: heading,
+        subtitle:
             '${cr.filesChanged} file(s) · ${cr.subtasksCompleted}/${cr.subtasksTotal} subtasks'
             '${cr.reviewRound > 0 ? ' · Round ${cr.reviewRound}/${cr.maxReviewRounds}' : ''}'
             ' · ${cr.executionMode}',
-            style: TextStyle(fontSize: 10.5, color: colors.mutedForeground),
-          ),
-          if (cr.lastReviewSummary != null &&
-              cr.lastReviewSummary!.trim().isNotEmpty) ...[
-            const SizedBox(height: 6),
-            Text(
-              cr.lastReviewSummary!.trim(),
-              style: TextStyle(
-                fontSize: 11,
-                color: colors.foreground,
-                height: 1.35,
-              ),
-            ),
-          ],
-          if (expanded) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: colors.background,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: colors.hairline),
-              ),
-              child: diff == null
-                  ? Text(
-                      'Loading diff…',
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: colors.mutedForeground,
-                      ),
-                    )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (diff.files.isEmpty)
-                          Text(
-                            'No changed files reported.',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: colors.mutedForeground,
-                            ),
-                          )
-                        else
-                          for (final f in diff.files.take(20))
-                            Text(
-                              '${f.kind.toUpperCase()}  ${f.path}',
-                              style: AppTypography.monoStyle(
-                                10.5,
-                                color: colors.foreground,
-                              ),
-                            ),
-                        if (diff.patch != null && diff.patch!.trim().isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxHeight: 160),
-                              child: SingleChildScrollView(
-                                child: SelectableText(
-                                  diff.patch!,
-                                  style: AppTypography.monoStyle(
-                                    10,
-                                    color: colors.mutedForeground,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
+        headerTrailing: StatusBadge(
+          label: badgeLabel,
+          tone: tone,
+          pulse: cr.reviewerRunning,
+        ),
+        body: hasBody
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (summary.isNotEmpty)
+                    Text(
+                      summary,
+                      style: AppTypography.bodySecondary(colors.foreground),
                     ),
-            ),
-          ],
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              FilledButton(
-                key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
-                onPressed: busy
-                    ? null
-                    : () => unawaited(
-                        _runCrAction(
-                          cr.id,
-                          (c) => c.applyChangeRequest(
-                            widget.projectId,
-                            cr.id,
-                            commit: true,
-                          ),
-                        ),
-                      ),
-                child: const Text('Apply & Commit'),
-              ),
-              OutlinedButton(
-                key: Key('studio-needs-review-cr-apply-${cr.id}'),
-                onPressed: busy
-                    ? null
-                    : () => unawaited(
-                        _runCrAction(
-                          cr.id,
-                          (c) => c.applyChangeRequest(
-                            widget.projectId,
-                            cr.id,
-                            commit: false,
-                          ),
-                        ),
-                      ),
-                child: const Text('Apply'),
-              ),
-              OutlinedButton(
-                key: Key('studio-needs-review-cr-diff-${cr.id}'),
-                onPressed: () => unawaited(_toggleDiff(cr.id)),
-                child: Text(expanded ? 'Hide Diff' : 'Inspect Diff'),
-              ),
-              OutlinedButton(
-                key: Key('studio-needs-review-cr-review-${cr.id}'),
-                onPressed: busy
-                    ? null
-                    : () => unawaited(
-                        _runCrAction(
-                          cr.id,
-                          (c) => c.triggerChangeRequestReview(
-                            widget.projectId,
-                            cr.id,
-                          ),
-                        ),
-                      ),
-                child: const Text('AI Review'),
-              ),
-              OutlinedButton(
-                key: Key('studio-needs-review-cr-changes-${cr.id}'),
-                onPressed: busy ? null : () => unawaited(_requestChanges(cr.id)),
-                child: const Text('Request Changes'),
-              ),
-              if (widget.onOpenBoard != null)
-                TextButton(
-                  key: Key('studio-needs-review-cr-board-${cr.id}'),
-                  onPressed: widget.onOpenBoard,
-                  child: const Text('Open on Board'),
+                  if (expanded) ...[
+                    if (summary.isNotEmpty) const SizedBox(height: 8),
+                    _buildCrDiffBody(colors, diff),
+                  ],
+                ],
+              )
+            : null,
+        actions: [
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+            label: 'Apply & Commit',
+            style: ReviewCardActionStyle.primary,
+            onPressed: () => unawaited(
+              _runCrAction(
+                cr.id,
+                (c) => c.applyChangeRequest(
+                  widget.projectId,
+                  cr.id,
+                  commit: true,
                 ),
-            ],
+              ),
+            ),
           ),
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-apply-${cr.id}'),
+            label: 'Apply',
+            style: ReviewCardActionStyle.secondary,
+            onPressed: () => unawaited(
+              _runCrAction(
+                cr.id,
+                (c) => c.applyChangeRequest(
+                  widget.projectId,
+                  cr.id,
+                  commit: false,
+                ),
+              ),
+            ),
+          ),
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-diff-${cr.id}'),
+            label: expanded ? 'Hide Diff' : 'Inspect Diff',
+            style: ReviewCardActionStyle.secondary,
+            allowWhileBusy: true,
+            onPressed: () => unawaited(_toggleDiff(cr.id)),
+          ),
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-review-${cr.id}'),
+            label: 'AI Review',
+            style: ReviewCardActionStyle.secondary,
+            onPressed: () => unawaited(
+              _runCrAction(
+                cr.id,
+                (c) => c.triggerChangeRequestReview(
+                  widget.projectId,
+                  cr.id,
+                ),
+              ),
+            ),
+          ),
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-changes-${cr.id}'),
+            label: 'Request Changes',
+            style: ReviewCardActionStyle.secondary,
+            onPressed: () => unawaited(_requestChanges(cr.id)),
+          ),
+          if (widget.onOpenBoard != null)
+            ReviewCardAction(
+              key: Key('studio-needs-review-cr-board-${cr.id}'),
+              label: 'Open on Board',
+              style: ReviewCardActionStyle.text,
+              allowWhileBusy: true,
+              onPressed: widget.onOpenBoard,
+            ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildPermissionCard(StudioPermissionRequestInfo req) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: PermissionReviewCard(
+        cardKey: Key('studio-needs-review-perm-${req.id}'),
+        approveKey: Key('studio-needs-review-perm-approve-${req.id}'),
+        denyKey: Key('studio-needs-review-perm-deny-${req.id}'),
+        tone: AppTone.info,
+        kind: req.kind,
+        title: req.target.isNotEmpty ? req.target : '${req.kind} permission',
+        kindBadge: req.kind.toUpperCase(),
+        actorLabel: req.roleId,
+        reason: req.reason,
+        approveLabel: 'Approve & Apply',
+        denyLabel: 'Deny',
+        onApprove: () => _decidePermission(req, true),
+        onDeny: () => _decidePermission(req, false),
+      ),
+    );
+  }
+
+  Widget _buildApprovalCard(StudioNeedsReviewApprovalInfo item) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: SessionToolApprovalCard(
+        keys: SessionApprovalKeys(
+          cardKey: Key('studio-needs-review-approval-${item.requestId}'),
+          onceKey: Key('studio-needs-review-approval-once-${item.requestId}'),
+          turnKey: Key('studio-needs-review-approval-turn-${item.requestId}'),
+          sessionKey: Key(
+            'studio-needs-review-approval-session-${item.requestId}',
+          ),
+          denyKey: Key('studio-needs-review-approval-deny-${item.requestId}'),
+          reasonKey: Key(
+            'studio-needs-review-approval-reason-${item.requestId}',
+          ),
+          denyInputKey: const Key('studio-review-deny-reason-input'),
+          denySubmitKey: const Key('studio-review-deny-reason-submit'),
+        ),
+        title: item.toolName,
+        detail: item.summary,
+        effect: item.effect,
+        headerTrailing: StatusBadge(label: item.roleId, tone: AppTone.neutral),
+        onAllowOnce: () => _decideApproval(item, 'accept'),
+        onAllowTurn: () => _decideApproval(item, 'accept', scope: 'turn'),
+        onAllowSession: () => _decideApproval(
+          item,
+          'accept_for_session',
+          scope: 'session',
+        ),
+        onDecline: () => _decideApproval(item, 'decline'),
+        onDeclineWithReason: (reason) => _decideApproval(
+          item,
+          'decline_with_reason',
+          reason: reason,
+        ),
+        onCancelTurn: null,
+      ),
+    );
+  }
+
+  Widget _buildQuestionCard(StudioNeedsReviewQuestionInfo q) {
+    final specs = q.questions.isNotEmpty
+        ? [
+            for (final p in q.questions)
+              QuestionPromptSpec(
+                header: p.header,
+                question: p.question,
+                multiSelect: p.multiSelect,
+                inputKey: Key(
+                  'studio-needs-review-question-input-${q.requestId}-${p.header}',
+                ),
+                options: [
+                  for (final o in p.options)
+                    QuestionOptionSpec(
+                      label: o.label,
+                      description: o.description.isEmpty ? null : o.description,
+                    ),
+                ],
+              ),
+          ]
+        : [
+            QuestionPromptSpec(
+              header: q.roleId,
+              question: 'Question waiting',
+              inputKey: Key('studio-needs-review-question-input-${q.requestId}'),
+            ),
+          ];
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: InteractiveQuestionCard(
+        cardKey: Key('studio-needs-review-question-${q.requestId}'),
+        title: 'Worker needs input',
+        headerTrailing: StatusBadge(label: q.roleId, tone: AppTone.neutral),
+        submitLabel: 'Submit answer',
+        submitKey: Key('studio-needs-review-question-submit-${q.requestId}'),
+        cancelKey: Key('studio-needs-review-question-cancel-${q.requestId}'),
+        questions: specs,
+        onSubmit: (answers) => _answerQuestion(q, answers),
+        onCancel: () => _answerQuestion(q, const [], cancel: true),
       ),
     );
   }
@@ -392,161 +504,152 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         description: 'Nothing needs your review right now.',
       );
     }
-    return ListView(
-      padding: const EdgeInsets.all(AppSpacing.md),
+
+    final showChanges =
+        _filter == _StudioReviewFilter.all ||
+        _filter == _StudioReviewFilter.changes;
+    final showApprovals =
+        _filter == _StudioReviewFilter.all ||
+        _filter == _StudioReviewFilter.approvals;
+    final showAccess =
+        _filter == _StudioReviewFilter.all ||
+        _filter == _StudioReviewFilter.access;
+    final showQuestions =
+        _filter == _StudioReviewFilter.all ||
+        _filter == _StudioReviewFilter.questions;
+
+    final crCount = _needsReview.changeRequests.isNotEmpty
+        ? _needsReview.changeRequests.length
+        : _needsReview.changeRequestsInReview.length;
+    final visibleCount =
+        (showChanges ? crCount : 0) +
+        (showApprovals ? _needsReview.approvals.length : 0) +
+        (showAccess ? _needsReview.permissionRequests.length : 0) +
+        (showQuestions ? _needsReview.questions.length : 0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Needs Review (${_needsReview.totalCount})',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: colors.foregroundStrong,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Needs Review (${_needsReview.totalCount})',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: colors.foregroundStrong,
+                  ),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: 'Refresh Needs Review',
-              onPressed: widget.client == null ? null : () => unawaited(_load()),
-              icon: const Icon(Icons.refresh, size: 15),
-              constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-              padding: EdgeInsets.zero,
-            ),
-          ],
+              IconButton(
+                tooltip: 'Refresh Needs Review',
+                onPressed:
+                    widget.client == null ? null : () => unawaited(_load()),
+                icon: const Icon(Icons.refresh, size: 15),
+                constraints: const BoxConstraints.tightFor(
+                  width: 26,
+                  height: 26,
+                ),
+                padding: EdgeInsets.zero,
+              ),
+            ],
+          ),
         ),
-        if (_error != null) ...[
-          const SizedBox(height: 6),
-          Text(
-            _error!,
-            style: TextStyle(fontSize: 11, color: colors.destructive),
-          ),
-        ],
-        const SizedBox(height: 8),
-        for (final req in _needsReview.permissionRequests)
-          Container(
-            key: Key('studio-needs-review-perm-${req.id}'),
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: colors.card,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: colors.tintBorder(colors.info)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '${req.roleId} · ${req.kind.toUpperCase()} · ${req.target}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                  ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SegmentedControl<_StudioReviewFilter>(
+              key: const Key('studio-review-filter'),
+              value: _filter,
+              onChanged: (next) => setState(() => _filter = next),
+              options: const [
+                SegmentOption(
+                  value: _StudioReviewFilter.all,
+                  label: 'All',
                 ),
-                if (req.reason.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    req.reason,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    FilledButton(
-                      key: Key('studio-needs-review-perm-approve-${req.id}'),
-                      onPressed: () => unawaited(_decidePermission(req, true)),
-                      child: const Text('Approve & Apply'),
-                    ),
-                    const SizedBox(width: 6),
-                    OutlinedButton(
-                      key: Key('studio-needs-review-perm-deny-${req.id}'),
-                      onPressed: () => unawaited(_decidePermission(req, false)),
-                      child: const Text('Deny'),
-                    ),
-                  ],
+                SegmentOption(
+                  value: _StudioReviewFilter.changes,
+                  label: 'Changes',
+                ),
+                SegmentOption(
+                  value: _StudioReviewFilter.approvals,
+                  label: 'Approvals',
+                ),
+                SegmentOption(
+                  value: _StudioReviewFilter.access,
+                  label: 'Access',
+                ),
+                SegmentOption(
+                  value: _StudioReviewFilter.questions,
+                  label: 'Questions',
                 ),
               ],
             ),
           ),
-        for (final item in _needsReview.approvals)
-          Container(
-            key: Key('studio-needs-review-approval-${item.requestId}'),
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: colors.card,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: colors.tintBorder(colors.warning)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  '${item.roleId} · ${item.toolName}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            children: [
+              if (_error != null) ...[
+                AppBanner(
+                  message: _error!,
+                  tone: AppTone.destructive,
+                  trailing: IconButton(
+                    tooltip: 'Dismiss',
+                    icon: const Icon(Icons.close, size: 14),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 24,
+                      height: 24,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: () => setState(() => _error = null),
                   ),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  item.summary,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    FilledButton(
-                      onPressed: () =>
-                          unawaited(_decideApproval(item, 'accept')),
-                      child: const Text('Allow'),
-                    ),
-                    const SizedBox(width: 6),
-                    OutlinedButton(
-                      onPressed: () =>
-                          unawaited(_decideApproval(item, 'decline')),
-                      child: const Text('Deny'),
-                    ),
-                  ],
-                ),
+                const SizedBox(height: AppSpacing.sm),
               ],
-            ),
+              if (visibleCount == 0 && _needsReview.totalCount > 0)
+                const SidebarEmptyState(
+                  expand: false,
+                  icon: Icons.check_circle_outline,
+                  title: 'All caught up',
+                  description: 'Nothing needs your review in this category.',
+                ),
+              if (showAccess)
+                for (final req in _needsReview.permissionRequests)
+                  _buildPermissionCard(req),
+              if (showApprovals)
+                for (final item in _needsReview.approvals)
+                  _buildApprovalCard(item),
+              if (showQuestions)
+                for (final q in _needsReview.questions) _buildQuestionCard(q),
+              if (showChanges) ...[
+                for (final cr in _needsReview.changeRequests)
+                  _buildCrCard(colors, cr),
+                if (_needsReview.changeRequests.isEmpty &&
+                    _needsReview.changeRequestsInReview.isNotEmpty)
+                  ReviewCard(
+                    tone: AppTone.primary,
+                    icon: Icons.difference_outlined,
+                    title:
+                        '${_needsReview.changeRequestsInReview.length} change request(s) in review',
+                    actions: [
+                      if (widget.onOpenBoard != null)
+                        ReviewCardAction(
+                          label: 'Open on Board',
+                          style: ReviewCardActionStyle.text,
+                          onPressed: widget.onOpenBoard,
+                        ),
+                    ],
+                  ),
+              ],
+            ],
           ),
-        for (final q in _needsReview.questions)
-          Container(
-            key: Key('studio-needs-review-question-${q.requestId}'),
-            margin: const EdgeInsets.only(bottom: 8),
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: colors.card,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: colors.tintBorder(colors.accent)),
-            ),
-            child: Text(
-              '${q.roleId}: ${q.questions.isNotEmpty ? q.questions.first.question : 'Question waiting'}',
-              style: const TextStyle(fontSize: 11.5),
-            ),
-          ),
-        for (final cr in _needsReview.changeRequests)
-          _buildCrCard(context, colors, cr),
-        if (_needsReview.changeRequests.isEmpty &&
-            _needsReview.changeRequestsInReview.isNotEmpty)
-          Text(
-            '${_needsReview.changeRequestsInReview.length} change request(s) in review',
-            style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
-          ),
+        ),
       ],
     );
   }

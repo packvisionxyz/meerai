@@ -121,6 +121,10 @@ impl HubNetworkPolicy {
         }
     }
 
+    pub fn default_trusted() -> Self {
+        Self::allowlist(meerai_core::network::default_trusted_network_allowlist())
+    }
+
     pub fn to_network_policy(&self) -> NetworkPolicy {
         NetworkPolicy::from_mode_and_allowlist(self.mode, &self.allowlist)
     }

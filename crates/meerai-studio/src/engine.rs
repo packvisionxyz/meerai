@@ -214,6 +214,10 @@ pub struct StudioCrLogEntry {
     pub level: String,
     pub source: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtask_id: Option<String>,
 }
 
 pub(crate) struct ActivePlaytestProcess {
@@ -236,6 +240,7 @@ struct StudioEngineInner {
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
     cr_logs: Mutex<HashMap<String, Vec<StudioCrLogEntry>>>,
     active_jobs: Mutex<HashSet<String>>,
+    subtask_rate_limit_retries: Mutex<HashMap<String, u32>>,
     board_io_lock: Mutex<()>,
 }
 
@@ -289,6 +294,7 @@ impl StudioEngine {
                 playtest_procs: Mutex::new(HashMap::new()),
                 cr_logs: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
+                subtask_rate_limit_retries: Mutex::new(HashMap::new()),
                 board_io_lock: Mutex::new(()),
             }),
         })
@@ -309,6 +315,25 @@ impl StudioEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(job_id)
+    }
+
+    pub(crate) fn next_subtask_rate_limit_attempt(&self, subtask_id: &str) -> u32 {
+        let mut map = self
+            .inner
+            .subtask_rate_limit_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = map.entry(subtask_id.to_string()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    pub(crate) fn clear_subtask_rate_limit_attempts(&self, subtask_id: &str) {
+        self.inner
+            .subtask_rate_limit_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(subtask_id);
     }
 
     pub(crate) fn mark_job_live(&self, job_id: &str) {
@@ -338,17 +363,31 @@ impl StudioEngine {
         source: &str,
         message: impl Into<String>,
     ) {
+        self.append_cr_log_for_task(cr_id, level, source, message, None, None);
+    }
+
+    pub(crate) fn append_cr_log_for_task(
+        &self,
+        cr_id: &str,
+        level: &str,
+        source: &str,
+        message: impl Into<String>,
+        job_id: Option<String>,
+        subtask_id: Option<String>,
+    ) {
         let entry = StudioCrLogEntry {
             timestamp_ms: meerai_core::env::now_millis() as i64,
             level: level.to_string(),
             source: source.to_string(),
             message: message.into(),
+            job_id,
+            subtask_id,
         };
         if let Ok(mut map) = self.inner.cr_logs.lock() {
             let list = map.entry(cr_id.to_string()).or_default();
             list.push(entry);
-            if list.len() > 200 {
-                let drop_count = list.len() - 200;
+            if list.len() > 400 {
+                let drop_count = list.len() - 400;
                 list.drain(0..drop_count);
             }
         }
@@ -366,9 +405,20 @@ impl StudioEngine {
                 if let Ok(params) = serde_json::from_str::<serde_json::Value>(&job.params_json)
                     && let Some(arr) = params.get("logs").and_then(|v| v.as_array())
                 {
+                    let job_subtask_id = params
+                        .get("subtaskId")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
                     for item in arr {
-                        if let Ok(entry) = serde_json::from_value::<StudioCrLogEntry>(item.clone())
+                        if let Ok(mut entry) =
+                            serde_json::from_value::<StudioCrLogEntry>(item.clone())
                         {
+                            if entry.job_id.is_none() {
+                                entry.job_id = Some(job.id.clone());
+                            }
+                            if entry.subtask_id.is_none() {
+                                entry.subtask_id = job_subtask_id.clone();
+                            }
                             out.push(entry);
                         }
                     }
@@ -385,6 +435,8 @@ impl StudioEngine {
                 .cmp(&b.timestamp_ms)
                 .then_with(|| a.source.cmp(&b.source))
                 .then_with(|| a.message.cmp(&b.message))
+                .then_with(|| b.job_id.is_some().cmp(&a.job_id.is_some()))
+                .then_with(|| b.subtask_id.is_some().cmp(&a.subtask_id.is_some()))
         });
         out.dedup_by(|a, b| {
             a.timestamp_ms == b.timestamp_ms
@@ -392,8 +444,8 @@ impl StudioEngine {
                 && a.source == b.source
                 && a.message == b.message
         });
-        if out.len() > 200 {
-            let drop_count = out.len() - 200;
+        if out.len() > 400 {
+            let drop_count = out.len() - 400;
             out.drain(0..drop_count);
         }
         Ok(out)
@@ -655,12 +707,8 @@ impl StudioEngine {
         input: CreateStudioProjectInput,
         git_author: Option<&StudioGitAuthor>,
     ) -> Result<StudioProject, StudioError> {
-        let name = input.name.trim().to_string();
-        if name.is_empty() {
-            return Err(StudioError::InvalidInput(
-                "project name must not be empty".to_string(),
-            ));
-        }
+        let name = meerai_studio_core::kernel::validate_project_name(&input.name)
+            .map_err(|err| StudioError::InvalidInput(err.to_string()))?;
         if input.root_path.as_os_str().is_empty() {
             return Err(StudioError::InvalidInput(
                 "root_path must not be empty".to_string(),
@@ -891,6 +939,13 @@ impl StudioEngine {
                 last_indexed_at_ms: None,
             },
         )?;
+        let _ = self.auto_commit_studio_files(
+            id,
+            crate::commit::StudioCommitType::Chore,
+            "studio",
+            "update project manifest",
+            &[rel_path.to_string()],
+        );
         let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
             project_id: id.to_string(),
         });
@@ -904,17 +959,9 @@ impl StudioEngine {
     }
 
     pub fn rename_project(&self, id: &str, name: &str) -> Result<StudioProject, StudioError> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err(StudioError::InvalidInput(
-                "project name must not be empty".to_string(),
-            ));
-        }
-        if trimmed.chars().count() > 120 {
-            return Err(StudioError::InvalidInput(
-                "project name must be 120 characters or fewer".to_string(),
-            ));
-        }
+        let trimmed = meerai_studio_core::kernel::validate_project_name(name)
+            .map_err(|err| StudioError::InvalidInput(err.to_string()))?;
+        let trimmed = trimmed.as_str();
         let _ = self.get_project(id)?;
         let mut new_sha: Option<String> = None;
         if let Ok(doc) = self.read_manifest(id) {
@@ -925,6 +972,15 @@ impl StudioEngine {
             let path = root.join(STUDIO_MANIFEST_REL_PATH);
             write_file_atomic(&path, rendered.as_bytes())?;
             new_sha = Some(sha256_hex(rendered.as_bytes()));
+        }
+        if new_sha.is_some() {
+            let _ = self.auto_commit_studio_files(
+                id,
+                crate::commit::StudioCommitType::Chore,
+                "studio",
+                &format!("rename project to {trimmed}"),
+                &[STUDIO_MANIFEST_REL_PATH.to_string()],
+            );
         }
         let updated = self
             .inner
@@ -1004,6 +1060,13 @@ impl StudioEngine {
             let rendered = render_manifest_jsonc(&manifest)?;
             write_file_atomic(&path, rendered.as_bytes())?;
             next_sha = Some(sha256_hex(rendered.as_bytes()));
+            let _ = self.auto_commit_studio_files(
+                id,
+                crate::commit::StudioCommitType::Chore,
+                "studio",
+                "update project modules",
+                &[STUDIO_MANIFEST_REL_PATH.to_string()],
+            );
         } else if base_sha256.is_some() {
             return Err(StudioError::Conflict(
                 "manifest does not exist on disk (base_sha256 mismatch)".to_string(),
@@ -1207,6 +1270,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(updated_manifest.manifest.project_name, "Nebula 2");
+        assert!(matches!(
+            engine.create_project(CreateStudioProjectInput {
+                name: "A1".to_string(),
+                root_path: tmp.path().join("short-name"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            }),
+            Err(StudioError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.rename_project(&game.id, "123"),
+            Err(StudioError::InvalidInput(_))
+        ));
         assert_eq!(
             engine.get_project(&game.id).unwrap().modules,
             vec![StudioModule::Game, StudioModule::Audio]
@@ -1348,5 +1427,90 @@ mod tests {
             }
             other => panic!("expected Opened, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn list_cr_logs_attributes_legacy_job_logs_and_keeps_ticket_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Log Attribution".to_string(),
+                root_path: tmp.path().join("proj"),
+                template_id: "design".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Split logs",
+                "Verify task log attribution",
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+        let (_, st) = engine
+            .add_cr_subtask(&proj.id, &cr.id, "Build feature", Some("coder"), None, None)
+            .unwrap();
+
+        let job = engine
+            .store()
+            .studio()
+            .create_job(meerai_store::NewStudioGenerationJob {
+                id: "job_legacy_log".to_string(),
+                project_id: proj.id.clone(),
+                job_kind: meerai_store::StudioJobKind::Generate,
+                worker_role: "coder".to_string(),
+                mcp_server: None,
+                mcp_tool: None,
+                status: meerai_store::StudioJobStatus::Completed,
+                prompt_text: "Build feature".to_string(),
+                params_json: serde_json::json!({
+                    "changeRequestId": cr.id,
+                    "subtaskId": st.id,
+                    "logs": [{
+                        "timestampMs": 1700000000100_i64,
+                        "level": "info",
+                        "source": "coder",
+                        "message": "Legacy subtask log"
+                    }]
+                })
+                .to_string(),
+                seed: None,
+                source_asset_id: None,
+                output_asset_id: None,
+                cost_usd: None,
+            })
+            .unwrap();
+
+        engine.append_cr_log(&cr.id, "decision", "scheduler", "Queued ticket");
+        engine.append_cr_log_for_task(
+            &cr.id,
+            "info",
+            "coder",
+            "Legacy subtask log",
+            None,
+            None,
+        );
+
+        let logs = engine.list_cr_logs(&proj.id, &cr.id).unwrap();
+        let subtask_log = logs
+            .iter()
+            .find(|e| e.message == "Legacy subtask log")
+            .unwrap();
+        assert_eq!(subtask_log.job_id.as_deref(), Some(job.id.as_str()));
+        assert_eq!(subtask_log.subtask_id.as_deref(), Some(st.id.as_str()));
+
+        let ticket_log = logs
+            .iter()
+            .find(|e| e.message == "Queued ticket")
+            .unwrap();
+        assert_eq!(ticket_log.job_id, None);
+        assert_eq!(ticket_log.subtask_id, None);
     }
 }

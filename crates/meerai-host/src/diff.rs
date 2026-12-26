@@ -1,9 +1,10 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path};
 
 use git2::{
-    Index, IndexAddOption, IndexEntry, IndexTime, Repository, Signature, Status, StatusOptions,
+    Index, IndexAddOption, IndexEntry, IndexTime, Repository, Signature, Sort, Status,
+    StatusOptions,
 };
 use serde::{Deserialize, Serialize};
 use similar::{DiffOp, TextDiff};
@@ -25,6 +26,129 @@ pub struct WorkspaceGitChangesReport {
     pub workspace_root: String,
     pub is_git_repo: bool,
     pub entries: Vec<FileChangeEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTicketCommit {
+    pub sha: String,
+    pub short_sha: String,
+    pub summary: String,
+    pub committed_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkspaceCommitLookup {
+    by_ticket_key: HashMap<String, Vec<WorkspaceTicketCommit>>,
+}
+
+impl WorkspaceCommitLookup {
+    pub fn commits_for(&self, ticket_key: &str) -> Vec<WorkspaceTicketCommit> {
+        let normalized_key = ticket_key.trim().to_ascii_uppercase();
+        if normalized_key.is_empty() {
+            return Vec::new();
+        }
+        self.by_ticket_key
+            .get(&normalized_key)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn is_ticket_key(raw: &str) -> bool {
+    let Some((prefix, digits)) = raw.split_once('-') else {
+        return false;
+    };
+    (2..=10).contains(&prefix.len())
+        && prefix.bytes().all(|b| b.is_ascii_uppercase())
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub fn extract_ticket_keys_from_message(message: &str) -> Vec<String> {
+    let bytes = message.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_start = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if is_start && bytes[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            if i < bytes.len() && bytes[i] == b'-' {
+                i += 1;
+                let digits_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let is_end = i == bytes.len() || !bytes[i].is_ascii_alphanumeric();
+                if i > digits_start && is_end {
+                    let candidate = message[start..i].to_ascii_uppercase();
+                    if is_ticket_key(&candidate) && !out.contains(&candidate) {
+                        out.push(candidate);
+                    }
+                    continue;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+pub fn scan_workspace_ticket_commits(
+    workspace_root: &Path,
+    max_commits: usize,
+) -> WorkspaceCommitLookup {
+    if !workspace_root.join(".git").exists() {
+        return WorkspaceCommitLookup::default();
+    }
+    let Ok(repo) = Repository::open(workspace_root) else {
+        return WorkspaceCommitLookup::default();
+    };
+    let Ok(mut revwalk) = repo.revwalk() else {
+        return WorkspaceCommitLookup::default();
+    };
+    if revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME).is_err() || revwalk.push_head().is_err()
+    {
+        return WorkspaceCommitLookup::default();
+    }
+    let mut lookup = WorkspaceCommitLookup::default();
+    for oid_res in revwalk.take(max_commits) {
+        let Ok(oid) = oid_res else {
+            continue;
+        };
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let Ok(message) = commit.message() else {
+            continue;
+        };
+        let keys = extract_ticket_keys_from_message(message);
+        if keys.is_empty() {
+            continue;
+        }
+        let sha = oid.to_string();
+        let short_sha = sha[..7.min(sha.len())].to_string();
+        let summary = commit
+            .summary()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_string();
+        let entry = WorkspaceTicketCommit {
+            sha,
+            short_sha,
+            summary,
+            committed_at_ms: commit.time().seconds() * 1000,
+        };
+        for key in keys {
+            lookup.by_ticket_key.entry(key).or_default().push(entry.clone());
+        }
+    }
+    lookup
 }
 
 pub fn is_git_repo(root: &Path) -> bool {
@@ -1322,11 +1446,11 @@ mod tests {
             "remove.txt".to_string(),
             "ignored.log".to_string(),
         ];
-        let report = commit_workspace_changes(&root, "CR-101: scoped update", Some(&paths), None)
+        let report = commit_workspace_changes(&root, "CR-1: scoped update", Some(&paths), None)
             .unwrap()
             .expect("commit report");
         assert_eq!(report.files_committed, 3);
-        assert_eq!(report.message, "CR-101: scoped update");
+        assert_eq!(report.message, "CR-1: scoped update");
 
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         let tree = head.tree().unwrap();
@@ -1362,8 +1486,91 @@ mod tests {
         assert!(!remaining.entries.iter().any(|e| e.path == "added.txt"));
         assert!(!remaining.entries.iter().any(|e| e.path == "remove.txt"));
 
-        let noop = commit_workspace_changes(&root, "CR-101: no-op", Some(&paths), None).unwrap();
+        let noop = commit_workspace_changes(&root, "CR-1: no-op", Some(&paths), None).unwrap();
         assert!(noop.is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_workspace_ticket_commits_resolves_amended_and_untracked_shas() {
+        let root = std::env::temp_dir().join(format!(
+            "meerai_ticket_commit_lookup_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args([
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@meerai.local",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        run_git(&["init"]);
+        fs::write(root.join("a.txt"), "v1\n").unwrap();
+        run_git(&["add", "a.txt"]);
+        run_git(&["commit", "-m", "feat(rules): add core (DEF-1)"]);
+        let first_sha = run_git(&["rev-parse", "HEAD"]);
+
+        let initial_lookup = scan_workspace_ticket_commits(&root, 100);
+        let initial = initial_lookup.commits_for("DEF-1");
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].sha, first_sha);
+        assert_eq!(initial[0].short_sha, &first_sha[..7]);
+
+        run_git(&[
+            "commit",
+            "--amend",
+            "-m",
+            "feat(rules): add core refined (DEF-1)",
+        ]);
+        let amended_sha = run_git(&["rev-parse", "HEAD"]);
+        assert_ne!(first_sha, amended_sha);
+
+        let amended_lookup = scan_workspace_ticket_commits(&root, 100);
+        let amended = amended_lookup.commits_for("DEF-1");
+        assert_eq!(amended.len(), 1);
+        assert_eq!(amended[0].sha, amended_sha);
+
+        fs::write(root.join("a2.txt"), "v2\n").unwrap();
+        run_git(&["add", "a2.txt"]);
+        run_git(&[
+            "commit",
+            "-m",
+            "fix(rules): follow-up edge case\n\nRefs: def-1, DEF-10",
+        ]);
+        let second_sha = run_git(&["rev-parse", "HEAD"]);
+
+        let multi = scan_workspace_ticket_commits(&root, 100);
+        let def1 = multi.commits_for("DEF-1");
+        assert_eq!(def1.len(), 2);
+        assert_eq!(def1[0].sha, second_sha);
+        assert_eq!(def1[1].sha, amended_sha);
+        assert_eq!(multi.commits_for("DEF-10").len(), 1);
+        assert!(multi.commits_for("XDEF-1").is_empty());
+
+        run_git(&["commit", "--amend", "-m", "fix(rules): untagged follow-up"]);
+        let untagged = scan_workspace_ticket_commits(&root, 100);
+        assert_eq!(untagged.commits_for("DEF-1").len(), 1);
+        assert_eq!(untagged.commits_for("DEF-1")[0].sha, amended_sha);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/network_policy_editor.dart';
 import '../../ui/widgets/app_card.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/app_divider.dart';
@@ -483,8 +484,10 @@ class HubNetworkPolicySection extends StatefulWidget {
 }
 
 class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
-  final _allowlistCtrl = TextEditingController();
-  String _networkMode = 'deny';
+  final _allowlistCtrl = TextEditingController(
+    text: defaultTrustedNetworkAllowlist.join('\n'),
+  );
+  String _networkMode = 'allowlist';
   String? _syncedWorkspace;
   bool _syncedCatalog = false;
   bool _saving = false;
@@ -504,14 +507,11 @@ class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
         message:
             'Allow agents in this workspace to connect to any external host?',
         confirmLabel: 'Allow all',
+        destructive: true,
       );
       if (!confirmed || !mounted) return;
     }
-    final hosts = _allowlistCtrl.text
-        .split(',')
-        .map((s) => s.trim())
-        .where((s) => s.isNotEmpty)
-        .toList(growable: false);
+    final hosts = parseNetworkAllowlistText(_allowlistCtrl.text);
     setState(() => _saving = true);
     try {
       await widget.controller.updateWorkspaceNetwork(_networkMode, hosts);
@@ -528,64 +528,24 @@ class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
         (_syncedWorkspace != ws.workspace || (!_syncedCatalog && cat != null))) {
       _syncedWorkspace = ws.workspace;
       _syncedCatalog = cat != null;
-      _networkMode = cat?.networkMode ?? 'deny';
-      _allowlistCtrl.text = (cat?.networkAllowlist ?? const []).join(', ');
+      if (cat != null) {
+        _networkMode = cat.networkMode;
+        _allowlistCtrl.text = cat.networkAllowlist.join('\n');
+      } else {
+        _networkMode = 'allowlist';
+        _allowlistCtrl.text = defaultTrustedNetworkAllowlist.join('\n');
+      }
     }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final stacked = constraints.maxWidth < 520;
-        final modeField = Select<String>(
-          value: const ['deny', 'allowlist', 'allow_all'].contains(_networkMode)
-              ? _networkMode
-              : 'deny',
-          options: const [
-            SelectOption(value: 'deny', label: 'Private (off)'),
-            SelectOption(value: 'allowlist', label: 'Allowed domains'),
-            SelectOption(value: 'allow_all', label: 'Full access'),
-          ],
-          onChanged: (next) {
-            if (next != null) setState(() => _networkMode = next);
-          },
-        );
-        final hostsField = TextField(
-          controller: _allowlistCtrl,
-          enabled: _networkMode == 'allowlist',
-          style: AppTypography.monoStyle(12.5),
-          decoration: const InputDecoration(
-            hintText: 'Domains, e.g. api.github.com',
-          ),
-        );
-        final saveBtn = FilledButton(
-          style: AppButtonStyles.fieldFilled(context),
-          onPressed: _saving ? null : _saveNetwork,
-          child: Text(_saving ? 'Saving…' : 'Save'),
-        );
-
-        if (stacked) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              modeField,
-              const SizedBox(height: AppSpacing.sm),
-              hostsField,
-              const SizedBox(height: AppSpacing.sm),
-              Align(alignment: Alignment.centerRight, child: saveBtn),
-            ],
-          );
-        }
-
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(width: 196, child: modeField),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(child: hostsField),
-            const SizedBox(width: AppSpacing.sm),
-            saveBtn,
-          ],
-        );
-      },
+    return NetworkPolicyEditor(
+      mode: _networkMode,
+      allowlistController: _allowlistCtrl,
+      allowlistFieldKey: const Key('hub-network-allowlist-input'),
+      saveButtonKey: const Key('hub-network-save-btn'),
+      saving: _saving,
+      onModeChanged: (next) => setState(() => _networkMode = next),
+      onAllowlistChanged: () => setState(() {}),
+      onSave: _saveNetwork,
     );
   }
 }

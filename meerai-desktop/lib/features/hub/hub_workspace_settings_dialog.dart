@@ -1060,10 +1060,10 @@ class _IntegrationsTrustTab extends StatelessWidget {
         ),
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
-          title: 'Internet Access',
+          title: 'Outbound Network Policy',
           children: [
             Padding(
-              padding: AppInsets.card,
+              padding: const EdgeInsets.all(14),
               child: HubNetworkPolicySection(controller: controller),
             ),
           ],

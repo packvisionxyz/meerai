@@ -448,6 +448,7 @@ pub struct StudioSessionPolicy {
     pub ask_mcp_servers: Vec<String>,
     pub max_cost_usd: Option<f64>,
     pub allow_custom_workspace_tools: bool,
+    pub read_only_drift: meerai_agents::ReadOnlyDriftPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

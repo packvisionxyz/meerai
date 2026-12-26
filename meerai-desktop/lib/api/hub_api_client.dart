@@ -1220,7 +1220,11 @@ class HubApiClient
         'inspection_note': ?inspectionNote,
       },
     );
-    return HubRun.fromJson(_expectMap(json, 'continueRun'));
+    final map = _expectMap(json, 'continueRun');
+    final runMap = map['run'] is Map
+        ? Map<String, dynamic>.from(map['run'] as Map)
+        : map;
+    return HubRun.fromJson(runMap);
   }
 
   Future<HubRun> updateQueuedPrompt(String runId, String prompt) async {

@@ -9,12 +9,14 @@ import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
 import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
+import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/drawer_tab_controller.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/quick_pick_dialog.dart';
+import '../../ui/widgets/workbench_header.dart';
 import '../../ui/widgets/workbench_scaffold.dart';
 import 'studio_controller.dart';
 import 'studio_drawer_panel.dart';
@@ -126,6 +128,11 @@ class _StudioModeViewState extends State<StudioModeView> {
   final Map<String, String?> _activeThreadByScope = {};
   String? _threadsLoadedProjectId;
   String? _needsReviewLoadedProjectId;
+  String? _pausedLoadedProjectId;
+  int _pausedLoadedBoardRevision = -1;
+  List<StudioChangeRequestInfo> _pausedTickets = const [];
+  final Map<String, Set<String>> _dismissedPausedIdsByProject = {};
+  String? _continuingPausedId;
 
   List<StudioThreadInfo> _threadsForScope(String scope) => _projectThreads
       .where((t) => studioThreadMatchesScope(t, scope))
@@ -176,6 +183,106 @@ class _StudioModeViewState extends State<StudioModeView> {
       if (!mounted || _controller.activeProject?.id != project.id) return;
       widget.chrome.updateStudioRuntimeState(needsReviewCount: nr.totalCount);
     } catch (_) {}
+  }
+
+  Future<void> _loadPausedTickets(StudioProjectInfo project) async {
+    final client = _controller.client;
+    if (client == null) return;
+    _pausedLoadedProjectId = project.id;
+    _pausedLoadedBoardRevision = _controller.boardRevision;
+    try {
+      final crs = await client.listChangeRequests(project.id);
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      final paused = crs.where((cr) => cr.status == 'paused').toList()
+        ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+      final pausedIds = paused.map((cr) => cr.id).toSet();
+      _dismissedPausedIdsByProject[project.id]?.retainAll(pausedIds);
+      setState(() => _pausedTickets = paused);
+    } catch (_) {}
+  }
+
+  Future<void> _continuePausedTicket(
+    StudioProjectInfo project,
+    StudioChangeRequestInfo cr,
+  ) async {
+    final client = _controller.client;
+    if (client == null || _continuingPausedId != null) return;
+    setState(() => _continuingPausedId = cr.id);
+    try {
+      await client.continueChangeRequest(project.id, cr.id);
+      if (!mounted) return;
+      setState(() {
+        _pausedTickets = _pausedTickets
+            .where((item) => item.id != cr.id)
+            .toList(growable: false);
+      });
+      _controller.bumpBoardRevision();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Continuing "${cr.title}"')),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to continue ticket: $err')),
+      );
+    } finally {
+      if (mounted) setState(() => _continuingPausedId = null);
+    }
+  }
+
+  Widget? _buildPausedTicketsBanner(
+    BuildContext context,
+    StudioProjectInfo? project,
+  ) {
+    if (project == null) return null;
+    final dismissed =
+        _dismissedPausedIdsByProject[project.id] ?? const <String>{};
+    final visible = _pausedTickets
+        .where((cr) => !dismissed.contains(cr.id))
+        .toList(growable: false);
+    if (visible.isEmpty) return null;
+
+    final first = visible.first;
+    final firstKey = first.issueKey.trim();
+    final message = visible.length == 1
+        ? 'Ongoing ticket paused: ${firstKey.isNotEmpty ? '$firstKey — ${first.title}' : first.title}. Click Continue to resume, or dismiss and continue it from the Board.'
+        : '${visible.length} ongoing tickets paused (${visible.take(3).map((c) => c.issueKey.trim().isNotEmpty ? c.issueKey.trim() : c.title).join(', ')}${visible.length > 3 ? '…' : ''}). Click Continue or open the Board to resume a specific ticket.';
+
+    return NoticeBanner(
+      key: const Key('studio-paused-tickets-banner'),
+      tone: AppTone.warning,
+      icon: Icons.pause_circle_outline,
+      message: message,
+      actions: [
+        FilledButton.icon(
+          key: Key('studio-paused-continue-${first.id}'),
+          style: AppButtonStyles.compactFilled(context),
+          onPressed: _continuingPausedId != null
+              ? null
+              : () => unawaited(_continuePausedTicket(project, first)),
+          icon: const Icon(Icons.play_arrow, size: 14),
+          label: Text(
+            visible.length == 1
+                ? 'Continue'
+                : 'Continue ${firstKey.isNotEmpty ? firstKey : 'latest'}',
+          ),
+        ),
+        if (_controller.activeTab != 'board')
+          OutlinedButton(
+            key: const Key('studio-paused-open-board'),
+            style: AppButtonStyles.compactOutlined(context),
+            onPressed: () => _controller.selectTab('board'),
+            child: const Text('Open Board'),
+          ),
+      ],
+      onDismiss: () {
+        setState(() {
+          _dismissedPausedIdsByProject
+              .putIfAbsent(project.id, () => <String>{})
+              .addAll(visible.map((cr) => cr.id));
+        });
+      },
+    );
   }
 
   Future<void> _createSidebarSession(String scope) async {
@@ -549,6 +656,9 @@ class _StudioModeViewState extends State<StudioModeView> {
     if (project == null) {
       _threadsLoadedProjectId = null;
       _needsReviewLoadedProjectId = null;
+      _pausedLoadedProjectId = null;
+      _pausedLoadedBoardRevision = -1;
+      _pausedTickets = const [];
       _projectThreads = const [];
       _activeThreadByScope.clear();
       widget.chrome.updateStudioRuntimeState(needsReviewCount: 0);
@@ -560,6 +670,10 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
       if (project.id != _needsReviewLoadedProjectId) {
         unawaited(_loadNeedsReviewCount(project));
+      }
+      if (project.id != _pausedLoadedProjectId ||
+          _controller.boardRevision != _pausedLoadedBoardRevision) {
+        unawaited(_loadPausedTickets(project));
       }
     }
     if (mounted) setState(() {});
@@ -718,6 +832,7 @@ class _StudioModeViewState extends State<StudioModeView> {
           center: StudioStage(
             controller: _controller,
             project: project,
+            topBanner: _buildPausedTicketsBanner(context, project),
             daemon: StudioDaemonStatus(
               status: widget.daemonController.status,
               running: widget.daemonController.isRunning,

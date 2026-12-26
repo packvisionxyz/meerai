@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +19,7 @@ import 'package:meerai_desktop/ui/widgets/popup_menu.dart';
 import 'package:meerai_desktop/ui/widgets/question_prompt_card.dart';
 import 'package:meerai_desktop/ui/widgets/rail_chrome.dart';
 import 'package:meerai_desktop/ui/widgets/rail_session_summary.dart';
+import 'package:meerai_desktop/ui/widgets/review_card.dart';
 import 'package:meerai_desktop/ui/widgets/split_desk.dart';
 import 'package:meerai_desktop/ui/widgets/status_badge.dart';
 import 'package:meerai_desktop/ui/widgets/workbench_header.dart';
@@ -149,6 +151,167 @@ void main() {
     await tester.pumpAndSettle();
     expect(submitted?.length, 2);
   });
+
+  testWidgets('ReviewCard renders metadata, detail, and busy action gating', (
+    tester,
+  ) async {
+    var primaryCalls = 0;
+    var inspectCalls = 0;
+    await tester.pumpWidget(
+      _wrap(
+        ReviewCard(
+          cardKey: const Key('rc-1'),
+          tone: AppTone.info,
+          icon: Icons.difference_outlined,
+          busy: true,
+          title: 'Add shader',
+          subtitle: '2 files changed',
+          headerTrailing: const StatusBadge(
+            label: 'AI Reviewing',
+            tone: AppTone.info,
+          ),
+          metaBadges: const [
+            StatusBadge(label: 'Round 1/3', tone: AppTone.neutral),
+          ],
+          detail: 'src/hero.wgsl',
+          actions: [
+            ReviewCardAction(
+              key: const Key('rc-primary'),
+              label: 'Apply & Commit',
+              style: ReviewCardActionStyle.primary,
+              onPressed: () => primaryCalls++,
+            ),
+            ReviewCardAction(
+              key: const Key('rc-inspect'),
+              label: 'Inspect Diff',
+              style: ReviewCardActionStyle.secondary,
+              allowWhileBusy: true,
+              onPressed: () => inspectCalls++,
+            ),
+          ],
+        ),
+      ),
+    );
+
+    expect(find.text('Add shader'), findsOneWidget);
+    expect(find.text('2 files changed'), findsOneWidget);
+    expect(find.text('AI Reviewing'), findsOneWidget);
+    expect(find.text('Round 1/3'), findsOneWidget);
+    expect(find.text('src/hero.wgsl'), findsOneWidget);
+
+    expect(
+      tester.widget<FilledButton>(find.byKey(const Key('rc-primary'))).onPressed,
+      isNull,
+    );
+    await tester.tap(find.byKey(const Key('rc-inspect')));
+    await tester.pump();
+    expect(primaryCalls, 0);
+    expect(inspectCalls, 1);
+  });
+
+  testWidgets(
+    'PermissionReviewCard shows badges, busyApproveLabel, and prevents double-tap',
+    (tester) async {
+      final pending = Completer<void>();
+      var approveCalls = 0;
+      var denyCalls = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          PermissionReviewCard(
+            cardKey: const Key('prc-1'),
+            approveKey: const Key('prc-approve'),
+            denyKey: const Key('prc-deny'),
+            kind: 'binary',
+            title: 'Install uv',
+            reason: 'Required for script',
+            actorLabel: 'helper',
+            kindBadge: 'BINARY',
+            approveLabel: 'Install',
+            busyApproveLabel: 'Installing…',
+            onApprove: () {
+              approveCalls++;
+              return pending.future;
+            },
+            onDeny: () async => denyCalls++,
+          ),
+        ),
+      );
+
+      expect(find.text('helper'), findsOneWidget);
+      expect(find.text('BINARY'), findsOneWidget);
+      expect(find.text('Install'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('prc-approve')));
+      await tester.pump();
+      expect(find.text('Installing…'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('prc-approve')))
+            .onPressed,
+        isNull,
+      );
+      expect(
+        tester
+            .widget<OutlinedButton>(find.byKey(const Key('prc-deny')))
+            .onPressed,
+        isNull,
+      );
+
+      pending.complete();
+      await tester.pump();
+      expect(find.text('Install'), findsOneWidget);
+      expect(approveCalls, 1);
+
+      await tester.tap(find.byKey(const Key('prc-deny')));
+      await tester.pump();
+      expect(denyCalls, 1);
+    },
+  );
+
+  testWidgets(
+    'SessionToolApprovalCard supports omitted Cancel turn, custom labels, headerTrailing, and extraBody',
+    (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          SessionToolApprovalCard(
+            title: 'Write file',
+            detail: 'README.md',
+            effect: 'write',
+            headerTrailing: const StatusBadge(
+              label: 'coder',
+              tone: AppTone.neutral,
+            ),
+            extraBody: const StatusBadge(
+              label: 'Interrupted',
+              tone: AppTone.warning,
+            ),
+            allowOnceLabel: 'Approve',
+            allowTurnLabel: 'Allow for turn',
+            allowSessionLabel: 'Allow for this chat',
+            declineLabel: 'Reject',
+            declineWithReasonLabel: 'Reject with reason…',
+            onAllowOnce: () async {},
+            onAllowTurn: () async {},
+            onAllowSession: () async {},
+            onDecline: () async {},
+            onDeclineWithReason: (_) async {},
+            onCancelTurn: null,
+          ),
+        ),
+      );
+
+      expect(find.text('coder'), findsOneWidget);
+      expect(find.text('write'), findsOneWidget);
+      expect(find.text('Interrupted'), findsOneWidget);
+      expect(find.text('Approve'), findsOneWidget);
+      expect(find.text('Allow for turn'), findsOneWidget);
+      expect(find.text('Allow for this chat'), findsOneWidget);
+      expect(find.text('Reject'), findsOneWidget);
+      expect(find.text('Reject with reason…'), findsOneWidget);
+      expect(find.text('Cancel turn'), findsNothing);
+    },
+  );
 
   testWidgets('ApprovalModeMenu hides chevron and cycles ask -> auto -> plan -> ask on tap', (
     tester,
