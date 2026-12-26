@@ -235,6 +235,7 @@ struct StudioEngineInner {
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
     cr_logs: Mutex<HashMap<String, Vec<StudioCrLogEntry>>>,
+    active_jobs: Mutex<HashSet<String>>,
     board_io_lock: Mutex<()>,
 }
 
@@ -287,6 +288,7 @@ impl StudioEngine {
                 watchers: Mutex::new(HashMap::new()),
                 playtest_procs: Mutex::new(HashMap::new()),
                 cr_logs: Mutex::new(HashMap::new()),
+                active_jobs: Mutex::new(HashSet::new()),
                 board_io_lock: Mutex::new(()),
             }),
         })
@@ -299,6 +301,30 @@ impl StudioEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         f()
+    }
+
+    pub(crate) fn is_job_live(&self, job_id: &str) -> bool {
+        self.inner
+            .active_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(job_id)
+    }
+
+    pub(crate) fn mark_job_live(&self, job_id: &str) {
+        self.inner
+            .active_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job_id.to_string());
+    }
+
+    pub(crate) fn unmark_job_live(&self, job_id: &str) {
+        self.inner
+            .active_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(job_id);
     }
 
     pub(crate) fn playtest_procs(&self) -> &Mutex<HashMap<String, ActivePlaytestProcess>> {
@@ -861,6 +887,7 @@ impl StudioEngine {
                 target_runtime: Some(manifest.target_runtime.clone()),
                 manifest_sha256: Some(Some(sha256.clone())),
                 network_policy: None,
+                automation_policy: None,
                 last_indexed_at_ms: None,
             },
         )?;
@@ -912,6 +939,7 @@ impl StudioEngine {
                     target_runtime: None,
                     manifest_sha256: new_sha.map(Some),
                     network_policy: None,
+                    automation_policy: None,
                     last_indexed_at_ms: None,
                 },
             )?

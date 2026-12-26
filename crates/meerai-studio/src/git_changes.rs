@@ -1,6 +1,8 @@
 use std::path::Path;
 
-pub use meerai_host::{DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView};
+pub use meerai_host::{
+    DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView, WorkspaceGitCommitReport,
+};
 
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -54,5 +56,27 @@ impl StudioEngine {
             paths: vec![clean],
         });
         Ok(())
+    }
+
+    pub fn commit_project_git_changes(
+        &self,
+        project_id: &str,
+        message: &str,
+        paths: Option<&[String]>,
+    ) -> Result<Option<WorkspaceGitCommitReport>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let report = meerai_host::commit_workspace_changes(
+            Path::new(&project.root_path),
+            message,
+            paths,
+            None,
+        )?;
+        if report.is_some() {
+            self.emit(StudioEvent::WorkspaceChanged {
+                project_id: project.id,
+                paths: paths.map(|items| items.to_vec()).unwrap_or_default(),
+            });
+        }
+        Ok(report)
     }
 }

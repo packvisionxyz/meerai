@@ -2072,17 +2072,91 @@ class StudioApiClient
 
   Future<StudioChangeRequestInfo> applyChangeRequest(
     String projectId,
+    String crId, {
+    bool commit = false,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/apply',
+        body: {'commit': commit},
+      ),
+      'applyChangeRequest',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> triggerChangeRequestReview(
+    String projectId,
     String crId,
   ) async {
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/apply',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/review',
         body: const <String, dynamic>{},
       ),
-      'applyChangeRequest',
+      'triggerChangeRequestReview',
     );
-    return StudioChangeRequestInfo.fromJson(json);
+    final crJson = json['changeRequest'];
+    return StudioChangeRequestInfo.fromJson(
+      crJson is Map ? Map<String, dynamic>.from(crJson) : json,
+    );
+  }
+
+  Future<StudioAutomationPolicyInfo> getProjectAutomationPolicy(
+    String projectId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/automation',
+      ),
+      'getProjectAutomationPolicy',
+    );
+    return StudioAutomationPolicyInfo.fromJson(json);
+  }
+
+  Future<StudioAutomationPolicyInfo> updateProjectAutomationPolicy(
+    String projectId, {
+    required String mode,
+    required bool autoCommit,
+    required int maxReviewRounds,
+    required String reviewerRole,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/automation',
+        body: {
+          'mode': mode,
+          'autoCommit': autoCommit,
+          'maxReviewRounds': maxReviewRounds,
+          'reviewerRole': reviewerRole,
+        },
+      ),
+      'updateProjectAutomationPolicy',
+    );
+    return StudioAutomationPolicyInfo.fromJson(json);
+  }
+
+  Future<StudioGitCommitInfo> commitProjectGitChanges(
+    String projectId, {
+    required String message,
+    List<String>? paths,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/commit',
+        body: {
+          'message': message,
+          if (paths != null) 'paths': paths,
+        },
+      ),
+      'commitProjectGitChanges',
+    );
+    return StudioGitCommitInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> requestChangesOnCr(
@@ -4888,23 +4962,131 @@ class StudioPermissionRequestInfo {
   }
 }
 
+class StudioAutomationPolicyInfo {
+  const StudioAutomationPolicyInfo({
+    this.mode = 'autonomous',
+    this.autoCommit = true,
+    this.maxReviewRounds = 3,
+    this.reviewerRole = 'critic-qa',
+  });
+
+  final String mode;
+  final bool autoCommit;
+  final int maxReviewRounds;
+  final String reviewerRole;
+
+  factory StudioAutomationPolicyInfo.fromJson(Map<String, dynamic> json) {
+    return StudioAutomationPolicyInfo(
+      mode: json['mode']?.toString() ?? 'autonomous',
+      autoCommit: json['autoCommit'] is bool ? json['autoCommit'] as bool : true,
+      maxReviewRounds: (json['maxReviewRounds'] as num?)?.toInt() ?? 3,
+      reviewerRole: json['reviewerRole']?.toString() ?? 'critic-qa',
+    );
+  }
+}
+
+class StudioGitCommitInfo {
+  const StudioGitCommitInfo({
+    required this.committed,
+    this.commitOid,
+    this.shortOid,
+    this.message,
+    this.filesCommitted = 0,
+  });
+
+  final bool committed;
+  final String? commitOid;
+  final String? shortOid;
+  final String? message;
+  final int filesCommitted;
+
+  factory StudioGitCommitInfo.fromJson(Map<String, dynamic> json) {
+    return StudioGitCommitInfo(
+      committed: json['committed'] == true,
+      commitOid: json['commitOid']?.toString(),
+      shortOid: json['shortOid']?.toString(),
+      message: json['message']?.toString(),
+      filesCommitted: (json['filesCommitted'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioNeedsReviewChangeRequestInfo {
+  const StudioNeedsReviewChangeRequestInfo({
+    required this.id,
+    this.issueKey = '',
+    required this.title,
+    this.status = 'in_review',
+    this.executionMode = 'checkpoint_direct',
+    this.reviewRound = 0,
+    this.maxReviewRounds = 3,
+    this.reviewerRunning = false,
+    this.lastReviewVerdict,
+    this.lastReviewSummary,
+    this.subtasksCompleted = 0,
+    this.subtasksTotal = 0,
+    this.filesChanged = 0,
+    this.updatedAtMs = 0,
+  });
+
+  final String id;
+  final String issueKey;
+  final String title;
+  final String status;
+  final String executionMode;
+  final int reviewRound;
+  final int maxReviewRounds;
+  final bool reviewerRunning;
+  final String? lastReviewVerdict;
+  final String? lastReviewSummary;
+  final int subtasksCompleted;
+  final int subtasksTotal;
+  final int filesChanged;
+  final int updatedAtMs;
+
+  factory StudioNeedsReviewChangeRequestInfo.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    return StudioNeedsReviewChangeRequestInfo(
+      id: json['id']?.toString() ?? '',
+      issueKey: json['issueKey']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'in_review',
+      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      reviewRound: (json['reviewRound'] as num?)?.toInt() ?? 0,
+      maxReviewRounds: (json['maxReviewRounds'] as num?)?.toInt() ?? 3,
+      reviewerRunning: json['reviewerRunning'] == true,
+      lastReviewVerdict: json['lastReviewVerdict']?.toString(),
+      lastReviewSummary: json['lastReviewSummary']?.toString(),
+      subtasksCompleted: (json['subtasksCompleted'] as num?)?.toInt() ?? 0,
+      subtasksTotal: (json['subtasksTotal'] as num?)?.toInt() ?? 0,
+      filesChanged: (json['filesChanged'] as num?)?.toInt() ?? 0,
+      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioNeedsReviewInfo {
   const StudioNeedsReviewInfo({
     this.approvals = const [],
     this.questions = const [],
     this.changeRequestsInReview = const [],
+    this.changeRequests = const [],
     this.permissionRequests = const [],
   });
 
   final List<StudioNeedsReviewApprovalInfo> approvals;
   final List<StudioNeedsReviewQuestionInfo> questions;
   final List<String> changeRequestsInReview;
+  final List<StudioNeedsReviewChangeRequestInfo> changeRequests;
   final List<StudioPermissionRequestInfo> permissionRequests;
 
   int get totalCount =>
       approvals.length +
       questions.length +
-      changeRequestsInReview.length +
+      (changeRequests.isNotEmpty
+          ? changeRequests.length
+          : changeRequestsInReview.length) +
       permissionRequests.length;
 
   factory StudioNeedsReviewInfo.fromJson(Map<String, dynamic> json) {
@@ -4929,6 +5111,14 @@ class StudioNeedsReviewInfo {
           (json['changeRequestsInReview'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
               .toList(growable: false),
+      changeRequests: (json['changeRequests'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioNeedsReviewChangeRequestInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
       permissionRequests:
           (json['permissionRequests'] as List<dynamic>? ?? const [])
               .whereType<Map>()
@@ -5187,6 +5377,7 @@ class StudioCrSubtaskInfo {
     this.promptText = '',
     this.dependsOn = const [],
     this.status = 'pending',
+    this.kind = 'implementation',
     this.sortOrder = 0,
     this.jobId,
     this.threadId,
@@ -5205,6 +5396,7 @@ class StudioCrSubtaskInfo {
   final String promptText;
   final List<String> dependsOn;
   final String status;
+  final String kind;
   final int sortOrder;
   final String? jobId;
   final String? threadId;
@@ -5223,6 +5415,7 @@ class StudioCrSubtaskInfo {
     String? promptText,
     List<String>? dependsOn,
     String? status,
+    String? kind,
     int? sortOrder,
     String? jobId,
     String? threadId,
@@ -5241,6 +5434,7 @@ class StudioCrSubtaskInfo {
       promptText: promptText ?? this.promptText,
       dependsOn: dependsOn ?? this.dependsOn,
       status: status ?? this.status,
+      kind: kind ?? this.kind,
       sortOrder: sortOrder ?? this.sortOrder,
       jobId: jobId ?? this.jobId,
       threadId: threadId ?? this.threadId,
@@ -5264,6 +5458,7 @@ class StudioCrSubtaskInfo {
           .map((e) => e.toString())
           .toList(growable: false),
       status: json['status']?.toString() ?? 'pending',
+      kind: json['kind']?.toString() ?? 'implementation',
       sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
       jobId: json['jobId']?.toString(),
       threadId: json['threadId']?.toString(),
@@ -5297,6 +5492,10 @@ class StudioChangeRequestInfo {
     this.baseCheckpointId,
     this.headCheckpointId,
     this.threadId,
+    this.commitSha,
+    this.reviewRound = 0,
+    this.lastReviewVerdict,
+    this.lastReviewSummary,
     this.sortOrder = 0,
     this.subtasks = const [],
     this.totalCostUsd = 0.0,
@@ -5321,6 +5520,10 @@ class StudioChangeRequestInfo {
   final String? baseCheckpointId;
   final String? headCheckpointId;
   final String? threadId;
+  final String? commitSha;
+  final int reviewRound;
+  final String? lastReviewVerdict;
+  final String? lastReviewSummary;
   final int sortOrder;
   final List<StudioCrSubtaskInfo> subtasks;
   final double totalCostUsd;
@@ -5347,6 +5550,10 @@ class StudioChangeRequestInfo {
     String? baseCheckpointId,
     String? headCheckpointId,
     String? threadId,
+    String? commitSha,
+    int? reviewRound,
+    String? lastReviewVerdict,
+    String? lastReviewSummary,
     int? sortOrder,
     List<StudioCrSubtaskInfo>? subtasks,
     double? totalCostUsd,
@@ -5371,6 +5578,10 @@ class StudioChangeRequestInfo {
       baseCheckpointId: baseCheckpointId ?? this.baseCheckpointId,
       headCheckpointId: headCheckpointId ?? this.headCheckpointId,
       threadId: threadId ?? this.threadId,
+      commitSha: commitSha ?? this.commitSha,
+      reviewRound: reviewRound ?? this.reviewRound,
+      lastReviewVerdict: lastReviewVerdict ?? this.lastReviewVerdict,
+      lastReviewSummary: lastReviewSummary ?? this.lastReviewSummary,
       sortOrder: sortOrder ?? this.sortOrder,
       subtasks: subtasks ?? this.subtasks,
       totalCostUsd: totalCostUsd ?? this.totalCostUsd,
@@ -5401,6 +5612,10 @@ class StudioChangeRequestInfo {
       baseCheckpointId: json['baseCheckpointId']?.toString(),
       headCheckpointId: json['headCheckpointId']?.toString(),
       threadId: json['threadId']?.toString(),
+      commitSha: json['commitSha']?.toString(),
+      reviewRound: (json['reviewRound'] as num?)?.toInt() ?? 0,
+      lastReviewVerdict: json['lastReviewVerdict']?.toString(),
+      lastReviewSummary: json['lastReviewSummary']?.toString(),
       sortOrder: (json['sortOrder'] as num?)?.toInt() ?? 0,
       subtasks: (json['subtasks'] as List<dynamic>? ?? const [])
           .whereType<Map<String, dynamic>>()

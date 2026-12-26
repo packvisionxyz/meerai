@@ -59,6 +59,7 @@ class StudioDrawerPanel extends StatefulWidget {
     this.onNewTerminal,
     this.fileOpenRequest,
     this.onOpenChanges,
+    this.onOpenBoard,
     this.ideLauncher,
     this.refreshRevision = 0,
     this.onNeedsReviewCountChanged,
@@ -85,6 +86,7 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback? onNewTerminal;
   final WorkspaceFileOpenRequest? fileOpenRequest;
   final VoidCallback? onOpenChanges;
+  final VoidCallback? onOpenBoard;
   final IdeLauncher? ideLauncher;
   final int refreshRevision;
   final ValueChanged<int>? onNeedsReviewCountChanged;
@@ -199,13 +201,22 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           trailing: 'QUESTION',
           onTap: () => widget.onOpenKind(StudioDrawerTab.review),
         ),
-      for (final crId in _needsReview.changeRequestsInReview.take(4))
+      for (final cr in _needsReview.changeRequests.take(4))
         DrawerLauncherContextItem(
           icon: Icons.difference_outlined,
-          title: crId,
-          trailing: 'CR',
+          title: cr.issueKey.isNotEmpty ? '${cr.issueKey} · ${cr.title}' : cr.title,
+          subtitle: cr.lastReviewSummary,
+          trailing: cr.reviewerRunning ? 'REVIEWING' : 'CR',
           onTap: () => widget.onOpenKind(StudioDrawerTab.review),
         ),
+      if (_needsReview.changeRequests.isEmpty)
+        for (final crId in _needsReview.changeRequestsInReview.take(4))
+          DrawerLauncherContextItem(
+            icon: Icons.difference_outlined,
+            title: crId,
+            trailing: 'CR',
+            onTap: () => widget.onOpenKind(StudioDrawerTab.review),
+          ),
     ];
 
     return DrawerLauncher(
@@ -322,6 +333,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         client: widget.client,
         projectId: widget.project.id,
         refreshRevision: widget.refreshRevision,
+        onOpenBoard: widget.onOpenBoard,
         onNeedsReviewChanged: (nr) {
           _needsReview = nr;
           widget.onNeedsReviewCountChanged?.call(nr.totalCount);

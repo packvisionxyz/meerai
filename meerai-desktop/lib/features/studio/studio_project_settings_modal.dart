@@ -161,6 +161,11 @@ class _StudioProjectSettingsModalState
   final TextEditingController _budgetCapCtrl = TextEditingController();
   final TextEditingController _instructionsCtrl = TextEditingController();
   final TextEditingController _networkAllowlistCtrl = TextEditingController();
+  final TextEditingController _maxReviewRoundsCtrl = TextEditingController(text: '3');
+  String _automationMode = 'autonomous';
+  bool _autoCommit = true;
+  String _reviewerRole = 'critic-qa';
+  bool _savingAutomation = false;
   String _networkMode = 'deny';
   bool _savingNetwork = false;
   String? _installingBinaryId;
@@ -190,6 +195,7 @@ class _StudioProjectSettingsModalState
     _budgetCapCtrl.dispose();
     _instructionsCtrl.dispose();
     _networkAllowlistCtrl.dispose();
+    _maxReviewRoundsCtrl.dispose();
     super.dispose();
   }
 
@@ -260,6 +266,17 @@ class _StudioProjectSettingsModalState
         setState(() {
           _networkMode = policy.mode;
           _networkAllowlistCtrl.text = policy.allowlist.join('\n');
+        });
+      }
+    } catch (_) {}
+    try {
+      final auto = await client.getProjectAutomationPolicy(widget.project.id);
+      if (mounted) {
+        setState(() {
+          _automationMode = auto.mode;
+          _autoCommit = auto.autoCommit;
+          _maxReviewRoundsCtrl.text = '${auto.maxReviewRounds}';
+          _reviewerRole = auto.reviewerRole;
         });
       }
     } catch (_) {}
@@ -416,6 +433,38 @@ class _StudioProjectSettingsModalState
       if (!mounted) return;
       _instructionsCtrl.text = doc.content;
     } catch (_) {}
+  }
+
+  Future<void> _saveAutomationPolicy() async {
+    final client = widget.client;
+    if (client == null || _savingAutomation) return;
+    final rounds = (int.tryParse(_maxReviewRoundsCtrl.text.trim()) ?? 3).clamp(1, 10);
+    setState(() {
+      _savingAutomation = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final saved = await client.updateProjectAutomationPolicy(
+        widget.project.id,
+        mode: _automationMode,
+        autoCommit: _autoCommit,
+        maxReviewRounds: rounds,
+        reviewerRole: _reviewerRole,
+      );
+      if (!mounted) return;
+      setState(() {
+        _automationMode = saved.mode;
+        _autoCommit = saved.autoCommit;
+        _maxReviewRoundsCtrl.text = '${saved.maxReviewRounds}';
+        _reviewerRole = saved.reviewerRole;
+        _status = 'Saved review automation policy.';
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _savingAutomation = false);
+    }
   }
 
   Future<void> _saveGovernance() async {
@@ -1143,6 +1192,108 @@ class _StudioProjectSettingsModalState
                     decoration: const InputDecoration(
                       hintText: 'e.g. 25.00',
                     ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          SettingsGroup(
+            title: 'Review & Automation',
+            children: [
+              SettingsRow(
+                title: 'Automation Mode',
+                subtitle:
+                    'Autonomous runs AI review, loops fixes, applies, and optionally commits.',
+                trailing: SizedBox(
+                  width: 220,
+                  child: DropdownButtonFormField<String>(
+                    key: const Key('studio-automation-mode-dropdown'),
+                    initialValue: _automationMode,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'autonomous',
+                        child: Text('Autonomous'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'review_only',
+                        child: Text('Review Only'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'manual',
+                        child: Text('Manual'),
+                      ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _automationMode = val);
+                    },
+                  ),
+                ),
+              ),
+              SettingsRow(
+                title: 'Auto-Commit Touched Files',
+                subtitle:
+                    'Commit only files modified by the ticket (plus studio/plan.json) when approved.',
+                trailing: Switch(
+                  key: const Key('studio-automation-autocommit-switch'),
+                  value: _autoCommit,
+                  onChanged: _automationMode == 'autonomous'
+                      ? (val) => setState(() => _autoCommit = val)
+                      : null,
+                ),
+              ),
+              SettingsRow(
+                title: 'Max Review Rounds',
+                subtitle:
+                    'Maximum auto-fix rounds before escalating to human Needs Review (1–10).',
+                trailing: SizedBox(
+                  width: 100,
+                  child: TextField(
+                    key: const Key('studio-automation-rounds-field'),
+                    controller: _maxReviewRoundsCtrl,
+                    keyboardType: TextInputType.number,
+                    style: AppTypography.monoStyle(12.5),
+                  ),
+                ),
+              ),
+              SettingsRow(
+                title: 'Reviewer Role',
+                subtitle: 'Read-only worker role that reviews completed tickets.',
+                trailing: SizedBox(
+                  width: 220,
+                  child: DropdownButtonFormField<String>(
+                    key: const Key('studio-automation-reviewer-dropdown'),
+                    initialValue: _workers.any((w) => w.roleId == _reviewerRole)
+                        ? _reviewerRole
+                        : 'critic-qa',
+                    items: [
+                      if (!_workers.any((w) => w.roleId == 'critic-qa'))
+                        const DropdownMenuItem(
+                          value: 'critic-qa',
+                          child: Text('critic-qa'),
+                        ),
+                      for (final w in _workers)
+                        DropdownMenuItem(
+                          value: w.roleId,
+                          child: Text(w.roleId),
+                        ),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setState(() => _reviewerRole = val);
+                    },
+                  ),
+                ),
+              ),
+              Padding(
+                padding: AppInsets.card,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    key: const Key('studio-automation-save-btn'),
+                    onPressed: _savingAutomation
+                        ? null
+                        : () => unawaited(_saveAutomationPolicy()),
+                    child: Text(_savingAutomation ? 'Saving…' : 'Save Automation'),
                   ),
                 ),
               ),

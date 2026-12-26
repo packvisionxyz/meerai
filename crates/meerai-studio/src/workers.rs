@@ -281,6 +281,39 @@ impl StudioEngine {
         })
     }
 
+    pub fn get_project_automation_policy(
+        &self,
+        project_id: &str,
+    ) -> Result<meerai_store::StudioAutomationPolicy, StudioError> {
+        let project = self.get_project(project_id)?;
+        Ok(project
+            .automation_policy
+            .map(meerai_store::StudioAutomationPolicy::normalized)
+            .unwrap_or_default())
+    }
+
+    pub fn update_project_automation_policy(
+        &self,
+        project_id: &str,
+        policy: meerai_store::StudioAutomationPolicy,
+    ) -> Result<meerai_store::StudioAutomationPolicy, StudioError> {
+        let normalized = policy.normalized();
+        let spec = self.resolve_worker_role(project_id, &normalized.reviewer_role)?;
+        let effective = meerai_store::StudioAutomationPolicy {
+            reviewer_role: spec.role_id,
+            ..normalized
+        };
+        let _ = self
+            .store()
+            .studio()
+            .set_project_automation_policy(project_id, &effective)?
+            .ok_or_else(|| StudioError::NotFound(format!("studio project '{project_id}'")))?;
+        self.emit(StudioEvent::ProjectUpdated {
+            project_id: project_id.to_string(),
+        });
+        Ok(effective)
+    }
+
     pub fn update_project_governance(
         &self,
         project_id: &str,
@@ -1199,8 +1232,22 @@ impl StudioEngine {
     }
 
     pub fn spawn_job_execution(&self, project_id: String, job_id: String) {
+        struct LiveJobGuard {
+            engine: StudioEngine,
+            job_id: String,
+        }
+        impl Drop for LiveJobGuard {
+            fn drop(&mut self) {
+                self.engine.unmark_job_live(&self.job_id);
+            }
+        }
+        self.mark_job_live(&job_id);
         let engine = self.clone();
         tokio::spawn(async move {
+            let _guard = LiveJobGuard {
+                engine: engine.clone(),
+                job_id: job_id.clone(),
+            };
             let _ = engine.run_job_background(&project_id, &job_id).await;
         });
     }
@@ -1625,7 +1672,7 @@ impl StudioEngine {
         Ok(())
     }
 
-    fn advance_cr_dag_after_subtask(
+    pub(crate) fn advance_cr_dag_after_subtask(
         &self,
         project_id: &str,
         cr_id: &str,
@@ -1635,22 +1682,57 @@ impl StudioEngine {
         worktree_path: Option<&str>,
     ) {
         use crate::board_store::{
-            StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtaskPatch,
-            StudioSubtaskStatus,
+            NewStudioCrSubtask, StudioChangeRequestPatch, StudioChangeRequestStatus,
+            StudioCrSubtaskPatch, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
         };
+        use meerai_store::StudioReviewAutomationMode;
         let _ = self.update_cr_subtask(
             project_id,
             subtask_id,
             StudioCrSubtaskPatch {
                 status: Some(status),
-                handoff_note: note.map(Some),
+                handoff_note: note.clone().map(Some),
                 ..Default::default()
             },
         );
-        let Ok(subtasks) = self.list_cr_subtasks(project_id, cr_id) else {
+        let Ok((cr, subtasks)) = self.get_change_request_detail(project_id, cr_id) else {
             return;
         };
+        let finished_st = subtasks.iter().find(|s| s.id == subtask_id).cloned();
+        let finished_kind = finished_st
+            .as_ref()
+            .map(|s| s.kind)
+            .unwrap_or(StudioSubtaskKind::Implementation);
+
+        let escalate_to_human = |summary: String| {
+            let _ = self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
+                    last_review_summary: Some(Some(summary.clone())),
+                    actor: Some("reviewer".to_string()),
+                    ..Default::default()
+                },
+            );
+            self.append_cr_log(cr_id, "decision", "reviewer", summary);
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+            });
+            self.try_start_next_queued_cr(project_id);
+        };
+
         if status == StudioSubtaskStatus::Failed {
+            if finished_kind == StudioSubtaskKind::Review {
+                let err_detail = note.unwrap_or_else(|| "unknown error".to_string());
+                escalate_to_human(format!(
+                    "Automated review failed; operator review required: {err_detail}"
+                ));
+                return;
+            }
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
                 change_request_id: cr_id.to_string(),
@@ -1658,6 +1740,7 @@ impl StudioEngine {
             });
             return;
         }
+
         let completed_ids: std::collections::HashSet<&str> = subtasks
             .iter()
             .filter(|s| s.status == StudioSubtaskStatus::Completed)
@@ -1689,7 +1772,9 @@ impl StudioEngine {
                         ..Default::default()
                     },
                 );
-                self.spawn_job_execution(project_id.to_string(), job.id);
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    self.spawn_job_execution(project_id.to_string(), job.id);
+                }
                 dispatched_any = true;
             }
         }
@@ -1699,26 +1784,236 @@ impl StudioEngine {
                 .iter()
                 .all(|s| s.status == StudioSubtaskStatus::Completed)
         {
-            let _ = self.store_update_change_request(
-                project_id,
-                cr_id,
-                StudioChangeRequestPatch {
-                    status: Some(StudioChangeRequestStatus::InReview),
-                    ..Default::default()
-                },
-            );
-            self.append_cr_log(
-                cr_id,
-                "info",
-                "scheduler",
-                "All subtasks completed; moved to In Review",
-            );
-            self.emit(StudioEvent::ChangeRequestUpdated {
-                project_id: project_id.to_string(),
-                change_request_id: cr_id.to_string(),
-                status: StudioChangeRequestStatus::InReview.as_str().to_string(),
-            });
-            self.try_start_next_queued_cr(project_id);
+            let policy = self
+                .get_project_automation_policy(project_id)
+                .unwrap_or_default();
+
+            if finished_kind != StudioSubtaskKind::Review {
+                match policy.mode {
+                    StudioReviewAutomationMode::Manual => {
+                        let _ = self.store_update_change_request(
+                            project_id,
+                            cr_id,
+                            StudioChangeRequestPatch {
+                                status: Some(StudioChangeRequestStatus::InReview),
+                                actor: Some("scheduler".to_string()),
+                                ..Default::default()
+                            },
+                        );
+                        self.append_cr_log(
+                            cr_id,
+                            "info",
+                            "scheduler",
+                            "All subtasks completed; moved to In Review",
+                        );
+                        self.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: project_id.to_string(),
+                            change_request_id: cr_id.to_string(),
+                            status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+                        });
+                        self.try_start_next_queued_cr(project_id);
+                    }
+                    StudioReviewAutomationMode::ReviewOnly
+                    | StudioReviewAutomationMode::Autonomous => {
+                        if cr.review_round >= policy.max_review_rounds {
+                            escalate_to_human(format!(
+                                "Reached maximum automated review rounds ({}/{}); operator review required.",
+                                cr.review_round, policy.max_review_rounds
+                            ));
+                        } else if let Err(err) =
+                            self.trigger_cr_review(project_id, cr_id, "scheduler")
+                        {
+                            escalate_to_human(format!(
+                                "Could not start automated review; operator review required: {err}"
+                            ));
+                        }
+                    }
+                }
+                return;
+            }
+
+            let outcome = finished_st
+                .as_ref()
+                .and_then(|s| s.review_outcome.clone())
+                .or_else(|| parse_cr_review_outcome_from_text(note.as_deref()));
+            let Some(outcome) = outcome else {
+                escalate_to_human(
+                    "Automated reviewer did not return a structured verdict; operator review required."
+                        .to_string(),
+                );
+                return;
+            };
+
+            match outcome.verdict {
+                StudioReviewVerdict::Approved => {
+                    let _ = self.store_update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::InReview),
+                            last_review_verdict: Some(Some(StudioReviewVerdict::Approved)),
+                            last_review_summary: Some(Some(outcome.summary.clone())),
+                            actor: Some("reviewer".to_string()),
+                            ..Default::default()
+                        },
+                    );
+                    self.append_cr_log(
+                        cr_id,
+                        "decision",
+                        "reviewer",
+                        format!("AI review approved: {}", outcome.summary),
+                    );
+                    if policy.mode == StudioReviewAutomationMode::Autonomous {
+                        if let Err(err) = self.apply_change_request_with_options(
+                            project_id,
+                            cr_id,
+                            policy.auto_commit,
+                            "reviewer",
+                        ) {
+                            escalate_to_human(format!(
+                                "Approved by reviewer, but auto-apply failed: {err}"
+                            ));
+                        }
+                    } else {
+                        self.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: project_id.to_string(),
+                            change_request_id: cr_id.to_string(),
+                            status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+                        });
+                        self.try_start_next_queued_cr(project_id);
+                    }
+                }
+                StudioReviewVerdict::ChangesRequested => {
+                    if cr.review_round < policy.max_review_rounds {
+                        let fix_role = subtasks
+                            .iter()
+                            .rev()
+                            .find(|s| s.kind != StudioSubtaskKind::Review)
+                            .map(|s| s.role_id.clone())
+                            .or_else(|| cr.assignee.clone())
+                            .unwrap_or_else(|| "director".to_string());
+                        let mut fix_prompt = vec![format!(
+                            "Address the automated QA review feedback for Change Request {} ({}).",
+                            cr.issue_key, cr.title
+                        )];
+                        if !cr.brief.trim().is_empty() {
+                            fix_prompt.push(format!("Original brief:\n{}", cr.brief.trim()));
+                        }
+                        if !cr.acceptance_criteria.is_empty() {
+                            let criteria = cr
+                                .acceptance_criteria
+                                .iter()
+                                .map(|c| format!("- {c}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            fix_prompt.push(format!("Acceptance Criteria:\n{criteria}"));
+                        }
+                        fix_prompt.push(format!("Reviewer summary:\n{}", outcome.summary));
+                        if !outcome.feedback.is_empty() {
+                            let items = outcome
+                                .feedback
+                                .iter()
+                                .map(|f| format!("- {f}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            fix_prompt.push(format!("Required fixes:\n{items}"));
+                        }
+                        let st_id = new_prefixed_subtask_id();
+                        let created = self.create_cr_subtask(
+                            project_id,
+                            NewStudioCrSubtask {
+                                id: st_id,
+                                change_request_id: cr_id.to_string(),
+                                project_id: project_id.to_string(),
+                                role_id: fix_role.clone(),
+                                title: format!("Fix Review Feedback (Round {})", cr.review_round),
+                                prompt_text: fix_prompt.join("\n\n"),
+                                depends_on: Vec::new(),
+                                status: StudioSubtaskStatus::Pending,
+                                kind: StudioSubtaskKind::Fix,
+                                sort_order: None,
+                                job_id: None,
+                                thread_id: None,
+                                output_paths: Vec::new(),
+                                handoff_note: None,
+                            },
+                        );
+                        match created {
+                            Ok(fix_st) => {
+                                let _ = self.store_update_change_request(
+                                    project_id,
+                                    cr_id,
+                                    StudioChangeRequestPatch {
+                                        status: Some(StudioChangeRequestStatus::InProgress),
+                                        last_review_verdict: Some(Some(
+                                            StudioReviewVerdict::ChangesRequested,
+                                        )),
+                                        last_review_summary: Some(Some(outcome.summary.clone())),
+                                        actor: Some("reviewer".to_string()),
+                                        ..Default::default()
+                                    },
+                                );
+                                self.append_cr_log(
+                                    cr_id,
+                                    "decision",
+                                    "reviewer",
+                                    format!(
+                                        "Requested changes (round {}/{}); dispatched fix to {fix_role}: {}",
+                                        cr.review_round, policy.max_review_rounds, outcome.summary
+                                    ),
+                                );
+                                if let Ok(job) = self.dispatch_cr_subtask_job(
+                                    project_id,
+                                    cr_id,
+                                    &fix_st.id,
+                                    &fix_st.role_id,
+                                    &fix_st.prompt_text,
+                                    worktree_path,
+                                    true,
+                                ) {
+                                    let _ = self.update_cr_subtask(
+                                        project_id,
+                                        &fix_st.id,
+                                        StudioCrSubtaskPatch {
+                                            status: Some(StudioSubtaskStatus::Running),
+                                            job_id: Some(Some(job.id.clone())),
+                                            ..Default::default()
+                                        },
+                                    );
+                                    if tokio::runtime::Handle::try_current().is_ok() {
+                                        self.spawn_job_execution(project_id.to_string(), job.id);
+                                    }
+                                }
+                                self.emit(StudioEvent::ChangeRequestUpdated {
+                                    project_id: project_id.to_string(),
+                                    change_request_id: cr_id.to_string(),
+                                    status: StudioChangeRequestStatus::InProgress
+                                        .as_str()
+                                        .to_string(),
+                                });
+                            }
+                            Err(err) => {
+                                escalate_to_human(format!(
+                                    "Reviewer requested changes, but dispatching fix failed: {err}"
+                                ));
+                            }
+                        }
+                    } else {
+                        let extra = if outcome.feedback.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Feedback: {}", outcome.feedback.join("; "))
+                        };
+                        escalate_to_human(format!(
+                            "Max automated review rounds reached ({}/{}): {}{extra}",
+                            cr.review_round, policy.max_review_rounds, outcome.summary
+                        ));
+                    }
+                }
+                StudioReviewVerdict::Escalated => {
+                    escalate_to_human(outcome.summary);
+                }
+            }
         } else {
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
@@ -1887,6 +2182,90 @@ fn new_job_id() -> Result<String, StudioError> {
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("sjob_{hex}"))
+}
+
+fn new_prefixed_subtask_id() -> String {
+    let mut bytes = [0u8; 8];
+    let _ = getrandom::fill(&mut bytes);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("sst_{hex}")
+}
+
+pub(crate) fn parse_cr_review_outcome_from_text(
+    raw: Option<&str>,
+) -> Option<crate::board_store::StudioCrReviewOutcome> {
+    use crate::board_store::{StudioCrReviewOutcome, StudioReviewVerdict};
+    let text = raw?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    let stripped = text
+        .strip_prefix("```json")
+        .or_else(|| text.strip_prefix("```"))
+        .map(str::trim)
+        .and_then(|s| s.strip_suffix("```").map(str::trim))
+        .unwrap_or(text);
+    candidates.push(stripped);
+    if let (Some(start), Some(end)) = (text.rfind('{'), text.rfind('}'))
+        && start <= end
+    {
+        candidates.push(&text[start..=end]);
+    }
+    let mut search_from = 0usize;
+    while let Some(rel_start) = text[search_from..].find('{') {
+        let start = search_from + rel_start;
+        if let Some(rel_end) = text[start..].find('}') {
+            let end = start + rel_end;
+            candidates.push(&text[start..=end]);
+            search_from = end + 1;
+        } else {
+            break;
+        }
+    }
+    for slice in candidates.into_iter().rev() {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(slice) else {
+            continue;
+        };
+        let Some(raw_verdict) = val.get("verdict").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let verdict = match raw_verdict.trim().to_ascii_lowercase().as_str() {
+            "approve" | "approved" => StudioReviewVerdict::Approved,
+            "request_changes" | "changes_requested" => StudioReviewVerdict::ChangesRequested,
+            "escalate" | "escalated" => StudioReviewVerdict::Escalated,
+            _ => continue,
+        };
+        let summary = val
+            .get("summary")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(match verdict {
+                StudioReviewVerdict::Approved => "Approved by automated reviewer.",
+                StudioReviewVerdict::ChangesRequested => "Changes requested by automated reviewer.",
+                StudioReviewVerdict::Escalated => "Escalated for operator review.",
+            })
+            .to_string();
+        let feedback = val
+            .get("feedback")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
+            .unwrap_or_default();
+        return Some(StudioCrReviewOutcome {
+            verdict,
+            summary,
+            feedback,
+        });
+    }
+    None
 }
 
 fn role_tier_for(role_id: &str) -> &'static str {

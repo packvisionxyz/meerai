@@ -24,10 +24,10 @@ pub use checkpoints::{
 };
 pub use diff::{
     DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView, UnifiedLine, UnifiedLineKind,
-    WorkspaceGitChangesReport, build_edit_diff, build_file_diff, current_branch, diff_counts,
-    diff_texts, diff_workspace_git_file, is_git_repo, list_git_changes, list_workspace_git_changes,
-    parse_unified_diff, stage_file, stage_workspace_git_file, tool_edit_diff, unstage_file,
-    validate_safe_git_rel_path,
+    WorkspaceGitChangesReport, WorkspaceGitCommitReport, build_edit_diff, build_file_diff,
+    commit_workspace_changes, current_branch, diff_counts, diff_texts, diff_workspace_git_file,
+    is_git_repo, list_git_changes, list_workspace_git_changes, parse_unified_diff, stage_file,
+    stage_workspace_git_file, tool_edit_diff, unstage_file, validate_safe_git_rel_path,
 };
 pub use git_init::{
     WorkspaceGitAuthor, detect_default_git_author, ensure_gitkeep_if_empty, init_workspace_git_repo,

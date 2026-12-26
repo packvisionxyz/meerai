@@ -97,6 +97,7 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
     if let Ok(projects) = engine.list_projects() {
         for project in projects {
             let _ = engine.start_project_watcher(&project.id, None);
+            let _ = engine.resume_active_change_requests(&project.id);
         }
     }
 

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, TransactionBehavior};
 
-const VERSION: i64 = 21;
+const VERSION: i64 = 22;
 
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (
@@ -108,6 +108,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         21,
         "migrate SQLite store schema to v21",
         include_str!("migrations/v21.sql"),
+    ),
+    (
+        22,
+        "migrate SQLite store schema to v22",
+        include_str!("migrations/v22.sql"),
     ),
 ];
 

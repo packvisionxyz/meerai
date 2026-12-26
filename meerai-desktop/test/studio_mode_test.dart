@@ -5162,6 +5162,121 @@ void registerStudioUpgradeTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'StudioReviewDrawerTab renders rich CR cards, expands diff, and runs Apply & Commit and AI Review',
+    (tester) async {
+      final client = _AutoReviewMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioReviewDrawerTab(
+              client: client,
+              projectId: 'stu_ar',
+              onOpenBoard: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Needs Review (1)'), findsOneWidget);
+      expect(find.text('GAM-101 · Add hero shader'), findsOneWidget);
+      expect(find.text('AI Approved'), findsOneWidget);
+      expect(find.text('Verified shader and tests pass.'), findsOneWidget);
+      expect(
+        find.textContaining('2 file(s) · 2/2 subtasks · Round 1/3'),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-diff-cr_ar')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.diffCalls, 1);
+      expect(find.textContaining('src/hero.wgsl'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-review-cr_ar')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.reviewedCrIds, ['cr_ar']);
+
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-apply-commit-cr_ar')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.appliedCalls, [(crId: 'cr_ar', commit: true)]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StudioProjectSettingsModal loads and saves Review & Automation policy',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _AutoReviewMockStudioApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioProjectSettingsModal(
+              client: client,
+              project: _AutoReviewMockStudioApiClient._project,
+              initialSection: StudioSettingsSection.governance,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Review & Automation'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-automation-mode-dropdown')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-automation-autocommit-switch')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-automation-rounds-field')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('studio-automation-rounds-field')),
+        '5',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-automation-autocommit-switch')),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-automation-save-btn')),
+      );
+      await tester.tap(find.byKey(const Key('studio-automation-save-btn')));
+      await tester.pumpAndSettle();
+
+      expect(client.savedAutomation, isNotNull);
+      expect(client.savedAutomation!.mode, 'autonomous');
+      expect(client.savedAutomation!.autoCommit, isFalse);
+      expect(client.savedAutomation!.maxReviewRounds, 5);
+      expect(client.savedAutomation!.reviewerRole, 'critic-qa');
+      expect(find.text('Saved review automation policy.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _JiraBoardMockClient extends StudioApiClient {
@@ -6318,8 +6433,9 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
   @override
   Future<StudioChangeRequestInfo> applyChangeRequest(
     String projectId,
-    String crId,
-  ) async {
+    String crId, {
+    bool commit = false,
+  }) async {
     appliedCrId = crId;
     _crStatus = 'applied';
     return StudioChangeRequestInfo(
@@ -6641,4 +6757,178 @@ class _LiveBoardSseMockClient extends StudioApiClient {
     unawaited(_events.close());
     super.dispose();
   }
+}
+
+class _AutoReviewMockStudioApiClient extends StudioApiClient {
+  _AutoReviewMockStudioApiClient({required super.target});
+
+  static const _project = StudioProjectInfo(
+    id: 'stu_ar',
+    rootPath: '/tmp/auto-review-proj',
+    name: 'Auto Review Proj',
+    studioKind: 'game',
+    modules: ['game'],
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  );
+
+  int diffCalls = 0;
+  final List<String> reviewedCrIds = [];
+  final List<({String crId, bool commit})> appliedCalls = [];
+  StudioAutomationPolicyInfo _policy = const StudioAutomationPolicyInfo(
+    mode: 'autonomous',
+    autoCommit: true,
+    maxReviewRounds: 3,
+    reviewerRole: 'critic-qa',
+  );
+  StudioAutomationPolicyInfo? savedAutomation;
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
+    return const StudioNeedsReviewInfo(
+      changeRequestsInReview: ['cr_ar'],
+      changeRequests: [
+        StudioNeedsReviewChangeRequestInfo(
+          id: 'cr_ar',
+          issueKey: 'GAM-101',
+          title: 'Add hero shader',
+          status: 'in_review',
+          executionMode: 'git_worktree',
+          reviewRound: 1,
+          maxReviewRounds: 3,
+          reviewerRunning: false,
+          lastReviewVerdict: 'approved',
+          lastReviewSummary: 'Verified shader and tests pass.',
+          subtasksCompleted: 2,
+          subtasksTotal: 2,
+          filesChanged: 2,
+          updatedAtMs: 100,
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<StudioCrDiffInfo> diffChangeRequest(
+    String projectId,
+    String crId, {
+    bool includePatch = true,
+  }) async {
+    diffCalls += 1;
+    return const StudioCrDiffInfo(
+      changeRequestId: 'cr_ar',
+      executionMode: 'git_worktree',
+      filesChanged: 1,
+      files: [
+        StudioCrDiffFileInfo(
+          path: 'src/hero.wgsl',
+          kind: 'added',
+          addedLines: 12,
+          deletedLines: 0,
+        ),
+      ],
+      patch: '+@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> triggerChangeRequestReview(
+    String projectId,
+    String crId,
+  ) async {
+    reviewedCrIds.add(crId);
+    return const StudioChangeRequestInfo(
+      id: 'cr_ar',
+      projectId: 'stu_ar',
+      issueKey: 'GAM-101',
+      title: 'Add hero shader',
+      status: 'in_review',
+      reviewRound: 2,
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> applyChangeRequest(
+    String projectId,
+    String crId, {
+    bool commit = false,
+  }) async {
+    appliedCalls.add((crId: crId, commit: commit));
+    return const StudioChangeRequestInfo(
+      id: 'cr_ar',
+      projectId: 'stu_ar',
+      issueKey: 'GAM-101',
+      title: 'Add hero shader',
+      status: 'applied',
+      commitSha: 'abcdef1234567890',
+    );
+  }
+
+  @override
+  Future<ProvidersCatalog> fetchProvidersCatalog() async {
+    return const ProvidersCatalog(providers: []);
+  }
+
+  @override
+  Future<List<StudioCustomToolInfo>> listCustomTools(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioSkillInfo>> listProjectSkills(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async =>
+      const [];
+
+  @override
+  Future<StudioNetworkPolicyInfo> getProjectNetworkPolicy(
+    String projectId,
+  ) async => const StudioNetworkPolicyInfo(mode: 'deny', allowlist: []);
+
+  @override
+  Future<StudioAutomationPolicyInfo> getProjectAutomationPolicy(
+    String projectId,
+  ) async => _policy;
+
+  @override
+  Future<StudioAutomationPolicyInfo> updateProjectAutomationPolicy(
+    String projectId, {
+    required String mode,
+    required bool autoCommit,
+    required int maxReviewRounds,
+    required String reviewerRole,
+  }) async {
+    final next = StudioAutomationPolicyInfo(
+      mode: mode,
+      autoCommit: autoCommit,
+      maxReviewRounds: maxReviewRounds,
+      reviewerRole: reviewerRole,
+    );
+    _policy = next;
+    savedAutomation = next;
+    return next;
+  }
+
+  @override
+  Future<List<StudioBinaryStatusInfo>> listProjectBinaries(
+    String projectId,
+  ) async => const [];
+
+  @override
+  Future<List<StudioPermissionRequestInfo>> listPermissionRequests(
+    String projectId, {
+    bool pendingOnly = true,
+  }) async => const [];
+
+  @override
+  Future<StudioRoleInstructionsInfo> getRoleInstructions(
+    String projectId,
+    String roleId,
+  ) async => StudioRoleInstructionsInfo(
+    projectId: projectId,
+    roleId: roleId,
+    relPath: 'studio/prompts/$roleId.md',
+    content: '',
+  );
 }

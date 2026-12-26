@@ -7,9 +7,9 @@ use meerai_store::{StudioAssetEdge, StudioEdgeRelation, StudioModule, StudioThre
 
 use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioChangeRequestPatch,
-    StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity, StudioSubtaskStatus,
-    StudioTicketOrigin,
+    StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioExecutionMode,
+    StudioIssuePriority, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity,
+    StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
 };
 use meerai_studio_core::extended::{
     parse_comic_book, parse_course_doc, validate_comic_book, validate_course_doc,
@@ -339,6 +339,32 @@ impl StudioToolset {
                         "depends_on": {"type": "array", "items": {"type": "string"}}
                     },
                     "required": ["change_request_id", "prompt_text"]
+                }),
+            ),
+            tool_def(
+                "studio_diff_change_request",
+                "Inspect changed files and optional unified patch for a change request.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "include_patch": {"type": "boolean"}
+                    },
+                    "required": ["change_request_id"]
+                }),
+            ),
+            tool_def(
+                "studio_submit_cr_review",
+                "Submit an automated QA review verdict (approve or request_changes) for a change request.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "verdict": {"type": "string", "enum": ["approve", "request_changes"]},
+                        "summary": {"type": "string"},
+                        "feedback": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["change_request_id", "verdict", "summary"]
                 }),
             ),
             tool_def(
@@ -705,6 +731,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         "studio_reindex"
         | "studio_link_project"
         | "studio_create_review"
+        | "studio_submit_cr_review"
         | "studio_checkpoint_create"
         | "studio_checkpoint_restore"
         | "studio_create_milestone"
@@ -732,7 +759,8 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
     if fn_name == "studio_request_permission" {
         return false;
     }
-    tool_effect(fn_name) == EffectClass::Read || fn_name == "studio_create_review"
+    tool_effect(fn_name) == EffectClass::Read
+        || matches!(fn_name, "studio_create_review" | "studio_submit_cr_review")
 }
 
 pub fn studio_lazy_toolset(engine: StudioEngine, project_id: impl Into<String>) -> LazyToolset {
@@ -1175,6 +1203,7 @@ impl Toolset for StudioToolset {
                                             prompt_text,
                                             depends_on,
                                             status: StudioSubtaskStatus::Pending,
+                                            kind: StudioSubtaskKind::Implementation,
                                             sort_order: None,
                                             job_id: None,
                                             thread_id: None,
@@ -1490,6 +1519,7 @@ impl Toolset for StudioToolset {
                                 prompt_text,
                                 depends_on,
                                 status: StudioSubtaskStatus::Pending,
+                                kind: StudioSubtaskKind::Review,
                                 sort_order: None,
                                 job_id: None,
                                 thread_id: None,
@@ -1714,6 +1744,123 @@ impl Toolset for StudioToolset {
                     .list_reviews(&self.project_id, None)
                     .map(|reviews| json!({ "reviews": reviews }))
                     .map_err(|e| e.to_string()),
+                "studio_diff_change_request" => {
+                    let cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if cr_id.is_empty() {
+                        Err("change_request_id is required".to_string())
+                    } else {
+                        let include_patch = parsed
+                            .get("include_patch")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(true);
+                        self.engine
+                            .diff_change_request(&self.project_id, cr_id, include_patch)
+                            .map(|diff| serde_json::to_value(diff).unwrap_or_else(|_| json!({})))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_submit_cr_review" => {
+                    let cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let raw_verdict = parsed
+                        .get("verdict")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let summary = parsed
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let feedback: Vec<String> = parsed
+                        .get("feedback")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let verdict = match raw_verdict.as_str() {
+                        "approve" | "approved" => StudioReviewVerdict::Approved,
+                        "request_changes" | "changes_requested" => {
+                            StudioReviewVerdict::ChangesRequested
+                        }
+                        other => {
+                            return Err(format!(
+                                "invalid verdict '{other}'; expected 'approve' or 'request_changes'"
+                            ));
+                        }
+                    };
+                    if cr_id.is_empty() {
+                        Err("change_request_id is required".to_string())
+                    } else if summary.is_empty() {
+                        Err("summary is required".to_string())
+                    } else {
+                        let (_, subtasks) = self
+                            .engine
+                            .get_change_request_detail(&self.project_id, cr_id)
+                            .map_err(|e| e.to_string())?;
+                        let outcome = StudioCrReviewOutcome {
+                            verdict,
+                            summary: summary.to_string(),
+                            feedback,
+                        };
+                        if let Some(review_st) = subtasks.iter().rev().find(|st| {
+                            st.kind == StudioSubtaskKind::Review
+                                && st.status == StudioSubtaskStatus::Running
+                        }) {
+                            let _ = self.engine.update_cr_subtask(
+                                &self.project_id,
+                                &review_st.id,
+                                StudioCrSubtaskPatch {
+                                    review_outcome: Some(Some(outcome.clone())),
+                                    actor: Some(self.role_id.clone()),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        let _ = self.engine.store_update_change_request(
+                            &self.project_id,
+                            cr_id,
+                            StudioChangeRequestPatch {
+                                last_review_verdict: Some(Some(verdict)),
+                                last_review_summary: Some(Some(summary.to_string())),
+                                actor: Some(self.role_id.clone()),
+                                ..Default::default()
+                            },
+                        );
+                        self.engine.append_cr_log(
+                            cr_id,
+                            "decision",
+                            &self.role_id,
+                            format!("Review verdict ({}): {summary}", verdict.as_str()),
+                        );
+                        self.engine
+                            .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
+                                project_id: self.project_id.clone(),
+                                change_request_id: cr_id.to_string(),
+                                status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+                            });
+                        Ok(json!({
+                            "recorded": true,
+                            "changeRequestId": cr_id,
+                            "verdict": verdict.as_str(),
+                            "summary": summary,
+                        }))
+                    }
+                }
                 "studio_create_review" => {
                     let asset_id = parsed
                         .get("asset_id")
@@ -3097,6 +3244,8 @@ mod tests {
             .unwrap();
         let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
         assert!(ro.contain("studio_create_review"));
+        assert!(ro.contain("studio_diff_change_request"));
+        assert!(ro.contain("studio_submit_cr_review"));
         assert!(ro.contain("studio_list_snapshots"));
         assert!(!ro.contain("studio_apply_codegen"));
         assert!(!ro.contain("studio_capture_turntable"));

@@ -1762,6 +1762,63 @@ pub struct StudioNeedsReviewQuestionDto {
     pub questions: Vec<StudioChatQuestionPromptDto>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioAutomationPolicyDto {
+    pub mode: String,
+    pub auto_commit: bool,
+    pub max_review_rounds: u32,
+    pub reviewer_role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudioAutomationPolicyRequest {
+    pub mode: String,
+    #[serde(default = "default_true_flag")]
+    pub auto_commit: bool,
+    #[serde(default = "default_max_review_rounds_dto")]
+    pub max_review_rounds: u32,
+    #[serde(default = "default_reviewer_role_dto")]
+    pub reviewer_role: String,
+}
+
+fn default_max_review_rounds_dto() -> u32 {
+    3
+}
+
+fn default_reviewer_role_dto() -> String {
+    "critic-qa".to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioNeedsReviewChangeRequestDto {
+    pub id: String,
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub execution_mode: String,
+    #[serde(default)]
+    pub review_round: u32,
+    #[serde(default = "default_max_review_rounds_dto")]
+    pub max_review_rounds: u32,
+    #[serde(default)]
+    pub reviewer_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_summary: Option<String>,
+    #[serde(default)]
+    pub subtasks_completed: usize,
+    #[serde(default)]
+    pub subtasks_total: usize,
+    #[serde(default)]
+    pub files_changed: usize,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioNeedsReviewResponse {
@@ -1771,6 +1828,8 @@ pub struct StudioNeedsReviewResponse {
     pub questions: Vec<StudioNeedsReviewQuestionDto>,
     #[serde(default)]
     pub change_requests_in_review: Vec<String>,
+    #[serde(default)]
+    pub change_requests: Vec<StudioNeedsReviewChangeRequestDto>,
     #[serde(default)]
     pub permission_requests: Vec<StudioPermissionRequestDto>,
 }
@@ -1964,6 +2023,8 @@ pub struct StudioCrSubtaskDto {
     #[serde(default)]
     pub depends_on: Vec<String>,
     pub status: String,
+    #[serde(default = "default_subtask_kind_str")]
+    pub kind: String,
     #[serde(default)]
     pub sort_order: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2021,6 +2082,10 @@ fn default_ticket_origin_str() -> String {
     "operator".to_string()
 }
 
+fn default_subtask_kind_str() -> String {
+    "implementation".to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChangeRequestDto {
@@ -2052,6 +2117,14 @@ pub struct StudioChangeRequestDto {
     pub head_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub review_round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_verdict: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review_summary: Option<String>,
     #[serde(default)]
     pub sort_order: i64,
     #[serde(default)]
@@ -2182,6 +2255,34 @@ fn default_issue_priority_str() -> String {
 pub struct CreateStudioCrFromReviewRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyStudioChangeRequestRequest {
+    #[serde(default)]
+    pub commit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioGitCommitRequest {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paths: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioGitCommitResponse {
+    pub committed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_oid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub files_committed: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1496,10 +1496,23 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
       );
       showGuidance = true;
     } else if (cr.status == 'in_review') {
-      tint = colors.primary;
+      tint = switch (cr.lastReviewVerdict) {
+        'approved' => colors.success,
+        'changes_requested' => colors.warning,
+        'escalated' => colors.destructive,
+        _ => colors.primary,
+      };
       icon = Icons.verified_outlined;
-      heading = 'Ready for your review';
-      subtitle = 'Inspect the diff, request changes, or apply to workspace';
+      heading = switch (cr.lastReviewVerdict) {
+        'approved' => 'AI review approved',
+        'changes_requested' => 'AI review requested changes',
+        'escalated' => 'Escalated for human review',
+        _ => 'Ready for your review',
+      };
+      subtitle = cr.lastReviewSummary != null &&
+              cr.lastReviewSummary!.trim().isNotEmpty
+          ? cr.lastReviewSummary!.trim()
+          : 'Inspect the diff, run AI review, or apply to workspace';
       controls.add(
         OutlinedButton.icon(
           style: OutlinedButton.styleFrom(
@@ -1511,8 +1524,33 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         ),
       );
       controls.add(
-        FilledButton.icon(
-          style: FilledButton.styleFrom(
+        OutlinedButton.icon(
+          key: Key('studio-cr-detail-ai-review-${cr.id}'),
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+          ),
+          onPressed: _busy
+              ? null
+              : () async {
+                  setState(() => _busy = true);
+                  try {
+                    await widget.client.triggerChangeRequestReview(
+                      widget.projectId,
+                      cr.id,
+                    );
+                    await _loadDetail(silent: true);
+                    widget.onChanged();
+                  } finally {
+                    if (mounted) setState(() => _busy = false);
+                  }
+                },
+          icon: const Icon(Icons.auto_awesome_outlined, size: 14),
+          label: const Text('AI Review', style: TextStyle(fontSize: 12)),
+        ),
+      );
+      controls.add(
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(
             visualDensity: VisualDensity.compact,
           ),
           onPressed: _busy
@@ -1525,6 +1563,32 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           label: const Text('Apply', style: TextStyle(fontSize: 12)),
         ),
       );
+      controls.add(
+        FilledButton.icon(
+          key: Key('studio-cr-detail-apply-commit-${cr.id}'),
+          style: FilledButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+          ),
+          onPressed: _busy
+              ? null
+              : () async {
+                  setState(() => _busy = true);
+                  try {
+                    await widget.client.applyChangeRequest(
+                      widget.projectId,
+                      cr.id,
+                      commit: true,
+                    );
+                    await _loadDetail(silent: true);
+                    widget.onChanged();
+                  } finally {
+                    if (mounted) setState(() => _busy = false);
+                  }
+                },
+          icon: const Icon(Icons.commit, size: 14),
+          label: const Text('Apply & Commit', style: TextStyle(fontSize: 12)),
+        ),
+      );
     } else if (cr.status == 'applied' || cr.status == 'cancelled') {
       tint = cr.status == 'applied' ? colors.success : colors.mutedForeground;
       icon = cr.status == 'applied'
@@ -1532,7 +1596,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           : Icons.cancel_outlined;
       heading = cr.status == 'applied' ? 'Applied to workspace' : 'Cancelled';
       subtitle = cr.status == 'applied'
-          ? 'Changes are saved to your project checkpoint'
+          ? (cr.commitSha != null && cr.commitSha!.length >= 7
+                ? 'Committed (${cr.commitSha!.substring(0, 7)}) and checkpointed'
+                : 'Changes are saved to your project checkpoint')
           : 'This ticket is closed';
       controls.add(
         OutlinedButton.icon(

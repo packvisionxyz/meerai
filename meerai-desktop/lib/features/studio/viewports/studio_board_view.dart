@@ -797,7 +797,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     );
   }
 
-  Future<void> _applyCr(StudioChangeRequestInfo cr) async {
+  Future<void> _applyCr(
+    StudioChangeRequestInfo cr, {
+    bool commit = false,
+  }) async {
     final client = widget.client;
     if (client == null) return;
     setState(() {
@@ -805,9 +808,38 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       _notice = null;
     });
     try {
-      final updated = await client.applyChangeRequest(widget.projectId, cr.id);
+      final updated = await client.applyChangeRequest(
+        widget.projectId,
+        cr.id,
+        commit: commit,
+      );
       if (!mounted) return;
-      setState(() => _notice = 'Applied "${updated.title}"');
+      final commitNote =
+          updated.commitSha != null && updated.commitSha!.length >= 7
+          ? ' (${updated.commitSha!.substring(0, 7)})'
+          : '';
+      setState(
+        () => _notice = commit
+            ? 'Applied & committed "${updated.title}"$commitNote'
+            : 'Applied "${updated.title}"',
+      );
+      await _load();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _runAiReview(StudioChangeRequestInfo cr) async {
+    final client = widget.client;
+    if (client == null) return;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await client.triggerChangeRequestReview(widget.projectId, cr.id);
+      if (!mounted) return;
+      setState(() => _notice = 'Started AI Review for "${cr.title}"');
       await _load();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -1403,10 +1435,22 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       } else if (isInReview) {
         menuItems.addAll([
           MenuItem(
+            value: 'apply_commit',
+            label: 'Apply & Commit',
+            icon: Icons.commit,
+            itemKey: Key('studio-cr-apply-commit-${cr.id}'),
+          ),
+          MenuItem(
             value: 'apply',
             label: 'Apply Changes',
             icon: Icons.check,
             itemKey: Key('studio-cr-apply-${cr.id}'),
+          ),
+          MenuItem(
+            value: 'ai_review',
+            label: 'Run AI Review',
+            icon: Icons.auto_awesome_outlined,
+            itemKey: Key('studio-cr-ai-review-${cr.id}'),
           ),
           MenuItem(
             value: 'diff',
@@ -1555,8 +1599,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           unawaited(_retryFailedSubtasks(cr));
                         case 'diff':
                           unawaited(_showDiff(cr));
+                        case 'apply_commit':
+                          unawaited(_applyCr(cr, commit: true));
                         case 'apply':
                           unawaited(_applyCr(cr));
+                        case 'ai_review':
+                          unawaited(_runAiReview(cr));
                         case 'request_changes':
                           unawaited(_requestChanges(cr));
                         case 'revert':
@@ -1590,6 +1638,44 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 color: colors.foregroundStrong,
               ),
             ),
+            if (cr.lastReviewVerdict != null ||
+                cr.reviewRound > 0 ||
+                cr.commitSha != null) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  if (cr.lastReviewVerdict != null || cr.reviewRound > 0)
+                    Text(
+                      switch (cr.lastReviewVerdict) {
+                        'approved' => 'AI Approved${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
+                        'changes_requested' => 'Changes Req${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
+                        'escalated' => 'Escalated${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
+                        _ => 'AI Review R${cr.reviewRound}',
+                      },
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: switch (cr.lastReviewVerdict) {
+                          'approved' => colors.success,
+                          'changes_requested' => colors.warning,
+                          'escalated' => colors.destructive,
+                          _ => colors.info,
+                        },
+                      ),
+                    ),
+                  if (cr.commitSha != null && cr.commitSha!.length >= 7)
+                    Text(
+                      cr.commitSha!.substring(0, 7),
+                      style: AppTypography.monoStyle(
+                        10,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                ],
+              ),
+            ],
             if (highlightSubtaskTarget)
               Padding(
                 padding: const EdgeInsets.only(top: 6),

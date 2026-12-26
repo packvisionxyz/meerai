@@ -1,11 +1,11 @@
 use meerai_protocol::studio::{
     AddStudioReviewCommentRequest, AiSdkCodegenRequest, AiSdkCodegenResponse,
-    AnswerStudioQuestionRequest, ApplyStudioChatSkillRequest, ApproveStudioChatRequest,
-    ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto, AtlasPlacementDto, AudioBounceRequest,
-    AudioBounceResponse, AudioWaveformResponse, AuditDesignRequest, AuditDesignResponse,
-    CodegenFileDto, CodegenPreviewRequest, CodegenPreviewResponse,
-    CompactReplaceStudioThreadRequest, CompactReplaceStudioThreadResponse, ComputedRectDto,
-    ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
+    AnswerStudioQuestionRequest, ApplyStudioChangeRequestRequest, ApplyStudioChatSkillRequest,
+    ApproveStudioChatRequest, ArenaDiffLineDto, ArenaModelOutputDto, AtlasPageDto,
+    AtlasPlacementDto, AudioBounceRequest, AudioBounceResponse, AudioWaveformResponse,
+    AuditDesignRequest, AuditDesignResponse, CodegenFileDto, CodegenPreviewRequest,
+    CodegenPreviewResponse, CompactReplaceStudioThreadRequest, CompactReplaceStudioThreadResponse,
+    ComputedRectDto, ContinueStudioCrRequest, ConvertSubtitlesRequest, ConvertSubtitlesResponse,
     CopyStudioProvidersResponse, CreateStudioBoardColumnRequest, CreateStudioChangeRequestRequest,
     CreateStudioCrFromReviewRequest, CreateStudioCrSubtaskRequest, CreateStudioMilestoneRequest,
     CreateStudioProjectLinkRequest, CreateStudioProjectRequest, CreateStudioReviewRequest,
@@ -26,20 +26,21 @@ use meerai_protocol::studio::{
     SliceSpritesheetResponse, SnapshotDiffRequest, SnapshotDiffResponse, SpineEvalRequest,
     SpineEvalResponse, SpriteSliceRectDto, StartPlaytestRequest, SteerStudioCrRequest,
     SteerStudioCrResponse, StopPlaytestRequest, StoreStudioMcpCredentialsRequest, StudioAssetDto,
-    StudioAssetEdgeDto, StudioAssetsResponse, StudioBinariesResponse, StudioBinaryStatusDto,
-    StudioBoardColumnDto, StudioBoardColumnsResponse, StudioChangeRequestDetailResponse,
-    StudioChangeRequestDto, StudioChangeRequestsResponse, StudioChatApprovalDto,
-    StudioChatEntryDto, StudioChatQuestionDto, StudioChatQuestionOptionDto,
+    StudioAssetEdgeDto, StudioAssetsResponse, StudioAutomationPolicyDto, StudioBinariesResponse,
+    StudioBinaryStatusDto, StudioBoardColumnDto, StudioBoardColumnsResponse,
+    StudioChangeRequestDetailResponse, StudioChangeRequestDto, StudioChangeRequestsResponse,
+    StudioChatApprovalDto, StudioChatEntryDto, StudioChatQuestionDto, StudioChatQuestionOptionDto,
     StudioChatQuestionPromptDto, StudioChatStateResponse, StudioConstitutionResponse,
     StudioCrDiffResponse, StudioCrLogEntryDto, StudioCrSubtaskDto, StudioCustomRoleRequest,
     StudioCustomToolDto, StudioCustomToolsResponse, StudioDocumentResponse, StudioEvalRunDto,
     StudioEvalRunsResponse, StudioFileEntryDto, StudioFileReadResponse, StudioGitChangesResponse,
-    StudioGitDefaultsResponse, StudioGitStageRequest, StudioGraphResponse, StudioIndexSummaryDto,
-    StudioJobDto, StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto,
-    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
-    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
-    StudioMediaProvidersResponse, StudioMilestoneDto, StudioMilestonesResponse,
-    StudioNeedsReviewApprovalDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
+    StudioGitCommitRequest, StudioGitCommitResponse, StudioGitDefaultsResponse,
+    StudioGitStageRequest, StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto,
+    StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
+    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
+    StudioMcpProjectRequest, StudioMediaProviderDto, StudioMediaProvidersResponse,
+    StudioMilestoneDto, StudioMilestonesResponse, StudioNeedsReviewApprovalDto,
+    StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
     StudioNetworkPolicyDto, StudioPermissionRequestDto, StudioPermissionRequestsResponse,
     StudioPlaytestLogsResponse, StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
     StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
@@ -49,14 +50,14 @@ use meerai_protocol::studio::{
     StudioThreadsResponse, StudioTicketHistoryEntryDto, StudioWorkerDto, StudioWorkersResponse,
     TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
     TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
-    TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioBoardColumnRequest,
-    UpdateStudioChangeRequestRequest, UpdateStudioConstitutionRequest,
-    UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
-    UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest, UpdateStudioModulesRequest,
-    UpdateStudioNetworkPolicyRequest, UpdateStudioProjectDefaultsRequest,
-    UpdateStudioReviewStatusRequest, UpdateStudioRoleInstructionsRequest,
-    UpdateStudioThreadRequest, UpdateStudioWorkerRequest, UploadSnapshotRequest,
-    ValidateA2aCardRequest, ValidateA2aCardResponse,
+    TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
+    UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
+    UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
+    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest,
+    UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
+    UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
+    UpdateStudioRoleInstructionsRequest, UpdateStudioThreadRequest, UpdateStudioWorkerRequest,
+    UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
@@ -461,6 +462,20 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/automation") {
+                return match mount.engine.get_project_automation_policy(id) {
+                    Ok(policy) => json_response(
+                        StatusCode::OK,
+                        &StudioAutomationPolicyDto {
+                            mode: policy.mode.as_str().to_string(),
+                            auto_commit: policy.auto_commit,
+                            max_review_rounds: policy.max_review_rounds,
+                            reviewer_role: policy.reviewer_role,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/binaries") {
                 return match mount.engine.list_project_binaries(id) {
                     Ok(binaries) => json_response(
@@ -520,6 +535,26 @@ async fn dispatch_get(
                                 })
                                 .collect(),
                             change_requests_in_review: nr.change_requests_in_review,
+                            change_requests: nr
+                                .change_requests
+                                .into_iter()
+                                .map(|cr| StudioNeedsReviewChangeRequestDto {
+                                    id: cr.id,
+                                    issue_key: cr.issue_key,
+                                    title: cr.title,
+                                    status: cr.status,
+                                    execution_mode: cr.execution_mode,
+                                    review_round: cr.review_round,
+                                    max_review_rounds: cr.max_review_rounds,
+                                    reviewer_running: cr.reviewer_running,
+                                    last_review_verdict: cr.last_review_verdict,
+                                    last_review_summary: cr.last_review_summary,
+                                    subtasks_completed: cr.subtasks_completed,
+                                    subtasks_total: cr.subtasks_total,
+                                    files_changed: cr.files_changed,
+                                    updated_at_ms: cr.updated_at_ms,
+                                })
+                                .collect(),
                             permission_requests: nr
                                 .permission_requests
                                 .into_iter()
@@ -946,6 +981,7 @@ async fn dispatch_post(
             match mount.engine.open_project(Path::new(&body.root_path)) {
                 Ok(OpenStudioProjectOutcome::AlreadyRegistered(project)) => {
                     let _ = mount.engine.start_project_watcher(&project.id, None);
+                    let _ = mount.engine.resume_active_change_requests(&project.id);
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -959,6 +995,7 @@ async fn dispatch_post(
                 }
                 Ok(OpenStudioProjectOutcome::Opened(project)) => {
                     let _ = mount.engine.start_project_watcher(&project.id, None);
+                    let _ = mount.engine.resume_active_change_requests(&project.id);
                     json_response(
                         StatusCode::OK,
                         &OpenStudioProjectResponse {
@@ -2965,10 +3002,36 @@ async fn dispatch_post(
                 };
             }
             if let Some((project_id, cr_id)) =
-                extract_project_pair(path, "/change-requests/", "/apply")
+                extract_project_pair(path, "/change-requests/", "/review")
             {
                 super::drain_body(req.into_body()).await;
-                return match mount.engine.apply_change_request(project_id, cr_id) {
+                return match mount
+                    .engine
+                    .trigger_cr_review(project_id, cr_id, "operator")
+                {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/apply")
+            {
+                let body: ApplyStudioChangeRequestRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.apply_change_request_with_options(
+                    project_id,
+                    cr_id,
+                    body.commit,
+                    "operator",
+                ) {
                     Ok(cr) => {
                         json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
                     }
@@ -3070,6 +3133,41 @@ async fn dispatch_post(
                     body.staged,
                 ) {
                     Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/changes/commit")
+            {
+                let body: StudioGitCommitRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.commit_project_git_changes(
+                    project_id,
+                    &body.message,
+                    body.paths.as_deref(),
+                ) {
+                    Ok(Some(report)) => json_response(
+                        StatusCode::OK,
+                        &StudioGitCommitResponse {
+                            committed: true,
+                            commit_oid: Some(report.commit_oid),
+                            short_oid: Some(report.short_oid),
+                            message: Some(report.message),
+                            files_committed: report.files_committed,
+                        },
+                    ),
+                    Ok(None) => json_response(
+                        StatusCode::OK,
+                        &StudioGitCommitResponse {
+                            committed: false,
+                            commit_oid: None,
+                            short_oid: None,
+                            message: None,
+                            files_committed: 0,
+                        },
+                    ),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -3343,6 +3441,42 @@ async fn dispatch_put(
                 &StudioNetworkPolicyDto {
                     mode: policy.mode.as_str().to_string(),
                     allowlist: policy.allowlist,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/automation") {
+        let body: UpdateStudioAutomationPolicyRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        let mode = match meerai_store::StudioReviewAutomationMode::parse(&body.mode) {
+            Ok(m) => m,
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    ApiErrorCode::BadRequest,
+                    &err.to_string(),
+                );
+            }
+        };
+        return match mount.engine.update_project_automation_policy(
+            id,
+            meerai_store::StudioAutomationPolicy {
+                mode,
+                auto_commit: body.auto_commit,
+                max_review_rounds: body.max_review_rounds,
+                reviewer_role: body.reviewer_role,
+            },
+        ) {
+            Ok(policy) => json_response(
+                StatusCode::OK,
+                &StudioAutomationPolicyDto {
+                    mode: policy.mode.as_str().to_string(),
+                    auto_commit: policy.auto_commit,
+                    max_review_rounds: policy.max_review_rounds,
+                    reviewer_role: policy.reviewer_role,
                 },
             ),
             Err(err) => studio_err_response(err),
@@ -4255,6 +4389,10 @@ fn map_change_request_with_subtasks(
         base_checkpoint_id: cr.base_checkpoint_id,
         head_checkpoint_id: cr.head_checkpoint_id,
         thread_id: cr.thread_id,
+        commit_sha: cr.commit_sha,
+        review_round: cr.review_round,
+        last_review_verdict: cr.last_review_verdict.map(|v| v.as_str().to_string()),
+        last_review_summary: cr.last_review_summary,
         sort_order: cr.sort_order,
         subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
         total_cost_usd: cr.total_cost_usd,
@@ -4273,6 +4411,7 @@ fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
         prompt_text: st.prompt_text,
         depends_on: st.depends_on,
         status: st.status.as_str().to_string(),
+        kind: st.kind.as_str().to_string(),
         sort_order: st.sort_order,
         job_id: st.job_id,
         thread_id: st.thread_id,
@@ -7932,6 +8071,116 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(del_col_status, reqwest::StatusCode::OK);
+
+        // Automation policy round-trip.
+        let default_auto: StudioAutomationPolicyDto = client
+            .get(format!("{base}/api/studio/projects/{}/automation", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(default_auto.mode, "autonomous");
+        assert!(default_auto.auto_commit);
+        assert_eq!(default_auto.max_review_rounds, 3);
+        assert_eq!(default_auto.reviewer_role, "critic-qa");
+
+        let updated_auto: StudioAutomationPolicyDto = client
+            .put(format!("{base}/api/studio/projects/{}/automation", proj.id))
+            .header("Origin", &origin)
+            .json(&UpdateStudioAutomationPolicyRequest {
+                mode: "review_only".to_string(),
+                auto_commit: false,
+                max_review_rounds: 5,
+                reviewer_role: "critic-qa".to_string(),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(updated_auto.mode, "review_only");
+        assert!(!updated_auto.auto_commit);
+        assert_eq!(updated_auto.max_review_rounds, 5);
+
+        // Manual AI review trigger and rich needs-review response.
+        let review_resp = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/{}/review",
+                proj.id, cr1.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(review_resp.status(), reqwest::StatusCode::OK);
+        let review_body: RetryStudioCrSubtaskResponse = review_resp.json().await.unwrap();
+        assert_eq!(review_body.change_request.status, "in_review");
+        assert_eq!(review_body.change_request.review_round, 1);
+        assert_eq!(review_body.subtask.kind, "review");
+
+        let nr: StudioNeedsReviewResponse = client
+            .get(format!(
+                "{base}/api/studio/projects/{}/needs-review",
+                proj.id
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            nr.change_requests
+                .iter()
+                .any(|c| c.id == cr1.id && c.review_round == 1)
+        );
+
+        // Scoped git commit endpoint.
+        let proj_root = std::path::PathBuf::from(&proj.root_path);
+        std::fs::write(proj_root.join("scoped.txt"), "hello\n").unwrap();
+        std::fs::write(proj_root.join("other.txt"), "leave me\n").unwrap();
+        let commit_resp: StudioGitCommitResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/changes/commit",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&StudioGitCommitRequest {
+                message: "Add scoped file".to_string(),
+                paths: Some(vec!["scoped.txt".to_string()]),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(commit_resp.committed);
+        assert_eq!(commit_resp.files_committed, 1);
+        let remaining_changes: StudioGitChangesResponse = client
+            .get(format!("{base}/api/studio/projects/{}/changes", proj.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            remaining_changes
+                .entries
+                .iter()
+                .any(|e| e.path == "other.txt")
+        );
+        assert!(
+            !remaining_changes
+                .entries
+                .iter()
+                .any(|e| e.path == "scoped.txt")
+        );
 
         server.shutdown().await.unwrap();
     }

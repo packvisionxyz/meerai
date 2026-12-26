@@ -1,11 +1,24 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path};
 
-use git2::{Repository, Status, StatusOptions};
+use git2::{
+    Index, IndexAddOption, IndexEntry, IndexTime, Repository, Signature, Status, StatusOptions,
+};
 use serde::{Deserialize, Serialize};
 use similar::{DiffOp, TextDiff};
 
 use crate::checkpoints::{VcsResult, WorkspaceVcsError};
+use crate::git_init::WorkspaceGitAuthor;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitReport {
+    pub commit_oid: String,
+    pub short_oid: String,
+    pub message: String,
+    pub files_committed: usize,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceGitChangesReport {
@@ -87,6 +100,286 @@ pub fn stage_workspace_git_file(
     };
     res.map_err(WorkspaceVcsError::BadRequest)?;
     Ok(clean)
+}
+
+fn trim_non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn resolve_commit_signature(
+    repo: &Repository,
+    author: Option<&WorkspaceGitAuthor>,
+) -> VcsResult<Signature<'static>> {
+    let snapshot_author = repo
+        .config()
+        .ok()
+        .and_then(|mut c| c.snapshot().ok())
+        .map(|s| {
+            (
+                s.get_string("user.name")
+                    .ok()
+                    .and_then(|v| trim_non_empty(Some(&v))),
+                s.get_string("user.email")
+                    .ok()
+                    .and_then(|v| trim_non_empty(Some(&v))),
+            )
+        });
+    let name = author
+        .and_then(|a| trim_non_empty(a.name.as_deref()))
+        .or_else(|| snapshot_author.as_ref().and_then(|(n, _)| n.clone()))
+        .unwrap_or_else(|| "Meerai Studio".to_string());
+    let email = author
+        .and_then(|a| trim_non_empty(a.email.as_deref()))
+        .or_else(|| snapshot_author.as_ref().and_then(|(_, e)| e.clone()))
+        .unwrap_or_else(|| "studio@meerai.local".to_string());
+    Signature::now(&name, &email).map_err(|err| WorkspaceVcsError::Internal(err.into()))
+}
+
+fn make_index_entry(path: &str, oid: git2::Oid, mode: u32, file_size: u32) -> IndexEntry {
+    IndexEntry {
+        ctime: IndexTime::new(0, 0),
+        mtime: IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size,
+        id: oid,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    }
+}
+
+pub fn commit_workspace_changes(
+    workspace_root: &Path,
+    message: &str,
+    paths: Option<&[String]>,
+    author: Option<&WorkspaceGitAuthor>,
+) -> VcsResult<Option<WorkspaceGitCommitReport>> {
+    let trimmed_msg = message.trim();
+    if trimmed_msg.is_empty() {
+        return Err(WorkspaceVcsError::BadRequest(
+            "commit message must not be empty".to_string(),
+        ));
+    }
+    let repo = Repository::discover(workspace_root).map_err(|_| {
+        WorkspaceVcsError::BadRequest(format!(
+            "git commit requires {} to be inside a git repository",
+            workspace_root.display()
+        ))
+    })?;
+    if repo.is_bare() {
+        return Err(WorkspaceVcsError::BadRequest(format!(
+            "git commit requires {} to be inside a git repository",
+            workspace_root.display()
+        )));
+    }
+    let workdir = repo
+        .workdir()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| workspace_root.to_path_buf());
+    let sig = resolve_commit_signature(&repo, author)?;
+    let head_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+    let head_tree = head_commit.as_ref().and_then(|c| c.tree().ok());
+
+    if let Some(raw_paths) = paths {
+        // Seed an isolated in-memory index from HEAD so unrelated staged files stay out of this commit.
+        let mut commit_index =
+            Index::new().map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        if let Some(tree) = head_tree.as_ref() {
+            commit_index
+                .read_tree(tree)
+                .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        }
+        let mut real_index = repo
+            .index()
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+
+        let mut seen = HashSet::new();
+        for raw in raw_paths {
+            let clean = validate_safe_git_rel_path(raw)?;
+            let normalized = clean.replace('\\', "/");
+            if !seen.insert(normalized.clone()) {
+                continue;
+            }
+            let rel = Path::new(&normalized);
+            let tracked_in_head = head_tree
+                .as_ref()
+                .is_some_and(|tree| tree.get_path(rel).is_ok());
+            let full = workdir.join(rel);
+            match fs::symlink_metadata(&full) {
+                Ok(meta) => {
+                    if !tracked_in_head && repo.status_should_ignore(rel).unwrap_or(false) {
+                        continue;
+                    }
+                    if meta.file_type().is_symlink() {
+                        let target = fs::read_link(&full)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        #[cfg(unix)]
+                        let bytes = {
+                            use std::os::unix::ffi::OsStrExt;
+                            target.as_os_str().as_bytes().to_vec()
+                        };
+                        #[cfg(not(unix))]
+                        let bytes = target.to_string_lossy().into_bytes();
+                        let oid = repo
+                            .blob(&bytes)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        let entry =
+                            make_index_entry(&normalized, oid, 0o120000, bytes.len() as u32);
+                        commit_index
+                            .add(&entry)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        let _ = real_index.add_path(rel);
+                    } else if meta.is_file() {
+                        let oid = repo
+                            .blob_path(&full)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        #[cfg(unix)]
+                        let mode = {
+                            use std::os::unix::fs::PermissionsExt;
+                            if meta.permissions().mode() & 0o111 != 0 {
+                                0o100755
+                            } else {
+                                0o100644
+                            }
+                        };
+                        #[cfg(not(unix))]
+                        let mode = 0o100644;
+                        let entry = make_index_entry(&normalized, oid, mode, meta.len() as u32);
+                        commit_index
+                            .add(&entry)
+                            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                        let _ = real_index.add_path(rel);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = commit_index.remove_path(rel);
+                    let _ = real_index.remove_path(rel);
+                }
+                Err(err) => return Err(WorkspaceVcsError::Internal(err.into())),
+            }
+        }
+
+        let tree_id = commit_index
+            .write_tree_to(&repo)
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        if head_tree.as_ref().map(|t| t.id()) == Some(tree_id) {
+            return Ok(None);
+        }
+        let new_tree = repo
+            .find_tree(tree_id)
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        let diff = repo
+            .diff_tree_to_tree(head_tree.as_ref(), Some(&new_tree), None)
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        let files_committed = diff.deltas().len();
+        if files_committed == 0 {
+            return Ok(None);
+        }
+        let parent_refs: Vec<&git2::Commit<'_>> = head_commit.iter().collect();
+        let commit_oid = repo
+            .commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                trimmed_msg,
+                &new_tree,
+                &parent_refs,
+            )
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        let _ = real_index.write();
+        let oid_str = commit_oid.to_string();
+        let short_oid = oid_str.chars().take(7).collect();
+        return Ok(Some(WorkspaceGitCommitReport {
+            commit_oid: oid_str,
+            short_oid,
+            message: trimmed_msg.to_string(),
+            files_committed,
+        }));
+    }
+
+    let mut index = repo
+        .index()
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let mut tree_id = index
+        .write_tree()
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    if head_tree.as_ref().map(|t| t.id()) == Some(tree_id) {
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .include_ignored(false)
+            .exclude_submodules(true);
+        let statuses = repo
+            .statuses(Some(&mut opts))
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        let mut touched = false;
+        for entry in statuses.iter() {
+            let st = entry.status();
+            let Ok(path) = entry.path() else {
+                continue;
+            };
+            let rel = Path::new(path);
+            if st.intersects(Status::WT_DELETED) {
+                let _ = index.remove_path(rel);
+                touched = true;
+            } else if st.intersects(
+                Status::WT_NEW | Status::WT_MODIFIED | Status::WT_TYPECHANGE | Status::WT_RENAMED,
+            ) {
+                index
+                    .add_all([path], IndexAddOption::DEFAULT, None)
+                    .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+                touched = true;
+            }
+        }
+        if !touched {
+            return Ok(None);
+        }
+        index
+            .write()
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        tree_id = index
+            .write_tree()
+            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    }
+    if head_tree.as_ref().map(|t| t.id()) == Some(tree_id) {
+        return Ok(None);
+    }
+    let new_tree = repo
+        .find_tree(tree_id)
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let diff = repo
+        .diff_tree_to_tree(head_tree.as_ref(), Some(&new_tree), None)
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let files_committed = diff.deltas().len();
+    if files_committed == 0 {
+        return Ok(None);
+    }
+    let parent_refs: Vec<&git2::Commit<'_>> = head_commit.iter().collect();
+    let commit_oid = repo
+        .commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            trimmed_msg,
+            &new_tree,
+            &parent_refs,
+        )
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    let oid_str = commit_oid.to_string();
+    let short_oid = oid_str.chars().take(7).collect();
+    Ok(Some(WorkspaceGitCommitReport {
+        commit_oid: oid_str,
+        short_oid,
+        message: trimmed_msg.to_string(),
+        files_committed,
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1001,5 +1294,77 @@ mod tests {
                 .any(|e| e.path == "README.md" && e.staged)
         );
         let _ = fs::remove_dir_all(&git_root);
+    }
+
+    #[test]
+    fn scoped_commit_commits_only_listed_paths_and_leaves_unrelated_changes() {
+        let root = temp_dir("git-scoped-commit");
+        let repo = init_repo_with_commit(
+            &root,
+            &[
+                (".gitignore", "ignored.log\n"),
+                ("keep.txt", "v1\n"),
+                ("remove.txt", "bye\n"),
+                ("staged_other.txt", "base\n"),
+            ],
+        );
+        fs::write(root.join("keep.txt"), "v2\n").unwrap();
+        fs::write(root.join("added.txt"), "new\n").unwrap();
+        fs::remove_file(root.join("remove.txt")).unwrap();
+        fs::write(root.join("ignored.log"), "noise\n").unwrap();
+        fs::write(root.join("unstaged_other.txt"), "leave unstaged\n").unwrap();
+        fs::write(root.join("staged_other.txt"), "leave staged\n").unwrap();
+        stage_workspace_git_file(&root, "staged_other.txt", true).unwrap();
+
+        let paths = vec![
+            "keep.txt".to_string(),
+            "added.txt".to_string(),
+            "remove.txt".to_string(),
+            "ignored.log".to_string(),
+        ];
+        let report = commit_workspace_changes(&root, "CR-101: scoped update", Some(&paths), None)
+            .unwrap()
+            .expect("commit report");
+        assert_eq!(report.files_committed, 3);
+        assert_eq!(report.message, "CR-101: scoped update");
+
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let tree = head.tree().unwrap();
+        assert!(tree.get_path(Path::new("keep.txt")).is_ok());
+        assert!(tree.get_path(Path::new("added.txt")).is_ok());
+        assert!(tree.get_path(Path::new("remove.txt")).is_err());
+        assert!(tree.get_path(Path::new("ignored.log")).is_err());
+        assert!(tree.get_path(Path::new("unstaged_other.txt")).is_err());
+
+        let staged_blob = tree
+            .get_path(Path::new("staged_other.txt"))
+            .unwrap()
+            .to_object(&repo)
+            .unwrap()
+            .peel_to_blob()
+            .unwrap();
+        assert_eq!(staged_blob.content(), b"base\n");
+
+        let remaining = list_workspace_git_changes(&root);
+        assert!(
+            remaining
+                .entries
+                .iter()
+                .any(|e| e.path == "staged_other.txt" && e.staged)
+        );
+        assert!(
+            remaining
+                .entries
+                .iter()
+                .any(|e| e.path == "unstaged_other.txt" && e.unstaged)
+        );
+        assert!(!remaining.entries.iter().any(|e| e.path == "keep.txt"));
+        assert!(!remaining.entries.iter().any(|e| e.path == "added.txt"));
+        assert!(!remaining.entries.iter().any(|e| e.path == "remove.txt"));
+
+        let noop = commit_workspace_changes(&root, "CR-101: no-op", Some(&paths), None).unwrap();
+        assert!(noop.is_none());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -203,6 +203,51 @@ board_enum!(StudioSubtaskStatus {
     Cancelled => "cancelled",
 });
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioSubtaskKind {
+    #[default]
+    Implementation,
+    Review,
+    Fix,
+}
+
+impl StudioSubtaskKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Implementation => "implementation",
+            Self::Review => "review",
+            Self::Fix => "fix",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, StudioError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "implementation" => Ok(Self::Implementation),
+            "review" => Ok(Self::Review),
+            "fix" => Ok(Self::Fix),
+            other => Err(StudioError::InvalidInput(format!(
+                "invalid StudioSubtaskKind: {other}"
+            ))),
+        }
+    }
+}
+
+board_enum!(StudioReviewVerdict {
+    Approved => "approved",
+    ChangesRequested => "changes_requested",
+    Escalated => "escalated",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioCrReviewOutcome {
+    pub verdict: StudioReviewVerdict,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feedback: Vec<String>,
+}
+
 board_enum!(StudioReviewStatus {
     Open => "open",
     ChangesRequested => "changes_requested",
@@ -298,6 +343,10 @@ pub struct StudioChangeRequest {
     pub base_checkpoint_id: Option<String>,
     pub head_checkpoint_id: Option<String>,
     pub thread_id: Option<String>,
+    pub commit_sha: Option<String>,
+    pub review_round: u32,
+    pub last_review_verdict: Option<StudioReviewVerdict>,
+    pub last_review_summary: Option<String>,
     pub sort_order: i64,
     pub total_cost_usd: f64,
     pub created_at_ms: i64,
@@ -340,6 +389,9 @@ pub struct StudioChangeRequestPatch {
     pub base_checkpoint_id: Option<Option<String>>,
     pub head_checkpoint_id: Option<Option<String>>,
     pub thread_id: Option<Option<String>>,
+    pub review_round: Option<u32>,
+    pub last_review_verdict: Option<Option<StudioReviewVerdict>>,
+    pub last_review_summary: Option<Option<String>>,
     pub sort_order: Option<i64>,
     pub total_cost_usd: Option<f64>,
     pub actor: Option<String>,
@@ -355,6 +407,8 @@ pub struct StudioCrSubtask {
     pub prompt_text: String,
     pub depends_on: Vec<String>,
     pub status: StudioSubtaskStatus,
+    pub kind: StudioSubtaskKind,
+    pub review_outcome: Option<StudioCrReviewOutcome>,
     pub sort_order: i64,
     pub job_id: Option<String>,
     pub thread_id: Option<String>,
@@ -375,6 +429,7 @@ pub struct NewStudioCrSubtask {
     pub prompt_text: String,
     pub depends_on: Vec<String>,
     pub status: StudioSubtaskStatus,
+    pub kind: StudioSubtaskKind,
     pub sort_order: Option<i64>,
     pub job_id: Option<String>,
     pub thread_id: Option<String>,
@@ -388,6 +443,8 @@ pub struct StudioCrSubtaskPatch {
     pub title: Option<String>,
     pub prompt_text: Option<String>,
     pub status: Option<StudioSubtaskStatus>,
+    pub kind: Option<StudioSubtaskKind>,
+    pub review_outcome: Option<Option<StudioCrReviewOutcome>>,
     pub sort_order: Option<i64>,
     pub job_id: Option<Option<String>>,
     pub thread_id: Option<Option<String>>,
@@ -509,6 +566,10 @@ fn default_subtask_status() -> StudioSubtaskStatus {
     StudioSubtaskStatus::Pending
 }
 
+fn default_subtask_kind() -> StudioSubtaskKind {
+    StudioSubtaskKind::Implementation
+}
+
 fn default_review_status() -> StudioReviewStatus {
     StudioReviewStatus::Open
 }
@@ -545,6 +606,12 @@ struct StoredChangeRequest {
     #[serde(default = "default_exec_mode")]
     execution_mode: StudioExecutionMode,
     #[serde(default)]
+    review_round: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_review_verdict: Option<StudioReviewVerdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_review_summary: Option<String>,
+    #[serde(default)]
     sort_order: i64,
     #[serde(default)]
     total_cost_usd: f64,
@@ -568,6 +635,10 @@ struct StoredSubtask {
     depends_on: Vec<String>,
     #[serde(default = "default_subtask_status")]
     status: StudioSubtaskStatus,
+    #[serde(default = "default_subtask_kind")]
+    kind: StudioSubtaskKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_outcome: Option<StudioCrReviewOutcome>,
     #[serde(default)]
     sort_order: i64,
     #[serde(default)]
@@ -602,6 +673,8 @@ struct CrRuntimeEntry {
     head_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit_sha: Option<String>,
 }
 
 impl CrRuntimeEntry {
@@ -610,6 +683,7 @@ impl CrRuntimeEntry {
             && self.base_checkpoint_id.is_none()
             && self.head_checkpoint_id.is_none()
             && self.thread_id.is_none()
+            && self.commit_sha.is_none()
     }
 }
 
@@ -843,6 +917,10 @@ fn hydrate_cr(
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
         head_checkpoint_id: rt.and_then(|r| r.head_checkpoint_id.clone()),
         thread_id: rt.and_then(|r| r.thread_id.clone()),
+        commit_sha: rt.and_then(|r| r.commit_sha.clone()),
+        review_round: cr.review_round,
+        last_review_verdict: cr.last_review_verdict,
+        last_review_summary: cr.last_review_summary,
         sort_order: cr.sort_order,
         total_cost_usd: cr.total_cost_usd,
         created_at_ms: cr.created_at_ms,
@@ -879,6 +957,8 @@ fn hydrate_subtask(
         prompt_text: st.prompt_text,
         depends_on: st.depends_on,
         status: st.status,
+        kind: st.kind,
+        review_outcome: st.review_outcome,
         sort_order: st.sort_order,
         job_id: rt.and_then(|r| r.job_id.clone()),
         thread_id: rt.and_then(|r| r.thread_id.clone()),
@@ -1226,6 +1306,9 @@ impl StudioEngine {
                 origin: input.origin,
                 history,
                 execution_mode: input.execution_mode,
+                review_round: 0,
+                last_review_verdict: None,
+                last_review_summary: None,
                 sort_order,
                 total_cost_usd: 0.0,
                 subtasks: Vec::new(),
@@ -1237,6 +1320,7 @@ impl StudioEngine {
                 base_checkpoint_id: input.base_checkpoint_id,
                 head_checkpoint_id: input.head_checkpoint_id,
                 thread_id: input.thread_id,
+                commit_sha: None,
             };
             if !rt_entry.is_empty() {
                 runtime.change_requests.insert(input.id.clone(), rt_entry);
@@ -1403,6 +1487,18 @@ impl StudioEngine {
                 cr.execution_mode = execution_mode;
                 portable_changed = true;
             }
+            if let Some(review_round) = patch.review_round {
+                cr.review_round = review_round;
+                portable_changed = true;
+            }
+            if let Some(verdict) = patch.last_review_verdict {
+                cr.last_review_verdict = verdict;
+                portable_changed = true;
+            }
+            if let Some(summary) = patch.last_review_summary {
+                cr.last_review_summary = summary;
+                portable_changed = true;
+            }
             if let Some(sort_order) = patch.sort_order {
                 cr.sort_order = sort_order;
                 portable_changed = true;
@@ -1443,6 +1539,25 @@ impl StudioEngine {
                 save_runtime_file(&root, &plan, &mut runtime)?;
             }
             Ok(Some(out))
+        })
+    }
+
+    pub(crate) fn store_set_cr_commit_sha(
+        &self,
+        project_id: &str,
+        id: &str,
+        commit_sha: Option<String>,
+    ) -> Result<(), StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let plan = load_plan_file(&root)?;
+            if !plan.change_requests.iter().any(|c| c.id == id) {
+                return Ok(());
+            }
+            let mut runtime = load_runtime_file(&root);
+            let rt = runtime.change_requests.entry(id.to_string()).or_default();
+            rt.commit_sha = commit_sha;
+            save_runtime_file(&root, &plan, &mut runtime)
         })
     }
 
@@ -1537,6 +1652,8 @@ impl StudioEngine {
                 prompt_text: input.prompt_text,
                 depends_on: input.depends_on,
                 status: input.status,
+                kind: input.kind,
+                review_outcome: None,
                 sort_order,
                 output_paths: input.output_paths,
                 handoff_note: input.handoff_note,
@@ -1623,6 +1740,14 @@ impl StudioEngine {
                             ));
                         }
                         st.status = status;
+                        portable_changed = true;
+                    }
+                    if let Some(kind) = patch.kind {
+                        st.kind = kind;
+                        portable_changed = true;
+                    }
+                    if let Some(review_outcome) = patch.review_outcome {
+                        st.review_outcome = review_outcome;
                         portable_changed = true;
                     }
                     if let Some(sort_order) = patch.sort_order {

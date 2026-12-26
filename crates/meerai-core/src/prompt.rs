@@ -207,6 +207,14 @@ pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "You are a Studio scheduler decidin
                                               Prefer \"queue\" if both touch overlapping files \
                                               or if unsure.";
 
+pub const STUDIO_CR_REVIEWER_INSTRUCTIONS: &str = "Automated Studio CR reviewer. Inspect the \
+                                                   diff and changed files against CONSTITUTION.md \
+                                                   and acceptance criteria using read-only tools. \
+                                                   Call studio_submit_cr_review with verdict \
+                                                   (approve or request_changes), summary, and \
+                                                   actionable feedback, then end with JSON: \
+                                                   {\"verdict\":\"approve\"|\"request_changes\",\"summary\":\"...\",\"feedback\":[...]}.";
+
 pub const SUBAGENT_EXPLORE_PROMPT: &str = "Read-only codebase search. Return exact \
                                            file:start-end spans and one paragraph of synthesis.";
 
@@ -641,6 +649,11 @@ mod lint {
                 "STUDIO_CR_SCHEDULER_PROMPT",
                 STUDIO_CR_SCHEDULER_PROMPT,
                 300,
+            ),
+            (
+                "STUDIO_CR_REVIEWER_INSTRUCTIONS",
+                STUDIO_CR_REVIEWER_INSTRUCTIONS,
+                420,
             ),
             ("SUBAGENT_EXPLORE_PROMPT", SUBAGENT_EXPLORE_PROMPT, 160),
             ("SUBAGENT_PLAN_PROMPT", SUBAGENT_PLAN_PROMPT, 160),

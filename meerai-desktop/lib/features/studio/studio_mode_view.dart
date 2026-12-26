@@ -835,6 +835,7 @@ class _StudioModeViewState extends State<StudioModeView> {
                   ),
                   fileOpenRequest: _drawerCtrl.fileOpenRequest,
                   onOpenChanges: () => _controller.selectTab('changes'),
+                  onOpenBoard: () => _controller.selectTab('board'),
                   ideLauncher: widget.ideLauncher,
                   refreshRevision: _controller.needsReviewRevision,
                   onNeedsReviewCountChanged: (count) =>

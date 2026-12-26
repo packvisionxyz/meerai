@@ -209,6 +209,65 @@ studio_enum!(StudioPermissionStatus {
     Denied => "denied",
 });
 
+studio_enum!(StudioReviewAutomationMode {
+    Autonomous => "autonomous",
+    ReviewOnly => "review_only",
+    Manual => "manual",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioAutomationPolicy {
+    #[serde(default = "default_review_automation_mode")]
+    pub mode: StudioReviewAutomationMode,
+    #[serde(default = "default_true_flag")]
+    pub auto_commit: bool,
+    #[serde(default = "default_max_review_rounds")]
+    pub max_review_rounds: u32,
+    #[serde(default = "default_reviewer_role")]
+    pub reviewer_role: String,
+}
+
+fn default_review_automation_mode() -> StudioReviewAutomationMode {
+    StudioReviewAutomationMode::Autonomous
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn default_max_review_rounds() -> u32 {
+    3
+}
+
+fn default_reviewer_role() -> String {
+    "critic-qa".to_string()
+}
+
+impl Default for StudioAutomationPolicy {
+    fn default() -> Self {
+        Self {
+            mode: default_review_automation_mode(),
+            auto_commit: true,
+            max_review_rounds: default_max_review_rounds(),
+            reviewer_role: default_reviewer_role(),
+        }
+    }
+}
+
+impl StudioAutomationPolicy {
+    pub fn normalized(mut self) -> Self {
+        self.max_review_rounds = self.max_review_rounds.clamp(1, 10);
+        let trimmed = self.reviewer_role.trim();
+        self.reviewer_role = if trimmed.is_empty() {
+            default_reviewer_role()
+        } else {
+            trimmed.to_string()
+        };
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioNetworkPolicy {
     #[serde(default)]
@@ -300,6 +359,8 @@ pub struct StudioProject {
     pub constitution_version: i64,
     #[serde(default)]
     pub network_policy: Option<StudioNetworkPolicy>,
+    #[serde(default)]
+    pub automation_policy: Option<StudioAutomationPolicy>,
     pub last_indexed_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -332,6 +393,7 @@ pub struct StudioProjectPatch {
     pub target_runtime: Option<Option<String>>,
     pub manifest_sha256: Option<Option<String>>,
     pub network_policy: Option<Option<StudioNetworkPolicy>>,
+    pub automation_policy: Option<Option<StudioAutomationPolicy>>,
     pub last_indexed_at_ms: Option<Option<i64>>,
 }
 
@@ -474,6 +536,7 @@ impl StudioRepo<'_> {
             role_tier_models_json: "{}".to_string(),
             constitution_version: 1,
             network_policy: None,
+            automation_policy: None,
             last_indexed_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -483,9 +546,9 @@ impl StudioRepo<'_> {
                 "INSERT INTO studio_projects (
                     id, root_path, name, studio_kind, modules_json, target_runtime,
                     manifest_sha256, project_max_cost_usd, role_tier_models_json,
-                    constitution_version, network_policy_json, last_indexed_at_ms,
-                    created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', 1, NULL, NULL, ?8, ?9)",
+                    constitution_version, network_policy_json, automation_policy_json,
+                    last_indexed_at_ms, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', 1, NULL, NULL, NULL, ?8, ?9)",
                 params![
                     project.id,
                     project.root_path,
@@ -509,7 +572,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json
+                        network_policy_json, automation_policy_json
                  FROM studio_projects WHERE id = ?1",
                 params![id],
                 row_to_project,
@@ -525,7 +588,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json
+                        network_policy_json, automation_policy_json
                  FROM studio_projects WHERE root_path = ?1",
                 params![root_path],
                 row_to_project,
@@ -541,7 +604,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json
+                        network_policy_json, automation_policy_json
                  FROM studio_projects
                  ORDER BY updated_at_ms DESC, name ASC, id ASC",
             )?;
@@ -563,7 +626,7 @@ impl StudioRepo<'_> {
                     "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                             manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                             project_max_cost_usd, role_tier_models_json, constitution_version,
-                            network_policy_json
+                            network_policy_json, automation_policy_json
                      FROM studio_projects WHERE id = ?1",
                     params![id],
                     row_to_project,
@@ -591,6 +654,9 @@ impl StudioRepo<'_> {
             if let Some(network_policy) = patch.network_policy {
                 project.network_policy = network_policy;
             }
+            if let Some(automation_policy) = patch.automation_policy {
+                project.automation_policy = automation_policy;
+            }
             if let Some(last_indexed_at_ms) = patch.last_indexed_at_ms {
                 project.last_indexed_at_ms = last_indexed_at_ms;
             }
@@ -603,12 +669,18 @@ impl StudioRepo<'_> {
                 .map(serde_json::to_string)
                 .transpose()
                 .context("serialize studio network policy")?;
+            let automation_policy_json = project
+                .automation_policy
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()
+                .context("serialize studio automation policy")?;
             tx.execute(
                 "UPDATE studio_projects
                  SET name = ?1, studio_kind = ?2, modules_json = ?3, target_runtime = ?4,
-                     manifest_sha256 = ?5, network_policy_json = ?6, last_indexed_at_ms = ?7,
-                     updated_at_ms = ?8
-                 WHERE id = ?9",
+                     manifest_sha256 = ?5, network_policy_json = ?6, automation_policy_json = ?7,
+                     last_indexed_at_ms = ?8, updated_at_ms = ?9
+                 WHERE id = ?10",
                 params![
                     project.name,
                     project.studio_kind.as_str(),
@@ -616,6 +688,7 @@ impl StudioRepo<'_> {
                     project.target_runtime,
                     project.manifest_sha256,
                     network_policy_json,
+                    automation_policy_json,
                     project.last_indexed_at_ms,
                     project.updated_at_ms,
                     project.id,
@@ -1471,7 +1544,7 @@ impl StudioRepo<'_> {
                     "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                             manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                             project_max_cost_usd, role_tier_models_json, constitution_version,
-                            network_policy_json
+                            network_policy_json, automation_policy_json
                      FROM studio_projects WHERE id = ?1",
                     params![project_id],
                     row_to_project,
@@ -1511,6 +1584,20 @@ impl StudioRepo<'_> {
             project_id,
             StudioProjectPatch {
                 network_policy: Some(Some(policy.clone())),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn set_project_automation_policy(
+        &self,
+        project_id: &str,
+        policy: &StudioAutomationPolicy,
+    ) -> Result<Option<StudioProject>> {
+        self.update_project(
+            project_id,
+            StudioProjectPatch {
+                automation_policy: Some(Some(policy.clone().normalized())),
                 ..Default::default()
             },
         )
@@ -1851,6 +1938,13 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         })?),
         _ => None,
     };
+    let automation_raw: Option<String> = row.get(14)?;
+    let automation_policy = match automation_raw {
+        Some(raw) if !raw.trim().is_empty() => Some(serde_json::from_str(&raw).map_err(|err| {
+            sql_conv_error(14, anyhow::anyhow!("invalid automation_policy_json: {err}"))
+        })?),
+        _ => None,
+    };
     Ok(StudioProject {
         id: row.get(0)?,
         root_path: row.get(1)?,
@@ -1866,6 +1960,7 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         role_tier_models_json: row.get(11)?,
         constitution_version: row.get(12)?,
         network_policy,
+        automation_policy,
     })
 }
 
@@ -2219,7 +2314,7 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 21);
+        assert_eq!(version, 22);
 
         let expected_tables = [
             "studio_projects",

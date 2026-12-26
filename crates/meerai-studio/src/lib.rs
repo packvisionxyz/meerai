@@ -36,21 +36,24 @@ pub use binaries::{
 };
 pub use board_store::{
     NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
-    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
-    StudioExecutionMode, StudioIssuePriority, StudioMilestone, StudioMilestonePatch,
-    StudioMilestoneStatus, StudioReview, StudioReviewComment, StudioReviewSeverity,
-    StudioReviewStatus, StudioSubtaskStatus, StudioTicketHistoryEntry, StudioTicketOrigin,
+    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
+    StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioReview, StudioReviewComment,
+    StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind,
+    StudioSubtaskStatus, StudioTicketHistoryEntry, StudioTicketOrigin,
 };
 pub use browser::{
     StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,
     StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus, current_cft_platform,
     detect_browser_status, validate_loopback_probe_url,
 };
-pub use change_requests::{StudioCrDiff, StudioCrScheduleMode, StudioCrScheduleOutcome};
+pub use change_requests::{
+    StudioCrDiff, StudioCrResumeReport, StudioCrScheduleMode, StudioCrScheduleOutcome,
+};
 pub use chat::{
     StudioChatApproval, StudioChatEntry, StudioChatQuestion, StudioChatQuestionOption,
     StudioChatQuestionPrompt, StudioChatState, StudioCompactReplaceResult, StudioNeedsReview,
-    StudioNeedsReviewApproval, StudioNeedsReviewQuestion,
+    StudioNeedsReviewApproval, StudioNeedsReviewChangeRequest, StudioNeedsReviewQuestion,
 };
 pub use checkpoints::{
     CheckpointCreateRequest, CheckpointDiff, CheckpointDiffEntry, CheckpointDiffKind,
@@ -81,6 +84,7 @@ pub use error::StudioError;
 pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;
 pub use git_changes::{
     DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView, StudioGitChangesReport,
+    WorkspaceGitCommitReport,
 };
 pub use indexer::{
     SafeAssetFile, StudioDirListing, StudioDocumentData, StudioFileEntry, StudioGraphData,

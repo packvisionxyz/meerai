@@ -108,11 +108,30 @@ pub struct StudioNeedsReviewQuestion {
     pub questions: Vec<StudioChatQuestionPrompt>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioNeedsReviewChangeRequest {
+    pub id: String,
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub execution_mode: String,
+    pub review_round: u32,
+    pub max_review_rounds: u32,
+    pub reviewer_running: bool,
+    pub last_review_verdict: Option<String>,
+    pub last_review_summary: Option<String>,
+    pub subtasks_completed: usize,
+    pub subtasks_total: usize,
+    pub files_changed: usize,
+    pub updated_at_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StudioNeedsReview {
     pub approvals: Vec<StudioNeedsReviewApproval>,
     pub questions: Vec<StudioNeedsReviewQuestion>,
     pub change_requests_in_review: Vec<String>,
+    pub change_requests: Vec<StudioNeedsReviewChangeRequest>,
     pub permission_requests: Vec<meerai_store::StudioPermissionRequest>,
 }
 
@@ -1353,14 +1372,51 @@ impl StudioEngine {
             }
         }
 
-        out.change_requests_in_review = self
-            .list_change_requests(
-                project_id,
-                None,
-                Some(crate::board_store::StudioChangeRequestStatus::InReview),
-            )?
+        let policy = self
+            .get_project_automation_policy(project_id)
+            .unwrap_or_default();
+        let in_review_crs = self.list_change_requests(
+            project_id,
+            None,
+            Some(crate::board_store::StudioChangeRequestStatus::InReview),
+        )?;
+        out.change_requests_in_review = in_review_crs.iter().map(|cr| cr.id.clone()).collect();
+        out.change_requests = in_review_crs
             .into_iter()
-            .map(|cr| cr.id)
+            .map(|cr| {
+                let subtasks = self
+                    .list_cr_subtasks(project_id, &cr.id)
+                    .unwrap_or_default();
+                let subtasks_total = subtasks.len();
+                let subtasks_completed = subtasks
+                    .iter()
+                    .filter(|s| s.status == crate::board_store::StudioSubtaskStatus::Completed)
+                    .count();
+                let reviewer_running = subtasks.iter().any(|s| {
+                    s.kind == crate::board_store::StudioSubtaskKind::Review
+                        && s.status == crate::board_store::StudioSubtaskStatus::Running
+                });
+                let files_changed = self
+                    .diff_change_request(project_id, &cr.id, false)
+                    .map(|d| d.files_changed)
+                    .unwrap_or(0);
+                StudioNeedsReviewChangeRequest {
+                    id: cr.id,
+                    issue_key: cr.issue_key,
+                    title: cr.title,
+                    status: cr.status.as_str().to_string(),
+                    execution_mode: cr.execution_mode.as_str().to_string(),
+                    review_round: cr.review_round,
+                    max_review_rounds: policy.max_review_rounds,
+                    reviewer_running,
+                    last_review_verdict: cr.last_review_verdict.map(|v| v.as_str().to_string()),
+                    last_review_summary: cr.last_review_summary,
+                    subtasks_completed,
+                    subtasks_total,
+                    files_changed,
+                    updated_at_ms: cr.updated_at_ms,
+                }
+            })
             .collect();
         out.permission_requests = self.list_permission_requests(project_id, true)?;
         Ok(out)
