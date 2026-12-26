@@ -8,6 +8,7 @@ import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/markdown_view.dart';
 import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/transcript.dart';
 import 'hub_controller.dart';
 
@@ -171,9 +172,10 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SelectionContainer.disabled(
-            child: InkWell(
+            child: TapSurface(
               key: Key('worker-card-toggle-${worker.id}'),
-              hoverColor: colors.hoverSurface,
+              borderRadius:
+                  widget.flat ? AppRadii.radiusSm : BorderRadius.zero,
               onTap: _toggleExpanded,
               child: Padding(
                 padding: EdgeInsets.symmetric(

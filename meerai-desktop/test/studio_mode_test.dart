@@ -3213,6 +3213,8 @@ void registerStudioUpgradeTests() {
 
       expect(find.text('Vertical Slice'), findsOneWidget);
       expect(find.text('Add hero rig'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-cr-execute-scr_1')), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsNothing);
       expect(find.byKey(const Key('studio-cr-diff-scr_1')), findsNothing);
@@ -3221,6 +3223,10 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-cr-execute-scr_1')));
       await tester.pumpAndSettle();
       expect(client.executedCrId, 'scr_1');
+
+      await tester.ensureVisible(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-diff-scr_1')), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-changes-scr_1')), findsOneWidget);
@@ -3228,7 +3234,13 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-cr-apply-scr_1')));
       await tester.pumpAndSettle();
       expect(client.appliedCrId, 'scr_1');
+
+      await tester.ensureVisible(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-cr-apply-scr_1')), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('studio-new-cr-btn')));
       await tester.pumpAndSettle();
@@ -3335,13 +3347,21 @@ void registerStudioUpgradeTests() {
       );
       expect(find.text('Queued'), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('studio-cr-detail-logs')), findsOneWidget);
       expect(find.text('Subtasks (1)'), findsOneWidget);
-      expect(find.textContaining('Queued in To Do'), findsOneWidget);
-      await tester.tap(find.text('Close'));
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-cr-detail-logs')),
+          matching: find.textContaining('Queued in To Do'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
     },
   );
@@ -3375,10 +3395,14 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
       expect(client.lastReorderedIds, ['scr_2', 'scr_1']);
 
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-execute-scr_1')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('studio-cr-stop-scr_1')), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-stop-scr_1')), findsOneWidget);
       await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -3388,14 +3412,18 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-cr-steer-btn')));
       await tester.pumpAndSettle();
       expect(client.lastSteerPrompt, 'Keep the existing API shape');
-      await tester.tap(find.text('Close'));
+      await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-stop-scr_1')));
       await tester.pumpAndSettle();
       expect(client.stoppedCrId, 'scr_1');
-      expect(find.byKey(const Key('studio-cr-continue-scr_1')), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-continue-scr_1')), findsOneWidget);
       await tester.tap(find.byKey(const Key('studio-cr-revert-scr_1')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-revert-confirm-btn')));
@@ -4886,6 +4914,8 @@ void registerStudioUpgradeTests() {
           status: 'pending',
         ),
       ];
+      await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
       await tester.pumpAndSettle();
 
@@ -4932,7 +4962,7 @@ void registerStudioUpgradeTests() {
       expect(find.byKey(const Key('studio-cr-key-cr_1')), findsOneWidget);
       expect(find.text('KAN-101'), findsOneWidget);
       expect(find.text('KAN-102'), findsOneWidget);
-      expect(find.text('AC'), findsOneWidget);
+      expect(find.text('GC'), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-progress-cr_1')), findsOneWidget);
       expect(find.text('1/2'), findsOneWidget);
 
@@ -5019,6 +5049,119 @@ void registerStudioUpgradeTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'CrDetailDialog renders agentic mission control strip, inline code formatting, 2-tier subtasks, and Select sidebar',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _JiraBoardMockClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-cr-menu-cr_1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-cr-logs-cr_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Ready for agents'), findsOneWidget);
+      expect(find.text('Run Now'), findsOneWidget);
+      expect(find.text('Queue in To Do'), findsOneWidget);
+      expect(find.text('DETAILS'), findsOneWidget);
+      expect(find.text('ACTIONS'), findsOneWidget);
+      expect(find.text('Lead Agent'), findsOneWidget);
+      expect(find.text('Origin'), findsOneWidget);
+      expect(find.text('Product Manager'), findsOneWidget);
+      expect(find.text('Agents'), findsOneWidget);
+      expect(find.text('Isolation'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-cr-detail-history')),
+        findsOneWidget,
+      );
+      expect(find.text('Created ticket KAN-101'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-detail-status-select-cr_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-detail-assignee-select-cr_1')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-detail-priority-select-cr_1')),
+        findsOneWidget,
+      );
+
+      final codeTextFinder = find.textContaining('src/rules/');
+      expect(codeTextFinder, findsOneWidget);
+      expect(find.textContaining('`src/rules/`'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-detail-subtask-status-st_2')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('In Progress').last);
+      await tester.pumpAndSettle();
+      expect(find.text('In Progress'), findsWidgets);
+
+      await tester.enterText(
+        find.byKey(const Key('studio-detail-add-subtask-input')),
+        'Write unit test',
+      );
+      await tester.tap(find.byKey(const Key('studio-detail-add-subtask-btn')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text('Write unit test'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Subtasks (3)'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-detail-subtask-delete-st_2')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Subtasks (2)'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const Key('studio-detail-priority-select-cr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High').last);
+      await tester.pumpAndSettle();
+      expect(client.lastPatchedPriority, 'high');
+
+      await tester.tap(
+        find.byKey(const Key('studio-detail-assignee-select-cr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Director').last);
+      await tester.pumpAndSettle();
+      expect(client.lastPatchedAssignee, 'director');
+
+      await tester.tap(
+        find.byKey(const Key('studio-detail-status-select-cr_1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('To Do').last);
+      await tester.pumpAndSettle();
+      expect(client.lastExecutedCrId, 'cr_1');
+      expect(client.lastExecutedSchedule, 'auto');
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _JiraBoardMockClient extends StudioApiClient {
@@ -5027,6 +5170,10 @@ class _JiraBoardMockClient extends StudioApiClient {
   int _seq = 10;
   String? lastMovedSubtaskId;
   String? lastMovedTargetCrId;
+  String? lastPatchedPriority;
+  String? lastPatchedAssignee;
+  String? lastExecutedCrId;
+  String? lastExecutedSchedule;
   final List<StudioBoardColumnInfo> _columns = [
     ...StudioBoardColumnInfo.defaultColumns,
   ];
@@ -5036,10 +5183,12 @@ class _JiraBoardMockClient extends StudioApiClient {
       projectId: 'stu_p3',
       issueKey: 'KAN-101',
       title: 'Parent Alpha',
-      brief: 'Alpha brief',
+      brief: 'Build rules in `src/rules/` with pure integer math.',
+      acceptanceCriteria: ['All tests pass via `bun test src/rules`'],
       status: 'planned',
       priority: 'urgent',
-      assignee: 'Alex Chen',
+      assignee: 'gameplay-coder',
+      origin: 'product_manager',
       subtasks: [
         StudioCrSubtaskInfo(
           id: 'st_1',
@@ -5206,6 +5355,89 @@ class _JiraBoardMockClient extends StudioApiClient {
     nextTarget.insert(targetIndex.clamp(0, nextTarget.length), updated);
     _crs[tIdx] = _crs[tIdx].copyWith(subtasks: nextTarget);
     return updated;
+  }
+
+  @override
+  Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
+    String projectId,
+    String crId,
+  ) async {
+    final cr = _crs.firstWhere((c) => c.id == crId);
+    return StudioChangeRequestDetailInfo(
+      changeRequest: cr,
+      subtasks: cr.subtasks,
+      logs: const [],
+      history: [
+        StudioTicketHistoryEntryInfo(
+          timestampMs: 1700000000000,
+          actor: 'product_manager',
+          kind: 'created',
+          summary: 'Created ticket ${cr.issueKey}',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> executeChangeRequest(
+    String projectId,
+    String crId, {
+    String? executionMode,
+    String? schedule,
+    String? advisorRole,
+  }) async {
+    lastExecutedCrId = crId;
+    lastExecutedSchedule = schedule;
+    final idx = _crs.indexWhere((c) => c.id == crId);
+    final updated = _crs[idx].copyWith(status: 'queued');
+    _crs[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> updateChangeRequest(
+    String projectId,
+    String crId, {
+    String? milestoneId,
+    String? title,
+    String? brief,
+    List<String>? acceptanceCriteria,
+    String? status,
+    String? priority,
+    String? assignee,
+    String? columnId,
+    String? executionMode,
+  }) async {
+    if (priority != null) lastPatchedPriority = priority;
+    if (assignee != null) lastPatchedAssignee = assignee;
+    final idx = _crs.indexWhere((c) => c.id == crId);
+    final updated = _crs[idx].copyWith(
+      title: title,
+      brief: brief,
+      status: status,
+      priority: priority,
+      assignee: assignee,
+      clearAssignee: assignee != null && assignee.isEmpty,
+      columnId: columnId,
+      clearColumnId: columnId != null && columnId.isEmpty,
+    );
+    _crs[idx] = updated;
+    return updated;
+  }
+
+  @override
+  Future<void> deleteChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId,
+  ) async {
+    final idx = _crs.indexWhere((c) => c.id == crId);
+    if (idx < 0) return;
+    _crs[idx] = _crs[idx].copyWith(
+      subtasks: _crs[idx].subtasks
+          .where((s) => s.id != subtaskId)
+          .toList(growable: false),
+    );
   }
 }
 

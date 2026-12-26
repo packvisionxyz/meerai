@@ -5291,6 +5291,7 @@ class StudioChangeRequestInfo {
     this.priority = 'medium',
     this.assignee,
     this.columnId,
+    this.origin = 'operator',
     this.executionMode = 'checkpoint_direct',
     this.worktreePath,
     this.baseCheckpointId,
@@ -5314,6 +5315,7 @@ class StudioChangeRequestInfo {
   final String priority;
   final String? assignee;
   final String? columnId;
+  final String origin;
   final String executionMode;
   final String? worktreePath;
   final String? baseCheckpointId;
@@ -5339,6 +5341,7 @@ class StudioChangeRequestInfo {
     bool clearAssignee = false,
     String? columnId,
     bool clearColumnId = false,
+    String? origin,
     String? executionMode,
     String? worktreePath,
     String? baseCheckpointId,
@@ -5362,6 +5365,7 @@ class StudioChangeRequestInfo {
       priority: priority ?? this.priority,
       assignee: clearAssignee ? null : (assignee ?? this.assignee),
       columnId: clearColumnId ? null : (columnId ?? this.columnId),
+      origin: origin ?? this.origin,
       executionMode: executionMode ?? this.executionMode,
       worktreePath: worktreePath ?? this.worktreePath,
       baseCheckpointId: baseCheckpointId ?? this.baseCheckpointId,
@@ -5391,6 +5395,7 @@ class StudioChangeRequestInfo {
       priority: json['priority']?.toString() ?? 'medium',
       assignee: json['assignee']?.toString(),
       columnId: json['columnId']?.toString(),
+      origin: json['origin']?.toString() ?? 'operator',
       executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
       worktreePath: json['worktreePath']?.toString(),
       baseCheckpointId: json['baseCheckpointId']?.toString(),
@@ -5431,18 +5436,43 @@ class StudioCrLogEntryInfo {
   }
 }
 
+class StudioTicketHistoryEntryInfo {
+  const StudioTicketHistoryEntryInfo({
+    required this.timestampMs,
+    required this.actor,
+    required this.kind,
+    required this.summary,
+  });
+
+  final int timestampMs;
+  final String actor;
+  final String kind;
+  final String summary;
+
+  factory StudioTicketHistoryEntryInfo.fromJson(Map<String, dynamic> json) {
+    return StudioTicketHistoryEntryInfo(
+      timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
+      actor: json['actor']?.toString() ?? 'operator',
+      kind: json['kind']?.toString() ?? 'updated',
+      summary: json['summary']?.toString() ?? '',
+    );
+  }
+}
+
 class StudioChangeRequestDetailInfo {
   const StudioChangeRequestDetailInfo({
     required this.changeRequest,
     this.subtasks = const [],
     this.jobs = const [],
     this.logs = const [],
+    this.history = const [],
   });
 
   final StudioChangeRequestInfo changeRequest;
   final List<StudioCrSubtaskInfo> subtasks;
   final List<StudioJobInfo> jobs;
   final List<StudioCrLogEntryInfo> logs;
+  final List<StudioTicketHistoryEntryInfo> history;
 
   factory StudioChangeRequestDetailInfo.fromJson(Map<String, dynamic> json) {
     final crJson = json['changeRequest'];
@@ -5461,6 +5491,14 @@ class StudioChangeRequestDetailInfo {
       logs: (json['logs'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map((e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)))
+          .toList(growable: false),
+      history: (json['history'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioTicketHistoryEntryInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
           .toList(growable: false),
     );
   }

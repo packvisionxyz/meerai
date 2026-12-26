@@ -199,6 +199,14 @@ pub const STUDIO_AGENTIC_CHARTER: &str = "\
 - DCC MCPs (Blender, Aseprite) are optional; build procedural assets directly.
 - Layout: `studio.jsonc`, `CONSTITUTION.md`, `src/`, `assets/`, `studio/`, `docs/`. Only tool binaries go in `.meerai/bin/`; never deliverables.";
 
+pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "You are a Studio scheduler deciding whether a \
+                                              new Change Request can run in parallel with \
+                                              ongoing Change Requests or should be queued. \
+                                              Respond with ONLY JSON: \
+                                              {\"action\":\"parallel\"|\"queue\",\"reason\":\"short explanation\"}. \
+                                              Prefer \"queue\" if both touch overlapping files \
+                                              or if unsure.";
+
 pub const SUBAGENT_EXPLORE_PROMPT: &str = "Read-only codebase search. Return exact \
                                            file:start-end spans and one paragraph of synthesis.";
 
@@ -629,6 +637,11 @@ mod lint {
                 240,
             ),
             ("STUDIO_AGENTIC_CHARTER", STUDIO_AGENTIC_CHARTER, 800),
+            (
+                "STUDIO_CR_SCHEDULER_PROMPT",
+                STUDIO_CR_SCHEDULER_PROMPT,
+                300,
+            ),
             ("SUBAGENT_EXPLORE_PROMPT", SUBAGENT_EXPLORE_PROMPT, 160),
             ("SUBAGENT_PLAN_PROMPT", SUBAGENT_PLAN_PROMPT, 160),
             ("SUBAGENT_BUILD_PROMPT", SUBAGENT_BUILD_PROMPT, 180),

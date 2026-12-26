@@ -8,6 +8,7 @@ import 'app_icons.dart';
 import 'shells.dart';
 import 'status_badge.dart';
 import 'app_switch.dart';
+import 'tap_surface.dart';
 
 enum RailGroupBy { directory, flat }
 
@@ -276,48 +277,45 @@ class _RailOrganizeMenuContentState
     required _ExpandedMenuSection section,
   }) {
     final open = _expanded == section;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: key,
-        hoverColor: colors.hoverSurface,
-        onTap: () => _toggleSection(section),
-        child: Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13.0,
-                  fontWeight: FontWeight.w400,
-                  color: colors.foreground,
-                ),
+    return TapSurface(
+      key: key,
+      borderRadius: BorderRadius.zero,
+      onTap: () => _toggleSection(section),
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.0,
+                fontWeight: FontWeight.w400,
+                color: colors.foreground,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    valueLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: colors.mutedForeground,
-                    ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  valueLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: colors.mutedForeground,
                   ),
                 ),
               ),
-              const SizedBox(width: 4),
-              ChevronIcon.disclosure(
-                expanded: open,
-                size: 15,
-                color: colors.mutedForeground,
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 4),
+            ChevronIcon.disclosure(
+              expanded: open,
+              size: 15,
+              color: colors.mutedForeground,
+            ),
+          ],
         ),
       ),
     );
@@ -330,35 +328,32 @@ class _RailOrganizeMenuContentState
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: key,
-        hoverColor: colors.hoverSurface,
-        onTap: onTap,
-        child: Container(
-          height: 30,
-          padding: const EdgeInsets.fromLTRB(24, 0, 12, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-                    color: selected
-                        ? colors.foreground
-                        : colors.secondaryForeground,
-                  ),
+    return TapSurface(
+      key: key,
+      borderRadius: BorderRadius.zero,
+      onTap: onTap,
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.fromLTRB(24, 0, 12, 0),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                  color: selected
+                      ? colors.foreground
+                      : colors.secondaryForeground,
                 ),
               ),
-              if (selected)
-                Icon(Icons.check, size: 14, color: colors.foreground),
-            ],
-          ),
+            ),
+            if (selected)
+              Icon(Icons.check, size: 14, color: colors.foreground),
+          ],
         ),
       ),
     );
@@ -371,33 +366,30 @@ class _RailOrganizeMenuContentState
     required String label,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: key,
-        hoverColor: colors.hoverSurface,
-        onTap: onTap,
-        child: Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            children: [
-              Icon(icon, size: 15, color: colors.mutedForeground),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.0,
-                    fontWeight: FontWeight.w400,
-                    color: colors.foreground,
-                  ),
+    return TapSurface(
+      key: key,
+      borderRadius: BorderRadius.zero,
+      onTap: onTap,
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: [
+            Icon(icon, size: 15, color: colors.mutedForeground),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.0,
+                  fontWeight: FontWeight.w400,
+                  color: colors.foreground,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -517,44 +509,41 @@ class _RailOrganizeMenuContentState
             },
           ),
         ],
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const Key('rail-menu-toggle'),
-            hoverColor: colors.hoverSurface,
-            onTap: () {
-              final next = !_toggleValue;
-              setState(() => _toggleValue = next);
-              widget.actions.onToggleChanged(next);
-            },
-            child: Container(
-              height: 36,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.state.toggleLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.0,
-                        fontWeight: FontWeight.w400,
-                        color: colors.foreground,
-                      ),
+        TapSurface(
+          key: const Key('rail-menu-toggle'),
+          borderRadius: BorderRadius.zero,
+          onTap: () {
+            final next = !_toggleValue;
+            setState(() => _toggleValue = next);
+            widget.actions.onToggleChanged(next);
+          },
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    widget.state.toggleLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      fontWeight: FontWeight.w400,
+                      color: colors.foreground,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  AppSwitch(
-                    value: _toggleValue,
-                    label: widget.state.toggleLabel,
-                    onChanged: (next) {
-                      setState(() => _toggleValue = next);
-                      widget.actions.onToggleChanged(next);
-                    },
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                AppSwitch(
+                  value: _toggleValue,
+                  label: widget.state.toggleLabel,
+                  onChanged: (next) {
+                    setState(() => _toggleValue = next);
+                    widget.actions.onToggleChanged(next);
+                  },
+                ),
+              ],
             ),
           ),
         ),

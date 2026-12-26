@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'form_dialog.dart';
 import 'select.dart';
+import 'tap_surface.dart';
 
 class MergeContextChoice {
   const MergeContextChoice({
@@ -98,7 +99,7 @@ class _MergeContextDialogState extends State<_MergeContextDialog> {
             },
           ),
           const SizedBox(height: AppSpacing.sm),
-          InkWell(
+          TapSurface(
             borderRadius: AppRadii.radiusSm,
             onTap: () => setState(() => _compactFirst = !_compactFirst),
             child: Row(

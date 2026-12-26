@@ -20,6 +20,7 @@ import '../../ui/widgets/rail_chrome.dart';
 import '../../ui/widgets/rail_organize_menu.dart';
 import '../../ui/widgets/rail_session_summary.dart';
 import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/tap_surface.dart';
 import 'hub_controller.dart';
 import 'hub_dialogs.dart';
 import 'hub_worker_card.dart';
@@ -578,23 +579,22 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                     label: expandedWorker
                         ? 'Collapse ${worker.name} sessions'
                         : 'Expand ${worker.name} sessions',
-                    child: Tooltip(
-                      message: expandedWorker
+                    child: TapSurface(
+                      borderRadius: AppRadii.radiusSm,
+                      tooltip: expandedWorker
                           ? 'Collapse sessions'
                           : 'Expand sessions',
-                      child: InkWell(
-                        onTap: () => setState(() {
-                          if (expandedWorker) {
-                            _expandedWorkerIds.remove(worker.id);
-                          } else {
-                            _expandedWorkerIds.add(worker.id);
-                          }
-                        }),
-                        child: ChevronIcon.disclosure(
-                          expanded: expandedWorker,
-                          size: 13,
-                          color: colors.mutedForeground,
-                        ),
+                      onTap: () => setState(() {
+                        if (expandedWorker) {
+                          _expandedWorkerIds.remove(worker.id);
+                        } else {
+                          _expandedWorkerIds.add(worker.id);
+                        }
+                      }),
+                      child: ChevronIcon.disclosure(
+                        expanded: expandedWorker,
+                        size: 13,
+                        color: colors.mutedForeground,
                       ),
                     ),
                   ),
@@ -846,12 +846,12 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
         if (stoppedWorkers.isNotEmpty) ...[
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 2, 8, 2),
-            child: InkWell(
+            child: TapSurface(
               borderRadius: AppRadii.radiusSm,
               onTap: () =>
                   setState(() => _showStoppedWorkers = !_showStoppedWorkers),
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 child: Text(
                   _showStoppedWorkers
                       ? 'Hide stopped (${stoppedWorkers.length})'
@@ -1008,8 +1008,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
               padding: const EdgeInsets.fromLTRB(22, 0, 6, 3),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: InkWell(
+                child: TapSurface(
                   borderRadius: AppRadii.radiusFull,
+                  foregroundHover: true,
                   onTap: !widget.enabled
                       ? null
                       : () async {
@@ -1031,7 +1032,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
           if (wsThreads.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 3, 8, 4),
-              child: InkWell(
+              child: TapSurface(
                 borderRadius: AppRadii.radiusSm,
                 onTap: !widget.enabled
                     ? null

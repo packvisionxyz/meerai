@@ -20,6 +20,7 @@ class AppSwitch extends StatefulWidget {
 
 class _AppSwitchState extends State<AppSwitch> {
   bool _focused = false;
+  bool _hovered = false;
 
   void _toggle() {
     widget.onChanged?.call(!widget.value);
@@ -29,7 +30,16 @@ class _AppSwitchState extends State<AppSwitch> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final enabled = widget.onChanged != null;
-    final inactiveTrack = colors.switchTrackOff;
+    final trackColor = widget.value
+        ? ((_hovered && enabled)
+              ? Color.alphaBlend(
+                  Colors.white.withValues(alpha: 0.12),
+                  colors.activeAccent,
+                )
+              : colors.activeAccent)
+        : ((_hovered && enabled)
+              ? colors.switchTrackOffHover
+              : colors.switchTrackOff);
     final trackBorder = widget.value
         ? Colors.transparent
         : colors.switchTrackOffHover;
@@ -53,45 +63,55 @@ class _AppSwitchState extends State<AppSwitch> {
             },
           ),
         },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? _toggle : null,
-          child: Opacity(
-            opacity: enabled ? 1.0 : 0.45,
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              curve: Curves.easeOutCubic,
-              width: 36,
-              height: 20,
-              padding: const EdgeInsets.all(2),
-              decoration: BoxDecoration(
-                color: widget.value ? colors.activeAccent : inactiveTrack,
-                borderRadius: AppRadii.radiusFull,
-                border: Border.all(
-                  color: _focused ? colors.focusRing : trackBorder,
-                  width: _focused ? 2 : 1,
-                ),
-                boxShadow: _focused
-                    ? [
-                        BoxShadow(
-                          color: colors.focusRing.withValues(alpha: 0.35),
-                          blurRadius: 0,
-                          spreadRadius: 2,
-                        ),
-                      ]
-                    : const [],
-              ),
-              child: AnimatedAlign(
+        child: MouseRegion(
+          cursor:
+              enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          onEnter: (_) {
+            if (!_hovered) setState(() => _hovered = true);
+          },
+          onExit: (_) {
+            if (_hovered) setState(() => _hovered = false);
+          },
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: enabled ? _toggle : null,
+            child: Opacity(
+              opacity: enabled ? 1.0 : 0.45,
+              child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
                 curve: Curves.easeOutCubic,
-                alignment:
-                    widget.value ? Alignment.centerRight : Alignment.centerLeft,
-                child: Container(
-                  width: 14,
-                  height: 14,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    shape: BoxShape.circle,
+                width: 36,
+                height: 20,
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: trackColor,
+                  borderRadius: AppRadii.radiusFull,
+                  border: Border.all(
+                    color: _focused ? colors.focusRing : trackBorder,
+                    width: _focused ? 2 : 1,
+                  ),
+                  boxShadow: _focused
+                      ? [
+                          BoxShadow(
+                            color: colors.focusRing.withValues(alpha: 0.35),
+                            blurRadius: 0,
+                            spreadRadius: 2,
+                          ),
+                        ]
+                      : const [],
+                ),
+                child: AnimatedAlign(
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOutCubic,
+                  alignment:
+                      widget.value ? Alignment.centerRight : Alignment.centerLeft,
+                  child: Container(
+                    width: 14,
+                    height: 14,
+                    decoration: const BoxDecoration(
+                      color: Colors.white,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
               ),

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'app_icons.dart';
 import 'fade_menu.dart';
+import 'tap_surface.dart';
 
 class SelectOption<T> {
   const SelectOption({
@@ -152,40 +153,33 @@ class _SelectState<T> extends State<Select<T>> {
     required bool selected,
     required double fontSize,
   }) {
-    final row = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        hoverColor: colors.hoverSurface,
-        onTap: () => Navigator.of(
-          menuContext,
-        ).pop(MenuResult<T>(option.value)),
-        child: Container(
-          height: widget.dense ? 30 : 34,
-          padding: const EdgeInsets.symmetric(horizontal: 11),
-          color: selected ? colors.hoverSurface : Colors.transparent,
-          alignment: Alignment.centerLeft,
-          child: Row(
-            children: [
-              Expanded(
-                child: _buildLabel(option, colors.foreground, fontSize),
-              ),
-              if (selected) ...[
-                const SizedBox(width: 8),
-                Icon(Icons.check, size: 14, color: colors.foreground),
-              ],
+    final row = TapSurface(
+      borderRadius: BorderRadius.zero,
+      selected: selected,
+      selectedColor: colors.hoverSurface,
+      tooltip: option.tooltip != null && option.tooltip!.isNotEmpty
+          ? option.tooltip
+          : null,
+      onTap: () => Navigator.of(
+        menuContext,
+      ).pop(MenuResult<T>(option.value)),
+      child: Container(
+        height: widget.dense ? 30 : 34,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        alignment: Alignment.centerLeft,
+        child: Row(
+          children: [
+            Expanded(
+              child: _buildLabel(option, colors.foreground, fontSize),
+            ),
+            if (selected) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.check, size: 14, color: colors.foreground),
             ],
-          ),
+          ],
         ),
       ),
     );
-
-    if (option.tooltip != null && option.tooltip!.isNotEmpty) {
-      return Tooltip(
-        message: option.tooltip!,
-        waitDuration: const Duration(milliseconds: 500),
-        child: row,
-      );
-    }
     return row;
   }
 
@@ -230,6 +224,7 @@ class _SelectState<T> extends State<Select<T>> {
           onTap: isEnabled ? () => unawaited(_openMenu()) : null,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOut,
             height: height,
             alignment: Alignment.center,
             padding: EdgeInsets.only(

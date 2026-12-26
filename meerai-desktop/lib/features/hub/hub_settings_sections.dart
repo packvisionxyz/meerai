@@ -16,6 +16,7 @@ import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/status_badge.dart';
 import '../../ui/widgets/app_switch.dart';
 import '../../ui/widgets/switch_row.dart';
+import '../../ui/widgets/tap_surface.dart';
 import 'hub_controller.dart';
 
 const List<String> hubEffortOptions = [
@@ -269,7 +270,7 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
         Row(
           children: [
             Expanded(
-              child: InkWell(
+              child: TapSurface(
                 borderRadius: AppRadii.radiusSm,
                 onTap: () =>
                     setState(() => _applyToAgents = !_applyToAgents),

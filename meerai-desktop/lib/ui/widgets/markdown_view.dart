@@ -11,6 +11,7 @@ import 'copy_button.dart';
 import 'file_language_icon.dart';
 import 'horizontal_scroll_box.dart';
 import 'app_selection_area.dart';
+import 'tap_surface.dart';
 
 typedef FileLinkCallback = void Function(String path, int? line);
 
@@ -421,32 +422,22 @@ class _MarkdownViewState extends State<MarkdownView> {
       baseline: TextBaseline.alphabetic,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 1.5),
-        child: Tooltip(
-          message: isInteractive
+        child: TapSurface(
+          borderRadius: radius,
+          color: pillBg,
+          hoverColor: accent.withValues(alpha: 0.16),
+          tooltip: isInteractive
               ? (isDirectory
                     ? '$fullPath — Open folder in side pane'
                     : '$fullPath — Open in side pane')
               : fullPath,
-          child: MouseRegion(
-            cursor: isInteractive
-                ? SystemMouseCursors.click
-                : SystemMouseCursors.basic,
-            child: Material(
-              color: pillBg,
-              shape: RoundedRectangleBorder(
-                borderRadius: radius,
-                side: BorderSide(color: pillBorder, width: 0.8),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: isInteractive
-                  ? InkWell(
-                      borderRadius: radius,
-                      hoverColor: accent.withValues(alpha: 0.16),
-                      onTap: () => onTap(path, line),
-                      child: pillContent,
-                    )
-                  : pillContent,
+          onTap: isInteractive ? () => onTap(path, line) : null,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: radius,
+              border: Border.all(color: pillBorder, width: 0.8),
             ),
+            child: pillContent,
           ),
         ),
       ),
@@ -1175,12 +1166,11 @@ class _MarkdownViewState extends State<MarkdownView> {
                 WidgetSpan(
                   alignment: PlaceholderAlignment.baseline,
                   baseline: TextBaseline.alphabetic,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      onTap: linkRecognizer.onTap,
-                      child: codeSpan.child,
-                    ),
+                  child: TapSurface(
+                    borderRadius: AppRadii.radiusXs,
+                    foregroundHover: true,
+                    onTap: linkRecognizer.onTap,
+                    child: codeSpan.child,
                   ),
                 ),
               );

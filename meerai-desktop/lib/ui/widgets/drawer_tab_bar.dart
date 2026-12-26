@@ -254,6 +254,7 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
             onExit: (_) => setState(() => _hovered = false),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOut,
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: _drawerTabPillRadius,
@@ -312,7 +313,7 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
                                   child: InkWell(
                                     key: tab.closeKey,
                                     borderRadius: AppRadii.radiusSm,
-                                    hoverColor: colors.hoverSurface,
+                                    hoverColor: Colors.transparent,
                                     onTap: widget.onClose,
                                     child: AnimatedContainer(
                                       duration: const Duration(milliseconds: 120),

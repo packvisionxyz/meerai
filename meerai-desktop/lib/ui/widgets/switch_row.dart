@@ -2,8 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import 'app_switch.dart';
+import 'tap_surface.dart';
 
-class SwitchRow extends StatefulWidget {
+class SwitchRow extends StatelessWidget {
   const SwitchRow({
     super.key,
     required this.title,
@@ -20,82 +21,55 @@ class SwitchRow extends StatefulWidget {
   final EdgeInsetsGeometry padding;
 
   @override
-  State<SwitchRow> createState() => _SwitchRowState();
-}
-
-class _SwitchRowState extends State<SwitchRow> {
-  bool _focused = false;
-
-  @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
 
     return Semantics(
-      toggled: widget.value,
+      toggled: value,
       enabled: true,
-      label: widget.title,
-      hint: widget.subtitle,
-      child: FocusableActionDetector(
-        onShowFocusHighlight: (focused) {
-          if (_focused != focused) setState(() => _focused = focused);
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              widget.onChanged(!widget.value);
-              return null;
-            },
-          ),
-        },
-        child: InkWell(
-          onTap: () => widget.onChanged(!widget.value),
-          canRequestFocus: false,
-          borderRadius: AppRadii.radiusMd,
-          child: Container(
-            padding: widget.padding,
-            decoration: BoxDecoration(
-              borderRadius: AppRadii.radiusMd,
-              border: _focused
-                  ? Border.all(color: colors.focusRing, width: 1.5)
-                  : Border.all(color: Colors.transparent, width: 1.5),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: ExcludeSemantics(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
+      label: title,
+      hint: subtitle,
+      child: TapSurface(
+        borderRadius: AppRadii.radiusMd,
+        onTap: () => onChanged(!value),
+        child: Padding(
+          padding: padding,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: ExcludeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        style: AppTypography.rowTitle(colors.foreground),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 2),
                         Text(
-                          widget.title,
-                          style: AppTypography.rowTitle(colors.foreground),
-                        ),
-                        if (widget.subtitle != null) ...[
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.subtitle!,
-                            style: AppTypography.caption(
-                              colors.mutedForeground,
-                            ),
+                          subtitle!,
+                          style: AppTypography.caption(
+                            colors.mutedForeground,
                           ),
-                        ],
+                        ),
                       ],
-                    ),
+                    ],
                   ),
                 ),
-                const SizedBox(width: AppSpacing.lg),
-                ExcludeFocus(
-                  child: ExcludeSemantics(
-                    child: AppSwitch(
-                      value: widget.value,
-                      onChanged: widget.onChanged,
-                    ),
+              ),
+              const SizedBox(width: AppSpacing.lg),
+              ExcludeFocus(
+                child: ExcludeSemantics(
+                  child: AppSwitch(
+                    value: value,
+                    onChanged: onChanged,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),

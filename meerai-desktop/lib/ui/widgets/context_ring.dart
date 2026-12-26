@@ -7,6 +7,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import 'copy_button.dart';
 import 'app_divider.dart';
+import 'tap_surface.dart';
 
 class ContextStats {
   const ContextStats({
@@ -450,21 +451,18 @@ class _ContextPopoverCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Tooltip(
-                    message: 'Close',
-                    child: InkWell(
-                      key: const Key('diagnose-popover-close'),
-                      customBorder: const CircleBorder(),
-                      hoverColor: colors.hoverSurface,
-                      onTap: onClose,
-                      child: SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: Icon(
-                          Icons.close,
-                          size: 14,
-                          color: colors.mutedForeground,
-                        ),
+                  TapSurface(
+                    key: const Key('diagnose-popover-close'),
+                    borderRadius: AppRadii.radiusFull,
+                    tooltip: 'Close',
+                    onTap: onClose,
+                    child: SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: Icon(
+                        Icons.close,
+                        size: 14,
+                        color: colors.mutedForeground,
                       ),
                     ),
                   ),
@@ -639,9 +637,8 @@ class _ContextPopoverCard extends StatelessWidget {
                   ),
                   const Spacer(),
                   if (onOpenFullDiagnostics != null)
-                    InkWell(
+                    TapSurface(
                       borderRadius: AppRadii.radiusSm,
-                      hoverColor: colors.hoverSurface,
                       onTap: onOpenFullDiagnostics,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(

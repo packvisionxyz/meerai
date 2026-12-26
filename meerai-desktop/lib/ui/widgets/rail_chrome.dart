@@ -9,6 +9,7 @@ import 'list_row.dart';
 import 'popup_menu.dart';
 import 'rail_session_summary.dart';
 import 'status_badge.dart';
+import 'tap_surface.dart';
 
 final RegExp _rawRailSessionIdPattern = RegExp(r'^(?:ses|thr)[_-][a-f0-9-]+$');
 
@@ -320,35 +321,30 @@ class RailSettingsFooter extends StatelessWidget {
     final colors = AppColors.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      child: Material(
-        color: Colors.transparent,
+      child: TapSurface(
+        key: buttonKey,
         borderRadius: AppRadii.radiusMd,
-        child: InkWell(
-          key: buttonKey,
-          borderRadius: AppRadii.radiusMd,
-          hoverColor: colors.hoverSurface,
-          onTap: onTap,
-          child: Container(
-            height: 34,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: [
-                Icon(
-                  Icons.settings_outlined,
-                  size: 15.5,
-                  color: colors.mutedForeground,
+        onTap: onTap,
+        child: Container(
+          height: 34,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            children: [
+              Icon(
+                Icons.settings_outlined,
+                size: 15.5,
+                color: colors.mutedForeground,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w400,
+                  color: colors.sidebarForeground,
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w400,
-                    color: colors.sidebarForeground,
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -424,23 +420,18 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Tooltip(
-        message: widget.fullPath,
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: AppRadii.radiusMd,
-          child: InkWell(
-            key: widget.groupKey,
-            borderRadius: AppRadii.radiusMd,
-            hoverColor: colors.hoverSurface,
-            onTap: widget.onToggle,
-            child: Container(
-              height: 28,
-              padding: const EdgeInsets.fromLTRB(4, 0, 2, 0),
-              child: Row(
+    return TapSurface(
+      key: widget.groupKey,
+      borderRadius: AppRadii.radiusMd,
+      tooltip: widget.fullPath,
+      onHoverChanged: (hovered) {
+        if (_hovered != hovered) setState(() => _hovered = hovered);
+      },
+      onTap: widget.onToggle,
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.fromLTRB(4, 0, 2, 0),
+        child: Row(
                 children: [
                   ChevronIcon.disclosure(
                     expanded: !widget.collapsed,
@@ -562,9 +553,6 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
                 ],
               ),
             ),
-          ),
-        ),
-      ),
-    );
+          );
   }
 }

@@ -501,6 +501,7 @@ class _ModalCloseButtonState extends State<ModalCloseButton> {
             onTap: widget.onPressed,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOut,
               width: 30,
               height: 30,
               decoration: BoxDecoration(

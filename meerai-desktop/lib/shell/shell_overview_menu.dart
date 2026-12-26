@@ -7,6 +7,7 @@ import '../theme/app_theme.dart';
 import '../ui/widgets/app_divider.dart';
 import '../ui/widgets/app_icons.dart';
 import '../ui/widgets/fade_menu.dart';
+import '../ui/widgets/tap_surface.dart';
 import 'shell_chrome_state.dart';
 
 class _OverviewItemSpec {
@@ -72,39 +73,36 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
 
   Widget _menuRow(BuildContext menuContext, _OverviewItemSpec spec) {
     final colors = AppColors.of(menuContext);
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        key: spec.key,
-        hoverColor: colors.hoverSurface,
-        onTap: () => Navigator.of(menuContext).pop(MenuResult<VoidCallback>(spec.onSelect)),
-        child: Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          alignment: Alignment.centerLeft,
-          child: Row(
-            children: [
-              Icon(spec.icon, size: 15, color: colors.mutedForeground),
-              const SizedBox(width: 9),
-              Flexible(
-                child: Text(
-                  spec.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.0,
-                    fontWeight: FontWeight.w400,
-                    color: colors.foreground,
-                  ),
+    return TapSurface(
+      key: spec.key,
+      borderRadius: BorderRadius.zero,
+      onTap: () => Navigator.of(menuContext).pop(MenuResult<VoidCallback>(spec.onSelect)),
+      child: Container(
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        alignment: Alignment.centerLeft,
+        child: Row(
+          children: [
+            Icon(spec.icon, size: 15, color: colors.mutedForeground),
+            const SizedBox(width: 9),
+            Flexible(
+              child: Text(
+                spec.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.0,
+                  fontWeight: FontWeight.w400,
+                  color: colors.foreground,
                 ),
               ),
-              if (spec.trailing != null) ...[
-                const SizedBox(width: 8),
-                spec.trailing!,
-              ] else
-                const Spacer(),
-            ],
-          ),
+            ),
+            if (spec.trailing != null) ...[
+              const SizedBox(width: 8),
+              spec.trailing!,
+            ] else
+              const Spacer(),
+          ],
         ),
       ),
     );
@@ -226,36 +224,33 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
         header,
         for (final item in items) _menuRow(menuContext, item),
         _divider(),
-        Material(
-          color: Colors.transparent,
-          child: InkWell(
-            key: const Key('overview-menu-runs'),
-            hoverColor: colors.hoverSurface,
-            onTap: () => Navigator.of(menuContext).pop(
-              MenuResult<VoidCallback>(() => chrome.onAgentOpenRuns?.call()),
-            ),
-            child: Container(
-              height: 36,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              alignment: Alignment.centerLeft,
-              child: Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      'Background Tasks',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.0,
-                        fontWeight: FontWeight.w400,
-                        color: colors.foreground,
-                      ),
+        TapSurface(
+          key: const Key('overview-menu-runs'),
+          borderRadius: BorderRadius.zero,
+          onTap: () => Navigator.of(menuContext).pop(
+            MenuResult<VoidCallback>(() => chrome.onAgentOpenRuns?.call()),
+          ),
+          child: Container(
+            height: 36,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.centerLeft,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    'Background Tasks',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      fontWeight: FontWeight.w400,
+                      color: colors.foreground,
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _countPill(colors, chrome.agentActiveTasksCount),
-                ],
-              ),
+                ),
+                const SizedBox(width: 8),
+                _countPill(colors, chrome.agentActiveTasksCount),
+              ],
             ),
           ),
         ),

@@ -570,85 +570,79 @@ class _ComposerState extends State<Composer> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Material(
-                  color: Colors.transparent,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () =>
-                          setState(() => _queuedExpanded = !_queuedExpanded),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 9, 10, 9),
-                        child: Row(
-                          children: [
-                            Text(
-                              'Queued Messages',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w500,
-                                color: colors.foreground,
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            Container(
-                              key: const Key('composer-queued-count'),
-                              constraints: const BoxConstraints(
-                                minWidth: 18,
-                                minHeight: 18,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 5,
-                              ),
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: colors.secondary,
-                                borderRadius: AppRadii.radiusFull,
-                              ),
-                              child: Text(
-                                '$count',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                  color: colors.secondaryForeground,
-                                  fontFeatures: AppTypography.tabularFeatures,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Sends after agent finishes working',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            _HoverIconButton(
-                              buttonKey: const Key('composer-queued-toggle'),
-                              tooltip: _queuedExpanded
-                                  ? 'Collapse queued messages'
-                                  : 'Expand queued messages',
-                              onTap: () => setState(
-                                () => _queuedExpanded = !_queuedExpanded,
-                              ),
-                              iconWidget: AnimatedRotation(
-                                turns: _queuedExpanded ? 0.0 : 0.5,
-                                duration: const Duration(milliseconds: 140),
-                                child: ChevronIcon(
-                                  direction: ChevronDirection.down,
-                                  size: 15,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            ),
-                          ],
+                TapSurface(
+                  borderRadius: BorderRadius.zero,
+                  onTap: () =>
+                      setState(() => _queuedExpanded = !_queuedExpanded),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 9, 10, 9),
+                    child: Row(
+                      children: [
+                        Text(
+                          'Queued Messages',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: colors.foreground,
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 7),
+                        Container(
+                          key: const Key('composer-queued-count'),
+                          constraints: const BoxConstraints(
+                            minWidth: 18,
+                            minHeight: 18,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                          ),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: colors.secondary,
+                            borderRadius: AppRadii.radiusFull,
+                          ),
+                          child: Text(
+                            '$count',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: colors.secondaryForeground,
+                              fontFeatures: AppTypography.tabularFeatures,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Sends after agent finishes working',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        _HoverIconButton(
+                          buttonKey: const Key('composer-queued-toggle'),
+                          tooltip: _queuedExpanded
+                              ? 'Collapse queued messages'
+                              : 'Expand queued messages',
+                          onTap: () => setState(
+                            () => _queuedExpanded = !_queuedExpanded,
+                          ),
+                          iconWidget: AnimatedRotation(
+                            turns: _queuedExpanded ? 0.0 : 0.5,
+                            duration: const Duration(milliseconds: 140),
+                            child: ChevronIcon(
+                              direction: ChevronDirection.down,
+                              size: 15,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -1220,21 +1214,21 @@ class _ImageAttachmentThumbnail extends StatelessWidget {
               Positioned(
                 top: 0,
                 right: 0,
-                child: Material(
+                child: TapSurface(
+                  borderRadius: AppRadii.radiusFull,
                   color: colors.popover,
-                  shape: CircleBorder(side: BorderSide(color: colors.border)),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    hoverColor: colors.hoverSurface,
-                    onTap: onRemove,
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: Icon(
-                        Icons.close,
-                        size: 10.5,
-                        color: colors.foreground,
-                      ),
+                  onTap: onRemove,
+                  child: Container(
+                    width: 16,
+                    height: 16,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: colors.border),
+                    ),
+                    child: Icon(
+                      Icons.close,
+                      size: 10.5,
+                      color: colors.foreground,
                     ),
                   ),
                 ),
@@ -1297,20 +1291,15 @@ class _FileAttachmentChip extends StatelessWidget {
             ),
             if (onRemove != null) ...[
               const SizedBox(width: 3),
-              Material(
-                color: Colors.transparent,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  hoverColor: colors.hoverSurface,
-                  onTap: onRemove,
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Icon(
-                      Icons.close,
-                      size: 12.5,
-                      color: colors.mutedForeground,
-                    ),
+              TapSurface(
+                borderRadius: AppRadii.radiusFull,
+                onTap: onRemove,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close,
+                    size: 12.5,
+                    color: colors.mutedForeground,
                   ),
                 ),
               ),
@@ -1591,30 +1580,24 @@ class ComposerHeaderAction extends StatelessWidget {
         : active
         ? colors.foreground
         : colors.mutedForeground;
-    final button = Material(
-      color: active ? colors.sidebarAccent : Colors.transparent,
+    return TapSurface(
+      key: actionKey,
       borderRadius: AppRadii.radiusSm,
-      child: InkWell(
-        key: actionKey,
-        borderRadius: AppRadii.radiusSm,
-        hoverColor: colors.hoverSurface,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 4),
-              Text(label, style: TextStyle(fontSize: 12, color: fg)),
-            ],
-          ),
+      selected: active,
+      selectedColor: colors.sidebarAccent,
+      tooltip: tooltip != null && tooltip!.isNotEmpty ? tooltip : null,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: fg),
+            const SizedBox(width: 4),
+            Text(label, style: TextStyle(fontSize: 12, color: fg)),
+          ],
         ),
       ),
     );
-    if (tooltip != null && tooltip!.isNotEmpty) {
-      return Tooltip(message: tooltip!, child: button);
-    }
-    return button;
   }
 }

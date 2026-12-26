@@ -319,58 +319,56 @@ class OptionCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final radius = AppRadii.radiusLg;
-    return Material(
+    return TapSurface(
       key: cardKey,
-      color: selected ? colors.tintFill(colors.activeAccent) : colors.card,
       borderRadius: radius,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: radius,
-        hoverColor: selected ? null : colors.hoverSurface,
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: radius,
-            border: Border.all(
-              color: selected ? colors.activeAccent : colors.border,
-              width: selected ? 1.25 : 1.0,
-            ),
+      selected: selected,
+      selectedColor: colors.tintFill(colors.activeAccent),
+      color: colors.card,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(
+            color: selected ? colors.activeAccent : colors.border,
+            width: selected ? 1.25 : 1.0,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 17,
-                color: selected ? colors.foreground : colors.mutedForeground,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 17,
+              color: selected ? colors.foreground : colors.mutedForeground,
+            ),
+            const SizedBox(height: 10),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13.0,
+                fontWeight: FontWeight.w600,
+                color: colors.foreground,
               ),
-              const SizedBox(height: 10),
+            ),
+            if (description != null && description!.isNotEmpty) ...[
+              const SizedBox(height: 3),
               Text(
-                title,
-                maxLines: 1,
+                description!,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.0,
-                  fontWeight: FontWeight.w600,
-                  color: colors.foreground,
+                  fontSize: 12,
+                  height: 1.35,
+                  color: colors.mutedForeground,
                 ),
               ),
-              if (description != null && description!.isNotEmpty) ...[
-                const SizedBox(height: 3),
-                Text(
-                  description!,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.35,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-              ],
             ],
-          ),
+          ],
         ),
       ),
     );

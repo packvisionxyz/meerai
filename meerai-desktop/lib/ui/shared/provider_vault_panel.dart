@@ -18,6 +18,7 @@ import '../widgets/select.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
+import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
 
@@ -1016,64 +1017,60 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                           selected?.id == p.id;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 2),
-                        child: Material(
-                          color: isSel
-                              ? colors.sidebarAccent
-                              : Colors.transparent,
+                        child: TapSurface(
+                          key: Key('provider-row-${p.id}'),
                           borderRadius: AppRadii.radiusMd,
-                          child: InkWell(
-                            key: Key('provider-row-${p.id}'),
-                            borderRadius: AppRadii.radiusMd,
-                            onTap: () {
-                              setState(() {
-                                _customMode = _CustomFormMode.none;
-                                _selectedId = p.id;
-                                _notice = null;
-                                _error = null;
-                                _syncDrafts(p);
-                              });
-                            },
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 7,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      p.displayName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: isSel
-                                            ? FontWeight.w600
-                                            : FontWeight.w400,
-                                        color: isSel
-                                            ? colors.sidebarAccentForeground
-                                            : colors.sidebarForeground,
-                                      ),
+                          selected: isSel,
+                          selectedColor: colors.sidebarAccent,
+                          onTap: () {
+                            setState(() {
+                              _customMode = _CustomFormMode.none;
+                              _selectedId = p.id;
+                              _notice = null;
+                              _error = null;
+                              _syncDrafts(p);
+                            });
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 7,
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    p.displayName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: isSel
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: isSel
+                                          ? colors.sidebarAccentForeground
+                                          : colors.sidebarForeground,
                                     ),
                                   ),
-                                  const SizedBox(width: 6),
-                                  ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 110,
-                                    ),
-                                    child: StatusBadge(
-                                      label: p.configured
-                                          ? (p.statusBadge.isNotEmpty
-                                                ? p.statusBadge
-                                                : 'ready')
-                                          : 'unset',
-                                      tone: p.configured
-                                          ? AppTone.success
-                                          : AppTone.neutral,
-                                    ),
+                                ),
+                                const SizedBox(width: 6),
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 110,
                                   ),
-                                ],
-                              ),
+                                  child: StatusBadge(
+                                    label: p.configured
+                                        ? (p.statusBadge.isNotEmpty
+                                              ? p.statusBadge
+                                              : 'ready')
+                                        : 'unset',
+                                    tone: p.configured
+                                        ? AppTone.success
+                                        : AppTone.neutral,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),

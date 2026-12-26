@@ -18,6 +18,7 @@ import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/markdown_view.dart';
 import '../../ui/widgets/starter_prompts.dart';
 import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
 import 'agent_controller.dart';
 import 'agent_drawer_panel.dart';
@@ -410,21 +411,18 @@ class ChangedFilesSummaryBar extends StatelessWidget {
     final totals = controller.diffTotals;
     final label = count == 1 ? '1 file changed' : '$count files changed';
 
-    return Material(
-      color: colors.surfaceElevated,
+    return TapSurface(
+      key: const Key('chat-changed-files-bar'),
       borderRadius: AppRadii.radiusLg,
-      child: InkWell(
-        key: const Key('chat-changed-files-bar'),
-        borderRadius: AppRadii.radiusLg,
-        hoverColor: colors.hoverSurface,
-        onTap: onReview,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            borderRadius: AppRadii.radiusLg,
-            border: Border.all(color: colors.border),
-          ),
-          child: Row(
+      color: colors.surfaceElevated,
+      onTap: onReview,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          borderRadius: AppRadii.radiusLg,
+          border: Border.all(color: colors.border),
+        ),
+        child: Row(
             children: [
               Expanded(
                 child: Row(
@@ -483,7 +481,6 @@ class ChangedFilesSummaryBar extends StatelessWidget {
               ),
             ],
           ),
-        ),
       ),
     );
   }

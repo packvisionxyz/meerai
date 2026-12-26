@@ -146,6 +146,48 @@ board_enum!(StudioIssuePriority {
     Urgent => "urgent",
 });
 
+board_enum!(StudioTicketOrigin {
+    Operator => "operator",
+    ProductManager => "product_manager",
+    Director => "director",
+    Review => "review",
+    Agent => "agent",
+});
+
+const MAX_TICKET_HISTORY_ENTRIES: usize = 100;
+
+fn default_ticket_origin() -> StudioTicketOrigin {
+    StudioTicketOrigin::Operator
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioTicketHistoryEntry {
+    pub timestamp_ms: i64,
+    pub actor: String,
+    pub kind: String,
+    pub summary: String,
+}
+
+fn push_history(
+    history: &mut Vec<StudioTicketHistoryEntry>,
+    timestamp_ms: i64,
+    actor: &str,
+    kind: &str,
+    summary: impl Into<String>,
+) {
+    history.push(StudioTicketHistoryEntry {
+        timestamp_ms,
+        actor: actor.to_string(),
+        kind: kind.to_string(),
+        summary: summary.into(),
+    });
+    if history.len() > MAX_TICKET_HISTORY_ENTRIES {
+        let drop_count = history.len() - MAX_TICKET_HISTORY_ENTRIES;
+        history.drain(0..drop_count);
+    }
+}
+
 board_enum!(StudioExecutionMode {
     CheckpointDirect => "checkpoint_direct",
     GitWorktree => "git_worktree",
@@ -249,6 +291,8 @@ pub struct StudioChangeRequest {
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
     pub column_id: Option<String>,
+    pub origin: StudioTicketOrigin,
+    pub history: Vec<StudioTicketHistoryEntry>,
     pub execution_mode: StudioExecutionMode,
     pub worktree_path: Option<String>,
     pub base_checkpoint_id: Option<String>,
@@ -272,6 +316,7 @@ pub struct NewStudioChangeRequest {
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
     pub column_id: Option<String>,
+    pub origin: StudioTicketOrigin,
     pub execution_mode: StudioExecutionMode,
     pub worktree_path: Option<String>,
     pub base_checkpoint_id: Option<String>,
@@ -297,6 +342,7 @@ pub struct StudioChangeRequestPatch {
     pub thread_id: Option<Option<String>>,
     pub sort_order: Option<i64>,
     pub total_cost_usd: Option<f64>,
+    pub actor: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -349,6 +395,7 @@ pub struct StudioCrSubtaskPatch {
     pub handoff_note: Option<Option<String>>,
     pub cost_usd: Option<f64>,
     pub completed_at_ms: Option<Option<i64>>,
+    pub actor: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -491,6 +538,10 @@ struct StoredChangeRequest {
     assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     column_id: Option<String>,
+    #[serde(default = "default_ticket_origin")]
+    origin: StudioTicketOrigin,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    history: Vec<StudioTicketHistoryEntry>,
     #[serde(default = "default_exec_mode")]
     execution_mode: StudioExecutionMode,
     #[serde(default)]
@@ -785,6 +836,8 @@ fn hydrate_cr(
         priority: cr.priority,
         assignee: cr.assignee,
         column_id: cr.column_id,
+        origin: cr.origin,
+        history: cr.history,
         execution_mode: cr.execution_mode,
         worktree_path: rt.and_then(|r| r.worktree_path.clone()),
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
@@ -1151,6 +1204,14 @@ impl StudioEngine {
             let next_num = plan.next_issue_number.max(DEFAULT_FIRST_ISSUE_NUMBER);
             let issue_key = format!("{prefix}-{next_num}");
             plan.next_issue_number = next_num + 1;
+            let mut history = Vec::new();
+            push_history(
+                &mut history,
+                now,
+                input.origin.as_str(),
+                "created",
+                "Created ticket",
+            );
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
@@ -1162,6 +1223,8 @@ impl StudioEngine {
                 priority: input.priority,
                 assignee: input.assignee,
                 column_id: input.column_id,
+                origin: input.origin,
+                history,
                 execution_mode: input.execution_mode,
                 sort_order,
                 total_cost_usd: 0.0,
@@ -1244,6 +1307,12 @@ impl StudioEngine {
             let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == id) else {
                 return Ok(None);
             };
+            let actor = patch
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("operator");
             let mut portable_changed = false;
             let mut runtime_changed = false;
             if let Some(milestone_id) = patch.milestone_id {
@@ -1251,10 +1320,22 @@ impl StudioEngine {
                 portable_changed = true;
             }
             if let Some(title) = patch.title {
+                if cr.title != title {
+                    push_history(&mut cr.history, now, actor, "updated", "Updated title");
+                }
                 cr.title = title;
                 portable_changed = true;
             }
             if let Some(brief) = patch.brief {
+                if cr.brief != brief {
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "updated",
+                        "Updated description",
+                    );
+                }
                 cr.brief = brief;
                 portable_changed = true;
             }
@@ -1263,18 +1344,58 @@ impl StudioEngine {
                 portable_changed = true;
             }
             if let Some(status) = patch.status {
+                if cr.status != status {
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "status",
+                        format!("Status: {} -> {}", cr.status.as_str(), status.as_str()),
+                    );
+                }
                 cr.status = status;
                 portable_changed = true;
             }
             if let Some(priority) = patch.priority {
+                if cr.priority != priority {
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "priority",
+                        format!(
+                            "Priority: {} -> {}",
+                            cr.priority.as_str(),
+                            priority.as_str()
+                        ),
+                    );
+                }
                 cr.priority = priority;
                 portable_changed = true;
             }
             if let Some(assignee) = patch.assignee {
+                if cr.assignee != assignee {
+                    let prev_label = cr.assignee.as_deref().unwrap_or("director");
+                    let next_label = assignee.as_deref().unwrap_or("director");
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        actor,
+                        "agent",
+                        format!("Lead agent: {prev_label} -> {next_label}"),
+                    );
+                }
                 cr.assignee = assignee;
                 portable_changed = true;
             }
             if let Some(column_id) = patch.column_id {
+                if cr.column_id != column_id {
+                    let summary = match column_id.as_deref() {
+                        Some(col) => format!("Moved to column {col}"),
+                        None => "Cleared custom column".to_string(),
+                    };
+                    push_history(&mut cr.history, now, actor, "column", summary);
+                }
                 cr.column_id = column_id;
                 portable_changed = true;
             }
@@ -1431,6 +1552,13 @@ impl StudioEngine {
                 runtime.subtasks.insert(input.id.clone(), rt_entry);
             }
             let out = hydrate_subtask(project_id, &cr.id, stored.clone(), &runtime);
+            push_history(
+                &mut cr.history,
+                now,
+                "operator",
+                "subtask_added",
+                format!("Added subtask \"{}\" ({})", stored.title, stored.role_id),
+            );
             cr.subtasks.push(stored);
             cr.updated_at_ms = now;
             save_plan_file(&root, &mut plan)?;
@@ -1450,16 +1578,34 @@ impl StudioEngine {
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             let mut runtime = load_runtime_file(&root);
+            let actor = patch
+                .actor
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("operator");
             let mut found: Option<(String, StoredSubtask)> = None;
             let mut portable_changed = false;
             let mut runtime_changed = false;
             for cr in &mut plan.change_requests {
-                if let Some(st) = cr.subtasks.iter_mut().find(|s| s.id == subtask_id) {
+                if let Some(st_idx) = cr.subtasks.iter().position(|s| s.id == subtask_id) {
+                    let mut history_notes = Vec::new();
+                    let st = &mut cr.subtasks[st_idx];
                     if let Some(role_id) = patch.role_id {
+                        if st.role_id != role_id {
+                            history_notes.push(format!(
+                                "Subtask \"{}\" agent: {} -> {}",
+                                st.title, st.role_id, role_id
+                            ));
+                        }
                         st.role_id = role_id;
                         portable_changed = true;
                     }
                     if let Some(title) = patch.title {
+                        if st.title != title {
+                            history_notes
+                                .push(format!("Renamed subtask \"{}\" -> \"{}\"", st.title, title));
+                        }
                         st.title = title;
                         portable_changed = true;
                     }
@@ -1468,6 +1614,14 @@ impl StudioEngine {
                         portable_changed = true;
                     }
                     if let Some(status) = patch.status {
+                        if st.status != status {
+                            history_notes.push(format!(
+                                "Subtask \"{}\": {} -> {}",
+                                st.title,
+                                st.status.as_str(),
+                                status.as_str()
+                            ));
+                        }
                         st.status = status;
                         portable_changed = true;
                     }
@@ -1500,10 +1654,14 @@ impl StudioEngine {
                         rt.thread_id = thread_id;
                         runtime_changed = true;
                     }
+                    let snapshot = st.clone();
                     if portable_changed {
+                        for note in history_notes {
+                            push_history(&mut cr.history, now, actor, "subtask_updated", note);
+                        }
                         cr.updated_at_ms = now;
                     }
-                    found = Some((cr.id.clone(), st.clone()));
+                    found = Some((cr.id.clone(), snapshot));
                     break;
                 }
             }
@@ -1533,9 +1691,15 @@ impl StudioEngine {
             let mut runtime = load_runtime_file(&root);
             let mut removed = false;
             for cr in &mut plan.change_requests {
-                let before = cr.subtasks.len();
-                cr.subtasks.retain(|s| s.id != subtask_id);
-                if cr.subtasks.len() < before {
+                if let Some(pos) = cr.subtasks.iter().position(|s| s.id == subtask_id) {
+                    let removed_st = cr.subtasks.remove(pos);
+                    push_history(
+                        &mut cr.history,
+                        now,
+                        "operator",
+                        "subtask_deleted",
+                        format!("Deleted subtask \"{}\"", removed_st.title),
+                    );
                     cr.updated_at_ms = now;
                     removed = true;
                     break;
@@ -1589,8 +1753,72 @@ impl StudioEngine {
             let Some((source_cr_id, mut moved)) = extracted else {
                 return Err(StudioError::NotFound(format!("subtask '{subtask_id}'")));
             };
-            if source_cr_id != target_cr_id {
+            let moved_title = moved.title.clone();
+            let same_parent = source_cr_id == target_cr_id;
+            if !same_parent {
                 moved.depends_on.clear();
+                let source_key = plan
+                    .change_requests
+                    .iter()
+                    .find(|c| c.id == source_cr_id)
+                    .map(|c| {
+                        if c.issue_key.is_empty() {
+                            c.id.clone()
+                        } else {
+                            c.issue_key.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| source_cr_id.clone());
+                let target_key = plan
+                    .change_requests
+                    .iter()
+                    .find(|c| c.id == target_cr_id)
+                    .map(|c| {
+                        if c.issue_key.is_empty() {
+                            c.id.clone()
+                        } else {
+                            c.issue_key.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| target_cr_id.to_string());
+                if let Some(src) = plan
+                    .change_requests
+                    .iter_mut()
+                    .find(|c| c.id == source_cr_id)
+                {
+                    push_history(
+                        &mut src.history,
+                        now,
+                        "operator",
+                        "subtask_moved",
+                        format!("Moved subtask \"{moved_title}\" to {target_key}"),
+                    );
+                }
+                if let Some(tgt) = plan
+                    .change_requests
+                    .iter_mut()
+                    .find(|c| c.id == target_cr_id)
+                {
+                    push_history(
+                        &mut tgt.history,
+                        now,
+                        "operator",
+                        "subtask_moved",
+                        format!("Moved subtask \"{moved_title}\" from {source_key}"),
+                    );
+                }
+            } else if let Some(tgt) = plan
+                .change_requests
+                .iter_mut()
+                .find(|c| c.id == target_cr_id)
+            {
+                push_history(
+                    &mut tgt.history,
+                    now,
+                    "operator",
+                    "subtask_reordered",
+                    format!("Reordered subtask \"{moved_title}\""),
+                );
             }
             let target_cr = plan
                 .change_requests
@@ -1614,6 +1842,28 @@ impl StudioEngine {
             );
             save_plan_file(&root, &mut plan)?;
             Ok((source_cr_id, result_subtask))
+        })
+    }
+
+    pub(crate) fn store_append_cr_history(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        actor: &str,
+        kind: &str,
+        summary: impl Into<String>,
+    ) -> Result<(), StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        let now = now_millis() as i64;
+        let summary = summary.into();
+        self.with_board_lock(|| {
+            let mut plan = load_plan_file(&root)?;
+            let Some(cr) = plan.change_requests.iter_mut().find(|c| c.id == cr_id) else {
+                return Ok(());
+            };
+            push_history(&mut cr.history, now, actor, kind, summary);
+            cr.updated_at_ms = now;
+            save_plan_file(&root, &mut plan)
         })
     }
 

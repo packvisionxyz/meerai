@@ -7,6 +7,7 @@ import '../widgets/confirm_dialog.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/section_header.dart';
 import '../widgets/status_badge.dart';
+import '../widgets/tap_surface.dart';
 
 class EnvVaultPanel extends StatefulWidget {
   const EnvVaultPanel({
@@ -164,7 +165,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
             final secretToggle = Semantics(
               toggled: _isSecret,
               label: 'Secret',
-              child: InkWell(
+              child: TapSurface(
                 borderRadius: AppRadii.radiusSm,
                 onTap: () => setState(() => _isSecret = !_isSecret),
                 child: Padding(

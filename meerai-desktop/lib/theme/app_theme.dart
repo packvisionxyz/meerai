@@ -1295,6 +1295,14 @@ ThemeData _buildThemeFromColors(AppColors colors) {
           }
           return colors.mutedForeground;
         }),
+        animationDuration: AppButtonStyles._hoverDuration,
+        overlayColor: WidgetStateProperty.resolveWith<Color?>((states) {
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.pressed)) {
+            return colors.hoverSurface;
+          }
+          return Colors.transparent;
+        }),
         textStyle: const WidgetStatePropertyAll<TextStyle>(
           TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
         ),
@@ -1355,6 +1363,19 @@ ThemeData _buildThemeFromColors(AppColors colors) {
     chipTheme: ChipThemeData(
       elevation: 0,
       backgroundColor: colors.secondary,
+      color: WidgetStateProperty.resolveWith<Color?>((states) {
+        final base = states.contains(WidgetState.selected)
+            ? colors.accent
+            : colors.secondary;
+        if (states.contains(WidgetState.disabled)) {
+          return base.withValues(alpha: 0.5);
+        }
+        if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.pressed)) {
+          return Color.alphaBlend(colors.hoverSurface, base);
+        }
+        return base;
+      }),
       deleteIconColor: colors.mutedForeground,
       side: BorderSide.none,
       shape: RoundedRectangleBorder(borderRadius: AppRadii.radiusMd),

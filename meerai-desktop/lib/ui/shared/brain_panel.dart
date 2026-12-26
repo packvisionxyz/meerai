@@ -5,6 +5,7 @@ import '../../theme/app_theme.dart';
 import '../widgets/app_card.dart';
 import '../widgets/section_header.dart';
 import '../widgets/status_badge.dart';
+import '../widgets/tap_surface.dart';
 
 const List<String> brainMemoryKinds = [
   'notice',
@@ -275,11 +276,14 @@ class _BrainMemoryCardState extends State<_BrainMemoryCard> {
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
-              child: InkWell(
+              child: TapSurface(
                 borderRadius: AppRadii.radiusSm,
                 onTap: () => setState(() => _expanded = !_expanded),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
                   child: Text(
                     _expanded ? 'Show less' : 'Show more',
                     style: TextStyle(

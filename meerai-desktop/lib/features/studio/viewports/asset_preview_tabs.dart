@@ -9,6 +9,7 @@ import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/resizable_pane.dart';
 import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/status_badge.dart';
+import '../../../ui/widgets/tap_surface.dart';
 import 'studio_preview_launcher.dart';
 
 class StudioAssetTab {
@@ -485,42 +486,53 @@ class _TabChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return GestureDetector(
-      key: Key('studio-asset-tab-${tab.asset.id}'),
-      onTap: onTap,
-      onDoubleTap: onDoubleTap,
-      child: Container(
-        margin: const EdgeInsets.only(right: 4, top: 4, bottom: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: selected ? colors.accent : Colors.transparent,
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(
-            color: selected ? colors.primary.withValues(alpha: 0.45) : colors.hairline,
+    return Padding(
+      padding: const EdgeInsets.only(right: 4, top: 4, bottom: 4),
+      child: TapSurface(
+        key: Key('studio-asset-tab-${tab.asset.id}'),
+        borderRadius: BorderRadius.circular(5),
+        selected: selected,
+        selectedColor: colors.accent,
+        onTap: onTap,
+        onDoubleTap: onDoubleTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: selected
+                  ? colors.primary.withValues(alpha: 0.45)
+                  : colors.hairline,
+            ),
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              tab.asset.fileName,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontStyle: tab.pinned ? FontStyle.normal : FontStyle.italic,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? colors.foregroundStrong : colors.foreground,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                tab.asset.fileName,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontStyle: tab.pinned ? FontStyle.normal : FontStyle.italic,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected ? colors.foregroundStrong : colors.foreground,
+                ),
               ),
-            ),
-            const SizedBox(width: 4),
-            InkWell(
-              onTap: onClose,
-              child: Icon(
-                Icons.close,
-                size: 12,
-                color: colors.mutedForeground,
+              const SizedBox(width: 4),
+              TapSurface(
+                borderRadius: AppRadii.radiusXs,
+                tooltip: 'Close ${tab.asset.fileName}',
+                onTap: onClose,
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: Icon(
+                    Icons.close,
+                    size: 12,
+                    color: colors.mutedForeground,
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

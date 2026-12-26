@@ -50,6 +50,7 @@ import 'package:meerai_desktop/ui/widgets/stat_strip.dart';
 import 'package:meerai_desktop/ui/widgets/status_badge.dart';
 import 'package:meerai_desktop/ui/widgets/app_switch.dart';
 import 'package:meerai_desktop/ui/widgets/switch_row.dart';
+import 'package:meerai_desktop/ui/widgets/tap_surface.dart';
 import 'package:meerai_desktop/ui/widgets/app_terminal_view.dart';
 import 'package:meerai_desktop/ui/widgets/timeline_grouper.dart';
 import 'package:meerai_desktop/ui/widgets/transcript.dart';
@@ -3041,6 +3042,282 @@ void main() {
     expect(store.valueFor('studio:p1:chat:t1').text, isEmpty);
     store.clearAll();
     expect(store.attachmentsFor('hub:ws1:s1'), isEmpty);
+  });
+
+  test('buildAppTheme configures hover animation on SegmentedButton and Chip', () {
+    for (final brightness in Brightness.values) {
+      final theme = buildAppTheme(brightness);
+      final colors = theme.extension<AppColors>()!;
+      expect(
+        theme.segmentedButtonTheme.style?.animationDuration,
+        const Duration(milliseconds: 120),
+      );
+      expect(
+        theme.segmentedButtonTheme.style?.overlayColor?.resolve({
+          WidgetState.hovered,
+        }),
+        colors.hoverSurface,
+      );
+      expect(
+        theme.chipTheme.color?.resolve({WidgetState.hovered}),
+        Color.alphaBlend(colors.hoverSurface, colors.secondary),
+      );
+      expect(
+        theme.chipTheme.color?.resolve({WidgetState.selected}),
+        colors.accent,
+      );
+    }
+  });
+
+  testWidgets('TapSurface supports 120ms bleed curve, foregroundHover, and onDoubleTap', (
+    tester,
+  ) async {
+    final theme = buildAppTheme(Brightness.dark);
+    final colors = theme.extension<AppColors>()!;
+    var doubleTapped = 0;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: Column(
+            children: [
+              TapSurface(
+                key: const Key('bleed-surface'),
+                bleedHorizontal: 8,
+                onTap: () {},
+                child: const Text('Bleed'),
+              ),
+              TapSurface(
+                key: const Key('fg-hover-surface'),
+                foregroundHover: true,
+                onTap: () {},
+                onDoubleTap: () => doubleTapped++,
+                child: const SizedBox(
+                  width: 80,
+                  height: 32,
+                  child: ColoredBox(color: Colors.red),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final bleedAnim = tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: find.byKey(const Key('bleed-surface')),
+        matching: find.byType(AnimatedContainer),
+      ),
+    );
+    expect(bleedAnim.duration, const Duration(milliseconds: 120));
+    expect(bleedAnim.curve, Curves.easeOut);
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(gesture.removePointer);
+    await gesture.addPointer(location: Offset.zero);
+    await tester.pump();
+    await gesture.moveTo(
+      tester.getCenter(find.byKey(const Key('fg-hover-surface'))),
+    );
+    await tester.pump(const Duration(milliseconds: 160));
+
+    final fgAnim = tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: find.byKey(const Key('fg-hover-surface')),
+        matching: find.byType(AnimatedContainer),
+      ),
+    );
+    expect(
+      (fgAnim.foregroundDecoration! as BoxDecoration).color,
+      colors.hoverSurface,
+    );
+
+    await tester.tap(find.byKey(const Key('fg-hover-surface')));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(const Key('fg-hover-surface')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(doubleTapped, 1);
+  });
+
+  testWidgets('AppSwitch animates track color on hover in on and off states', (
+    tester,
+  ) async {
+    final theme = buildAppTheme(Brightness.dark);
+    final colors = theme.extension<AppColors>()!;
+    var value = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Center(
+              child: AppSwitch(
+                key: const Key('hover-switch'),
+                value: value,
+                onChanged: (v) => setState(() => value = v),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(gesture.removePointer);
+    await gesture.addPointer(location: Offset.zero);
+    await tester.pump();
+    await gesture.moveTo(tester.getCenter(find.byKey(const Key('hover-switch'))));
+    await tester.pump(const Duration(milliseconds: 200));
+
+    AnimatedContainer trackAnim() => tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: find.byKey(const Key('hover-switch')),
+        matching: find.byType(AnimatedContainer),
+      ),
+    );
+    expect(
+      (trackAnim().decoration! as BoxDecoration).color,
+      colors.switchTrackOffHover,
+    );
+
+    await tester.tap(find.byKey(const Key('hover-switch')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      (trackAnim().decoration! as BoxDecoration).color,
+      Color.alphaBlend(
+        Colors.white.withValues(alpha: 0.12),
+        colors.activeAccent,
+      ),
+    );
+  });
+
+  testWidgets('ListRow, SwitchRow, OptionCard, and Composer queued header animate hover', (
+    tester,
+  ) async {
+    final theme = buildAppTheme(Brightness.dark);
+    final colors = theme.extension<AppColors>()!;
+    final textCtrl = TextEditingController();
+    final focusNode = FocusNode();
+    addTearDown(textCtrl.dispose);
+    addTearDown(focusNode.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                ListRow(
+                  key: const Key('hover-list-row'),
+                  title: 'Row',
+                  onTap: () {},
+                ),
+                SettingsGroup(
+                  children: [
+                    SwitchRow(
+                      key: const Key('hover-switch-row'),
+                      title: 'Toggle',
+                      value: false,
+                      onChanged: (_) {},
+                    ),
+                  ],
+                ),
+                OptionCard(
+                  cardKey: const Key('hover-option-card'),
+                  icon: Icons.dark_mode,
+                  title: 'Dark',
+                  selected: false,
+                  onTap: () {},
+                ),
+                Composer(
+                  controller: textCtrl,
+                  focusNode: focusNode,
+                  hintText: 'Ask anything',
+                  enabled: true,
+                  queue: const ComposerQueueConfig(
+                    prompts: ['queued message'],
+                  ),
+                  onSend: () {},
+                  onStop: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(gesture.removePointer);
+    await gesture.addPointer(location: Offset.zero);
+    await tester.pump();
+
+    await gesture.moveTo(tester.getCenter(find.byKey(const Key('hover-list-row'))));
+    await tester.pump(const Duration(milliseconds: 160));
+    final listRowAnim = tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: find.byKey(const Key('hover-list-row')),
+        matching: find.byType(AnimatedContainer),
+      ),
+    );
+    expect(
+      (listRowAnim.decoration! as BoxDecoration).color,
+      Color.alphaBlend(colors.hoverSurface, colors.card),
+    );
+
+    await gesture.moveTo(
+      tester.getCenter(find.byKey(const Key('hover-switch-row'))),
+    );
+    await tester.pump(const Duration(milliseconds: 160));
+    final switchRowAnim = tester.widget<AnimatedContainer>(
+      find
+          .descendant(
+            of: find.byKey(const Key('hover-switch-row')),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first,
+    );
+    expect(
+      (switchRowAnim.decoration! as BoxDecoration).color,
+      colors.hoverSurface,
+    );
+
+    await gesture.moveTo(
+      tester.getCenter(find.byKey(const Key('hover-option-card'))),
+    );
+    await tester.pump(const Duration(milliseconds: 160));
+    final optionCardAnim = tester.widget<AnimatedContainer>(
+      find.descendant(
+        of: find.byKey(const Key('hover-option-card')),
+        matching: find.byType(AnimatedContainer),
+      ),
+    );
+    expect(
+      (optionCardAnim.decoration! as BoxDecoration).color,
+      Color.alphaBlend(colors.hoverSurface, colors.card),
+    );
+
+    await gesture.moveTo(tester.getCenter(find.text('Queued Messages')));
+    await tester.pump(const Duration(milliseconds: 160));
+    final queuedAnim = tester.widget<AnimatedContainer>(
+      find
+          .ancestor(
+            of: find.text('Queued Messages'),
+            matching: find.byType(AnimatedContainer),
+          )
+          .first,
+    );
+    expect(
+      (queuedAnim.decoration! as BoxDecoration).color,
+      colors.hoverSurface,
+    );
   });
 }
 

@@ -16,6 +16,7 @@ import '../../ui/widgets/rail_chrome.dart';
 import '../../ui/widgets/rail_session_summary.dart';
 import '../../ui/widgets/search_field.dart';
 import '../../ui/widgets/segmented_control.dart';
+import '../../ui/widgets/tap_surface.dart';
 import 'studio_controller.dart';
 import 'studio_thread_scope.dart';
 
@@ -307,69 +308,63 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         ),
                       ),
                     ),
-                    Tooltip(
-                      message: 'Open project folder',
-                      child: InkWell(
-                        key: const Key('studio-open-folder-btn'),
-                        borderRadius: AppRadii.radiusSm,
-                        onTap: () => widget.onRevealFolder(current.rootPath),
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: Icon(
-                            Icons.folder_open_outlined,
-                            size: 13.5,
-                            color: colors.mutedForeground,
-                          ),
+                    TapSurface(
+                      key: const Key('studio-open-folder-btn'),
+                      borderRadius: AppRadii.radiusSm,
+                      tooltip: 'Open project folder',
+                      onTap: () => widget.onRevealFolder(current.rootPath),
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Icon(
+                          Icons.folder_open_outlined,
+                          size: 13.5,
+                          color: colors.mutedForeground,
                         ),
                       ),
                     ),
-                    Tooltip(
-                      message: 'Copy project path',
-                      child: InkWell(
-                        key: const Key('studio-copy-path-btn'),
-                        borderRadius: AppRadii.radiusSm,
-                        onTap: () {
-                          Clipboard.setData(
-                            ClipboardData(text: current.rootPath),
-                          );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Copied project path.'),
+                    TapSurface(
+                      key: const Key('studio-copy-path-btn'),
+                      borderRadius: AppRadii.radiusSm,
+                      tooltip: 'Copy project path',
+                      onTap: () {
+                        Clipboard.setData(
+                          ClipboardData(text: current.rootPath),
+                        );
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Copied project path.'),
+                          ),
+                        );
+                      },
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Icon(
+                          Icons.copy_outlined,
+                          size: 13,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    TapSurface(
+                      key: const Key('studio-reindex-btn'),
+                      borderRadius: AppRadii.radiusSm,
+                      tooltip: 'Reindex project assets',
+                      onTap: controller.reindexing
+                          ? null
+                          : () => unawaited(
+                              controller.reindexActiveProject(),
                             ),
-                          );
-                        },
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: Icon(
-                            Icons.copy_outlined,
-                            size: 13,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Tooltip(
-                      message: 'Reindex project assets',
-                      child: InkWell(
-                        key: const Key('studio-reindex-btn'),
-                        borderRadius: AppRadii.radiusSm,
-                        onTap: controller.reindexing
-                            ? null
-                            : () => unawaited(
-                                controller.reindexActiveProject(),
-                              ),
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: Icon(
-                            Icons.refresh,
-                            size: 13.5,
-                            color: controller.reindexing
-                                ? colors.mutedForeground.withValues(alpha: 0.4)
-                                : colors.mutedForeground,
-                          ),
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Icon(
+                          Icons.refresh,
+                          size: 13.5,
+                          color: controller.reindexing
+                              ? colors.mutedForeground.withValues(alpha: 0.4)
+                              : colors.mutedForeground,
                         ),
                       ),
                     ),
@@ -444,23 +439,21 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                                     !hasVisibleSelectedChild,
                                 revealTrailingOnHover: true,
                                 onTap: () => controller.selectTab(nav.scope),
-                                trailing: Tooltip(
-                                  message: 'New ${nav.title} session',
-                                  child: InkWell(
-                                    key: Key('studio-new-session-${nav.scope}'),
-                                    borderRadius: AppRadii.radiusSm,
-                                    onTap: controller.client == null
-                                        ? null
-                                        : () =>
-                                              widget.onCreateSession(nav.scope),
-                                    child: SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: Icon(
-                                        Icons.add,
-                                        size: 14,
-                                        color: colors.mutedForeground,
-                                      ),
+                                trailing: TapSurface(
+                                  key: Key('studio-new-session-${nav.scope}'),
+                                  borderRadius: AppRadii.radiusSm,
+                                  tooltip: 'New ${nav.title} session',
+                                  onTap: controller.client == null
+                                      ? null
+                                      : () =>
+                                            widget.onCreateSession(nav.scope),
+                                  child: SizedBox(
+                                    width: 22,
+                                    height: 22,
+                                    child: Icon(
+                                      Icons.add,
+                                      size: 14,
+                                      color: colors.mutedForeground,
                                     ),
                                   ),
                                 ),
@@ -802,19 +795,16 @@ class _AssetTreeSection extends StatelessWidget {
                     final active =
                         controller.activeTab == 'asset_preview' &&
                         controller.activeAssetId == asset.id;
-                    return GestureDetector(
+                    return TapSurface(
                       key: Key('studio-asset-row-${asset.id}'),
+                      borderRadius: AppRadii.radiusSm,
+                      selected: active,
+                      selectedColor: colors.sidebarAccent,
                       onTap: () => controller.openAsset(asset, pin: false),
                       onDoubleTap: () => controller.openAsset(asset, pin: true),
                       child: Container(
                         height: 28,
                         padding: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: active
-                              ? colors.sidebarAccent
-                              : Colors.transparent,
-                          borderRadius: AppRadii.radiusSm,
-                        ),
                         child: Row(
                           children: [
                             Icon(
@@ -934,10 +924,10 @@ class StudioFileTreeSection extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   children: [
                     if (controller.parentDir != null)
-                      InkWell(
+                      TapSurface(
                         key: const Key('studio-file-parent'),
-                        onTap: () => unawaited(controller.navigateUp()),
                         borderRadius: AppRadii.radiusSm,
+                        onTap: () => unawaited(controller.navigateUp()),
                         child: Container(
                           height: 26,
                           padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -961,25 +951,21 @@ class StudioFileTreeSection extends StatelessWidget {
                         ),
                       ),
                     for (final entry in controller.dirEntries)
-                      InkWell(
+                      TapSurface(
                         key: Key('studio-file-entry-${entry.relPath}'),
+                        borderRadius: AppRadii.radiusSm,
+                        selected:
+                            controller.selectedFilePath == entry.relPath &&
+                            controller.activeTab == 'files',
+                        selectedColor: colors.sidebarAccent,
                         onTap: () => entry.isDir
                             ? unawaited(controller.navigateDir(entry.relPath))
                             : unawaited(
                                 controller.openFilePreview(entry.relPath),
                               ),
-                        borderRadius: AppRadii.radiusSm,
                         child: Container(
                           height: 26,
                           padding: const EdgeInsets.symmetric(horizontal: 6),
-                          decoration: BoxDecoration(
-                            color:
-                                controller.selectedFilePath == entry.relPath &&
-                                    controller.activeTab == 'files'
-                                ? colors.sidebarAccent
-                                : Colors.transparent,
-                            borderRadius: AppRadii.radiusSm,
-                          ),
                           child: Row(
                             children: [
                               Icon(

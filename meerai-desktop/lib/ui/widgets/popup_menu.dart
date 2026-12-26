@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import 'fade_menu.dart';
+import 'tap_surface.dart';
 
 class MenuItem<T> {
   const MenuItem({
@@ -78,95 +79,92 @@ Future<T?> showPopupMenuAt<T>({
                       alpha: item.enabled ? 1.0 : 0.45,
                     ));
         rows.add(
-          Material(
-            color: Colors.transparent,
-            child: InkWell(
-              key: item.itemKey,
-              hoverColor: colors.hoverSurface,
-              onTap: item.enabled
-                  ? () => Navigator.of(
-                      menuContext,
-                    ).pop(MenuResult<T>(item.value))
-                  : null,
-              child: Container(
-                constraints: BoxConstraints(
-                  minHeight: hasSubtitle ? 52 : 34,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 6,
-                ),
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize:
-                      expandMainAxis ? MainAxisSize.max : MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    if (item.icon != null) ...[
-                      Icon(item.icon, size: 15, color: iconColor),
-                      const SizedBox(width: 9),
-                    ],
-                    if (hasSubtitle)
-                      Flexible(
-                        fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              item.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                                color: fg,
-                              ),
-                            ),
-                            const SizedBox(height: 1),
-                            Text(
-                              item.subtitle!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTypography.caption(
-                                colors.mutedForeground,
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      Flexible(
-                        fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
-                        child: Text(
-                          item.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.controlLabel(
-                            fg,
-                            fontWeight: FontWeight.w400,
-                          ),
-                        ),
-                      ),
-                    if (hasShortcut) ...[
-                      const SizedBox(width: 16),
-                      Text(
-                        item.shortcut!,
-                        style: AppTypography.monoStyle(
-                          11,
-                          color: colors.mutedForeground.withValues(
-                            alpha: item.enabled ? 0.78 : 0.4,
-                          ),
-                          height: 1.0,
-                        ),
-                      ),
-                    ],
-                    if (item.selected) ...[
-                      const SizedBox(width: 8),
-                      Icon(Icons.check, size: 15, color: colors.foreground),
-                    ],
+          TapSurface(
+            key: item.itemKey,
+            borderRadius: BorderRadius.zero,
+            onTap: item.enabled
+                ? () => Navigator.of(
+                    menuContext,
+                  ).pop(MenuResult<T>(item.value))
+                : null,
+            child: Container(
+              constraints: BoxConstraints(
+                minHeight: hasSubtitle ? 52 : 34,
+              ),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 6,
+              ),
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize:
+                    expandMainAxis ? MainAxisSize.max : MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (item.icon != null) ...[
+                    Icon(item.icon, size: 15, color: iconColor),
+                    const SizedBox(width: 9),
                   ],
-                ),
+                  if (hasSubtitle)
+                    Flexible(
+                      fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            item.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: fg,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            item.subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.caption(
+                              colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Flexible(
+                      fit: expandMainAxis ? FlexFit.tight : FlexFit.loose,
+                      child: Text(
+                        item.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.controlLabel(
+                          fg,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                  if (hasShortcut) ...[
+                    const SizedBox(width: 16),
+                    Text(
+                      item.shortcut!,
+                      style: AppTypography.monoStyle(
+                        11,
+                        color: colors.mutedForeground.withValues(
+                          alpha: item.enabled ? 0.78 : 0.4,
+                        ),
+                        height: 1.0,
+                      ),
+                    ),
+                  ],
+                  if (item.selected) ...[
+                    const SizedBox(width: 8),
+                    Icon(Icons.check, size: 15, color: colors.foreground),
+                  ],
+                ],
               ),
             ),
           ),

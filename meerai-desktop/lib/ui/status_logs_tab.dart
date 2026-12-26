@@ -12,6 +12,7 @@ import 'widgets/page_body.dart';
 import 'widgets/search_field.dart';
 import 'widgets/settings_group.dart';
 import 'widgets/stat_strip.dart';
+import 'widgets/tap_surface.dart';
 
 class StatusLogsTab extends StatefulWidget {
   const StatusLogsTab({
@@ -260,9 +261,9 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                       onChanged: (_) => setState(() {}),
                     ),
                   ),
-                  InkWell(
-                    onTap: () => setState(() => _autoScroll = !_autoScroll),
+                  TapSurface(
                     borderRadius: AppRadii.radiusMd,
+                    onTap: () => setState(() => _autoScroll = !_autoScroll),
                     child: Container(
                       height: AppControlSize.toolbar,
                       padding: const EdgeInsets.symmetric(horizontal: 6),

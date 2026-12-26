@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import 'app_selection_area.dart';
+import 'tap_surface.dart';
 
 class ChatMapEntry {
   const ChatMapEntry({
@@ -546,12 +547,12 @@ class _ChatScrollViewState extends State<ChatScrollView> {
                     child: Material(
                       elevation: 6,
                       shadowColor: colors.ambientShadow,
-                      color: colors.popover,
+                      color: Colors.transparent,
                       shape: const CircleBorder(),
-                      child: InkWell(
+                      child: TapSurface(
                         key: const Key('chat-scroll-to-latest-button'),
-                        customBorder: const CircleBorder(),
-                        hoverColor: colors.hoverSurface,
+                        borderRadius: AppRadii.radiusFull,
+                        color: colors.popover,
                         onTap: _scrollToBottom,
                         child: SizedBox(
                           width: 34,
@@ -685,6 +686,7 @@ class _ChatMapDotState extends State<_ChatMapDot> {
               child: Center(
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 120),
+                  curve: Curves.easeOut,
                   width: width,
                   height: height,
                   decoration: BoxDecoration(

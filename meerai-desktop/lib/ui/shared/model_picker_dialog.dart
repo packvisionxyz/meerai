@@ -12,6 +12,7 @@ import '../widgets/search_field.dart';
 import '../widgets/segmented_control.dart';
 import '../widgets/select.dart';
 import '../widgets/shells.dart';
+import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
 
@@ -1132,9 +1133,8 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          InkWell(
+                                          TapSurface(
                                             borderRadius: AppRadii.radiusMd,
-                                            hoverColor: colors.hoverSurface,
                                             onTap: () =>
                                                 _selectModel(pair.$1, pair.$2),
                                             child: Padding(
@@ -1156,10 +1156,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                             ),
                                           ),
                                           if (widget.onForgetModel != null)
-                                            InkWell(
+                                            TapSurface(
                                               borderRadius:
                                                   AppRadii.radiusMd,
-                                              hoverColor: colors.hoverSurface,
                                               onTap: () async {
                                                 await widget.onForgetModel!(
                                                   pair.$1,
@@ -1243,24 +1242,21 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                             widget.activeModel == m.id;
                         final highlighted = index == clampedHighlight;
                         final conf = configuredMap[m.provider] == true;
-                        return Material(
-                          color: highlighted
-                              ? colors.sidebarAccent
-                              : (active
-                                    ? colors.sidebarAccent.withValues(alpha: 0.6)
-                                    : Colors.transparent),
+                        return TapSurface(
+                          key: Key('model-row-${m.provider}/${m.id}'),
                           borderRadius: AppRadii.radiusMd,
-                          child: InkWell(
-                            key: Key('model-row-${m.provider}/${m.id}'),
-                            hoverColor: colors.hoverSurface,
-                            borderRadius: AppRadii.radiusMd,
-                            onTap: () => _selectModel(m.provider, m.id),
-                            onHover: (hovering) {
-                              if (hovering && _highlightedIndex != index) {
-                                setState(() => _highlightedIndex = index);
-                              }
-                            },
-                            child: Container(
+                          selected: highlighted,
+                          selectedColor: colors.sidebarAccent,
+                          color: active
+                              ? colors.sidebarAccent.withValues(alpha: 0.6)
+                              : null,
+                          onHoverChanged: (hovering) {
+                            if (hovering && _highlightedIndex != index) {
+                              setState(() => _highlightedIndex = index);
+                            }
+                          },
+                          onTap: () => _selectModel(m.provider, m.id),
+                          child: Container(
                               decoration: BoxDecoration(
                                 borderRadius: AppRadii.radiusMd,
                                 border: highlighted
@@ -1414,7 +1410,6 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                 ],
                               ),
                             ),
-                          ),
                         );
                       },
                     ),

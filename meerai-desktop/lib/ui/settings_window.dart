@@ -20,6 +20,7 @@ import 'pick_directory.dart' show PickDirectoryCallback;
 import 'widgets/settings_group.dart';
 import 'widgets/shells.dart';
 import 'widgets/status_badge.dart';
+import 'widgets/tap_surface.dart';
 
 export 'pick_directory.dart' show PickDirectoryCallback;
 
@@ -618,24 +619,20 @@ class _ThemeIconButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
 
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: selected ? colors.surfaceElevated : Colors.transparent,
-        borderRadius: AppRadii.radiusSm,
-        child: InkWell(
-          key: buttonKey,
-          onTap: onTap,
-          borderRadius: AppRadii.radiusSm,
-          child: SizedBox(
-            width: 24,
-            height: 22,
-            child: Icon(
-              icon,
-              size: 13.5,
-              color: selected ? colors.foreground : colors.mutedForeground,
-            ),
-          ),
+    return TapSurface(
+      key: buttonKey,
+      borderRadius: AppRadii.radiusSm,
+      selected: selected,
+      selectedColor: colors.surfaceElevated,
+      tooltip: tooltip,
+      onTap: onTap,
+      child: SizedBox(
+        width: 24,
+        height: 22,
+        child: Icon(
+          icon,
+          size: 13.5,
+          color: selected ? colors.foreground : colors.mutedForeground,
         ),
       ),
     );

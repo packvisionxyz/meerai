@@ -5,7 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
+import '../../../ui/widgets/popup_menu.dart';
+import '../../../ui/widgets/search_field.dart';
+import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
+import '../../../ui/widgets/tap_surface.dart';
 import 'studio_ai_edit_dialog.dart';
 import 'studio_board_widgets.dart';
 
@@ -42,6 +46,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   List<StudioBoardColumnInfo> _columns = StudioBoardColumnInfo.defaultColumns;
   List<StudioMilestoneInfo> _milestones = const [];
   List<StudioChangeRequestInfo> _changeRequests = const [];
+  List<StudioWorkerInfo> _workers = const [];
   String? _selectedMilestoneId;
   String _searchQuery = '';
   String? _priorityFilter;
@@ -129,6 +134,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               milestones.any((m) => m.id == requestedMilestoneId)
           ? requestedMilestoneId
           : null;
+      List<StudioWorkerInfo> workers = _workers;
+      try {
+        workers = await client.listWorkers(requestedProjectId);
+      } catch (_) {
+        workers = const [];
+      }
       final crs = await client.listChangeRequests(
         requestedProjectId,
         milestoneId: effectiveMilestoneId,
@@ -137,6 +148,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       setState(() {
         _columns = columns;
         _milestones = milestones;
+        _workers = workers;
         _selectedMilestoneId = effectiveMilestoneId;
         _changeRequests = crs;
         _loading = false;
@@ -157,14 +169,33 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  List<String> get _knownAssignees {
-    final set = <String>{};
+  List<({String id, String label})> get _availableAgents {
+    final byId = <String, String>{};
+    for (final w in _workers) {
+      final id = w.roleId.trim();
+      if (id.isNotEmpty) {
+        byId[id] = w.label.trim().isNotEmpty ? w.label.trim() : id;
+      }
+    }
     for (final cr in _changeRequests) {
       final a = cr.assignee?.trim();
-      if (a != null && a.isNotEmpty) set.add(a);
+      if (a != null && a.isNotEmpty) {
+        byId.putIfAbsent(a, () => a);
+      }
+      for (final st in cr.subtasks) {
+        final r = st.roleId.trim();
+        if (r.isNotEmpty) {
+          byId.putIfAbsent(r, () => r);
+        }
+      }
     }
-    final sorted = set.toList()..sort();
-    return sorted;
+    byId.putIfAbsent('director', () => 'Director');
+    byId.putIfAbsent('product-manager', () => 'Product Manager');
+    final entries = byId.entries
+        .map((e) => (id: e.key, label: e.value))
+        .toList(growable: false);
+    entries.sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    return entries;
   }
 
   Map<String, String> get _issueKeyMap {
@@ -259,7 +290,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         milestones: _milestones,
         initialMilestoneId: _selectedMilestoneId,
         initialColumnId: initialColumnId,
-        knownAssignees: _knownAssignees,
+        availableAgents: _availableAgents,
       ),
     );
     if (created == true && mounted) {
@@ -751,7 +782,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         projectId: widget.projectId,
         initialCr: cr,
         columns: _columns,
-        knownAssignees: _knownAssignees,
+        availableAgents: _availableAgents,
         fallbackIssueKey: keyMap[cr.id] ?? 'KAN-101',
         onShowDiff: _showDiff,
         onApply: _applyCr,
@@ -760,6 +791,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         onRevert: _confirmAndRevertCr,
         onRetrySubtask: _retrySubtask,
         onRequestChanges: _requestChanges,
+        onMoveToColumn: _onDropToColumn,
         onChanged: () => unawaited(_load(silent: true)),
       ),
     );
@@ -944,11 +976,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         return AnimatedContainer(
           key: Key('studio-subtask-slot-$crId-$insertIndex'),
           duration: const Duration(milliseconds: 120),
-          height: active ? 10 : 3,
+          height: active ? 16 : 6,
           alignment: Alignment.center,
           child: active
               ? Container(
-                  height: 2.5,
+                  height: 3,
                   decoration: BoxDecoration(
                     color: colors.info,
                     borderRadius: BorderRadius.circular(2),
@@ -976,14 +1008,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
     final rowContent = Container(
       key: Key('studio-subtask-row-${st.id}'),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
       decoration: BoxDecoration(
         color: colors.muted.withValues(alpha: 0.28),
         borderRadius: BorderRadius.circular(6),
         border: Border.all(
           color: st.status == 'failed'
               ? colors.tintBorder(colors.destructive)
-              : colors.hairline.withValues(alpha: 0.7),
+              : colors.hairline,
         ),
       ),
       child: Row(
@@ -998,7 +1030,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 color: colors.mutedForeground.withValues(alpha: 0.55),
               ),
             ),
-          InkWell(
+          TapSurface(
             key: Key('studio-subtask-toggle-${st.id}'),
             borderRadius: BorderRadius.circular(10),
             onTap: interactive
@@ -1021,31 +1053,39 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 ? Row(
                     children: [
                       Expanded(
-                        child: TextField(
-                          key: Key('studio-subtask-edit-input-${st.id}'),
-                          controller: _editSubtaskCtrl,
-                          autofocus: true,
-                          style: const TextStyle(fontSize: 11),
-                          onSubmitted: (v) {
-                            final t = v.trim();
-                            if (t.isNotEmpty) {
-                              unawaited(
-                                _updateSubtaskInline(cr, st, title: t),
-                              );
-                            }
-                          },
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
+                        child: SizedBox(
+                          height: 28,
+                          child: TextField(
+                            key: Key('studio-subtask-edit-input-${st.id}'),
+                            controller: _editSubtaskCtrl,
+                            autofocus: true,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colors.foreground,
                             ),
-                            border: OutlineInputBorder(),
+                            onSubmitted: (v) {
+                              final t = v.trim();
+                              if (t.isNotEmpty) {
+                                unawaited(
+                                  _updateSubtaskInline(cr, st, title: t),
+                                );
+                              }
+                            },
+                            decoration: boardInputDecoration(
+                              colors,
+                              height: 28,
+                              fillColor: colors.background,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                      InkWell(
+                      TapSurface(
                         key: Key('studio-subtask-edit-save-${st.id}'),
+                        borderRadius: AppRadii.radiusXs,
                         onTap: () {
                           final t = _editSubtaskCtrl.text.trim();
                           if (t.isNotEmpty) {
@@ -1081,19 +1121,19 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             if (interactive &&
                 st.status != 'failed' &&
                 st.status != 'cancelled')
-              PopupMenuButton<String>(
+              PopupMenu<String>(
                 key: Key('studio-subtask-status-${st.id}'),
                 tooltip: 'Change subtask status',
-                padding: EdgeInsets.zero,
+                borderRadius: AppRadii.radiusXs,
                 onSelected: (next) {
                   if (next != st.status) {
                     unawaited(_updateSubtaskInline(cr, st, status: next));
                   }
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'pending', child: Text('To Do')),
-                  PopupMenuItem(value: 'running', child: Text('In Progress')),
-                  PopupMenuItem(value: 'completed', child: Text('Done')),
+                items: const [
+                  MenuItem(value: 'pending', label: 'To Do'),
+                  MenuItem(value: 'running', label: 'In Progress'),
+                  MenuItem(value: 'completed', label: 'Done'),
                 ],
                 child: Container(
                   padding: const EdgeInsets.symmetric(
@@ -1143,25 +1183,23 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               ),
             if (interactive) ...[
               if (st.status == 'failed' || st.status == 'cancelled')
-                Tooltip(
-                  message: 'Retry failed subtask',
-                  child: InkWell(
-                    key: Key('studio-cr-card-subtask-retry-${cr.id}-${st.id}'),
-                    borderRadius: BorderRadius.circular(4),
-                    onTap: () => unawaited(_retrySubtask(cr, st)),
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        Icons.refresh,
-                        size: 13,
-                        color: colors.toneTextColor(AppTone.destructive),
-                      ),
+                TapSurface(
+                  key: Key('studio-cr-card-subtask-retry-${cr.id}-${st.id}'),
+                  borderRadius: AppRadii.radiusXs,
+                  tooltip: 'Retry failed subtask',
+                  onTap: () => unawaited(_retrySubtask(cr, st)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.refresh,
+                      size: 13,
+                      color: colors.toneTextColor(AppTone.destructive),
                     ),
                   ),
                 ),
-              InkWell(
+              TapSurface(
                 key: Key('studio-subtask-edit-${st.id}'),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: AppRadii.radiusXs,
                 onTap: () {
                   _editSubtaskCtrl.text = st.title;
                   setState(() => _editingSubtaskId = st.id);
@@ -1175,9 +1213,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
                 ),
               ),
-              InkWell(
+              TapSurface(
                 key: Key('studio-subtask-delete-${st.id}'),
-                borderRadius: BorderRadius.circular(4),
+                borderRadius: AppRadii.radiusXs,
                 onTap: () => unawaited(_deleteSubtaskInline(cr, st)),
                 child: Padding(
                   padding: const EdgeInsets.all(2),
@@ -1283,186 +1321,137 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final showSubtaskArea =
         subtasks.isNotEmpty || _addingSubtaskCrId == cr.id;
 
-    final diffButton = OutlinedButton(
-      key: Key('studio-cr-diff-${cr.id}'),
-      style: OutlinedButton.styleFrom(
-        visualDensity: VisualDensity.compact,
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-        minimumSize: Size.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      onPressed: interactive ? () => unawaited(_showDiff(cr)) : null,
-      child: const Text('Diff', style: TextStyle(fontSize: 11)),
-    );
-
-    final actions = <Widget>[];
+    final menuItems = <MenuItem<String>>[];
     if (interactive) {
       if (!isDone && !isRunning && !isInReview) {
         final canContinue =
             cr.status == 'paused' || cr.status == 'changes_requested';
-        actions.add(
-          FilledButton(
-            key: Key(
+        menuItems.add(
+          MenuItem(
+            value: canContinue ? 'continue' : 'execute',
+            label: canContinue
+                ? 'Continue'
+                : (isStarting ? 'Starting…' : 'Execute'),
+            icon: canContinue ? Icons.play_arrow : Icons.bolt,
+            itemKey: Key(
               canContinue
                   ? 'studio-cr-continue-${cr.id}'
                   : 'studio-cr-execute-${cr.id}',
             ),
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: isStarting
-                ? null
-                : () => unawaited(
-                    canContinue ? _continueCr(cr) : _executeCr(cr),
-                  ),
-            child: Text(
-              isStarting ? 'Starting…' : (canContinue ? 'Continue' : 'Execute'),
-              style: const TextStyle(fontSize: 11),
-            ),
+            enabled: !isStarting,
           ),
         );
-        if (hasDiffSource) actions.add(diffButton);
+        if (hasDiffSource) {
+          menuItems.add(
+            MenuItem(
+              value: 'diff',
+              label: 'Inspect Diff',
+              icon: Icons.difference_outlined,
+              itemKey: Key('studio-cr-diff-${cr.id}'),
+            ),
+          );
+        }
         if (canContinue && hasDiffSource) {
-          actions.add(
-            TextButton(
-              key: Key('studio-cr-revert-${cr.id}'),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-              child: const Text('Revert', style: TextStyle(fontSize: 11)),
+          menuItems.add(
+            MenuItem(
+              value: 'revert',
+              label: 'Revert',
+              icon: Icons.undo,
+              destructive: true,
+              itemKey: Key('studio-cr-revert-${cr.id}'),
             ),
           );
         }
       } else if (isRunning) {
         if (hasFailedSubtask) {
-          actions.add(
-            FilledButton(
-              key: Key('studio-cr-retry-failed-${cr.id}'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                backgroundColor: colors.destructive,
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => unawaited(_retryFailedSubtasks(cr)),
-              child: const Text('Retry Failed', style: TextStyle(fontSize: 11)),
+          menuItems.add(
+            MenuItem(
+              value: 'retry_failed',
+              label: 'Retry Failed',
+              icon: Icons.refresh,
+              destructive: true,
+              itemKey: Key('studio-cr-retry-failed-${cr.id}'),
             ),
           );
         }
-        actions.addAll([
-          OutlinedButton(
-            key: Key('studio-cr-stop-${cr.id}'),
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_stopCr(cr)),
-            child: const Text('Stop', style: TextStyle(fontSize: 11)),
+        menuItems.addAll([
+          MenuItem(
+            value: 'stop',
+            label: 'Stop',
+            icon: Icons.pause_outlined,
+            itemKey: Key('studio-cr-stop-${cr.id}'),
           ),
-          diffButton,
-          FilledButton.tonal(
-            key: Key('studio-cr-apply-${cr.id}'),
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_applyCr(cr)),
-            child: const Text('Apply', style: TextStyle(fontSize: 11)),
+          MenuItem(
+            value: 'diff',
+            label: 'Inspect Diff',
+            icon: Icons.difference_outlined,
+            itemKey: Key('studio-cr-diff-${cr.id}'),
           ),
-          TextButton(
-            key: Key('studio-cr-changes-${cr.id}'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_requestChanges(cr)),
-            child: const Text(
-              'Request Changes',
-              style: TextStyle(fontSize: 11),
-            ),
+          MenuItem(
+            value: 'apply',
+            label: 'Apply Changes',
+            icon: Icons.check,
+            itemKey: Key('studio-cr-apply-${cr.id}'),
+          ),
+          MenuItem(
+            value: 'request_changes',
+            label: 'Request Changes',
+            icon: Icons.rate_review_outlined,
+            itemKey: Key('studio-cr-changes-${cr.id}'),
           ),
         ]);
       } else if (isInReview) {
-        actions.addAll([
-          FilledButton(
-            key: Key('studio-cr-apply-${cr.id}'),
-            style: FilledButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_applyCr(cr)),
-            child: const Text('Apply', style: TextStyle(fontSize: 11)),
+        menuItems.addAll([
+          MenuItem(
+            value: 'apply',
+            label: 'Apply Changes',
+            icon: Icons.check,
+            itemKey: Key('studio-cr-apply-${cr.id}'),
           ),
-          diffButton,
-          TextButton(
-            key: Key('studio-cr-changes-${cr.id}'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_requestChanges(cr)),
-            child: const Text(
-              'Request Changes',
-              style: TextStyle(fontSize: 11),
-            ),
+          MenuItem(
+            value: 'diff',
+            label: 'Inspect Diff',
+            icon: Icons.difference_outlined,
+            itemKey: Key('studio-cr-diff-${cr.id}'),
           ),
-          TextButton(
-            key: Key('studio-cr-revert-${cr.id}'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-            child: const Text('Revert', style: TextStyle(fontSize: 11)),
+          MenuItem(
+            value: 'request_changes',
+            label: 'Request Changes',
+            icon: Icons.rate_review_outlined,
+            itemKey: Key('studio-cr-changes-${cr.id}'),
+          ),
+          MenuItem(
+            value: 'revert',
+            label: 'Revert',
+            icon: Icons.undo,
+            destructive: true,
+            itemKey: Key('studio-cr-revert-${cr.id}'),
           ),
         ]);
       } else if (hasDiffSource) {
-        actions.addAll([
-          diffButton,
-          TextButton(
-            key: Key('studio-cr-revert-${cr.id}'),
-            style: TextButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              minimumSize: Size.zero,
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            onPressed: () => unawaited(_confirmAndRevertCr(cr)),
-            child: const Text('Revert', style: TextStyle(fontSize: 11)),
+        menuItems.addAll([
+          MenuItem(
+            value: 'diff',
+            label: 'Inspect Diff',
+            icon: Icons.difference_outlined,
+            itemKey: Key('studio-cr-diff-${cr.id}'),
+          ),
+          MenuItem(
+            value: 'revert',
+            label: 'Revert',
+            icon: Icons.undo,
+            destructive: true,
+            itemKey: Key('studio-cr-revert-${cr.id}'),
           ),
         ]);
       }
-      actions.add(
-        TextButton(
-          key: Key('studio-cr-logs-${cr.id}'),
-          style: TextButton.styleFrom(
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          onPressed: () => unawaited(_showDetail(cr)),
-          child: const Text('Logs', style: TextStyle(fontSize: 11)),
+      menuItems.add(
+        MenuItem(
+          value: 'logs',
+          label: 'View Details & Logs',
+          icon: Icons.subject,
+          itemKey: Key('studio-cr-logs-${cr.id}'),
+          dividerBefore: menuItems.isNotEmpty,
         ),
       );
     }
@@ -1475,17 +1464,17 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ? colors.tintBorder(colors.info)
                     : colors.hairline));
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    return TapSurface(
+      borderRadius: AppRadii.radiusMd,
+      color: highlightSubtaskTarget
+          ? colors.info.withValues(alpha: 0.08)
+          : colors.card,
       onTap: interactive ? () => unawaited(_showDetail(cr)) : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.all(10),
+        padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: highlightSubtaskTarget
-              ? colors.info.withValues(alpha: 0.08)
-              : colors.card,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: AppRadii.radiusMd,
           border: Border.all(
             color: borderColor,
             width: highlightSubtaskTarget ? 2 : 1,
@@ -1547,6 +1536,46 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   key: Key('studio-cr-assignee-${cr.id}'),
                   child: AssigneeAvatar(assignee: cr.assignee, size: 20),
                 ),
+                if (interactive && menuItems.isNotEmpty) ...[
+                  const SizedBox(width: 2),
+                  PopupMenu<String>(
+                    key: Key('studio-cr-menu-${cr.id}'),
+                    tooltip: 'Task actions',
+                    borderRadius: AppRadii.radiusFull,
+                    items: menuItems,
+                    onSelected: (choice) {
+                      switch (choice) {
+                        case 'execute':
+                          unawaited(_executeCr(cr));
+                        case 'continue':
+                          unawaited(_continueCr(cr));
+                        case 'stop':
+                          unawaited(_stopCr(cr));
+                        case 'retry_failed':
+                          unawaited(_retryFailedSubtasks(cr));
+                        case 'diff':
+                          unawaited(_showDiff(cr));
+                        case 'apply':
+                          unawaited(_applyCr(cr));
+                        case 'request_changes':
+                          unawaited(_requestChanges(cr));
+                        case 'revert':
+                          unawaited(_confirmAndRevertCr(cr));
+                        case 'logs':
+                          unawaited(_showDetail(cr));
+                      }
+                    },
+                    child: SizedBox(
+                      width: 24,
+                      height: 24,
+                      child: Icon(
+                        Icons.more_horiz,
+                        size: 15,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
             const SizedBox(height: 6),
@@ -1603,9 +1632,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ),
                   ),
                   if (interactive)
-                    InkWell(
+                    TapSurface(
                       key: Key('studio-cr-expand-${cr.id}'),
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: AppRadii.radiusXs,
                       onTap: () {
                         setState(() {
                           if (isExpanded) {
@@ -1639,7 +1668,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           children: [
                             for (var i = 0; i < subtasks.length; i++) ...[
                               if (interactive)
-                                _buildSubtaskDropSlot(colors, cr.id, i),
+                                _buildSubtaskDropSlot(colors, cr.id, i)
+                              else if (i > 0)
+                                const SizedBox(height: 6),
                               _buildInlineSubtaskRow(
                                 context,
                                 cr,
@@ -1659,32 +1690,41 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                 child: Row(
                                   children: [
                                     Expanded(
-                                      child: TextField(
-                                        key: Key(
-                                          'studio-card-add-subtask-input-${cr.id}',
-                                        ),
-                                        controller: _addSubtaskCtrl,
-                                        autofocus: true,
-                                        style: const TextStyle(fontSize: 11),
-                                        onSubmitted: (_) => unawaited(
-                                          _createSubtaskInline(cr),
-                                        ),
-                                        decoration: const InputDecoration(
-                                          isDense: true,
-                                          hintText: 'Subtask title…',
-                                          contentPadding: EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 6,
+                                      child: SizedBox(
+                                        height: 28,
+                                        child: TextField(
+                                          key: Key(
+                                            'studio-card-add-subtask-input-${cr.id}',
                                           ),
-                                          border: OutlineInputBorder(),
+                                          controller: _addSubtaskCtrl,
+                                          autofocus: true,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: colors.foreground,
+                                          ),
+                                          onSubmitted: (_) => unawaited(
+                                            _createSubtaskInline(cr),
+                                          ),
+                                          decoration: boardInputDecoration(
+                                            colors,
+                                            height: 28,
+                                            fillColor: colors.background,
+                                            hintText: 'Subtask title…',
+                                            contentPadding:
+                                                const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 4,
+                                                ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                     const SizedBox(width: 4),
-                                    InkWell(
+                                    TapSurface(
                                       key: Key(
                                         'studio-card-add-subtask-submit-${cr.id}',
                                       ),
+                                      borderRadius: AppRadii.radiusXs,
                                       onTap: () => unawaited(
                                         _createSubtaskInline(cr),
                                       ),
@@ -1693,7 +1733,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                         child: Icon(Icons.check, size: 15),
                                       ),
                                     ),
-                                    InkWell(
+                                    TapSurface(
+                                      borderRadius: AppRadii.radiusXs,
                                       onTap: () {
                                         _addSubtaskCtrl.clear();
                                         setState(
@@ -1718,9 +1759,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Align(
                   alignment: Alignment.centerLeft,
-                  child: InkWell(
+                  child: TapSurface(
                     key: Key('studio-card-add-subtask-btn-${cr.id}'),
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: AppRadii.radiusXs,
                     onTap: () {
                       _addSubtaskCtrl.clear();
                       setState(() {
@@ -1755,10 +1796,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
                 ),
               ),
-            if (actions.isNotEmpty) ...[
-              const SizedBox(height: 7),
-              Wrap(spacing: 5, runSpacing: 4, children: actions),
-            ],
           ],
         ),
       ),
@@ -1919,9 +1956,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ),
                     if (widget.client != null) ...[
                       const SizedBox(width: 2),
-                      InkWell(
+                      TapSurface(
                         key: Key('studio-board-col-rename-${col.id}'),
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: AppRadii.radiusXs,
                         onTap: () => unawaited(_renameColumn(col)),
                         child: Padding(
                           padding: const EdgeInsets.all(3),
@@ -1933,9 +1970,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         ),
                       ),
                       if (!col.isBuiltIn)
-                        InkWell(
+                        TapSurface(
                           key: Key('studio-board-col-delete-${col.id}'),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: AppRadii.radiusXs,
                           onTap: () => unawaited(_deleteColumn(col)),
                           child: Padding(
                             padding: const EdgeInsets.all(3),
@@ -1991,35 +2028,43 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        TextField(
-                          key: Key('studio-board-quick-add-input-${col.id}'),
-                          controller: _quickAddCtrl,
-                          autofocus: true,
-                          style: const TextStyle(fontSize: 12),
-                          onSubmitted: (_) => unawaited(_submitQuickAdd(col)),
-                          decoration: const InputDecoration(
-                            isDense: true,
-                            hintText: 'What needs to be done?',
-                            border: OutlineInputBorder(),
-                            contentPadding: EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 8,
+                        SizedBox(
+                          height: 32,
+                          child: TextField(
+                            key: Key('studio-board-quick-add-input-${col.id}'),
+                            controller: _quickAddCtrl,
+                            autofocus: true,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colors.foreground,
+                            ),
+                            onSubmitted: (_) => unawaited(_submitQuickAdd(col)),
+                            decoration: boardInputDecoration(
+                              colors,
+                              height: 32,
+                              fillColor: colors.background,
+                              hintText: 'What needs to be done?',
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
                             ),
                           ),
                         ),
                         const SizedBox(height: 6),
                         Row(
                           children: [
-                            PopupMenuButton<String>(
+                            PopupMenu<String>(
                               tooltip: 'Priority',
+                              borderRadius: AppRadii.radiusXs,
                               onSelected: (p) =>
                                   setState(() => _quickAddPriority = p),
-                              itemBuilder: (_) => [
+                              items: [
                                 for (final opt
                                     in StudioIssuePriorityOption.values)
-                                  PopupMenuItem(
+                                  MenuItem(
                                     value: opt.id,
-                                    child: Text(opt.label),
+                                    label: opt.label,
                                   ),
                               ],
                               child: PriorityBadge(
@@ -2065,7 +2110,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         horizontal: 8,
                         vertical: 7,
                       ),
-                      foregroundColor: colors.mutedForeground,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                       ),
@@ -2101,11 +2145,27 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             key: const Key('studio-board-add-column-btn'),
             style: OutlinedButton.styleFrom(
               minimumSize: const Size.fromHeight(40),
-              foregroundColor: colors.mutedForeground,
-              side: BorderSide(color: colors.hairline),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
+            ).copyWith(
+              foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
+                if (states.contains(WidgetState.disabled)) {
+                  return colors.mutedForeground.withValues(alpha: 0.45);
+                }
+                if (states.contains(WidgetState.hovered) ||
+                    states.contains(WidgetState.pressed)) {
+                  return colors.foreground;
+                }
+                return colors.mutedForeground;
+              }),
+              side: WidgetStateProperty.resolveWith<BorderSide?>((states) {
+                if (states.contains(WidgetState.hovered) ||
+                    states.contains(WidgetState.pressed)) {
+                  return BorderSide(color: colors.input);
+                }
+                return BorderSide(color: colors.hairline);
+              }),
             ),
             onPressed: widget.client == null
                 ? null
@@ -2128,19 +2188,23 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(
-            key: const Key('studio-board-new-column-input'),
-            controller: _newColumnCtrl,
-            autofocus: true,
-            style: const TextStyle(fontSize: 12.5),
-            onSubmitted: (_) => unawaited(_createColumn()),
-            decoration: const InputDecoration(
-              isDense: true,
-              hintText: 'Column name…',
-              border: OutlineInputBorder(),
-              contentPadding: EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 9,
+          SizedBox(
+            height: 32,
+            child: TextField(
+              key: const Key('studio-board-new-column-input'),
+              controller: _newColumnCtrl,
+              autofocus: true,
+              style: TextStyle(fontSize: 12.5, color: colors.foreground),
+              onSubmitted: (_) => unawaited(_createColumn()),
+              decoration: boardInputDecoration(
+                colors,
+                height: 32,
+                fillColor: colors.background,
+                hintText: 'Column name…',
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 6,
+                ),
               ),
             ),
           ),
@@ -2196,98 +2260,68 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               children: [
                 SizedBox(
                   width: 220,
-                  height: 34,
-                  child: TextField(
-                    key: const Key('studio-board-search-input'),
+                  child: SearchField(
+                    fieldKey: const Key('studio-board-search-input'),
                     controller: _searchCtrl,
-                    style: const TextStyle(fontSize: 12),
+                    hintText: 'Search title or key…',
+                    compact: true,
+                    pill: false,
                     onChanged: (v) => setState(() => _searchQuery = v),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      hintText: 'Search title or key…',
-                      prefixIcon: const Icon(Icons.search, size: 16),
-                      suffixIcon: _searchQuery.isEmpty
-                          ? null
-                          : IconButton(
-                              padding: EdgeInsets.zero,
-                              icon: const Icon(Icons.close, size: 14),
-                              onPressed: () {
-                                _searchCtrl.clear();
-                                setState(() => _searchQuery = '');
-                              },
-                            ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
+                    onClear: () => setState(() => _searchQuery = ''),
+                  ),
+                ),
+                SizedBox(
+                  width: 140,
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-board-filter-priority'),
+                    dense: true,
+                    value: _priorityFilter ?? '',
+                    options: [
+                      const SelectOption<String>(
+                        value: '',
+                        label: 'All priorities',
                       ),
-                      border: const OutlineInputBorder(),
+                      for (final opt in StudioIssuePriorityOption.values)
+                        SelectOption<String>(
+                          value: opt.id,
+                          label: opt.label,
+                          leading: Icon(
+                            priorityIcon(opt.id),
+                            size: 13,
+                            color: priorityColor(colors, opt.id),
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) => setState(
+                      () => _priorityFilter =
+                          (v == null || v.isEmpty) ? null : v,
                     ),
                   ),
                 ),
                 SizedBox(
-                  height: 34,
-                  child: DropdownButtonHideUnderline(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: colors.border),
-                        borderRadius: BorderRadius.circular(6),
+                  width: 156,
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-board-filter-assignee'),
+                    dense: true,
+                    value: _assigneeFilter ?? '',
+                    options: [
+                      const SelectOption<String>(
+                        value: '',
+                        label: 'All agents',
                       ),
-                      child: DropdownButton<String>(
-                        key: const Key('studio-board-filter-priority'),
-                        value: _priorityFilter ?? '',
-                        isDense: true,
-                        style: TextStyle(fontSize: 12, color: colors.foreground),
-                        items: [
-                          const DropdownMenuItem(
-                            value: '',
-                            child: Text('All priorities'),
-                          ),
-                          for (final opt in StudioIssuePriorityOption.values)
-                            DropdownMenuItem(
-                              value: opt.id,
-                              child: Text(opt.label),
-                            ),
-                        ],
-                        onChanged: (v) => setState(
-                          () => _priorityFilter =
-                              (v == null || v.isEmpty) ? null : v,
+                      const SelectOption<String>(
+                        value: '__unassigned__',
+                        label: 'Default (Director)',
+                      ),
+                      for (final agent in _availableAgents)
+                        SelectOption<String>(
+                          value: agent.id,
+                          label: agent.label,
                         ),
-                      ),
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  height: 34,
-                  child: DropdownButtonHideUnderline(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: colors.border),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: DropdownButton<String>(
-                        key: const Key('studio-board-filter-assignee'),
-                        value: _assigneeFilter ?? '',
-                        isDense: true,
-                        style: TextStyle(fontSize: 12, color: colors.foreground),
-                        items: [
-                          const DropdownMenuItem(
-                            value: '',
-                            child: Text('All assignees'),
-                          ),
-                          const DropdownMenuItem(
-                            value: '__unassigned__',
-                            child: Text('Unassigned'),
-                          ),
-                          for (final name in _knownAssignees)
-                            DropdownMenuItem(value: name, child: Text(name)),
-                        ],
-                        onChanged: (v) => setState(
-                          () => _assigneeFilter =
-                              (v == null || v.isEmpty) ? null : v,
-                        ),
-                      ),
+                    ],
+                    onChanged: (v) => setState(
+                      () => _assigneeFilter =
+                          (v == null || v.isEmpty) ? null : v,
                     ),
                   ),
                 ),

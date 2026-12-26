@@ -217,9 +217,8 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   for (final target in widget.item.targets)
-                    InkWell(
+                    TapSurface(
                       borderRadius: AppRadii.radiusSm,
-                      hoverColor: colors.hoverSurface,
                       onTap: widget.onOpenFile != null
                           ? () => widget.onOpenFile!(target, null)
                           : null,
@@ -559,8 +558,8 @@ class _EditGroupRowState extends State<EditGroupRow> {
                 children: [
                   for (var i = 0; i < item.files.length; i++) ...[
                     if (i > 0) const AppDivider(),
-                    InkWell(
-                      hoverColor: colors.hoverSurface,
+                    TapSurface(
+                      borderRadius: BorderRadius.zero,
                       onTap: widget.onOpenFile != null
                           ? () => widget.onOpenFile!(item.files[i].path, null)
                           : null,

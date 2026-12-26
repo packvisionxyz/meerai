@@ -8,6 +8,7 @@ import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
+import '../../../ui/widgets/tap_surface.dart';
 import 'studio_preview_launcher.dart';
 
 class Model3DViewport extends StatefulWidget {
@@ -286,7 +287,10 @@ class _Model3DViewportState extends State<Model3DViewport> {
                 final item = renders[index];
                 final file = _resolveFile(item.relPath);
                 final selected = item.id == activeRender?.id;
-                return GestureDetector(
+                return TapSurface(
+                  borderRadius: BorderRadius.circular(6),
+                  selected: selected,
+                  foregroundHover: true,
                   onTap: () => setState(() => _selectedRenderId = item.id),
                   child: Container(
                     width: 96,

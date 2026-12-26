@@ -76,7 +76,10 @@
       font: inherit;
       font-size: 12px;
     }
-    button { cursor: pointer; }
+    button {
+      cursor: pointer;
+      transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
+    }
     button:hover { border-color: var(--accent); }
     button.active { background: rgba(91,157,255,0.2); border-color: var(--accent); color: #fff; }
     aside {
@@ -118,6 +121,7 @@
       display: flex;
       flex-direction: column;
       gap: 2px;
+      transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
     }
     .asset-item:hover { background: var(--panel-2); border-color: var(--border); }
     .asset-item.selected { background: rgba(91,157,255,0.16); border-color: rgba(91,157,255,0.55); }
@@ -251,7 +255,9 @@
       flex-direction: column;
       gap: 4px;
       cursor: pointer;
+      transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
     }
+    .thumb-card:hover { border-color: var(--accent); background: var(--panel-2); }
     .thumb-card img { width: 100%; height: 110px; object-fit: contain; background: #10141d; border-radius: 4px; }
     .thumb-card span { font-size: 10.5px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .diag-list { display: flex; flex-direction: column; gap: 4px; }

@@ -12,6 +12,7 @@ import '../widgets/page_body.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/switch_row.dart';
+import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 
 class AgentSettingsPanel extends StatefulWidget {
@@ -350,10 +351,9 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                       ],
                     ),
                     const SizedBox(height: AppSpacing.xl),
-                    InkWell(
+                    TapSurface(
                       key: const Key('agent-prefs-advanced-toggle'),
                       borderRadius: AppRadii.radiusMd,
-                      hoverColor: colors.hoverSurface,
                       onTap: () =>
                           setState(() => _showAdvanced = !_showAdvanced),
                       child: Padding(

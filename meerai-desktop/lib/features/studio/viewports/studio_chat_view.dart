@@ -27,6 +27,7 @@ import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/question_prompt_card.dart';
 import '../../../ui/widgets/shared_slash_commands.dart';
 import '../../../ui/widgets/starter_prompts.dart';
+import '../../../ui/widgets/tap_surface.dart';
 import '../../../ui/widgets/timeline_list.dart';
 import '../../../ui/widgets/workbench_header.dart';
 import '../studio_thread_scope.dart';
@@ -1488,32 +1489,29 @@ class _StudioChatViewState extends State<StudioChatView> {
                 builder: (context) {
                   final label = _roleLabelFor(roleOptions, item.roleId);
                   final selected = item.roleId == activeRoleId;
-                  return Semantics(
-                    button: true,
+                  return TapSurface(
+                    key: Key('studio-role-guide-${item.roleId}'),
+                    borderRadius: AppRadii.radiusMd,
                     selected: selected,
-                    label: '$label: ${item.tagline}',
-                    child: InkWell(
-                      key: Key('studio-role-guide-${item.roleId}'),
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: canSwitchRole && !selected
-                          ? () => unawaited(_switchRole(item.roleId, label))
-                          : null,
-                      child: Container(
-                        width: 214,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
+                    selectedColor: colors.tintFill(colors.primary),
+                    color: colors.card,
+                    semanticLabel: '$label: ${item.tagline}',
+                    onTap: canSwitchRole && !selected
+                        ? () => unawaited(_switchRole(item.roleId, label))
+                        : null,
+                    child: Container(
+                      width: 214,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        borderRadius: AppRadii.radiusMd,
+                        border: Border.all(
+                          color: selected ? colors.primary : colors.hairline,
                         ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? colors.tintFill(colors.primary)
-                              : colors.card,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: selected ? colors.primary : colors.hairline,
-                          ),
-                        ),
-                        child: Row(
+                      ),
+                      child: Row(
                           children: [
                             Icon(
                               item.icon,
@@ -1553,7 +1551,6 @@ class _StudioChatViewState extends State<StudioChatView> {
                           ],
                         ),
                       ),
-                    ),
                   );
                 },
               ),
@@ -2018,22 +2015,20 @@ class _StudioChatViewState extends State<StudioChatView> {
                               ),
                             ),
                             const SizedBox(width: 2),
-                            Tooltip(
-                              message: 'Remove stage context',
-                              child: InkWell(
-                                key: const Key('studio-chat-context-dismiss'),
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () {
-                                  setState(() => _contextDismissed = true);
-                                  widget.onDismissContext?.call();
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.all(2),
-                                  child: Icon(
-                                    Icons.close,
-                                    size: 12,
-                                    color: colors.mutedForeground,
-                                  ),
+                            TapSurface(
+                              key: const Key('studio-chat-context-dismiss'),
+                              borderRadius: AppRadii.radiusMd,
+                              tooltip: 'Remove stage context',
+                              onTap: () {
+                                setState(() => _contextDismissed = true);
+                                widget.onDismissContext?.call();
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close,
+                                  size: 12,
+                                  color: colors.mutedForeground,
                                 ),
                               ),
                             ),
@@ -2042,43 +2037,41 @@ class _StudioChatViewState extends State<StudioChatView> {
                       ),
                     ] else if (_availableContextLabel != null) ...[
                       const SizedBox(width: 8),
-                      Tooltip(
-                        message:
+                      TapSurface(
+                        key: const Key('studio-chat-context-readd'),
+                        borderRadius: BorderRadius.circular(10),
+                        tooltip:
                             'Attach $_availableContextLabel context to prompts',
-                        child: InkWell(
-                          key: const Key('studio-chat-context-readd'),
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () =>
-                              setState(() => _contextDismissed = false),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
+                        onTap: () =>
+                            setState(() => _contextDismissed = false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: colors.border.withValues(alpha: 0.7),
                             ),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(
-                                color: colors.border.withValues(alpha: 0.7),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.add,
+                                size: 12,
+                                color: colors.mutedForeground,
                               ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.add,
-                                  size: 12,
+                              const SizedBox(width: 3),
+                              Text(
+                                'Context: $_availableContextLabel',
+                                style: TextStyle(
+                                  fontSize: 11.5,
                                   color: colors.mutedForeground,
                                 ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  'Context: $_availableContextLabel',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: colors.mutedForeground,
-                                  ),
-                                ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

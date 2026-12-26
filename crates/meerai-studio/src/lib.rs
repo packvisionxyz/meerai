@@ -39,7 +39,7 @@ pub use board_store::{
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch,
     StudioExecutionMode, StudioIssuePriority, StudioMilestone, StudioMilestonePatch,
     StudioMilestoneStatus, StudioReview, StudioReviewComment, StudioReviewSeverity,
-    StudioReviewStatus, StudioSubtaskStatus,
+    StudioReviewStatus, StudioSubtaskStatus, StudioTicketHistoryEntry, StudioTicketOrigin,
 };
 pub use browser::{
     StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,

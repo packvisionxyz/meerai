@@ -286,23 +286,22 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
       errorBuilder: (_, _, _) => fallback,
     );
 
-    return Tooltip(
-      message: item.path,
-      child: InkWell(
-        key: Key('user-message-image-$baseName'),
-        borderRadius: AppRadii.radiusMd,
-        onTap: () => _showImagePreviewDialog(context, item),
-        child: Container(
-          constraints: single
-              ? const BoxConstraints(maxWidth: 280, maxHeight: 200)
-              : const BoxConstraints.tightFor(width: 112, height: 112),
-          decoration: BoxDecoration(
-            borderRadius: AppRadii.radiusMd,
-            border: Border.all(color: colors.hairline),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: image,
+    return TapSurface(
+      key: Key('user-message-image-$baseName'),
+      borderRadius: AppRadii.radiusMd,
+      foregroundHover: true,
+      tooltip: item.path,
+      onTap: () => _showImagePreviewDialog(context, item),
+      child: Container(
+        constraints: single
+            ? const BoxConstraints(maxWidth: 280, maxHeight: 200)
+            : const BoxConstraints.tightFor(width: 112, height: 112),
+        decoration: BoxDecoration(
+          borderRadius: AppRadii.radiusMd,
+          border: Border.all(color: colors.hairline),
         ),
+        clipBehavior: Clip.antiAlias,
+        child: image,
       ),
     );
   }
@@ -339,30 +338,20 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
         ],
       ),
     );
-    return Tooltip(
-      message: onOpenFile != null
+    return TapSurface(
+      key: Key('user-attachment-chip-${item.path}'),
+      borderRadius: AppRadii.radiusMd,
+      color: colors.surfaceInput,
+      tooltip: onOpenFile != null
           ? '${item.path} — Open in side pane'
           : item.path,
-      child: MouseRegion(
-        cursor: onOpenFile != null
-            ? SystemMouseCursors.click
-            : SystemMouseCursors.basic,
-        child: Material(
-          color: colors.surfaceInput,
-          shape: RoundedRectangleBorder(
-            borderRadius: AppRadii.radiusMd,
-            side: BorderSide(color: colors.hairline),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: onOpenFile != null
-              ? InkWell(
-                  key: Key('user-attachment-chip-${item.path}'),
-                  borderRadius: AppRadii.radiusMd,
-                  onTap: () => onOpenFile(item.path, null),
-                  child: chipBody,
-                )
-              : chipBody,
+      onTap: onOpenFile != null ? () => onOpenFile(item.path, null) : null,
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: AppRadii.radiusMd,
+          border: Border.all(color: colors.hairline),
         ),
+        child: chipBody,
       ),
     );
   }
@@ -463,63 +452,57 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
           baseline: TextBaseline.alphabetic,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 1.5),
-            child: Tooltip(
-              message: parsed.isDirectory
+            child: TapSurface(
+              borderRadius: AppRadii.radiusSm,
+              color: colors.tintFill(accent),
+              hoverColor: accent.withValues(alpha: 0.16),
+              tooltip: parsed.isDirectory
                   ? '${parsed.path} — Open folder in side pane'
                   : '${parsed.path}${parsed.suffix ?? ''} — Open in side pane',
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Material(
-                  color: colors.tintFill(accent),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: AppRadii.radiusSm,
-                    side: BorderSide(color: colors.tintBorder(accent), width: 0.8),
+              onTap: () => onOpenFile(parsed.path, parsed.line),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: AppRadii.radiusSm,
+                  border: Border.all(color: colors.tintBorder(accent), width: 0.8),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5.5,
+                    vertical: 1.5,
                   ),
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    borderRadius: AppRadii.radiusSm,
-                    hoverColor: accent.withValues(alpha: 0.16),
-                    onTap: () => onOpenFile(parsed.path, parsed.line),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5.5,
-                        vertical: 1.5,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      SelectionContainer.disabled(
+                        child: IgnoreBaseline(
+                          child: parsed.isDirectory
+                              ? Icon(
+                                  Icons.folder_outlined,
+                                  size: 11.5,
+                                  color: accent,
+                                )
+                              : FileLanguageIcon(
+                                  path: parsed.path,
+                                  size: 11.5,
+                                ),
+                        ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          SelectionContainer.disabled(
-                            child: IgnoreBaseline(
-                              child: parsed.isDirectory
-                                  ? Icon(
-                                      Icons.folder_outlined,
-                                      size: 11.5,
-                                      color: accent,
-                                    )
-                                  : FileLanguageIcon(
-                                      path: parsed.path,
-                                      size: 11.5,
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            displayLabel,
-                            textHeightBehavior: const TextHeightBehavior(
-                              applyHeightToFirstAscent: false,
-                              applyHeightToLastDescent: false,
-                            ),
-                            style: AppTypography.monoStyle(
-                              12.0,
-                              color: accent,
-                              height: 1.15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
+                      const SizedBox(width: 4),
+                      Text(
+                        displayLabel,
+                        textHeightBehavior: const TextHeightBehavior(
+                          applyHeightToFirstAscent: false,
+                          applyHeightToLastDescent: false,
+                        ),
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: accent,
+                          height: 1.15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ),
@@ -925,7 +908,8 @@ class _ToolCallCardState extends State<ToolCallCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SelectionContainer.disabled(
-            child: InkWell(
+            child: TapSurface(
+              borderRadius: BorderRadius.zero,
               onTap: hasDetails
                   ? () => setState(() => _expanded = !_expanded)
                   : null,
@@ -1760,7 +1744,8 @@ class _SubagentCardState extends State<SubagentCard> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SelectionContainer.disabled(
-            child: InkWell(
+            child: TapSurface(
+              borderRadius: BorderRadius.zero,
               onTap: hasDetails
                   ? () => setState(() => _expanded = !_expanded)
                   : null,

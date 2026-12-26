@@ -184,21 +184,17 @@ impl SessionHost {
                     }
                     let state = existing_states
                         .get(&("llama-cpp".to_string(), info.id.clone()))
-                        .copied()
-                        .unwrap_or(meerai_common::providers::ModelLoadState::Unknown);
-                    matches!(
-                        state,
-                        meerai_common::providers::ModelLoadState::Loaded
-                            | meerai_common::providers::ModelLoadState::Loading
-                    )
-                    .then(|| meerai_common::providers::ProbedModelInfo {
-                        id: info.id.clone(),
-                        load_state: state,
-                        context_window: info.context_window,
-                        effort_levels: info.effort_levels.clone(),
-                        supports_vision: info.supports_vision,
-                        supports_tools: info.supports_tools,
-                        ..meerai_common::providers::ProbedModelInfo::default()
+                        .copied()?;
+                    (state != meerai_common::providers::ModelLoadState::Unloaded).then(|| {
+                        meerai_common::providers::ProbedModelInfo {
+                            id: info.id.clone(),
+                            load_state: state,
+                            context_window: info.context_window,
+                            effort_levels: info.effort_levels.clone(),
+                            supports_vision: info.supports_vision,
+                            supports_tools: info.supports_tools,
+                            ..meerai_common::providers::ProbedModelInfo::default()
+                        }
                     })
                 })
                 .collect();

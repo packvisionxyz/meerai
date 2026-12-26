@@ -6,6 +6,7 @@ import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/shells.dart';
+import '../../ui/widgets/tap_surface.dart';
 import 'studio_controller.dart';
 
 class TemplateGalleryResult {
@@ -380,16 +381,18 @@ class _TemplateCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    return InkWell(
+    return TapSurface(
       key: Key('studio-template-card-${template.id}'),
+      borderRadius: AppRadii.radiusMd,
+      selected: selected,
+      selectedColor: colors.tintFill(colors.primary),
+      color: colors.card,
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
       child: Container(
         width: 244,
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: selected ? colors.tintFill(colors.primary) : colors.card,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: AppRadii.radiusMd,
           border: Border.all(
             color: selected ? colors.primary : colors.hairline,
           ),

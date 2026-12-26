@@ -19,7 +19,7 @@ class ListRowBadge {
   final double? width;
 }
 
-class ListRow extends StatefulWidget {
+class ListRow extends StatelessWidget {
   const ListRow({
     super.key,
     required this.title,
@@ -48,49 +48,43 @@ class ListRow extends StatefulWidget {
   final bool elevated;
 
   @override
-  State<ListRow> createState() => _ListRowState();
-}
-
-class _ListRowState extends State<ListRow> {
-  bool _focused = false;
-
-  @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final theme = Theme.of(context);
-    final badge = widget.badge;
-    final hasRightControls = badge != null || widget.trailing != null;
+    final badge = this.badge;
+    final hasRightControls = badge != null || trailing != null;
     final stackBreakpoint =
-        (badge != null && widget.trailing != null) ? 540.0 : 460.0;
+        (badge != null && trailing != null) ? 540.0 : 460.0;
+    final baseBg = elevated ? colors.surfaceElevated : colors.card;
 
     final mainText = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          widget.title,
+          title,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            fontSize: widget.dense ? 13.0 : 13.5,
+            fontSize: dense ? 13.0 : 13.5,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.1,
             color: colors.foreground,
           ),
         ),
-        if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+        if (subtitle != null && subtitle!.isNotEmpty) ...[
           const SizedBox(height: 3),
           Text(
-            widget.subtitle!,
+            subtitle!,
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall,
           ),
         ],
-        if (widget.meta != null && widget.meta!.isNotEmpty) ...[
+        if (meta != null && meta!.isNotEmpty) ...[
           const SizedBox(height: 4),
           Text(
-            widget.meta!,
+            meta!,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
@@ -116,7 +110,7 @@ class _ListRowState extends State<ListRow> {
             ? SizedBox(
                 width: badge.width,
                 child: Align(
-                  alignment: widget.trailing != null
+                  alignment: trailing != null
                       ? Alignment.centerLeft
                       : Alignment.centerRight,
                   child: badgePill,
@@ -124,17 +118,17 @@ class _ListRowState extends State<ListRow> {
               )
             : badgePill;
 
-    final wideTrailing = widget.trailing == null
+    final wideTrailing = trailing == null
         ? null
-        : widget.trailingWidth != null
+        : trailingWidth != null
             ? SizedBox(
-                width: widget.trailingWidth,
+                width: trailingWidth,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: widget.trailing!,
+                  child: trailing!,
                 ),
               )
-            : widget.trailing!;
+            : trailing!;
 
     final content = LayoutBuilder(
       builder: (context, constraints) {
@@ -143,17 +137,14 @@ class _ListRowState extends State<ListRow> {
         return Container(
           padding: EdgeInsets.symmetric(
             horizontal: AppSpacing.md + 2,
-            vertical: widget.dense ? 9 : AppSpacing.md,
+            vertical: dense ? 9 : AppSpacing.md,
           ),
-          decoration: BoxDecoration(
-            color: widget.selected
-                ? colors.accent
-                : (widget.elevated ? colors.surfaceElevated : colors.card),
-            borderRadius: AppRadii.radiusMd,
-            border: _focused
-                ? Border.all(color: colors.focusRing, width: 1.5)
-                : Border.all(color: Colors.transparent, width: 1.5),
-          ),
+          decoration: onTap == null
+              ? BoxDecoration(
+                  color: selected ? colors.accent : baseBg,
+                  borderRadius: AppRadii.radiusMd,
+                )
+              : null,
           child: stackControls
               ? Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -162,15 +153,15 @@ class _ListRowState extends State<ListRow> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (widget.leading != null) ...[
-                          widget.leading!,
+                        if (leading != null) ...[
+                          leading!,
                           const SizedBox(width: AppSpacing.md),
                         ],
                         Expanded(child: mainText),
                       ],
                     ),
                     const SizedBox(height: AppSpacing.sm),
-                    if (badgePill != null && widget.trailing != null)
+                    if (badgePill != null && trailing != null)
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -179,17 +170,17 @@ class _ListRowState extends State<ListRow> {
                           Flexible(
                             child: SingleChildScrollView(
                               scrollDirection: Axis.horizontal,
-                              child: widget.trailing!,
+                              child: trailing!,
                             ),
                           ),
                         ],
                       )
-                    else if (widget.trailing != null)
+                    else if (trailing != null)
                       Align(
                         alignment: Alignment.centerRight,
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
-                          child: widget.trailing!,
+                          child: trailing!,
                         ),
                       )
                     else if (badgePill != null)
@@ -202,8 +193,8 @@ class _ListRowState extends State<ListRow> {
               : Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (widget.leading != null) ...[
-                      widget.leading!,
+                    if (leading != null) ...[
+                      leading!,
                       const SizedBox(width: AppSpacing.md),
                     ],
                     Expanded(child: mainText),
@@ -226,35 +217,15 @@ class _ListRowState extends State<ListRow> {
       },
     );
 
-    if (widget.onTap == null) return content;
-    return Semantics(
-      button: true,
-      selected: widget.selected,
-      label: widget.title,
-      child: FocusableActionDetector(
-        onShowFocusHighlight: (focused) {
-          if (_focused != focused) setState(() => _focused = focused);
-        },
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (_) {
-              widget.onTap?.call();
-              return null;
-            },
-          ),
-        },
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: AppRadii.radiusMd,
-          child: InkWell(
-            borderRadius: AppRadii.radiusMd,
-            canRequestFocus: false,
-            hoverColor: colors.hoverSurface,
-            onTap: widget.onTap,
-            child: content,
-          ),
-        ),
-      ),
+    if (onTap == null) return content;
+    return TapSurface(
+      semanticLabel: title,
+      selected: selected,
+      selectedColor: colors.accent,
+      color: baseBg,
+      borderRadius: AppRadii.radiusMd,
+      onTap: onTap,
+      child: content,
     );
   }
 }
@@ -803,11 +774,9 @@ class CollapsibleOverflow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (expanded) ...children,
-        InkWell(
+        TapSurface(
           key: toggleKey,
           borderRadius: AppRadii.radiusMd,
-          splashFactory: NoSplash.splashFactory,
-          hoverColor: colors.hoverSurface,
           onTap: onToggle,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 10, 4),

@@ -3765,31 +3765,22 @@ class _FileTreeRowState extends State<_FileTreeRow> {
 
   Widget _buildMenuButton(AppColors colors, String relativePath) {
     return Builder(
-      builder: (btnContext) => Tooltip(
-        message: 'More actions',
-        waitDuration: const Duration(milliseconds: 400),
-        child: Material(
-          color: Colors.transparent,
-          borderRadius: AppRadii.radiusSm,
-          child: InkWell(
-            key: Key('files-entry-menu-$relativePath'),
-            borderRadius: AppRadii.radiusSm,
-            hoverColor: colors.hoverSurface,
-            canRequestFocus: false,
-            onTap: () {
-              final rect = anchorRectForContext(btnContext);
-              if (rect == null) return;
-              widget.onOpenMenuAt(rect, const Offset(0, 4));
-            },
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: Icon(
-                Icons.more_horiz,
-                size: 14,
-                color: colors.mutedForeground,
-              ),
-            ),
+      builder: (btnContext) => TapSurface(
+        key: Key('files-entry-menu-$relativePath'),
+        borderRadius: AppRadii.radiusSm,
+        tooltip: 'More actions',
+        onTap: () {
+          final rect = anchorRectForContext(btnContext);
+          if (rect == null) return;
+          widget.onOpenMenuAt(rect, const Offset(0, 4));
+        },
+        child: SizedBox(
+          width: 22,
+          height: 22,
+          child: Icon(
+            Icons.more_horiz,
+            size: 14,
+            color: colors.mutedForeground,
           ),
         ),
       ),

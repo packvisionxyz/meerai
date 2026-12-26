@@ -7,6 +7,7 @@ class TapSurface extends StatefulWidget {
     super.key,
     required this.child,
     this.onTap,
+    this.onDoubleTap,
     this.onLongPress,
     this.onSecondaryTapUp,
     this.tooltip,
@@ -15,6 +16,7 @@ class TapSurface extends StatefulWidget {
     this.selected = false,
     this.selectedColor,
     this.hoverColor,
+    this.foregroundHover = false,
     this.bleedHorizontal = 0.0,
     this.semanticLabel,
     this.semanticHint,
@@ -25,6 +27,7 @@ class TapSurface extends StatefulWidget {
 
   final Widget child;
   final VoidCallback? onTap;
+  final VoidCallback? onDoubleTap;
   final VoidCallback? onLongPress;
   final GestureTapUpCallback? onSecondaryTapUp;
   final String? tooltip;
@@ -33,6 +36,7 @@ class TapSurface extends StatefulWidget {
   final bool selected;
   final Color? selectedColor;
   final Color? hoverColor;
+  final bool foregroundHover;
   final double bleedHorizontal;
   final String? semanticLabel;
   final String? semanticHint;
@@ -54,6 +58,7 @@ class _TapSurfaceState extends State<TapSurface> {
     final radius = widget.borderRadius ?? AppRadii.radiusMd;
     final enabled =
         widget.onTap != null ||
+        widget.onDoubleTap != null ||
         widget.onLongPress != null ||
         widget.onSecondaryTapUp != null;
     final useBleed = widget.bleedHorizontal > 0;
@@ -78,6 +83,7 @@ class _TapSurfaceState extends State<TapSurface> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
+          onDoubleTap: widget.onDoubleTap,
           onLongPress: widget.onLongPress,
           onSecondaryTapUp: widget.onSecondaryTapUp,
           child: Stack(
@@ -90,7 +96,8 @@ class _TapSurfaceState extends State<TapSurface> {
                 bottom: 0,
                 child: IgnorePointer(
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 100),
+                    duration: const Duration(milliseconds: 120),
+                    curve: Curves.easeOut,
                     decoration: BoxDecoration(
                       color: effectiveBg,
                       borderRadius: radius,
@@ -110,7 +117,8 @@ class _TapSurfaceState extends State<TapSurface> {
       final baseBg = widget.selected
           ? (widget.selectedColor ?? colors.sidebarAccent)
           : (widget.color ?? Colors.transparent);
-      final effectiveBg = (_hovered && enabled && !widget.selected)
+      final showHover = _hovered && enabled && !widget.selected;
+      final effectiveBg = (!widget.foregroundHover && showHover)
           ? Color.alphaBlend(widget.hoverColor ?? colors.hoverSurface, baseBg)
           : baseBg;
       surface = MouseRegion(
@@ -126,6 +134,14 @@ class _TapSurfaceState extends State<TapSurface> {
           duration: const Duration(milliseconds: 120),
           curve: Curves.easeOut,
           decoration: BoxDecoration(color: effectiveBg, borderRadius: radius),
+          foregroundDecoration: widget.foregroundHover
+              ? BoxDecoration(
+                  color: showHover
+                      ? (widget.hoverColor ?? colors.hoverSurface)
+                      : Colors.transparent,
+                  borderRadius: radius,
+                )
+              : null,
           child: Material(
             color: Colors.transparent,
             borderRadius: radius,
@@ -134,6 +150,7 @@ class _TapSurfaceState extends State<TapSurface> {
               canRequestFocus: false,
               hoverColor: Colors.transparent,
               onTap: widget.onTap,
+              onDoubleTap: widget.onDoubleTap,
               onLongPress: widget.onLongPress,
               onSecondaryTapUp: widget.onSecondaryTapUp,
               child: widget.child,

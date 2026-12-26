@@ -46,16 +46,17 @@ use meerai_protocol::studio::{
     StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
     StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
     StudioSnapshotDto, StudioSseEvent, StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto,
-    StudioThreadsResponse, StudioWorkerDto, StudioWorkersResponse, TimelineOtioRequest,
-    TimelineOtioResponse, TimelineRenderPlanRequest, TimelineRenderPlanResponse,
-    TranscriptCutRequest, TranscriptCutResponse, TurntableCaptureRequest, TurntableCaptureResponse,
-    UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
-    UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
-    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest,
-    UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
-    UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
-    UpdateStudioRoleInstructionsRequest, UpdateStudioThreadRequest, UpdateStudioWorkerRequest,
-    UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
+    StudioThreadsResponse, StudioTicketHistoryEntryDto, StudioWorkerDto, StudioWorkersResponse,
+    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
+    TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
+    TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioBoardColumnRequest,
+    UpdateStudioChangeRequestRequest, UpdateStudioConstitutionRequest,
+    UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest, UpdateStudioManifestRequest,
+    UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest, UpdateStudioModulesRequest,
+    UpdateStudioNetworkPolicyRequest, UpdateStudioProjectDefaultsRequest,
+    UpdateStudioReviewStatusRequest, UpdateStudioRoleInstructionsRequest,
+    UpdateStudioThreadRequest, UpdateStudioWorkerRequest, UploadSnapshotRequest,
+    ValidateA2aCardRequest, ValidateA2aCardResponse,
 };
 use meerai_store::{
     StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEvalRun,
@@ -809,6 +810,16 @@ async fn dispatch_get(
                                 message: entry.message,
                             })
                             .collect();
+                        let history = cr
+                            .history
+                            .iter()
+                            .map(|h| StudioTicketHistoryEntryDto {
+                                timestamp_ms: h.timestamp_ms,
+                                actor: h.actor.clone(),
+                                kind: h.kind.clone(),
+                                summary: h.summary.clone(),
+                            })
+                            .collect();
                         json_response(
                             StatusCode::OK,
                             &StudioChangeRequestDetailResponse {
@@ -819,6 +830,7 @@ async fn dispatch_get(
                                 subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
                                 jobs,
                                 logs,
+                                history,
                             },
                         )
                     }
@@ -3039,6 +3051,7 @@ async fn dispatch_post(
                     priority,
                     body.assignee,
                     body.column_id,
+                    None,
                 ) {
                     Ok(cr) => json_response(StatusCode::CREATED, &map_change_request(cr)),
                     Err(err) => studio_err_response(err),
@@ -3715,25 +3728,6 @@ async fn dispatch_patch(
             Err(err) => studio_err_response(err),
         };
     }
-    if let Some((project_id, col_id)) = extract_project_pair(path, "/board/columns/", "") {
-        return match mount.engine.delete_board_column(project_id, col_id) {
-            Ok(deleted) => {
-                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
-            }
-            Err(err) => studio_err_response(err),
-        };
-    }
-    if let Some((project_id, cr_id, subtask_id)) = extract_project_cr_subtask_suffix(path, "") {
-        return match mount
-            .engine
-            .remove_cr_subtask(project_id, cr_id, subtask_id)
-        {
-            Ok(deleted) => {
-                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
-            }
-            Err(err) => studio_err_response(err),
-        };
-    }
     if let Some((project_id, milestone_id)) = extract_project_pair(path, "/milestones/", "") {
         let body: UpdateStudioMilestoneRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -4255,6 +4249,7 @@ fn map_change_request_with_subtasks(
         priority: cr.priority.as_str().to_string(),
         assignee: cr.assignee,
         column_id: cr.column_id,
+        origin: cr.origin.as_str().to_string(),
         execution_mode: cr.execution_mode.as_str().to_string(),
         worktree_path: cr.worktree_path,
         base_checkpoint_id: cr.base_checkpoint_id,
@@ -7614,6 +7609,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(detail.change_request.status, "queued");
+        assert_eq!(detail.change_request.origin, "operator");
+        assert!(!detail.history.is_empty());
         assert!(detail.logs.iter().any(|l| l.message.contains("Queued")));
 
         server.shutdown().await.unwrap();

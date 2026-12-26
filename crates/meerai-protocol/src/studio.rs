@@ -2008,6 +2008,19 @@ pub struct UpdateStudioBoardColumnRequest {
     pub label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioTicketHistoryEntryDto {
+    pub timestamp_ms: i64,
+    pub actor: String,
+    pub kind: String,
+    pub summary: String,
+}
+
+fn default_ticket_origin_str() -> String {
+    "operator".to_string()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChangeRequestDto {
@@ -2028,6 +2041,8 @@ pub struct StudioChangeRequestDto {
     pub assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_id: Option<String>,
+    #[serde(default = "default_ticket_origin_str")]
+    pub origin: String,
     pub execution_mode: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
@@ -2072,6 +2087,8 @@ pub struct StudioChangeRequestDetailResponse {
     pub jobs: Vec<StudioJobDto>,
     #[serde(default)]
     pub logs: Vec<StudioCrLogEntryDto>,
+    #[serde(default)]
+    pub history: Vec<StudioTicketHistoryEntryDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

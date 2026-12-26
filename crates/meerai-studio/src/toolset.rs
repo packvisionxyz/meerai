@@ -9,6 +9,7 @@ use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioChangeRequestPatch,
     StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority,
     StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity, StudioSubtaskStatus,
+    StudioTicketOrigin,
 };
 use meerai_studio_core::extended::{
     parse_comic_book, parse_course_doc, validate_comic_book, validate_course_doc,
@@ -215,7 +216,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_update_change_request",
-                "Update a change request title, brief, milestone, status, or acceptance criteria.",
+                "Update a change request title, brief, milestone, status, priority, lead agent (assignee), or acceptance criteria.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -224,6 +225,8 @@ impl StudioToolset {
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
                         "status": {"type": "string"},
+                        "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                        "assignee": {"type": "string"},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}}
                     },
                     "required": ["change_request_id"]
@@ -251,6 +254,8 @@ impl StudioToolset {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
+                        "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                        "assignee": {"type": "string"},
                         "execution_mode": {"type": "string"},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
                         "subtasks": {
@@ -264,11 +269,27 @@ impl StudioToolset {
                                     "prompt_text": {"type": "string"},
                                     "depends_on": {"type": "array", "items": {"type": "string"}}
                                 },
-                                "required": ["role_id", "title", "prompt_text"]
+                                "required": ["title", "prompt_text"]
                             }
                         }
                     },
                     "required": ["title", "brief"]
+                }),
+            ),
+            tool_def(
+                "studio_update_subtask",
+                "Update a change request subtask, including reassigning it to another worker role_id, editing its title or prompt, or updating its status.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "subtask_id": {"type": "string"},
+                        "role_id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "prompt_text": {"type": "string"},
+                        "status": {"type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"]}
+                    },
+                    "required": ["change_request_id", "subtask_id"]
                 }),
             ),
             tool_def(
@@ -690,6 +711,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_update_milestone"
         | "studio_update_change_request"
         | "studio_plan_change_request"
+        | "studio_update_subtask"
         | "studio_message_worker"
         | "studio_publish_deliverable"
         | "studio_handoff"
@@ -715,6 +737,19 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
 
 pub fn studio_lazy_toolset(engine: StudioEngine, project_id: impl Into<String>) -> LazyToolset {
     LazyToolset::new(Box::new(StudioToolset::new(engine, project_id)))
+}
+
+fn validate_tool_role_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' || ch == '_')
+    {
+        return Err(format!("invalid role_id '{raw}'"));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn tool_def(name: &str, description: &str, parameters: Value) -> ToolDefinition {
@@ -930,6 +965,23 @@ impl Toolset for StudioToolset {
                             ),
                             None => None,
                         };
+                        let priority = match parsed.get("priority").and_then(Value::as_str) {
+                            Some(raw) => {
+                                Some(StudioIssuePriority::parse(raw).map_err(|e| e.to_string())?)
+                            }
+                            None => None,
+                        };
+                        let assignee = match parsed.get("assignee").and_then(Value::as_str) {
+                            Some(raw) => {
+                                let trimmed = raw.trim();
+                                if trimmed.is_empty() {
+                                    Some(None)
+                                } else {
+                                    Some(Some(validate_tool_role_id(trimmed)?))
+                                }
+                            }
+                            None => None,
+                        };
                         let acceptance_criteria = parsed
                             .get("acceptance_criteria")
                             .and_then(Value::as_array)
@@ -948,6 +1000,9 @@ impl Toolset for StudioToolset {
                             brief: parsed.get("brief").and_then(Value::as_str).map(String::from),
                             acceptance_criteria,
                             status,
+                            priority,
+                            assignee,
+                            actor: Some(self.role_id.clone()),
                             ..Default::default()
                         };
                         self.engine
@@ -1027,7 +1082,29 @@ impl Toolset for StudioToolset {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let priority = match parsed.get("priority").and_then(Value::as_str) {
+                            Some(raw) => {
+                                StudioIssuePriority::parse(raw).map_err(|e| e.to_string())?
+                            }
+                            None => StudioIssuePriority::Medium,
+                        };
+                        let assignee = match parsed.get("assignee").and_then(Value::as_str) {
+                            Some(raw) => {
+                                let trimmed = raw.trim();
+                                if trimmed.is_empty() {
+                                    None
+                                } else {
+                                    Some(validate_tool_role_id(trimmed)?)
+                                }
+                            }
+                            None => None,
+                        };
                         let cr_id = new_tool_id("scr");
+                        let origin = match self.role_id.as_str() {
+                            "product-manager" => StudioTicketOrigin::ProductManager,
+                            "director" => StudioTicketOrigin::Director,
+                            _ => StudioTicketOrigin::Agent,
+                        };
                         let cr = self
                             .engine
                             .store_create_change_request(NewStudioChangeRequest {
@@ -1038,9 +1115,10 @@ impl Toolset for StudioToolset {
                                 brief,
                                 acceptance_criteria,
                                 status: StudioChangeRequestStatus::Planned,
-                                priority: StudioIssuePriority::Medium,
-                                assignee: None,
+                                priority,
+                                assignee: assignee.clone(),
                                 column_id: None,
+                                origin,
                                 execution_mode,
                                 worktree_path: None,
                                 base_checkpoint_id: None,
@@ -1057,11 +1135,13 @@ impl Toolset for StudioToolset {
                                     .and_then(Value::as_str)
                                     .map(String::from)
                                     .unwrap_or_else(|| new_tool_id("sst"));
-                                let role_id = item
+                                let raw_role = item
                                     .get("role_id")
                                     .and_then(Value::as_str)
-                                    .unwrap_or("dev")
-                                    .to_string();
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| assignee.as_deref().unwrap_or("director"));
+                                let role_id = validate_tool_role_id(raw_role)?;
                                 let st_title = item
                                     .get("title")
                                     .and_then(Value::as_str)
@@ -1115,6 +1195,74 @@ impl Toolset for StudioToolset {
                         Ok(json!({ "changeRequest": cr, "subtasks": created_subtasks }))
                     }
                 }
+                "studio_update_subtask" => {
+                    let cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let st_id = parsed
+                        .get("subtask_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if cr_id.is_empty() || st_id.is_empty() {
+                        Err("change_request_id and subtask_id are required".to_string())
+                    } else {
+                        let exists = self
+                            .engine
+                            .get_cr_subtask(&self.project_id, st_id)
+                            .map_err(|e| e.to_string())?
+                            .filter(|s| {
+                                s.project_id == self.project_id && s.change_request_id == cr_id
+                            });
+                        if exists.is_none() {
+                            return Err(format!(
+                                "subtask '{st_id}' not found on CR '{cr_id}'"
+                            ));
+                        }
+                        let role_id = match parsed.get("role_id").and_then(Value::as_str) {
+                            Some(raw) => Some(validate_tool_role_id(raw)?),
+                            None => None,
+                        };
+                        let title = match parsed.get("title").and_then(Value::as_str) {
+                            Some(raw) => {
+                                let trimmed = raw.trim();
+                                if trimmed.is_empty() {
+                                    return Err("title cannot be empty".to_string());
+                                }
+                                Some(trimmed.to_string())
+                            }
+                            None => None,
+                        };
+                        let prompt_text = parsed
+                            .get("prompt_text")
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                        let status = match parsed.get("status").and_then(Value::as_str) {
+                            Some(raw) => {
+                                Some(StudioSubtaskStatus::parse(raw).map_err(|e| e.to_string())?)
+                            }
+                            None => None,
+                        };
+                        self.engine
+                            .patch_cr_subtask(
+                                &self.project_id,
+                                cr_id,
+                                st_id,
+                                StudioCrSubtaskPatch {
+                                    role_id,
+                                    title,
+                                    prompt_text,
+                                    status,
+                                    actor: Some(self.role_id.clone()),
+                                    ..Default::default()
+                                },
+                            )
+                            .map(|(cr, st)| json!({ "changeRequest": cr, "subtask": st }))
+                            .map_err(|e| e.to_string())
+                    }
+                }
                 "studio_assign_worker" => {
                     let cr_id = parsed
                         .get("change_request_id")
@@ -1157,6 +1305,30 @@ impl Toolset for StudioToolset {
                                     blocked.join(", ")
                                 ))
                             } else {
+                                let cr = self
+                                    .engine
+                                    .store_get_change_request(&self.project_id, cr_id)
+                                    .map_err(|e| e.to_string())?
+                                    .ok_or_else(|| format!("change request '{cr_id}' not found"))?;
+                                let new_base_cp_id = if cr.base_checkpoint_id.is_none() {
+                                    Some(
+                                        self.engine
+                                            .create_checkpoint(
+                                                &self.project_id,
+                                                format!("Base CR: {}", cr.title),
+                                                Some(format!(
+                                                    "Base checkpoint for change request {}",
+                                                    cr.id
+                                                )),
+                                                None,
+                                                vec!["cr".to_string(), cr.id.clone()],
+                                            )
+                                            .map_err(|e| e.to_string())?
+                                            .id,
+                                    )
+                                } else {
+                                    None
+                                };
                                 let job = self
                                     .engine
                                     .dispatch_cr_subtask_job(
@@ -1165,12 +1337,7 @@ impl Toolset for StudioToolset {
                                         st_id,
                                         &subtask.role_id,
                                         &subtask.prompt_text,
-                                        self.engine
-                                            .store_get_change_request(&self.project_id, cr_id)
-                                            .ok()
-                                            .flatten()
-                                            .and_then(|c| c.worktree_path)
-                                            .as_deref(),
+                                        cr.worktree_path.as_deref(),
                                         approved,
                                     )
                                     .map_err(|e| e.to_string())?;
@@ -1182,6 +1349,7 @@ impl Toolset for StudioToolset {
                                         StudioCrSubtaskPatch {
                                             status: Some(StudioSubtaskStatus::Running),
                                             job_id: Some(Some(job.id.clone())),
+                                            actor: Some(self.role_id.clone()),
                                             ..Default::default()
                                         },
                                     )
@@ -1191,6 +1359,8 @@ impl Toolset for StudioToolset {
                                     cr_id,
                                     StudioChangeRequestPatch {
                                         status: Some(StudioChangeRequestStatus::InProgress),
+                                        base_checkpoint_id: new_base_cp_id.map(Some),
+                                        actor: Some(self.role_id.clone()),
                                         ..Default::default()
                                     },
                                 );
@@ -2761,6 +2931,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assign_worker_captures_base_checkpoint_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "CheckpointAssign".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let ts = StudioToolset::new(engine.clone(), &proj.id).with_role_id("director");
+        let plan_out = ts
+            .invoke(
+                "studio_plan_change_request",
+                &json!({
+                    "title": "Audio pass",
+                    "brief": "Add SFX and music",
+                    "subtasks": [
+                        { "id": "st-1", "role_id": "audio-designer", "title": "SFX", "prompt_text": "Add SFX" },
+                        { "id": "st-2", "role_id": "composer", "title": "Music", "prompt_text": "Add music" }
+                    ]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let plan_json: Value = match plan_out {
+            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
+
+        let first = ts
+            .invoke(
+                "studio_assign_worker",
+                &json!({
+                    "change_request_id": cr_id,
+                    "subtask_id": "st-1",
+                    "approved_by_operator": true
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(first, ToolOutput::Text(_)));
+
+        let (cr_after_first, _) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
+        let first_cp_id = cr_after_first
+            .base_checkpoint_id
+            .expect("expected base_checkpoint_id after first dispatch");
+        let checkpoints = engine.list_checkpoints(&proj.id, 10).unwrap();
+        assert!(checkpoints.iter().any(|cp| cp.id == first_cp_id));
+
+        let second = ts
+            .invoke(
+                "studio_assign_worker",
+                &json!({
+                    "change_request_id": cr_id,
+                    "subtask_id": "st-2",
+                    "approved_by_operator": true
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(second, ToolOutput::Text(_)));
+
+        let (cr_after_second, _) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
+        assert_eq!(
+            cr_after_second.base_checkpoint_id.as_deref(),
+            Some(first_cp_id.as_str())
+        );
+    }
+
+    #[tokio::test]
     async fn studio_inspect_3d_and_generate_media_fallback() {
         let tmp = tempfile::tempdir().unwrap();
         let proj_dir = tmp.path().join("media-proj");
@@ -3156,6 +3406,117 @@ mod tests {
             .invoke(
                 "studio_request_permission",
                 r#"{"kind":"binary","target":"bun","reason":"readonly test"}"#,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
+    }
+
+    #[tokio::test]
+    async fn workers_and_managers_can_assign_tickets_and_reassign_subtasks_with_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "AssignFlow".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let pm = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+        let plan_out = pm
+            .invoke(
+                "studio_plan_change_request",
+                &json!({
+                    "title": "Combat audio",
+                    "brief": "Add SFX and hit reactions",
+                    "priority": "high",
+                    "assignee": "gameplay-coder",
+                    "subtasks": [
+                        { "id": "st-1", "title": "Wire hooks", "prompt_text": "Hook audio events" },
+                        { "id": "st-2", "role_id": "artist-2d", "title": "Hit flash", "prompt_text": "Draw flash" }
+                    ]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let plan_json: Value = match plan_out {
+            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
+        let subtasks = plan_json["subtasks"].as_array().unwrap();
+        assert_eq!(subtasks[0]["role_id"].as_str(), Some("gameplay-coder"));
+        assert_eq!(subtasks[1]["role_id"].as_str(), Some("artist-2d"));
+
+        let worker = StudioToolset::new(engine.clone(), &proj.id).with_role_id("gameplay-coder");
+        let updated_cr = worker
+            .invoke(
+                "studio_update_change_request",
+                &json!({
+                    "change_request_id": cr_id,
+                    "assignee": "artist-3d",
+                    "priority": "urgent"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(updated_cr, ToolOutput::Text(_)));
+
+        let updated_st = worker
+            .invoke(
+                "studio_update_subtask",
+                &json!({
+                    "change_request_id": cr_id,
+                    "subtask_id": "st-1",
+                    "role_id": "audio-designer"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(updated_st, ToolOutput::Text(_)));
+
+        let (cr, loaded_subtasks) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
+        assert_eq!(cr.origin, StudioTicketOrigin::ProductManager);
+        assert_eq!(cr.assignee.as_deref(), Some("artist-3d"));
+        assert_eq!(cr.priority, StudioIssuePriority::Urgent);
+        let st1 = loaded_subtasks.iter().find(|s| s.id == "st-1").unwrap();
+        assert_eq!(st1.role_id, "audio-designer");
+        assert!(
+            cr.history
+                .iter()
+                .any(|h| h.actor == "gameplay-coder" && h.kind == "agent")
+        );
+        assert!(
+            cr.history
+                .iter()
+                .any(|h| h.actor == "gameplay-coder" && h.kind == "priority")
+        );
+        assert!(
+            cr.history
+                .iter()
+                .any(|h| h.actor == "gameplay-coder" && h.kind == "subtask_updated")
+        );
+
+        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
+        assert!(!ro.contain("studio_update_subtask"));
+        let denied = ro
+            .invoke(
+                "studio_update_subtask",
+                &json!({
+                    "change_request_id": cr_id,
+                    "subtask_id": "st-1",
+                    "role_id": "dev"
+                })
+                .to_string(),
             )
             .await
             .unwrap();

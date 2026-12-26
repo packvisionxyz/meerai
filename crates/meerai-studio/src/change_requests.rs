@@ -8,7 +8,7 @@ use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioBoardColumn,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioSubtaskStatus,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioSubtaskStatus, StudioTicketOrigin,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -290,6 +290,7 @@ impl StudioEngine {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -306,6 +307,7 @@ impl StudioEngine {
         priority: Option<StudioIssuePriority>,
         assignee: Option<String>,
         column_id: Option<String>,
+        origin: Option<StudioTicketOrigin>,
     ) -> Result<StudioChangeRequest, StudioError> {
         let project = self.get_project(project_id)?;
         let title = title.trim();
@@ -350,6 +352,7 @@ impl StudioEngine {
                 let t = c.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
+            origin: origin.unwrap_or(StudioTicketOrigin::Operator),
             execution_mode: resolved_mode,
             worktree_path: None,
             base_checkpoint_id: None,
@@ -384,8 +387,9 @@ impl StudioEngine {
         let resolved_role = role_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("dev")
-            .to_string();
+            .map(str::to_string)
+            .or_else(|| cr.assignee.clone())
+            .unwrap_or_else(|| "director".to_string());
         let st = self.create_cr_subtask(
             project_id,
             NewStudioCrSubtask {
@@ -687,10 +691,7 @@ impl StudioEngine {
                         })
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let system = "You are a Studio scheduler deciding whether a new Change Request \
-                                  can run in parallel with ongoing Change Requests or should be queued. \
-                                  Respond with ONLY JSON: {\"action\":\"parallel\"|\"queue\",\"reason\":\"short explanation\"}. \
-                                  Prefer \"queue\" if both touch overlapping files or if unsure.";
+                    let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
                     let user_prompt = format!(
                         "Ongoing Change Requests:\n{ongoing_summary}\n\nCandidate Change Request:\nTitle: {}\nMode: {}\nGit repo: {}\nBrief: {}",
                         cr.title,
@@ -848,6 +849,13 @@ impl StudioEngine {
             "operator",
             "Stopped ticket; partial work and session preserved for Continue or Revert",
         );
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            "operator",
+            "paused",
+            "Paused execution",
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -975,7 +983,10 @@ impl StudioEngine {
                     id: st_id,
                     change_request_id: cr.id.clone(),
                     project_id: project_id.to_string(),
-                    role_id: "director".to_string(),
+                    role_id: cr
+                        .assignee
+                        .clone()
+                        .unwrap_or_else(|| "director".to_string()),
                     title: format!("Continue: {}", cr.title),
                     prompt_text: format!("{}\n\n{continuation_suffix}", cr.brief),
                     depends_on: Vec::new(),
@@ -996,6 +1007,13 @@ impl StudioEngine {
                 Some(note) => format!("Continuing ticket with guidance: {note}"),
                 None => "Continuing ticket from preserved baseline and session".to_string(),
             },
+        );
+        let _ = self.store_append_cr_history(
+            project_id,
+            cr_id,
+            "operator",
+            "continued",
+            "Continued execution from preserved session",
         );
         self.schedule_change_request(project_id, cr_id, None, schedule, Some("director"))
             .await
@@ -1158,6 +1176,16 @@ impl StudioEngine {
                 updated_subtask.title, updated_subtask.role_id
             ),
         );
+        let _ = self.store_append_cr_history(
+            project_id,
+            cr_id,
+            "operator",
+            "subtask_retried",
+            format!(
+                "Retried subtask \"{}\" ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: cr_id.to_string(),
@@ -1246,6 +1274,13 @@ impl StudioEngine {
             "operator",
             "Reverted Change Request to pre-execution baseline",
         );
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            "operator",
+            "reverted",
+            "Reverted ticket to pre-execution baseline",
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -1307,7 +1342,19 @@ impl StudioEngine {
         } else {
             Some(StudioExecutionMode::CheckpointDirect)
         };
-        self.create_change_request(project_id, milestone_id, &title, &brief, ac, mode)
+        self.create_change_request_with_meta(
+            project_id,
+            milestone_id,
+            &title,
+            &brief,
+            ac,
+            mode,
+            None,
+            None,
+            None,
+            None,
+            Some(StudioTicketOrigin::Review),
+        )
     }
 
     pub fn execute_change_request(
@@ -1353,7 +1400,10 @@ impl StudioEngine {
                     id: st_id,
                     change_request_id: cr.id.clone(),
                     project_id: project_id.to_string(),
-                    role_id: "director".to_string(),
+                    role_id: cr
+                        .assignee
+                        .clone()
+                        .unwrap_or_else(|| "director".to_string()),
                     title: cr.title.clone(),
                     prompt_text: prompt_parts.join("\n\n"),
                     depends_on: Vec::new(),
@@ -1491,6 +1541,17 @@ impl StudioEngine {
                 subtasks.len()
             ),
         );
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            "scheduler",
+            "executed",
+            format!(
+                "Started execution ({}) with {} subtask(s)",
+                effective_mode.as_str(),
+                subtasks.len()
+            ),
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -1598,6 +1659,13 @@ impl StudioEngine {
             "scheduler",
             "Applied Change Request to workspace",
         );
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            "operator",
+            "applied",
+            "Applied changes to workspace",
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -1636,6 +1704,13 @@ impl StudioEngine {
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        let _ = self.store_append_cr_history(
+            project_id,
+            &updated.id,
+            "operator",
+            "changes_requested",
+            format!("Requested changes: {feedback}"),
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -2431,8 +2506,9 @@ mod tests {
                 Some(StudioExecutionMode::CheckpointDirect),
                 None,
                 Some(StudioIssuePriority::Urgent),
-                Some("Alex Chen".to_string()),
+                Some("gameplay-coder".to_string()),
                 Some(custom.id.clone()),
+                Some(StudioTicketOrigin::ProductManager),
             )
             .unwrap();
         let cr2 = engine
@@ -2447,17 +2523,21 @@ mod tests {
                 Some(StudioIssuePriority::Low),
                 None,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(cr1.issue_key, "KAN-101");
         assert_eq!(cr2.issue_key, "KAN-102");
         assert_eq!(cr1.priority, StudioIssuePriority::Urgent);
-        assert_eq!(cr1.assignee.as_deref(), Some("Alex Chen"));
+        assert_eq!(cr1.assignee.as_deref(), Some("gameplay-coder"));
+        assert_eq!(cr1.origin, StudioTicketOrigin::ProductManager);
+        assert_eq!(cr2.origin, StudioTicketOrigin::Operator);
         assert_eq!(cr1.column_id.as_deref(), Some("blocked"));
 
         let (_, st_a) = engine
-            .add_cr_subtask(&proj.id, &cr1.id, "Sub A", Some("dev"), None, None)
+            .add_cr_subtask(&proj.id, &cr1.id, "Sub A", None, None, None)
             .unwrap();
+        assert_eq!(st_a.role_id, "gameplay-coder");
         let (_, st_b) = engine
             .add_cr_subtask(&proj.id, &cr1.id, "Sub B", Some("dev"), None, None)
             .unwrap();
@@ -2506,5 +2586,23 @@ mod tests {
             .unwrap()
             .0;
         assert!(cr1_after.column_id.is_none());
+        assert!(
+            cr1_after.history.iter().any(|h| h.kind == "created"),
+            "expected created history entry, got {:?}",
+            cr1_after.history
+        );
+        assert!(
+            cr1_after
+                .history
+                .iter()
+                .any(|h| h.kind == "subtask_added" && h.summary.contains("Sub A")),
+            "expected subtask_added history entry, got {:?}",
+            cr1_after.history
+        );
+        assert!(
+            cr1_after.history.iter().any(|h| h.kind == "subtask_moved"),
+            "expected subtask_moved history entry, got {:?}",
+            cr1_after.history
+        );
     }
 }
