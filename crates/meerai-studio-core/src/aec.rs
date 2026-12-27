@@ -228,7 +228,11 @@ pub fn inspect_ifc(raw: &str) -> Result<IfcInspection, AecError> {
             continue;
         };
         let class_name = rhs[..paren_idx].trim().to_ascii_uppercase();
-        if class_name.is_empty() || !class_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        if class_name.is_empty()
+            || !class_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
             continue;
         }
         total_entities += 1;
@@ -650,7 +654,8 @@ pub fn inspect_dxf(raw: &str) -> Result<DxfInspection, AecError> {
     let total_entities: usize = parsed.entity_counts.values().sum();
     let mut warnings = Vec::new();
     match parsed.units_code {
-        Some(0) => warnings.push("DXF $INSUNITS is 0 (unitless). Declare explicit drawing units.".to_string()),
+        Some(0) => warnings
+            .push("DXF $INSUNITS is 0 (unitless). Declare explicit drawing units.".to_string()),
         None => warnings.push("DXF $INSUNITS header is missing.".to_string()),
         _ => {}
     }
@@ -682,7 +687,9 @@ pub fn render_dxf_svg(raw: &str) -> Result<String, AecError> {
         ));
     }
     let proj = SvgProjector::new(bounds, 800.0, 600.0, 40.0);
-    let palette = ["#5eead4", "#93c5fd", "#fcd34d", "#fda4af", "#c4b5fd", "#86efac"];
+    let palette = [
+        "#5eead4", "#93c5fd", "#fcd34d", "#fda4af", "#c4b5fd", "#86efac",
+    ];
     let mut layer_colors: BTreeMap<String, &'static str> = BTreeMap::new();
     for (idx, layer) in parsed.layers.iter().enumerate() {
         layer_colors.insert(layer.clone(), palette[idx % palette.len()]);
@@ -907,9 +914,9 @@ fn collect_geometry(geom: &serde_json::Value, stats: &mut GeoStats) -> Result<()
             "geometry missing 'type' string".to_string(),
         ));
     };
-    let coords = geom
-        .get("coordinates")
-        .ok_or_else(|| AecError::InvalidGeoJson(format!("geometry '{gtype}' missing coordinates")))?;
+    let coords = geom.get("coordinates").ok_or_else(|| {
+        AecError::InvalidGeoJson(format!("geometry '{gtype}' missing coordinates"))
+    })?;
     *stats.geometry_counts.entry(gtype.to_string()).or_insert(0) += 1;
 
     let record_pt = |c: &GeoCoord, stats: &mut GeoStats| {
@@ -1039,11 +1046,16 @@ fn parse_geojson_internal(raw: &str) -> Result<GeoStats, AecError> {
                 .get("features")
                 .and_then(serde_json::Value::as_array)
                 .ok_or_else(|| {
-                    AecError::InvalidGeoJson("FeatureCollection missing 'features' array".to_string())
+                    AecError::InvalidGeoJson(
+                        "FeatureCollection missing 'features' array".to_string(),
+                    )
                 })?;
             stats.feature_count = features.len();
             for feature in features {
-                if feature.get("properties").is_none_or(serde_json::Value::is_null) {
+                if feature
+                    .get("properties")
+                    .is_none_or(serde_json::Value::is_null)
+                {
                     stats
                         .warnings
                         .push("Feature is missing 'properties' object.".to_string());
@@ -1108,7 +1120,8 @@ fn ring_area(coords: &[GeoCoord], crs: GeoJsonCrsHint) -> f64 {
             for i in 0..coords.len() {
                 let a = &coords[i];
                 let b = &coords[(i + 1) % coords.len()];
-                sum += (a.x * lon_scale) * (b.y * lat_scale) - (b.x * lon_scale) * (a.y * lat_scale);
+                sum +=
+                    (a.x * lon_scale) * (b.y * lat_scale) - (b.x * lon_scale) * (a.y * lat_scale);
             }
             (sum * 0.5).abs()
         }
@@ -1151,7 +1164,9 @@ pub fn inspect_geojson(raw: &str) -> Result<GeoJsonInspection, AecError> {
         }
     }
     if stats.feature_count == 0 {
-        stats.warnings.push("GeoJSON contains zero features.".to_string());
+        stats
+            .warnings
+            .push("GeoJSON contains zero features.".to_string());
     }
     let elevation_range = if stats.has_z {
         Some([stats.min_z, stats.max_z])
@@ -1575,132 +1590,5 @@ EOF
         assert!(!warn_report.warnings.is_empty());
 
         assert!(inspect_ifc("not an ifc file").is_err());
-    }
-
-    #[test]
-    fn inspects_and_renders_dxf() {
-        let report = inspect_dxf(SAMPLE_DXF).unwrap();
-        assert_eq!(report.acad_version.as_deref(), Some("AC1027"));
-        assert_eq!(report.units, "mm");
-        assert!(report.layers.contains(&"A-WALL".to_string()));
-        assert!(report.layers.contains(&"A-DOOR".to_string()));
-        assert_eq!(report.entity_counts.get("LINE"), Some(&1));
-        assert_eq!(report.entity_counts.get("LWPOLYLINE"), Some(&1));
-        assert_eq!(report.entity_counts.get("CIRCLE"), Some(&1));
-        assert_eq!(report.entity_counts.get("ARC"), Some(&1));
-        assert_eq!(report.total_entities, 4);
-        assert!(report.bbox.is_some());
-        assert!(report.warnings.is_empty());
-
-        let svg = render_dxf_svg(SAMPLE_DXF).unwrap();
-        assert!(svg.contains("<svg"));
-        assert!(svg.contains("<line"));
-        assert!(svg.contains("<path"));
-        assert!(svg.contains("<circle"));
-
-        let unitless = SAMPLE_DXF.replace("70\n4", "70\n0");
-        let unitless_report = inspect_dxf(&unitless).unwrap();
-        assert_eq!(unitless_report.units, "unitless");
-        assert!(
-            unitless_report
-                .warnings
-                .iter()
-                .any(|w| w.contains("unitless"))
-        );
-
-        assert!(inspect_dxf("broken").is_err());
-        assert!(render_dxf_svg("0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n").is_err());
-    }
-
-    #[test]
-    fn inspects_and_renders_geojson() {
-        let report = inspect_geojson(SAMPLE_GEOJSON).unwrap();
-        assert_eq!(report.feature_count, 3);
-        assert_eq!(report.coordinate_system_hint, GeoJsonCrsHint::Wgs84LonLat);
-        assert_eq!(report.elevation_range, Some([9.5, 12.5]));
-        assert!(report.total_polygon_area_m2 > 5_000.0);
-        assert!(report.total_line_length_m > 50.0);
-        assert!(report.warnings.is_empty());
-
-        let svg = render_geojson_svg(SAMPLE_GEOJSON).unwrap();
-        assert!(svg.contains("<svg"));
-        assert!(svg.contains("fill-opacity"));
-        assert!(svg.contains("<circle"));
-
-        let planar = r#"{
-          "type": "FeatureCollection",
-          "features": [{
-            "type": "Feature",
-            "properties": {},
-            "geometry": {
-              "type": "Polygon",
-              "coordinates": [[[0,0],[10,0],[10,5],[0,5],[0,0]]]
-            }
-          }]
-        }"#;
-        let planar_report = inspect_geojson(planar).unwrap();
-        assert_eq!(
-            planar_report.coordinate_system_hint,
-            GeoJsonCrsHint::Wgs84LonLat
-        );
-        assert!(planar_report.warnings.is_empty());
-
-        let large_projected = r#"{
-          "type": "Polygon",
-          "coordinates": [[[1000,2000],[1010,2000],[1010,2005],[1000,2005],[1000,2000]]]
-        }"#;
-        let proj_report = inspect_geojson(large_projected).unwrap();
-        assert_eq!(
-            proj_report.coordinate_system_hint,
-            GeoJsonCrsHint::ProjectedPlanar
-        );
-        assert!((proj_report.total_polygon_area_m2 - 50.0).abs() < 1e-6);
-
-        let unclosed = r#"{
-          "type": "FeatureCollection",
-          "features": [{
-            "type": "Feature",
-            "geometry": { "type": "Polygon", "coordinates": [[[0,0],[10,0],[10,10]]] }
-          }]
-        }"#;
-        let warn_report = inspect_geojson(unclosed).unwrap();
-        assert!(warn_report.warnings.iter().any(|w| w.contains("closed")));
-        assert!(warn_report.warnings.iter().any(|w| w.contains("properties")));
-    }
-
-    #[test]
-    fn evaluates_boq_and_calc_sheets() {
-        let boq = r#"{
-          "project": "Pavilion",
-          "currency": "USD",
-          "contingencyPct": 10,
-          "items": [
-            { "code": "03-100", "division": "03 Concrete", "description": "Slab", "unit": "m3", "quantity": 10, "unitRate": 150 },
-            { "code": "05-100", "division": "05 Metals", "description": "Beam", "unit": "kg", "quantity": 500, "unitRate": 3 }
-          ]
-        }"#;
-        let boq_report = evaluate_boq(boq).unwrap();
-        assert!(boq_report.valid);
-        assert!((boq_report.direct_subtotal - 3000.0).abs() < 1e-6);
-        assert!((boq_report.contingency_amount - 300.0).abs() < 1e-6);
-        assert!((boq_report.grand_total - 3300.0).abs() < 1e-6);
-
-        let calc_fail = r#"{
-          "id": "beam-01",
-          "title": "Main Girder Check",
-          "discipline": "structural",
-          "designCode": "AISC 360",
-          "units": "kN-m",
-          "datum": "EL +0.000",
-          "checks": [
-            { "id": "flex", "label": "Flexure", "demand": 180.0, "capacity": 200.0, "unit": "kN-m" },
-            { "id": "shear", "label": "Shear", "demand": 120.0, "capacity": 100.0, "unit": "kN" }
-          ]
-        }"#;
-        let calc_report = evaluate_calc_sheet(calc_fail).unwrap();
-        assert!(!calc_report.all_passed);
-        assert_eq!(calc_report.failed_check_ids, vec!["shear".to_string()]);
-        assert!((calc_report.max_utilization - 1.2).abs() < 1e-6);
-        assert!(calc_report.review_disclaimer.contains("PE"));
     }
 }

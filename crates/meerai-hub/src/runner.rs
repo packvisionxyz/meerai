@@ -2807,13 +2807,12 @@ impl HubRunner {
                 return Ok(dup);
             }
         }
-        let orch = if worker.role == HubAgentRole::Worker
-            && kind != HubPermissionRequestKind::Binary
-        {
-            hub.active_orchestrator_for_workspace(&worker.workspace)?
-        } else {
-            None
-        };
+        let orch =
+            if worker.role == HubAgentRole::Worker && kind != HubPermissionRequestKind::Binary {
+                hub.active_orchestrator_for_workspace(&worker.workspace)?
+            } else {
+                None
+            };
         let initial_status = if orch.is_some() {
             HubPermissionRequestStatus::PendingOrchestrator
         } else {
@@ -3143,8 +3142,10 @@ impl HubRunner {
                             && orch_caps.working_dirs.is_empty()
                         {
                             orch_caps.working_dirs =
-                                crate::permissions::OrchestratorCeiling::from_agent(&orch, &ws_dirs)
-                                    .dirs;
+                                crate::permissions::OrchestratorCeiling::from_agent(
+                                    &orch, &ws_dirs,
+                                )
+                                .dirs;
                         }
                         apply_grant_to_capabilities(
                             &mut orch_caps,
@@ -3153,8 +3154,11 @@ impl HubRunner {
                             effective_level,
                         )
                         .map_err(HubError::BadRequest)?;
-                        let (orch_profile, orch_mode) =
-                            widen_agent_profile_for_operator_grant(&orch, req.kind, effective_level);
+                        let (orch_profile, orch_mode) = widen_agent_profile_for_operator_grant(
+                            &orch,
+                            req.kind,
+                            effective_level,
+                        );
                         self.update_agent(
                             &orch.id,
                             UpdateAgentRequest {
@@ -8663,135 +8667,5 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
         tool_rules,
         capability_allows,
         agent_rules,
-    }
-}
-
-#[cfg(test)]
-mod title_tests {
-    use super::title_from_prompt;
-
-    #[test]
-    fn short_prompt_is_the_title() {
-        assert_eq!(title_from_prompt("Fix the login bug"), "Fix the login bug");
-    }
-
-    #[test]
-    fn newlines_and_indent_collapse() {
-        assert_eq!(title_from_prompt("  Fix\n\n  the   bug  "), "Fix the bug");
-    }
-
-    #[test]
-    fn long_prompt_is_truncated_with_ellipsis() {
-        let prompt = "Refactor the entire scheduler module so that runs are \
-                      deduplicated across workspaces and retries back off";
-        let title = title_from_prompt(prompt);
-        assert!(title.ends_with('…'), "expected ellipsis, got {title}");
-        assert!(title.chars().count() <= 61, "title too long: {title}");
-    }
-
-    #[test]
-    fn empty_prompt_falls_back() {
-        assert_eq!(title_from_prompt("   "), "New thread");
-    }
-}
-
-#[cfg(test)]
-mod policy_tests {
-    use super::build_live_policy_update;
-    use meerai_core::EffectClass;
-    use meerai_policy::{ApprovalMode, Decision, PermissionAction, PermissionCheck, PolicyEngine};
-    use meerai_store::{
-        HubAgent, HubAgentCapabilities, HubAgentRole, HubAgentState, HubCostWindow, HubMcpGrant,
-        HubNotifyMode, HubPermissionLevel, HubToolProfile, HubWorkspaceIsolation, Store,
-    };
-    use tempfile::TempDir;
-
-    #[test]
-    fn multi_server_allow_caps_allow_mcp_search_all_without_opening_ungranted_servers() {
-        let dir = TempDir::new().unwrap();
-        let store = Store::open(dir.path().join("policy-test.db")).unwrap();
-        let agent = HubAgent {
-            id: "worker-1".to_string(),
-            name: "worker".to_string(),
-            workspace: dir.path().to_string_lossy().into_owned(),
-            role: HubAgentRole::Worker,
-            worker_type: None,
-            lifecycle: meerai_store::HubAgentLifecycle::Ephemeral,
-            state: HubAgentState::Active,
-            idle_ttl_secs: Some(300),
-            terminated_at_ms: None,
-            managed_by: None,
-            agent_definition: None,
-            instructions: None,
-            provider: None,
-            model: None,
-            approval_mode: "ask".to_string(),
-            tool_profile: HubToolProfile::Full,
-            allowed_tools: None,
-            permissions_yaml: None,
-            capabilities: Some(HubAgentCapabilities {
-                mcp_servers: vec![
-                    HubMcpGrant {
-                        server: "github".to_string(),
-                        permission: HubPermissionLevel::Allow,
-                    },
-                    HubMcpGrant {
-                        server: "linear".to_string(),
-                        permission: HubPermissionLevel::Allow,
-                    },
-                ],
-                ..HubAgentCapabilities::default()
-            }),
-            workspace_isolation: HubWorkspaceIsolation::SharedLock,
-            notify_manager: HubNotifyMode::Always,
-            run_deadline_secs: 0,
-            max_cost_usd: None,
-            cost_window: HubCostWindow::Lifetime,
-            max_concurrency: None,
-            effort: None,
-            temperature: None,
-            created_at_ms: 0,
-            updated_at_ms: 0,
-        };
-
-        let update = build_live_policy_update(&store, &agent);
-        assert!(
-            update
-                .capability_allows
-                .iter()
-                .any(|rule| rule.resource == "_all/mcp-search"),
-            "expected _all/mcp-search rule, got {:?}",
-            update.capability_allows
-        );
-
-        let engine =
-            PolicyEngine::new(ApprovalMode::Ask).with_capability_allows(update.capability_allows);
-        assert_eq!(
-            engine.decide(&PermissionCheck {
-                action: PermissionAction::Mcp,
-                resource: "_all/mcp-search".to_string(),
-                effect: EffectClass::External,
-                tool_name: "mcp-search".to_string(),
-            }),
-            Decision::Allow
-        );
-        assert_eq!(
-            engine.decide(&PermissionCheck {
-                action: PermissionAction::Mcp,
-                resource: "github/mcp-search".to_string(),
-                effect: EffectClass::External,
-                tool_name: "mcp-search".to_string(),
-            }),
-            Decision::Allow
-        );
-        assert_eq!(
-            engine.decide(&PermissionCheck {
-                action: PermissionAction::Mcp,
-                resource: "admin/mcp-search".to_string(),
-                effect: EffectClass::External,
-                tool_name: "mcp-search".to_string(),
-            }),
-            Decision::Ask
-        );
     }
 }

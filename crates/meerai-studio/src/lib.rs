@@ -21,6 +21,7 @@ pub mod permissions;
 pub mod reviews;
 pub mod scaffold;
 pub mod skills;
+pub mod sprite_png;
 pub mod toolset;
 pub mod video;
 pub mod watcher;
@@ -109,12 +110,12 @@ pub use meerai_studio_core::kernel::{
     STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
     STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioMcpAuthMode,
     StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
-    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec,
-    StudioStarterOption, StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory,
-    StudioWorkbenchPanelSpec, StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs,
-    built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
-    find_built_in_pack, find_mcp_preset, find_template, find_worker_role, is_editor_mcp,
-    roles_for_modules, screen_skill_security, validate_project_name,
+    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioStarterOption,
+    StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory, StudioWorkbenchPanelSpec,
+    StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs, built_in_templates,
+    built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix, find_built_in_pack,
+    find_mcp_preset, find_template, find_worker_role, is_editor_mcp, roles_for_modules,
+    screen_skill_security, validate_project_name,
 };
 pub use meerai_studio_core::qa::{
     FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,

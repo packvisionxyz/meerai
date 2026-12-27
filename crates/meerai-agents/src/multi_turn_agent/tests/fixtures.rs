@@ -1,3 +1,5 @@
+#![allow(dead_code, unused_imports)]
+
 #[allow(unused_imports)]
 use crate::harness::HarnessConfig;
 #[allow(unused_imports)]

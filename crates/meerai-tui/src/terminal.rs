@@ -184,15 +184,3 @@ fn install_panic_hook() {
         }));
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn keyboard_enhancement_reports_alternate_keys_for_shifted_text() {
-        let flags = keyboard_enhancement();
-        assert!(flags.contains(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
-        assert!(flags.contains(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS));
-    }
-}

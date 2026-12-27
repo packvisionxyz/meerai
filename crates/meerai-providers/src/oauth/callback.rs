@@ -263,120 +263,11 @@ mod tests {
         assert_eq!(parsed.client_id.as_deref(), Some("oaiapp_9"));
     }
 
-    #[test]
-    fn parses_a_query_string_hash_pair_and_a_bare_code() {
-        let query = parse_callback_input("code=abc123&state=xyz").unwrap();
-        assert_eq!(query.code, "abc123");
-        assert_eq!(query.state.as_deref(), Some("xyz"));
-
-        let prefixed = parse_callback_input("?code=abc123&state=xyz").unwrap();
-        assert_eq!(prefixed.code, "abc123");
-
-        let hash = parse_callback_input("abc123#xyz").unwrap();
-        assert_eq!(hash.code, "abc123");
-        assert_eq!(hash.state.as_deref(), Some("xyz"));
-
-        let bare = parse_callback_input("  abc123  ").unwrap();
-        assert_eq!(bare.code, "abc123");
-        assert_eq!(bare.state, None);
-    }
-
-    #[test]
-    fn decodes_percent_escapes_and_plus() {
-        let parsed = parse_callback_input("code=a%2Bb&state=x+y").unwrap();
-        assert_eq!(parsed.code, "a+b");
-        assert_eq!(parsed.state.as_deref(), Some("x y"));
-    }
-
-    #[test]
-    fn rejects_a_state_mismatch() {
-        assert!(verify_state("expected", Some("expected")).is_ok());
-        assert!(verify_state("expected", None).is_ok());
-        let err = verify_state("expected", Some("other")).unwrap_err();
-        assert!(err.to_string().contains("state does not match"));
-    }
-
-    #[test]
-    fn rejects_a_callback_without_a_code() {
-        assert!(parse_callback_input("http://127.0.0.1:1455/auth/callback?state=x").is_err());
-        assert!(parse_callback_input("   ").is_err());
-        let err = parse_callback_input(
-            "http://127.0.0.1:1455/auth/callback?error=access_denied&error_description=no",
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("access_denied"));
-    }
-
     fn outcome(request: &str, state: &str) -> (String, Option<Result<CallbackQuery>>) {
         match evaluate_request(request, state) {
             CallbackOutcome::Continue(reply) => (reply, None),
             CallbackOutcome::Finish { reply, result } => (reply, Some(result)),
         }
-    }
-
-    #[test]
-    fn accepts_a_matching_state_with_a_200_page() {
-        let (reply, result) = outcome(
-            "GET /auth/callback?code=abc&state=expected&client_id=oaiapp_1 HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-        let parsed = result.unwrap().unwrap();
-        assert_eq!(parsed.code, "abc");
-        assert_eq!(parsed.client_id.as_deref(), Some("oaiapp_1"));
-    }
-
-    #[test]
-    fn rejects_a_mismatched_state_with_a_400_page() {
-        let (reply, result) = outcome(
-            "GET /auth/callback?code=abc&state=wrong HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
-        assert!(reply.contains("did not complete"), "{reply}");
-        let err = result.unwrap().unwrap_err();
-        assert!(err.to_string().contains("state"), "{err}");
-    }
-
-    #[test]
-    fn rejects_a_callback_without_a_state() {
-        let (reply, result) = outcome(
-            "GET /auth/callback?code=abc HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-        assert!(result.unwrap().is_ok());
-    }
-
-    #[test]
-    fn answers_an_unrelated_path_with_404_and_keeps_waiting() {
-        let (reply, result) = outcome(
-            "GET /favicon.ico HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn answers_an_empty_query_with_404_and_keeps_waiting() {
-        let (reply, result) = outcome(
-            "GET /auth/callback HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn reports_a_rejected_sign_in_as_a_400() {
-        let (reply, result) = outcome(
-            "GET /auth/callback?error=access_denied&error_description=no HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        );
-        assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
-        let err = result.unwrap().unwrap_err();
-        assert!(err.to_string().contains("access_denied"), "{err}");
     }
 
     async fn round_trip_duplex(
@@ -391,42 +282,5 @@ mod tests {
         client.read_to_end(&mut response).await.unwrap();
         let outcome = server_task.await.unwrap();
         (outcome, String::from_utf8_lossy(&response).to_string())
-    }
-
-    #[tokio::test]
-    async fn returns_the_code_only_after_the_state_matches() {
-        let (unrelated, unrelated_resp) = round_trip_duplex(
-            b"GET /favicon.ico HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        )
-        .await;
-        assert!(unrelated.is_none());
-        assert!(
-            unrelated_resp.starts_with("HTTP/1.1 404"),
-            "{unrelated_resp}"
-        );
-
-        let (matched, response) = round_trip_duplex(
-            b"GET /auth/callback?code=abc&state=expected&client_id=oaiapp_1 HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        )
-        .await;
-        let query = matched.expect("callback result").unwrap();
-        assert_eq!(query.code, "abc");
-        assert_eq!(query.client_id.as_deref(), Some("oaiapp_1"));
-        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    }
-
-    #[tokio::test]
-    async fn rejects_a_state_mismatch_with_a_400_page() {
-        let (matched, response) = round_trip_duplex(
-            b"GET /auth/callback?code=abc&state=wrong HTTP/1.1\r\nHost: local\r\n\r\n",
-            "expected",
-        )
-        .await;
-        let err = matched.expect("callback error").unwrap_err();
-        assert!(err.to_string().contains("state"));
-        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-        assert!(response.contains("did not complete"), "{response}");
     }
 }

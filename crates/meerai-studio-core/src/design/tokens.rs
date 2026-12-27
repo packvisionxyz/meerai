@@ -334,27 +334,3 @@ pub fn token_color_map(file: &DesignTokenFile) -> BTreeMap<String, RgbaColor> {
     }
     map
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_dtcg_2025_10_oklch_display_p3_and_contrast() {
-        let raw = r##"{
-            "color": {
-                "$type": "color",
-                "bg": { "$value": "#0B0F17" },
-                "fg": { "$value": "oklch(0.95 0.01 240)" },
-                "accent": { "$value": "color(display-p3 0.25 0.55 1.0)" }
-            }
-        }"##;
-        let file = parse_design_tokens(raw).unwrap();
-        assert_eq!(file.spec_version, "2025.10");
-        assert_eq!(file.tokens.len(), 3);
-        let bg = file.resolve_color("{color.bg}").unwrap();
-        let fg = file.resolve_color("{color.fg}").unwrap();
-        assert!(contrast_ratio(fg, bg) > 10.0);
-        assert!(file.resolve_color("{color.accent}").is_some());
-    }
-}

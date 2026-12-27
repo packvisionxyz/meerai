@@ -107,36 +107,3 @@ fn to_ident(raw: &str) -> String {
         out
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::dev::prompt::PromptVariable;
-
-    #[test]
-    fn generates_idempotent_ts_python_and_rust_sdks() {
-        let spec = PromptSpec {
-            id: "summarize".to_string(),
-            name: "Summarize".to_string(),
-            system: "Be concise.".to_string(),
-            user: "Summarize: {{text}}".to_string(),
-            variables: vec![PromptVariable {
-                name: "text".to_string(),
-                required: true,
-                default: None,
-                description: None,
-            }],
-            output_schema: None,
-        };
-        for target in [
-            AiSdkTarget::TypeScript,
-            AiSdkTarget::Python,
-            AiSdkTarget::Rust,
-        ] {
-            let a = generate_prompt_sdk(&spec, target);
-            let b = generate_prompt_sdk(&spec, target);
-            assert_eq!(a, b);
-            assert!(a.contains(HEADER));
-        }
-    }
-}

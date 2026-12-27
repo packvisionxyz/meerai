@@ -274,11 +274,9 @@ pub fn render_mesh3d_rgba8(
     };
 
     for tri in &geom.triangles {
-        let (Some(p0), Some(p1), Some(p2)) = (
-            project(tri.v[0]),
-            project(tri.v[1]),
-            project(tri.v[2]),
-        ) else {
+        let (Some(p0), Some(p1), Some(p2)) =
+            (project(tri.v[0]), project(tri.v[1]), project(tri.v[2]))
+        else {
             continue;
         };
         let area = edge_fn(p0.0, p0.1, p1.0, p1.1, p2.0, p2.1);
@@ -325,7 +323,11 @@ pub fn render_mesh3d_rgba8(
                 let hemi = 0.5 + 0.5 * n[1];
                 let ndotv = dot3(n, view_d).max(0.0);
                 let rim = (1.0 - ndotv).powf(3.0) * (dot3(n, rim_l) + 0.45).max(0.0);
-                let half_v = norm3([key_l[0] + view_d[0], key_l[1] + view_d[1], key_l[2] + view_d[2]]);
+                let half_v = norm3([
+                    key_l[0] + view_d[0],
+                    key_l[1] + view_d[1],
+                    key_l[2] + view_d[2],
+                ]);
                 let spec = dot3(n, half_v).max(0.0).powf(32.0) * 0.25;
                 let idx = zi * 4;
                 for c in 0..3 {
@@ -529,7 +531,10 @@ f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
             .iter()
             .filter(|p| p[0] != 12 || p[1] != 16 || p[2] != 24)
             .count();
-        assert!(shaded_pixels > 50, "expected visible mesh pixels, got {shaded_pixels}");
+        assert!(
+            shaded_pixels > 50,
+            "expected visible mesh pixels, got {shaded_pixels}"
+        );
 
         let turntable =
             render_mesh_6_angle_turntable_pngs(&geom, [12, 16, 24], "amber", 48, 48).unwrap();

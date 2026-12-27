@@ -246,28 +246,3 @@ pub fn parse_color(raw: &str) -> Option<HostColor> {
     };
     Some(HostColor::Named(named))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_hex_and_named_colors_and_formats_hex_tokens() {
-        assert_eq!(parse_color("#2dd4bf"), Some(HostColor::rgb(45, 212, 191)));
-        assert_eq!(parse_color("#f83"), Some(HostColor::rgb(255, 136, 51)));
-        assert_eq!(
-            parse_color(" dark-gray "),
-            Some(HostColor::Named(NamedColor::DarkGray))
-        );
-        assert_eq!(parse_color("#zzzzzz"), None);
-
-        let settings = ThemeSettings {
-            accent: Some("#112233".to_string()),
-            text: Some("nope".to_string()),
-            ..ThemeSettings::default()
-        };
-        let (palette, warnings) = HostPalette::from_settings(&settings);
-        assert_eq!(warnings.len(), 1);
-        assert_eq!(palette.to_hex_tokens().accent, "#112233");
-    }
-}

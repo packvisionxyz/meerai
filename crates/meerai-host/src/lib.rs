@@ -28,9 +28,9 @@ pub use diff::{
     WorkspaceCommitLookup, WorkspaceGitChangesReport, WorkspaceGitCommitReport,
     WorkspaceTicketCommit, build_edit_diff, build_file_diff, commit_workspace_changes,
     current_branch, diff_counts, diff_texts, diff_workspace_git_file,
-    extract_ticket_keys_from_message, is_git_repo, list_git_changes, list_workspace_git_changes, parse_unified_diff,
-    scan_workspace_ticket_commits, stage_file, stage_workspace_git_file, tool_edit_diff,
-    unstage_file, validate_safe_git_rel_path,
+    extract_ticket_keys_from_message, is_git_repo, list_git_changes, list_workspace_git_changes,
+    parse_unified_diff, scan_workspace_ticket_commits, stage_file, stage_workspace_git_file,
+    tool_edit_diff, unstage_file, validate_safe_git_rel_path,
 };
 pub use git_init::{
     WorkspaceGitAuthor, detect_default_git_author, ensure_gitkeep_if_empty, init_workspace_git_repo,
@@ -59,17 +59,15 @@ pub use search::{
     search_content, search_files,
 };
 pub use session::{
-    AcpPresetInfo, BUILTIN_ACP_PRESET_IDS, Backend, ChatGptLogin, ChatGptLoginOutcome,
-    ForgetModel, HostAgentInfo,
-    HostAuthKind, HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
-    HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
-    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
-    HostModelItem, HostPromptCompletion, HostProviderItem, HostProviderProbe,
+    AcpPresetInfo, BUILTIN_ACP_PRESET_IDS, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel,
+    HostAgentInfo, HostAuthKind, HostCustomProviderOutcome, HostCustomProviderRequest,
+    HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig,
+    HostMcpAuthEvent, HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo,
+    HostMcpStatus, HostModelItem, HostPromptCompletion, HostProviderItem, HostProviderProbe,
     HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload, HostSettingsUpdate,
     HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
     ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
-    StudioSessionPolicy, StudioSessionToolProfile, definition_token_estimate,
-    normalize_acp_preset,
+    StudioSessionPolicy, StudioSessionToolProfile, definition_token_estimate, normalize_acp_preset,
 };
 pub use text_proposal::{
     WorkspaceDocApplyReport, WorkspaceDocProposal, apply_document_update_with_checkpoint,

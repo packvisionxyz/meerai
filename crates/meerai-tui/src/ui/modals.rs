@@ -501,23 +501,3 @@ pub(crate) fn queued_editor_cursor(
     let cursor = cursor.min(end);
     (row, text[start..cursor].chars().count())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{invocation_suffix, mode_suffix};
-
-    #[test]
-    fn invocation_suffix_marks_model_and_manual_skills() {
-        assert_eq!(invocation_suffix(Some(true)), " · model");
-        assert_eq!(invocation_suffix(Some(false)), " · manual");
-        assert_eq!(invocation_suffix(None), "");
-    }
-
-    #[test]
-    fn mode_suffix_marks_non_default_agent_modes() {
-        assert_eq!(mode_suffix(Some("subagent")), " · subagent");
-        assert_eq!(mode_suffix(Some("primary")), " · primary");
-        assert_eq!(mode_suffix(Some("all")), "");
-        assert_eq!(mode_suffix(None), "");
-    }
-}

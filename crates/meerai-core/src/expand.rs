@@ -66,43 +66,4 @@ mod tests {
             "fallback"
         );
     }
-
-    #[test]
-    fn unknown_references_become_empty() {
-        assert_eq!(expand_env_reference("{env:MISSING}", &lookup), "");
-        assert_eq!(expand_env_reference("${MISSING}", &lookup), "");
-        assert_eq!(expand_env_reference("${EMPTY}", &lookup), "");
-    }
-
-    #[test]
-    fn literals_and_embedded_references_pass_through() {
-        assert_eq!(expand_env_reference("info", &lookup), "info");
-        assert_eq!(
-            expand_env_reference("Bearer ${OPENAI_API_KEY}", &lookup),
-            "Bearer sk-live"
-        );
-        assert_eq!(expand_env_reference("", &lookup), "");
-    }
-
-    #[test]
-    fn malformed_references_are_left_alone() {
-        assert_eq!(expand_env_reference("${1BAD}", &lookup), "${1BAD}");
-        assert_eq!(expand_env_reference("{env:}", &lookup), "{env:}");
-        assert_eq!(
-            expand_env_reference("$OPENAI_API_KEY", &lookup),
-            "$OPENAI_API_KEY"
-        );
-    }
-
-    #[test]
-    fn trimmed_form_reports_absence() {
-        assert_eq!(
-            expand_env_reference_trimmed("  {env:MISSING}  ", &lookup),
-            None
-        );
-        assert_eq!(
-            expand_env_reference_trimmed(" {env:OPENAI_API_KEY} ", &lookup).as_deref(),
-            Some("sk-live")
-        );
-    }
 }

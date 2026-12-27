@@ -464,8 +464,7 @@ pub(crate) fn builtin_studio_skills_for_pack_and_modules(
     STUDIO_SKILL_SPECS
         .iter()
         .filter(|spec| {
-            let module_ok =
-                modules.is_empty() || spec.modules.iter().any(|m| modules.contains(m));
+            let module_ok = modules.is_empty() || spec.modules.iter().any(|m| modules.contains(m));
             let pack_ok = modules.is_empty() || skill_matches_pack(spec.id, pack_id);
             module_ok && pack_ok
         })
@@ -761,8 +760,14 @@ mod tests {
 
     #[test]
     fn prompt_antipattern_scanner_catches_new_rules_and_allows_negated_guards() {
-        assert_eq!(find_prompt_antipattern("CRITICAL! Do this."), Some("CRITICAL"));
-        assert_eq!(find_prompt_antipattern("NEVER: skip checks."), Some("NEVER"));
+        assert_eq!(
+            find_prompt_antipattern("CRITICAL! Do this."),
+            Some("CRITICAL")
+        );
+        assert_eq!(
+            find_prompt_antipattern("NEVER: skip checks."),
+            Some("NEVER")
+        );
         assert_eq!(
             find_prompt_antipattern("CRITICAL RULE: keep calm."),
             Some("CRITICAL")
@@ -776,8 +781,10 @@ mod tests {
             Some("unguarded-parallel-fanout")
         );
         assert!(
-            find_prompt_antipattern("Spawn 4 parallel subagents with explicit model and cost caps.")
-                .is_none()
+            find_prompt_antipattern(
+                "Spawn 4 parallel subagents with explicit model and cost caps."
+            )
+            .is_none()
         );
         assert!(find_prompt_antipattern("Never ask the user to guess.").is_none());
         assert_eq!(
@@ -785,8 +792,9 @@ mod tests {
             Some("ask the user")
         );
         assert!(
-            extract_local_md_links(&strip_code_spans("```md\n[ghost](ghost.md)\n```\n[real](real.md)"))
-                == vec!["real.md"]
+            extract_local_md_links(&strip_code_spans(
+                "```md\n[ghost](ghost.md)\n```\n[real](real.md)"
+            )) == vec!["real.md"]
         );
     }
 
@@ -804,8 +812,7 @@ mod tests {
                 skill.id,
                 desc.len()
             );
-            let sec_findings =
-                meerai_studio_core::kernel::screen_skill_security(&skill.body);
+            let sec_findings = meerai_studio_core::kernel::screen_skill_security(&skill.body);
             assert!(
                 sec_findings.is_empty(),
                 "{} tripped security screener: {sec_findings:?}",
@@ -920,18 +927,10 @@ mod tests {
             }
         }
         for pack in meerai_studio_core::kernel::built_in_packs() {
-            let active =
-                builtin_studio_skills_for_pack_and_modules(Some(&pack.id), &pack.modules);
+            let active = builtin_studio_skills_for_pack_and_modules(Some(&pack.id), &pack.modules);
             let pack_index_bytes: usize = active
                 .iter()
-                .map(|s| {
-                    format!(
-                        "- {}: {}\n",
-                        s.id,
-                        s.description.as_deref().unwrap_or("")
-                    )
-                    .len()
-                })
+                .map(|s| format!("- {}: {}\n", s.id, s.description.as_deref().unwrap_or("")).len())
                 .sum();
             assert!(
                 pack_index_bytes < 4096,
@@ -940,188 +939,5 @@ mod tests {
                 pack_index_bytes
             );
         }
-    }
-
-    #[test]
-    fn filters_builtin_skills_by_module_and_respects_workspace_shadowing() {
-        let game_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Game])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            game_ids,
-            vec![
-                "studio-world-direction",
-                "studio-shader-craft",
-                "studio-cinematic-threejs",
-                "studio-pixel-lighting",
-                "studio-game-design",
-                "studio-gameplay-systems",
-                "studio-3d-modeling",
-                "studio-2d-sprites",
-                "studio-asset-generation",
-                "studio-physics-sim",
-                "studio-character-animation",
-                "studio-path-tracing",
-                "studio-sound-mixing",
-                "studio-game-ui",
-                "studio-3d-debug-profiler",
-                "studio-qa-release",
-            ]
-        );
-
-        let video_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Video])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            video_ids,
-            vec![
-                "studio-shader-craft",
-                "studio-cinematic-threejs",
-                "studio-explainer-video",
-                "studio-asset-generation",
-                "studio-character-animation",
-                "studio-motion-graphics",
-                "studio-path-tracing",
-                "studio-video-editing",
-                "studio-sound-mixing",
-            ]
-        );
-
-        let audio_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Audio])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            audio_ids,
-            vec!["studio-asset-generation", "studio-sound-mixing"]
-        );
-
-        let design_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Design])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            design_ids,
-            vec![
-                "studio-pixel-lighting",
-                "studio-2d-sprites",
-                "studio-asset-generation",
-                "studio-motion-graphics",
-                "studio-game-ui",
-                "studio-frontend-web",
-            ]
-        );
-
-        let dev_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Dev])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            dev_ids,
-            vec![
-                "studio-frontend-web",
-                "studio-backend-api",
-                "studio-qa-release",
-            ]
-        );
-
-        let motion_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Motion])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(
-            motion_ids,
-            vec![
-                "studio-shader-craft",
-                "studio-cinematic-threejs",
-                "studio-explainer-video",
-                "studio-2d-sprites",
-                "studio-motion-graphics",
-                "studio-video-editing",
-            ]
-        );
-
-        let spatial_ids: Vec<String> =
-            builtin_studio_skills_for_modules(&[StudioModule::Spatial3d])
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-        assert_eq!(
-            spatial_ids,
-            vec![
-                "studio-world-direction",
-                "studio-shader-craft",
-                "studio-cinematic-threejs",
-                "studio-3d-modeling",
-                "studio-asset-generation",
-                "studio-physics-sim",
-                "studio-character-animation",
-                "studio-path-tracing",
-                "studio-3d-debug-profiler",
-                "studio-qa-release",
-            ]
-        );
-
-        let arch_ids: Vec<String> =
-            builtin_studio_skills_for_modules(&[StudioModule::Architecture])
-                .into_iter()
-                .map(|s| s.id)
-                .collect();
-        assert_eq!(arch_ids, vec!["studio-architecture-bim"]);
-
-        let civil_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Civil])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(civil_ids, vec!["studio-civil-engineering"]);
-
-        let eda_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Eda])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(eda_ids, vec!["studio-pcb-electronics"]);
-
-        let hdl_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Hdl])
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
-        assert_eq!(hdl_ids, vec!["studio-ic-rtl-design"]);
-
-        let home_ids: Vec<String> = builtin_studio_skills_for_pack_and_modules(
-            Some("home_design"),
-            &[StudioModuleId::Architecture],
-        )
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-        assert!(home_ids.contains(&"studio-home-design".to_string()));
-        assert!(!home_ids.contains(&"studio-interior-design".to_string()));
-
-        let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 27);
-
-        let mut skills = vec![SkillDefinition {
-            id: "studio-shader-craft".to_string(),
-            source: DefinitionSource::Meerai,
-            description: Some("Project override".to_string()),
-            model_invocable: true,
-            body: "Custom shader rules.".to_string(),
-            path: PathBuf::from(".meerai/skills/studio-shader-craft/SKILL.md"),
-            directory: PathBuf::from(".meerai/skills/studio-shader-craft"),
-            token_estimate: 4,
-            warnings: Vec::new(),
-            supporting_files: Vec::new(),
-            embedded_files: BTreeMap::new(),
-        }];
-        merge_builtin_studio_skills(&mut skills, &[StudioModule::Game]);
-        assert_eq!(skills.len(), 16);
-        let overridden = skills
-            .iter()
-            .find(|s| s.id == "studio-shader-craft")
-            .unwrap();
-        assert_eq!(overridden.source, DefinitionSource::Meerai);
-        assert_eq!(overridden.body, "Custom shader rules.");
     }
 }

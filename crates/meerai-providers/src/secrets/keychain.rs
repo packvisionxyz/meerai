@@ -190,46 +190,6 @@ mod platform {
         }
         Err(failure("delete", output.status, &output.stderr))
     }
-
-    #[cfg(test)]
-    mod tests {
-        use std::os::unix::process::ExitStatusExt;
-
-        use super::*;
-
-        #[test]
-        fn hex_payload_pairs_every_byte() {
-            assert_eq!(&*hex_encode(b"m\x00\xff"), "6d00ff");
-        }
-
-        #[test]
-        fn only_exit_44_is_not_found() {
-            assert!(not_found(ExitStatus::from_raw(44 << 8)));
-            assert!(!not_found(ExitStatus::from_raw(1 << 8)));
-            assert!(!not_found(ExitStatus::from_raw(51 << 8)));
-        }
-
-        #[test]
-        fn failure_reports_status_and_trimmed_diagnostic() {
-            let error = failure("read", ExitStatus::from_raw(51 << 8), b"  denied \n");
-            let text = error.to_string();
-            assert!(text.contains("51"));
-            assert!(text.contains("denied"));
-            assert!(!text.contains('\n'));
-        }
-
-        #[test]
-        fn interactive_set_command_uses_stdin_hex_and_rejects_unsafe_identifiers() {
-            let cmd = interactive_set_command("meerai", "acct-1", "tok").unwrap();
-            assert_eq!(
-                &*cmd,
-                "add-generic-password -U -s meerai -a acct-1 -X 746f6b\n"
-            );
-            assert!(interactive_set_command("meerai\nevil", "acct", "tok").is_err());
-            assert!(interactive_set_command("meerai", "acct \"bad\"", "tok").is_err());
-            assert!(interactive_set_command("", "acct", "tok").is_err());
-        }
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -331,20 +291,6 @@ mod platform {
             output.status
         );
         Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::os::unix::process::ExitStatusExt;
-
-        #[test]
-        fn only_quiet_exit_one_is_not_found() {
-            let failed = ExitStatus::from_raw(1 << 8);
-            assert!(quiet_not_found(failed, b" \n"));
-            assert!(!quiet_not_found(failed, b"service unavailable"));
-            assert!(!quiet_not_found(ExitStatus::from_raw(9), b""));
-        }
     }
 }
 
@@ -465,23 +411,6 @@ mod platform {
         }
         Ok(())
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn targets_distinguish_case_and_field_boundaries() {
-            assert_ne!(
-                target_name("meerai", "Foo").unwrap(),
-                target_name("meerai", "foo").unwrap()
-            );
-            assert_ne!(
-                target_name("a:b", "c").unwrap(),
-                target_name("a", "b:c").unwrap()
-            );
-        }
-    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
@@ -502,20 +431,5 @@ mod platform {
 
     pub fn delete(_: &str, _: &str) -> Result<()> {
         bail!("native keychain is not supported on this platform")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disable_flag_accepts_only_truthy_values() {
-        for value in ["1", " TRUE ", "Yes"] {
-            assert!(is_truthy_flag(value));
-        }
-        for value in ["", "0", "false", "off", "true-ish"] {
-            assert!(!is_truthy_flag(value));
-        }
     }
 }

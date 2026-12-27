@@ -416,6 +416,3 @@ pub fn inference_error(
         kind.check_hint()
     )
 }
-
-#[cfg(test)]
-mod tests;

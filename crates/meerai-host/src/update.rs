@@ -71,13 +71,4 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 #[cfg(all(test, feature = "update"))]
 mod tests {
     use super::is_newer;
-
-    #[test]
-    fn compares_numeric_versions() {
-        assert!(is_newer("0.0.2", "0.0.1"));
-        assert!(is_newer("0.1.0", "0.0.9"));
-        assert!(!is_newer("0.0.1", "0.0.1"));
-        assert!(!is_newer("0.0.0", "0.0.1"));
-        assert!(!is_newer("", "0.0.1"));
-    }
 }

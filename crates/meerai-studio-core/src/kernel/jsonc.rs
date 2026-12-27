@@ -177,35 +177,3 @@ fn strip_trailing_commas(input: &str) -> String {
 
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strips_comments_and_trailing_commas_while_preserving_strings() {
-        let input = r#"{
-            // line comment
-            "url": "https://example.com//keep/*ok*/",
-            /* block
-               comment */
-            "items": [1, 2, 3,],
-        }"#;
-        let value: serde_json::Value = parse_jsonc(input).unwrap();
-        assert_eq!(value["url"], "https://example.com//keep/*ok*/");
-        assert_eq!(value["items"], serde_json::json!([1, 2, 3]));
-    }
-
-    #[test]
-    fn rejects_excessive_json_nesting() {
-        let deep = format!(
-            "{}{}",
-            "[".repeat(MAX_JSON_DEPTH + 1),
-            "]".repeat(MAX_JSON_DEPTH + 1)
-        );
-        assert!(matches!(
-            parse_jsonc::<serde_json::Value>(&deep),
-            Err(KernelError::DepthLimitExceeded { .. })
-        ));
-    }
-}

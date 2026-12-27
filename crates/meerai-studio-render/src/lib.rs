@@ -8,8 +8,8 @@ pub use gltf_mesh::{
 };
 pub use raster::{
     CameraOrbit, RaycastPickResult, Scene3dFrame, Scene3dNode, Scene3dSpec, encode_rgba8_png,
-    pick_scene3d_node, render_6_angle_turntable_pngs, render_mesh3d_rgba8,
-    render_mesh_6_angle_turntable_pngs, render_scene3d_rgba8,
+    pick_scene3d_node, render_6_angle_turntable_pngs, render_mesh_6_angle_turntable_pngs,
+    render_mesh3d_rgba8, render_scene3d_rgba8,
 };
 pub use shader::{
     ShaderDiagnostic, ShaderEntryPointInfo, ShaderLanguage, ShaderStageKind,

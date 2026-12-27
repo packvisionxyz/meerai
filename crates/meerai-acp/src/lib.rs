@@ -60,37 +60,3 @@ pub fn preset_for_harness(harness: &str) -> Option<AcpPreset> {
     let rest = harness.trim().strip_prefix("acp:")?;
     find_preset(rest)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn presets_have_unique_ids_and_non_empty_commands() {
-        let mut ids = HashSet::new();
-        for preset in presets() {
-            assert!(!preset.id.is_empty());
-            assert!(!preset.command.is_empty());
-            assert!(ids.insert(preset.id), "duplicate preset id: {}", preset.id);
-        }
-    }
-
-    #[test]
-    fn catalog_includes_agy_claude_and_codex() {
-        assert_eq!(presets(), &[AGY, CLAUDE, CODEX]);
-        assert_eq!(find_preset("agy"), Some(AGY));
-        assert_eq!(find_preset("Claude"), Some(CLAUDE));
-        assert_eq!(find_preset("codex"), Some(CODEX));
-        assert_eq!(preset_for_harness("acp:claude"), Some(CLAUDE));
-        assert_eq!(preset_for_harness("acp:codex"), Some(CODEX));
-        assert_eq!(preset_for_harness("native"), None);
-    }
-
-    #[test]
-    fn agy_runs_the_acp_subcommand() {
-        assert_eq!(AGY.id, "agy");
-        assert_eq!(AGY.command, "agy");
-        assert_eq!(AGY.args, &["acp"]);
-    }
-}

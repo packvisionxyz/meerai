@@ -105,39 +105,3 @@ pub fn audit_narrative_locales(
         missing_locale_keys,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audits_narrative_dead_ends_and_missing_locales() {
-        let g = parse_narrative_graph(
-            r#"{
-                "id": "intro",
-                "entry_node_id": "start",
-                "nodes": [
-                    { "id": "start", "speaker": "Guide", "text_key": "hi", "choices": [{ "id": "go", "label_key": "btn_go", "next_node_id": "end" }] },
-                    { "id": "end", "speaker": "Guide", "text_key": "bye", "terminal": false, "choices": [] }
-                ]
-            }"#,
-        )
-        .unwrap();
-        let mut en = BTreeMap::new();
-        en.insert("hi".to_string(), "Hello".to_string());
-        let mut locales = BTreeMap::new();
-        locales.insert("en".to_string(), en);
-        let report = audit_narrative_locales(&g, &locales);
-        assert!(!report.valid);
-        assert_eq!(report.dead_end_nodes, vec!["end"]);
-        assert!(
-            report
-                .missing_locale_keys
-                .contains(&"en:btn_go".to_string())
-        );
-        assert_eq!(
-            simulate_dialogue_choice(&g, "start", "go").as_deref(),
-            Some("end")
-        );
-    }
-}

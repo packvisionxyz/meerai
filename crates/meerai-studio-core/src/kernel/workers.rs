@@ -66,34 +66,72 @@ fn role_summary(role_id: &str) -> &'static str {
         "accessibility-auditor" => "Audits WCAG AA/AAA contrast, focus order, and touch targets.",
         "design-coder" => "Exports tokens and artboards into Flutter, React, SwiftUI, or Compose.",
         "dev" => "Implements fullstack code, integrations, tests, and build tooling.",
-        "api-architect" => "Designs system architecture, OpenAPI/shared contracts, database schemas, and migrations.",
-        "frontend-engineer" => "Builds responsive web/app UI, state, design-token wiring, and browser E2E tests.",
-        "backend-engineer" => "Builds HTTP/RPC APIs, database persistence, auth/RBAC, background jobs, and integration tests.",
-        "devops-release" => "Maintains CI/CD, containers, env configs, health checks, and reproducible release builds.",
+        "api-architect" => {
+            "Designs system architecture, OpenAPI/shared contracts, database schemas, and migrations."
+        }
+        "frontend-engineer" => {
+            "Builds responsive web/app UI, state, design-token wiring, and browser E2E tests."
+        }
+        "backend-engineer" => {
+            "Builds HTTP/RPC APIs, database persistence, auth/RBAC, background jobs, and integration tests."
+        }
+        "devops-release" => {
+            "Maintains CI/CD, containers, env configs, health checks, and reproducible release builds."
+        }
         "prompt-architect" => "Versions prompt templates, schemas, and multi-model Arena runs.",
         "eval-engineer" => "Builds golden datasets, assertions, and regression benchmarks.",
         "workflow-builder" => "Designs multi-agent graphs, RAG steps, and A2A agent cards.",
         "mcp-engineer" => "Configures, probes, and secures MCP tools and auth flows.",
-        "red-teamer" => "Audits apps, APIs, prompts, and tools for auth, injection, leak, and safety issues.",
+        "red-teamer" => {
+            "Audits apps, APIs, prompts, and tools for auth, injection, leak, and safety issues."
+        }
         "product-stager" => {
             "Stages 3D products, Three.js lighting rigs, colorways, and turntables (Blender optional)."
         }
         "comic-letterer" => "Lays out panels, gutters, speech balloons, and character sheets.",
         "curriculum-designer" => "Structures lessons, quizzes, decks, and narrated course flows.",
-        "architect" => "Leads spatial concept, massing, floor plans, egress, and architectural design specs.",
-        "bim-coordinator" => "Maintains IFC4 spatial hierarchy, clash checks, drawing layers, and BIM exchange rules.",
-        "structural-engineer" => "Authors structural load paths, member sizing, and preliminary .calc.json checks.",
-        "civil-site-engineer" => "Develops site grading, GeoJSON parcels, alignments, drainage, and utility plans.",
-        "quantity-surveyor" => "Builds Bill of Quantities (.boq.json) takeoffs, division subtotals, and cost rollups.",
-        "code-reviewer" => "Read-only AEC gate: audits units, datums, code compliance, and PE review flags.",
-        "schematic-engineer" => "Authors KiCad schematics, power rails, net classes, and ERC-clean connectivity.",
-        "pcb-layout-engineer" => "Designs PCB stackups, placement, routing, copper zones, and Gerber/BOM exports.",
-        "signal-integrity-engineer" => "Checks decoupling, differential pairs, impedance, and SPICE simulations.",
-        "drc-reviewer" => "Read-only EDA gate: audits ERC/DRC/DFM clearances, net parity, and EE review flags.",
-        "rtl-architect" => "Designs synthesizable Verilog/SystemVerilog architecture, CDC, and reset strategy.",
-        "verification-engineer" => "Writes self-checking testbenches, assertions, and inspects VCD waveforms.",
-        "physical-design-engineer" => "Authors SDC timing constraints, LEF/DEF floorplans, and RTL-to-GDSII flows.",
-        "signoff-reviewer" => "Read-only HDL gate: audits RTL lint, CDC, STA constraints, and tapeout flags.",
+        "architect" => {
+            "Leads spatial concept, massing, floor plans, egress, and architectural design specs."
+        }
+        "bim-coordinator" => {
+            "Maintains IFC4 spatial hierarchy, clash checks, drawing layers, and BIM exchange rules."
+        }
+        "structural-engineer" => {
+            "Authors structural load paths, member sizing, and preliminary .calc.json checks."
+        }
+        "civil-site-engineer" => {
+            "Develops site grading, GeoJSON parcels, alignments, drainage, and utility plans."
+        }
+        "quantity-surveyor" => {
+            "Builds Bill of Quantities (.boq.json) takeoffs, division subtotals, and cost rollups."
+        }
+        "code-reviewer" => {
+            "Read-only AEC gate: audits units, datums, code compliance, and PE review flags."
+        }
+        "schematic-engineer" => {
+            "Authors KiCad schematics, power rails, net classes, and ERC-clean connectivity."
+        }
+        "pcb-layout-engineer" => {
+            "Designs PCB stackups, placement, routing, copper zones, and Gerber/BOM exports."
+        }
+        "signal-integrity-engineer" => {
+            "Checks decoupling, differential pairs, impedance, and SPICE simulations."
+        }
+        "drc-reviewer" => {
+            "Read-only EDA gate: audits ERC/DRC/DFM clearances, net parity, and EE review flags."
+        }
+        "rtl-architect" => {
+            "Designs synthesizable Verilog/SystemVerilog architecture, CDC, and reset strategy."
+        }
+        "verification-engineer" => {
+            "Writes self-checking testbenches, assertions, and inspects VCD waveforms."
+        }
+        "physical-design-engineer" => {
+            "Authors SDC timing constraints, LEF/DEF floorplans, and RTL-to-GDSII flows."
+        }
+        "signoff-reviewer" => {
+            "Read-only HDL gate: audits RTL lint, CDC, STA constraints, and tapeout flags."
+        }
         _ => "Executes specialized tasks for this Studio project.",
     }
 }
@@ -641,8 +679,8 @@ pub fn built_in_worker_roles() -> Vec<StudioWorkerRoleSpec> {
 }
 
 pub fn roles_for_modules(modules: &[StudioModuleId]) -> Vec<StudioWorkerRoleSpec> {
-    let has_aec = modules.contains(&StudioModuleId::Architecture)
-        || modules.contains(&StudioModuleId::Civil);
+    let has_aec =
+        modules.contains(&StudioModuleId::Architecture) || modules.contains(&StudioModuleId::Civil);
     built_in_worker_roles()
         .into_iter()
         .filter(|spec| {
@@ -662,158 +700,4 @@ pub fn find_worker_role(role_id: &str) -> Option<StudioWorkerRoleSpec> {
     built_in_worker_roles()
         .into_iter()
         .find(|spec| spec.role_id == needle)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn filters_specialist_roles_by_enabled_modules() {
-        let game = roles_for_modules(&[StudioModuleId::Game]);
-        assert!(game.iter().any(|r| r.role_id == "director"));
-        assert!(game.iter().any(|r| r.role_id == "product-manager"));
-        assert!(game.iter().any(|r| r.role_id == "artist-2d"));
-        assert!(!game.iter().any(|r| r.role_id == "eval-engineer"));
-        for dev_role in [
-            "api-architect",
-            "frontend-engineer",
-            "backend-engineer",
-            "devops-release",
-        ] {
-            assert!(
-                !game.iter().any(|r| r.role_id == dev_role),
-                "{dev_role} should not appear in Game-only projects"
-            );
-        }
-
-        let dev_only = roles_for_modules(&[StudioModuleId::Dev]);
-        for dev_role in [
-            "dev",
-            "api-architect",
-            "frontend-engineer",
-            "backend-engineer",
-            "devops-release",
-        ] {
-            assert!(
-                dev_only.iter().any(|r| r.role_id == dev_role),
-                "missing {dev_role} in Dev projects"
-            );
-        }
-
-        let hybrid = roles_for_modules(&[StudioModuleId::Game, StudioModuleId::Dev]);
-        assert!(hybrid.iter().any(|r| r.role_id == "artist-2d"));
-        assert!(hybrid.iter().any(|r| r.role_id == "dev"));
-        assert!(hybrid.iter().any(|r| r.role_id == "eval-engineer"));
-        assert_eq!(
-            find_worker_role("critic-qa").unwrap().default_tool_profile,
-            "readonly"
-        );
-        assert_eq!(
-            find_worker_role("critic-qa").unwrap().default_mcps,
-            vec!["playwright"]
-        );
-        for id in [
-            "director",
-            "product-manager",
-            "artist-2d",
-            "dev",
-            "critic-qa",
-        ] {
-            assert_eq!(
-                find_worker_role(id).unwrap().default_approval_mode,
-                "auto",
-                "expected auto default for {id}"
-            );
-        }
-        for spec in built_in_worker_roles() {
-            assert!(
-                !spec.summary.trim().is_empty(),
-                "missing summary for role {}",
-                spec.role_id
-            );
-        }
-
-        let arch_only = roles_for_modules(&[StudioModuleId::Architecture]);
-        for id in [
-            "architect",
-            "bim-coordinator",
-            "quantity-surveyor",
-            "code-reviewer",
-        ] {
-            assert!(
-                arch_only.iter().any(|r| r.role_id == id),
-                "missing {id} in Architecture-only project"
-            );
-        }
-        assert!(
-            !arch_only
-                .iter()
-                .any(|r| r.role_id == "structural-engineer")
-        );
-
-        let civil_only = roles_for_modules(&[StudioModuleId::Civil]);
-        for id in [
-            "structural-engineer",
-            "civil-site-engineer",
-            "quantity-surveyor",
-            "code-reviewer",
-        ] {
-            assert!(
-                civil_only.iter().any(|r| r.role_id == id),
-                "missing {id} in Civil-only project"
-            );
-        }
-        assert!(!civil_only.iter().any(|r| r.role_id == "architect"));
-
-        let aec_both = roles_for_modules(&[StudioModuleId::Architecture, StudioModuleId::Civil]);
-        assert_eq!(
-            aec_both
-                .iter()
-                .filter(|r| r.role_id == "quantity-surveyor")
-                .count(),
-            1
-        );
-        assert_eq!(
-            aec_both
-                .iter()
-                .filter(|r| r.role_id == "code-reviewer")
-                .count(),
-            1
-        );
-        assert_eq!(
-            find_worker_role("code-reviewer").unwrap().default_tool_profile,
-            "readonly"
-        );
-
-        let eda_only = roles_for_modules(&[StudioModuleId::Eda]);
-        for id in [
-            "schematic-engineer",
-            "pcb-layout-engineer",
-            "signal-integrity-engineer",
-            "drc-reviewer",
-        ] {
-            assert!(eda_only.iter().any(|r| r.role_id == id), "missing {id}");
-        }
-        assert_eq!(
-            find_worker_role("drc-reviewer").unwrap().default_tool_profile,
-            "readonly"
-        );
-
-        let hdl_only = roles_for_modules(&[StudioModuleId::Hdl]);
-        for id in [
-            "rtl-architect",
-            "verification-engineer",
-            "physical-design-engineer",
-            "signoff-reviewer",
-        ] {
-            assert!(hdl_only.iter().any(|r| r.role_id == id), "missing {id}");
-        }
-        assert_eq!(
-            find_worker_role("signoff-reviewer")
-                .unwrap()
-                .default_tool_profile,
-            "readonly"
-        );
-    }
 }

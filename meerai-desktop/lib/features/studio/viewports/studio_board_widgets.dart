@@ -4750,8 +4750,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               : 'Ready for your review',
         };
         subtitle = switch (verdict) {
-          'escalated' =>
-            'Automated review reached its limit — inspect findings, add guidance, or send back to In Progress.',
+          'escalated' => cr.reviewRound == 0
+              ? 'Worker escalated a blocker — inspect details, fix the missing tool or asset, or send back to In Progress.'
+              : 'Escalated for human review — inspect findings, resolve any blocker, or send back to In Progress.',
           'changes_requested' =>
             'Review requested fixes — inspect findings or send back to In Progress.',
           'approved' => isWorktree

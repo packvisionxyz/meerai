@@ -239,11 +239,13 @@ Studio prefers standalone binaries stored under `.meerai/bin/` (gitignored), wit
 | `rg` | `.meerai/bin/rg` | slow recursive `grep` | `github.com` |
 | `just` | `.meerai/bin/just` | `make` | `github.com` |
 
-Workers use two built-in tools to inspect and request access without deadlocking:
+Workers use three built-in tools to inspect, request access, and escalate blockers without deadlocking:
 - `studio_list_binaries` — lists each curated binary's resolution source (`project`, `studio_cache`, `system`, or `none`) and preferred `.meerai/bin/` path.
-- `studio_request_permission` — submits a `network`, `binary`, or `mcp` request (blocked in `readonly` roles). Pending requests appear in **Needs Review** and **Project Settings → Network & Binaries**. Approving a request applies the network allowlist entry, installs the binary into `.meerai/bin/`, or enables and trusts the MCP server in `.meerai/mcp.json`.
+- `studio_request_permission` — submits a `network`, `binary`, or `mcp` request (blocked in `readonly` roles). Pending requests appear in **Needs Review** and **Project Settings → Network & Binaries**. Approving a request applies the network allowlist entry, installs the binary into `.meerai/bin/`, or enables and trusts the MCP server in `.meerai/mcp.json`. When `blocking` is `true` (default), `studio_request_permission` automatically escalates the active Change Request (`InReview`, `verdict: escalated`, skipping QA) using `change_request_id`, `subtask_id`, or auto-inference from the role's sole running subtask. Non-curated host binaries (not in `bun`, `uv`, `ffmpeg`, `rg`, `just`) skip creating a one-click install request and escalate directly as `missing_tool` (`curated: false`, `permissionRequestCreated: false`) so the operator can install them on `PATH`.
+- `studio_escalate` — escalates a blocking missing tool, binary, MCP server, media provider, asset, or decision on a Change Request directly to **Needs Review** and the Board (`InReview`, `verdict: escalated`) with `category`, `missing_items`, and `suggested_fix`, skipping automated QA until resolved. If `change_request_id` is omitted, Studio infers the active Change Request from the role's running subtask. QA reviewers can also submit `studio_submit_cr_review(verdict: "escalate")`.
 
-Studio injects a live **Project Runtime & Tools** block into every worker system prompt with:
+Studio injects live **Project Runtime & Tools** and **Worker Capabilities** blocks into every worker system prompt with:
 - Scratch and temporary script guidance: write temporary scripts under `.meerai/tmp/` (gitignored; never `/tmp`) so commands stay inside the OS sandbox. Studio sets `TMPDIR`, `TEMP`, and `TMP` to `<project_root>/.meerai/tmp` in worker shell sessions.
 - Current outbound network policy (`deny`, `allowlist`, or `allow_all`).
 - Live availability and resolved paths for `bun`, `uv`, `ffmpeg`, `rg`, and `just` (or the `studio_request_permission` call to install missing tools).
+- Configured media provider modalities (`studio_generate_media`) and allowlisted MCP servers for the worker role, plus when to call `studio_request_permission` or `studio_escalate`.

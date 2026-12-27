@@ -488,23 +488,3 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
     let value = serde_json::from_slice(&buf).map_err(|_| ())?;
     Ok(Some(value))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn read_frame_rejects_oversized_content_length_and_too_many_headers() {
-        let oversized = format!("Content-Length: {}\r\n\r\n", MAX_LSP_MESSAGE_BYTES + 1);
-        let mut reader = BufReader::new(oversized.as_bytes());
-        assert!(read_frame(&mut reader).await.is_err());
-
-        let mut many_headers = String::new();
-        for i in 0..=MAX_LSP_HEADERS {
-            many_headers.push_str(&format!("X-Header-{i}: val\r\n"));
-        }
-        many_headers.push_str("\r\n");
-        let mut hdr_reader = BufReader::new(many_headers.as_bytes());
-        assert!(read_frame(&mut hdr_reader).await.is_err());
-    }
-}

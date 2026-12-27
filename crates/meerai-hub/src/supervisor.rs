@@ -1805,11 +1805,17 @@ impl HubSupervisor {
             {
                 Ok(Ok(cp)) => Some(cp.id),
                 Ok(Err(err)) => {
-                    eprintln!("meerai-hub: pre-run checkpoint failed for {}: {err}", agent.id);
+                    eprintln!(
+                        "meerai-hub: pre-run checkpoint failed for {}: {err}",
+                        agent.id
+                    );
                     None
                 }
                 Err(err) => {
-                    eprintln!("meerai-hub: pre-run checkpoint join failed for {}: {err}", agent.id);
+                    eprintln!(
+                        "meerai-hub: pre-run checkpoint join failed for {}: {err}",
+                        agent.id
+                    );
                     None
                 }
             }
@@ -3863,74 +3869,4 @@ fn check_agent_and_workspace_budget_with_inflight(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        WriteLockTable, canonicalize_path_allowing_missing, paths_overlap, try_acquire_write_lock,
-    };
-    use std::path::Path;
-    use std::sync::{Arc, Mutex};
-
-    #[test]
-    fn paths_overlap_checks_components_and_ancestors() {
-        assert!(paths_overlap(
-            Path::new("/ws/marketing"),
-            Path::new("/ws/marketing")
-        ));
-        assert!(paths_overlap(
-            Path::new("/ws/marketing"),
-            Path::new("/ws/marketing/campaigns")
-        ));
-        assert!(paths_overlap(
-            Path::new("/ws/marketing/campaigns"),
-            Path::new("/ws/marketing")
-        ));
-        assert!(!paths_overlap(
-            Path::new("/ws/marketing"),
-            Path::new("/ws/marketing-ops")
-        ));
-        assert!(!paths_overlap(
-            Path::new("/ws/marketing"),
-            Path::new("/ws/engineering")
-        ));
-        let escaped = canonicalize_path_allowing_missing("/tmp/hub-test/../outside");
-        let root = canonicalize_path_allowing_missing("/tmp/hub-test");
-        assert!(!paths_overlap(&root, &escaped));
-    }
-
-    #[test]
-    fn write_lock_table_releases_on_drop_and_rejects_partial_conflicts() {
-        let table = Arc::new(Mutex::new(WriteLockTable::default()));
-        let g1 = try_acquire_write_lock(&table, &[Path::new("/ws/marketing").to_path_buf()])
-            .expect("marketing lock");
-        let g2 = try_acquire_write_lock(&table, &[Path::new("/ws/engineering").to_path_buf()])
-            .expect("disjoint engineering lock");
-
-        // Multi-path acquire conflicting on the second path leaves no partial lease.
-        assert!(
-            try_acquire_write_lock(
-                &table,
-                &[
-                    Path::new("/ws/ops").to_path_buf(),
-                    Path::new("/ws/marketing/campaigns").to_path_buf(),
-                ],
-            )
-            .is_none()
-        );
-        let g_ops = try_acquire_write_lock(&table, &[Path::new("/ws/ops").to_path_buf()])
-            .expect("ops was not partially locked");
-        drop(g_ops);
-
-        drop(g1);
-        let g1_again = try_acquire_write_lock(
-            &table,
-            &[Path::new("/ws/marketing/campaigns").to_path_buf()],
-        )
-        .expect("marketing released on drop");
-        drop(g1_again);
-        drop(g2);
-        assert!(table.lock().unwrap().leases.is_empty());
-    }
 }

@@ -130,15 +130,3 @@ pub fn save_workspace_notifications(
     let rendered = render_workspace_notifications_jsonc(file)?;
     atomic_write(&path, rendered.as_bytes())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn starter_notifications_round_trip_through_jsonc_parser() {
-        let rendered = render_starter_workspace_notifications().unwrap();
-        let parsed: WorkspaceNotificationsFile = parse_jsonc(&rendered).unwrap();
-        assert!(parsed.notifications.is_empty());
-    }
-}

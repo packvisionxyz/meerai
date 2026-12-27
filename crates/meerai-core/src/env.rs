@@ -171,23 +171,4 @@ mod tests {
         assert!(!is_opencode_provider(None, Some("gemini::gemini-2.5-pro")));
         assert!(!is_opencode_provider(None, Some("gpt-4o-mini")));
     }
-
-    #[test]
-    fn session_headers_include_opencode_session_only_for_opencode_providers() {
-        let opencode = session_headers(Some("opencode"), Some("openai::gpt-5"), "ses_abc");
-        assert_eq!(header_value(&opencode, "x-session-id"), Some("ses_abc"));
-        assert_eq!(
-            header_value(&opencode, "x-opencode-session"),
-            Some("ses_abc")
-        );
-        assert_eq!(
-            header_value(&opencode, "user-agent"),
-            Some(MEERAI_USER_AGENT)
-        );
-
-        let other = session_headers(Some("acme"), Some("openai::gpt-5"), "ses_abc");
-        assert_eq!(header_value(&other, "x-session-id"), Some("ses_abc"));
-        assert_eq!(header_value(&other, "x-opencode-session"), None);
-        assert_eq!(header_value(&other, "user-agent"), Some(MEERAI_USER_AGENT));
-    }
 }

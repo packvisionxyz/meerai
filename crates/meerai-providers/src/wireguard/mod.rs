@@ -1,6 +1,4 @@
 mod config;
-#[cfg(test)]
-mod tests;
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};

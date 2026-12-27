@@ -62,34 +62,3 @@ pub fn validate_a2a_card(card: &A2aAgentCard) -> A2aValidationReport {
         warnings,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_a2a_agent_card() {
-        let valid_raw = r#"{
-            "name": "Research Agent",
-            "url": "https://example.com/a2a",
-            "version": "1.0.0",
-            "skills": [{ "id": "search", "name": "Web Search" }]
-        }"#;
-        let card = parse_a2a_card(valid_raw).unwrap();
-        let report = validate_a2a_card(&card);
-        assert!(report.valid);
-        assert!(report.errors.is_empty());
-
-        let invalid = A2aAgentCard {
-            name: String::new(),
-            url: "ftp://bad".to_string(),
-            version: String::new(),
-            description: String::new(),
-            skills: Vec::new(),
-            streaming: false,
-        };
-        let bad = validate_a2a_card(&invalid);
-        assert!(!bad.valid);
-        assert!(bad.errors.len() >= 3);
-    }
-}

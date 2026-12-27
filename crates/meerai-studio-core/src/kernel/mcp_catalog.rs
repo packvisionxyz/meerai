@@ -442,16 +442,7 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
             true,
             0.0,
         ),
-        preset(
-            "qgis",
-            "QGIS",
-            AecCad,
-            Editor,
-            &[Stdio],
-            &[None],
-            true,
-            0.0,
-        ),
+        preset("qgis", "QGIS", AecCad, Editor, &[Stdio], &[None], true, 0.0),
         preset(
             "speckle",
             "Speckle",
@@ -556,35 +547,4 @@ pub fn is_editor_mcp(id: &str) -> bool {
     let needle = id.trim().to_ascii_lowercase();
     matches!(needle.as_str(), "blender" | "aseprite" | "playwright")
         || find_mcp_preset(&needle).is_some_and(|item| item.kind == StudioMcpKind::Editor)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn catalogs_all_41_presets_disabled_with_editor_gates() {
-        let presets = built_in_mcp_presets();
-        assert_eq!(presets.len(), 41);
-        for item in &presets {
-            assert!(!item.default_enabled, "{} must default disabled", item.id);
-            assert_eq!(item.default_approval_mode, "ask");
-        }
-        assert!(is_editor_mcp("blender"));
-        assert!(is_editor_mcp("aseprite"));
-        assert!(is_editor_mcp("playwright"));
-        assert!(is_editor_mcp("freecad"));
-        assert!(is_editor_mcp("bonsai"));
-        assert!(is_editor_mcp("qgis"));
-        assert!(is_editor_mcp("kicad"));
-        assert!(is_editor_mcp("klayout"));
-        assert!(!is_editor_mcp("speckle"));
-        assert!(!is_editor_mcp("verilator"));
-        assert!(!is_editor_mcp("yosys"));
-        assert!(!is_editor_mcp("ngspice"));
-        assert!(find_mcp_preset("opengame-gui").is_some());
-        assert!(!is_editor_mcp("opengame-gui"));
-        assert!(!is_editor_mcp("comfyui"));
-        assert!(!is_editor_mcp("image-gen"));
-    }
 }

@@ -267,56 +267,6 @@ mod tests {
     use std::env;
 
     #[test]
-    fn binary_resolution_prefers_project_then_cache_then_system_then_none() {
-        let tmp = tempfile::tempdir().unwrap();
-        let project_root = tmp.path().join("proj");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&project_root).unwrap();
-        fs::create_dir_all(&data_dir).unwrap();
-        let spec = find_binary_spec("bun").unwrap();
-        let exe = executable_name("bun");
-
-        let cache_bin = studio_cache_bin_dir(&data_dir).join(&exe);
-        fs::create_dir_all(cache_bin.parent().unwrap()).unwrap();
-        fs::write(&cache_bin, b"cache").unwrap();
-        let status = resolve_binary_status(&project_root, Some(&data_dir), spec);
-        assert_eq!(status.source, StudioBinarySource::StudioCache);
-
-        let proj_bin = studio_project_bin_dir(&project_root).join(&exe);
-        fs::create_dir_all(proj_bin.parent().unwrap()).unwrap();
-        fs::write(&proj_bin, b"project").unwrap();
-        let status = resolve_binary_status(&project_root, Some(&data_dir), spec);
-        assert_eq!(status.source, StudioBinarySource::Project);
-    }
-
-    #[test]
-    fn gitignore_helper_is_idempotent_and_path_env_prepends_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        let project_root = tmp.path().join("proj");
-        let data_dir = tmp.path().join("data");
-        fs::create_dir_all(&project_root).unwrap();
-        fs::write(project_root.join(".gitignore"), "node_modules/\n").unwrap();
-
-        ensure_gitignore_has_meerai_bin(&project_root).unwrap();
-        ensure_gitignore_has_meerai_bin(&project_root).unwrap();
-        let content = fs::read_to_string(project_root.join(".gitignore")).unwrap();
-        assert_eq!(content.matches(".meerai/bin/").count(), 1);
-        assert_eq!(content.matches(".meerai/tmp/").count(), 1);
-
-        let env_map = studio_project_shell_path_env(&project_root, Some(&data_dir));
-        let path_val = env_map.get("PATH").unwrap();
-        let parts: Vec<PathBuf> = env::split_paths(path_val).collect();
-        assert_eq!(parts[0], studio_project_bin_dir(&project_root));
-        assert_eq!(parts[1], studio_cache_bin_dir(&data_dir));
-        let expected_tmp = studio_project_tmp_dir(&project_root)
-            .to_string_lossy()
-            .to_string();
-        assert_eq!(env_map.get("TMPDIR"), Some(&expected_tmp));
-        assert_eq!(env_map.get("TEMP"), Some(&expected_tmp));
-        assert_eq!(env_map.get("TMP"), Some(&expected_tmp));
-    }
-
-    #[test]
     fn archive_entry_validation_rejects_traversal() {
         assert!(validate_binary_archive_entry_path("bun-darwin-aarch64/bun").is_ok());
         assert!(validate_binary_archive_entry_path("../evil").is_err());

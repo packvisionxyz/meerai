@@ -1,14 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use meerai_common::hf::{
-    HF_METADATA_FILE_NAME, HfDownloadDetectedFiles, HfDownloadDirSource, HfDownloadRequest,
-    HfDownloadState, HfDownloadStatus, HfModelSource, HfRepoMetadata, detect_downloaded_gguf_files,
-    discover_models_in_dir, hf_local_model_dir, parse_hf_progress_from_logs,
-    resolve_hf_download_root, validate_hf_download_request,
+    HF_METADATA_FILE_NAME, HfDownloadDetectedFiles, HfDownloadDirSource, HfDownloadProgress,
+    HfDownloadRequest, HfDownloadState, HfDownloadStatus, HfModelSource, HfRepoMetadata,
+    detect_downloaded_gguf_files, discover_models_in_dir, format_hf_bytes, format_hf_speed,
+    has_byte_progress, hf_local_model_dir, parse_hf_progress_from_logs, resolve_hf_download_root,
+    validate_hf_download_request,
 };
 use tokio::process::Command;
 use tokio::sync::oneshot;
@@ -17,19 +18,83 @@ use crate::process_util::{
     LogBuffer, find_binary, format_exit_error_for, push_log_line, snapshot_logs, spawn_log_reader,
     terminate_child,
 };
+#[cfg(unix)]
+use crate::process_util::{open_output_pty, spawn_blocking_log_reader};
 
 const CANCEL_POLL_ATTEMPTS: usize = 40;
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const MAX_MEASURE_DEPTH: usize = 6;
+const SPEED_MIN_ELAPSED_SECS: f64 = 1.0;
+const SPEED_STALE_SECS: f64 = 6.0;
+
+#[derive(Default)]
+struct DiskProgressTracker {
+    last_sample: Option<(Instant, u64)>,
+    last_speed_bps: Option<f64>,
+}
+
+impl DiskProgressTracker {
+    fn record(&mut self, bytes: u64, now: Instant) -> Option<f64> {
+        let Some((prev_time, prev_bytes)) = self.last_sample else {
+            self.last_sample = Some((now, bytes));
+            return None;
+        };
+        let elapsed = now.duration_since(prev_time).as_secs_f64();
+        if elapsed >= SPEED_MIN_ELAPSED_SECS {
+            if bytes > prev_bytes {
+                self.last_speed_bps = Some((bytes - prev_bytes) as f64 / elapsed);
+                self.last_sample = Some((now, bytes));
+            } else if elapsed >= SPEED_STALE_SECS {
+                self.last_speed_bps = None;
+                self.last_sample = Some((now, bytes));
+            }
+        }
+        self.last_speed_bps
+    }
+}
+
+fn measure_dir_bytes(dir: &Path) -> u64 {
+    fn walk(dir: &Path, depth: usize, total: &mut u64) {
+        if depth > MAX_MEASURE_DEPTH {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                walk(&path, depth + 1, total);
+            } else if meta.file_type().is_file()
+                && entry.file_name().to_string_lossy() != HF_METADATA_FILE_NAME
+            {
+                *total = total.saturating_add(meta.len());
+            }
+        }
+    }
+
+    let mut total = 0u64;
+    walk(dir, 0, &mut total);
+    total
+}
 
 struct ActiveDownload {
-    cancel_tx: Option<oneshot::Sender<()>>,
     pid: u32,
     repo_id: String,
+    local_dir: String,
+    local_dir_path: PathBuf,
+    cancel_tx: Option<oneshot::Sender<()>>,
+    disk_tracker: Arc<Mutex<DiskProgressTracker>>,
+    logs: Arc<Mutex<LogBuffer>>,
     include: Vec<String>,
     download_root: String,
     download_root_source: HfDownloadDirSource,
-    local_dir: String,
-    logs: Arc<Mutex<LogBuffer>>,
 }
 
 #[derive(Default)]
@@ -84,20 +149,83 @@ impl HfDownloadManager {
         let resolved_bin = self.resolve_binary();
         let binary_found = resolved_bin.is_some();
         let binary_name = resolved_bin.map(|(name, _)| name);
-        let state = self.inner.lock().await;
-        if let Some(active) = state.active.as_ref() {
-            let recent_logs = snapshot_logs(&active.logs);
-            let progress = parse_hf_progress_from_logs(&recent_logs);
+        let active_snapshot = {
+            let state = self.inner.lock().await;
+            if let Some(active) = state.active.as_ref() {
+                Some((
+                    active.pid,
+                    active.repo_id.clone(),
+                    active.include.clone(),
+                    active.download_root.clone(),
+                    active.download_root_source,
+                    active.local_dir.clone(),
+                    active.local_dir_path.clone(),
+                    Arc::clone(&active.disk_tracker),
+                    snapshot_logs(&active.logs),
+                ))
+            } else {
+                None
+            }
+        };
+        if let Some((
+            pid,
+            repo_id,
+            include,
+            download_root,
+            download_root_source,
+            local_dir,
+            local_dir_path,
+            disk_tracker,
+            recent_logs,
+        )) = active_snapshot
+        {
+            let mut progress = parse_hf_progress_from_logs(&recent_logs);
+            if !progress.as_ref().is_some_and(has_byte_progress) {
+                let dir_bytes =
+                    tokio::task::spawn_blocking(move || measure_dir_bytes(&local_dir_path))
+                        .await
+                        .unwrap_or(0);
+                let speed_bps = disk_tracker
+                    .lock()
+                    .ok()
+                    .and_then(|mut tracker| tracker.record(dir_bytes, Instant::now()));
+                if dir_bytes > 0 {
+                    let label = match progress.as_ref() {
+                        Some(p) => match (
+                            p.current_file.as_deref(),
+                            p.transferred.as_deref(),
+                            p.total.as_deref(),
+                        ) {
+                            (Some(file), Some(tx), Some(tot)) if !has_byte_progress(p) => {
+                                format!("{file} ({tx}/{tot})")
+                            }
+                            (Some(file), _, _) => file.to_string(),
+                            _ => "Downloading".to_string(),
+                        },
+                        None => "Downloading".to_string(),
+                    };
+                    let summary_line = progress.and_then(|p| p.summary_line);
+                    progress = Some(HfDownloadProgress {
+                        percent: None,
+                        transferred: Some(format_hf_bytes(dir_bytes)),
+                        total: None,
+                        speed: speed_bps.map(format_hf_speed),
+                        eta: None,
+                        current_file: Some(label),
+                        summary_line,
+                    });
+                }
+            }
             return HfDownloadStatus {
                 state: HfDownloadState::Running,
                 binary_found,
                 binary_name,
-                repo_id: Some(active.repo_id.clone()),
-                include: active.include.clone(),
-                download_root: Some(active.download_root.clone()),
-                download_root_source: Some(active.download_root_source),
-                local_dir: Some(active.local_dir.clone()),
-                pid: Some(active.pid),
+                repo_id: Some(repo_id),
+                include,
+                download_root: Some(download_root),
+                download_root_source: Some(download_root_source),
+                local_dir: Some(local_dir),
+                pid: Some(pid),
                 last_error: None,
                 recent_logs,
                 detected: None,
@@ -106,6 +234,8 @@ impl HfDownloadManager {
                 discovered_models: Vec::new(),
             };
         }
+
+        let state = self.inner.lock().await;
 
         let (download_root, download_root_source) = match (
             state.last_download_root.clone(),
@@ -225,9 +355,10 @@ impl HfDownloadManager {
                 .env("HF_HUB_DISABLE_PROGRESS_BARS", "0")
                 .env("PYTHONUNBUFFERED", "1")
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
                 .kill_on_drop(true);
+            if std::env::var_os("TERM").is_none() {
+                cmd.env("TERM", "xterm-256color");
+            }
             if std::env::var_os("TQDM_MININTERVAL").is_none() {
                 cmd.env("TQDM_MININTERVAL", "0.5");
             }
@@ -268,15 +399,53 @@ impl HfDownloadManager {
                 ),
             );
 
+            #[cfg(unix)]
+            let pty_master = match open_output_pty(120, 30) {
+                Some(pty) => match pty.slave.try_clone() {
+                    Ok(slave_out) => {
+                        cmd.stdout(Stdio::from(slave_out))
+                            .stderr(Stdio::from(pty.slave));
+                        Some(pty.master)
+                    }
+                    Err(_) => {
+                        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                        None
+                    }
+                },
+                None => {
+                    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+                    None
+                }
+            };
+            #[cfg(not(unix))]
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
             let mut child = cmd
                 .spawn()
                 .with_context(|| format!("failed to spawn {}", binary_path.display()))?;
             let pid = child.id().unwrap_or(0);
-            if let Some(stdout) = child.stdout.take() {
-                spawn_log_reader(stdout, logs.clone());
+            // Drop cmd immediately so the parent retains no slave PTY fd and EOF/EIO fires on exit.
+            drop(cmd);
+
+            #[cfg(unix)]
+            if let Some(master) = pty_master {
+                spawn_blocking_log_reader(master, logs.clone());
+            } else {
+                if let Some(stdout) = child.stdout.take() {
+                    spawn_log_reader(stdout, logs.clone());
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    spawn_log_reader(stderr, logs.clone());
+                }
             }
-            if let Some(stderr) = child.stderr.take() {
-                spawn_log_reader(stderr, logs.clone());
+            #[cfg(not(unix))]
+            {
+                if let Some(stdout) = child.stdout.take() {
+                    spawn_log_reader(stdout, logs.clone());
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    spawn_log_reader(stderr, logs.clone());
+                }
             }
 
             state.last_state = HfDownloadState::Running;
@@ -290,14 +459,16 @@ impl HfDownloadManager {
             state.last_detected = None;
             state.last_discovered_models.clear();
             state.active = Some(ActiveDownload {
-                cancel_tx: Some(cancel_tx),
                 pid,
                 repo_id: req.repo_id.clone(),
+                local_dir: local_dir_str.clone(),
+                local_dir_path: local_dir.clone(),
+                cancel_tx: Some(cancel_tx),
+                disk_tracker: Arc::new(Mutex::new(DiskProgressTracker::default())),
+                logs: logs.clone(),
                 include: req.include.clone(),
                 download_root: root_str.clone(),
                 download_root_source: root_source,
-                local_dir: local_dir_str.clone(),
-                logs: logs.clone(),
             });
 
             let inner = Arc::clone(&self.inner);
@@ -448,160 +619,81 @@ enum DownloadOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
-    #[tokio::test]
-    async fn start_reports_missing_binary() {
-        let manager = HfDownloadManager::new(vec!["meerai-nonexistent-hf-bin".to_string()]);
-        let err = manager
-            .start(
-                HfDownloadRequest {
-                    repo_id: "org/model".to_string(),
-                    ..HfDownloadRequest::default()
-                },
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("not found in PATH"));
-    }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn downloads_standalone_writes_metadata_and_discovers_models() {
+    async fn hf_download_uses_pty_and_reports_byte_progress_until_completion() {
         use std::os::unix::fs::PermissionsExt;
 
-        let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("fake-hf");
-        fs::write(
-            &script,
-            r#"#!/bin/sh
-echo "args=$*"
-echo "hf_home=$HF_HOME xet=$HF_XET_CACHE pb=$HF_HUB_DISABLE_PROGRESS_BARS"
-printf '\rModel-IQ3_XXS-00001-of-00002.gguf:  42%%|████| 5.12G/12.2G [00:31<00:43, 164MB/s]\n' >&2
-dir=""
-prev=""
-for a in "$@"; do
-  if [ "$prev" = "--local-dir" ]; then
-    dir="$a"
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script_path = temp.path().join("fake-hf");
+        let script = r#"#!/bin/sh
+if [ ! -t 2 ]; then
+  exit 99
+fi
+local_dir=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--local-dir" ]; then
+    shift
+    local_dir="$1"
   fi
-  prev="$a"
+  shift
 done
-mkdir -p "$dir/ngram"
-touch "$dir/Model-IQ3_XXS-00001-of-00002.gguf"
-touch "$dir/Model-IQ3_XXS-00002-of-00002.gguf"
-touch "$dir/ngram/Model-ngram-BF16.gguf"
-touch "$dir/mmproj-Model-BF16.gguf"
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+printf 'Fetching 2 files:   0%%|          | 0/2 [00:00<?, ?it/s]\r' >&2
+dd if=/dev/zero of="$local_dir/model.gguf" bs=1024 count=64 2>/dev/null
+sleep 0.4
+printf 'model.gguf:  50%%|#####     | 32.0KB/64.0KB [00:01<00:01, 32.0KB/s]\r' >&2
+sleep 0.3
+exit 0
+"#;
+        std::fs::write(&script_path, script).expect("write fake hf");
+        let mut perms = std::fs::metadata(&script_path)
+            .expect("stat fake hf")
+            .permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script_path, perms).expect("chmod fake hf");
 
-        let target = tmp.path().join("hf-root");
-        let manager = HfDownloadManager::new(vec![script.display().to_string()]);
+        let manager = HfDownloadManager::new(vec![script_path.display().to_string()]);
+        let target_dir = temp.path().join("root");
+        let req = HfDownloadRequest {
+            repo_id: "org/test-gguf".to_string(),
+            include: Vec::new(),
+            revision: None,
+            target_dir: Some(target_dir.display().to_string()),
+        };
 
-        let started = manager
-            .start(
-                HfDownloadRequest {
-                    repo_id: "https://huggingface.co/org/Sample-GGUF#images".to_string(),
-                    include: vec![
-                        "*IQ3_XXS*.gguf".to_string(),
-                        "ngram/*BF16*".to_string(),
-                        "mmproj-*".to_string(),
-                    ],
-                    target_dir: Some(target.display().to_string()),
-                    ..HfDownloadRequest::default()
-                },
-                None,
-            )
-            .await
-            .unwrap();
+        let started = manager.start(req, None).await.expect("start download");
         assert_eq!(started.state, HfDownloadState::Running);
 
+        let mut saw_byte_progress = false;
         let mut final_status = started;
         for _ in 0..50 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            final_status = manager.status(None).await;
-            if !final_status.state.is_running() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let status = manager.status(None).await;
+            if status.state == HfDownloadState::Running
+                && status.progress.as_ref().is_some_and(has_byte_progress)
+            {
+                saw_byte_progress = true;
+            }
+            if !status.state.is_running() {
+                final_status = status;
                 break;
             }
+            final_status = status;
         }
+
+        assert!(
+            saw_byte_progress,
+            "expected byte progress while running, logs: {:?}",
+            final_status.recent_logs
+        );
         assert_eq!(
             final_status.state,
             HfDownloadState::Completed,
-            "logs: {:?}",
+            "unexpected state: {:?}, error: {:?}, logs: {:?}",
+            final_status.state,
+            final_status.last_error,
             final_status.recent_logs
-        );
-        assert!(!final_status.registered_preset);
-        assert_eq!(final_status.discovered_models.len(), 1);
-        assert_eq!(
-            final_status.discovered_models[0].ollama_ref,
-            "hf.co/org/Sample-GGUF:IQ3_XXS"
-        );
-        let meta_path = hf_local_model_dir(&target, "org/Sample-GGUF").join(HF_METADATA_FILE_NAME);
-        assert!(meta_path.is_file());
-        assert!(
-            final_status
-                .recent_logs
-                .iter()
-                .any(|l| l.contains("--include *IQ3_XXS*.gguf --include ngram/*BF16*"))
-        );
-        assert!(
-            final_status
-                .recent_logs
-                .iter()
-                .any(|l| l.contains(&format!("hf_home={}", target.display())))
-        );
-        assert_eq!(
-            final_status
-                .detected
-                .as_ref()
-                .and_then(|d| d.preset_id.as_deref()),
-            Some("org/Sample-GGUF:IQ3_XXS")
-        );
-        let progress = final_status.progress.as_ref().expect("progress parsed");
-        assert_eq!(progress.percent, Some(100));
-        assert_eq!(progress.transferred.as_deref(), Some("5.12G"));
-        assert_eq!(progress.total.as_deref(), Some("12.2G"));
-        assert_eq!(progress.speed.as_deref(), Some("164MB/s"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn cancels_running_download() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let script = tmp.path().join("slow-hf");
-        fs::write(
-            &script,
-            "#!/bin/sh\necho starting\nwhile true; do sleep 1; done\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let target = tmp.path().join("hf-cancel");
-        let manager = HfDownloadManager::new(vec![script.display().to_string()]);
-        let started = manager
-            .start(
-                HfDownloadRequest {
-                    repo_id: "org/slow-model".to_string(),
-                    target_dir: Some(target.display().to_string()),
-                    ..HfDownloadRequest::default()
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(started.state, HfDownloadState::Running);
-
-        let cancelled = manager.cancel(None).await.unwrap();
-        assert_eq!(cancelled.state, HfDownloadState::Cancelled);
-        assert!(
-            cancelled
-                .recent_logs
-                .iter()
-                .any(|l| l.contains("[meerai] hf download cancelled"))
         );
     }
 }

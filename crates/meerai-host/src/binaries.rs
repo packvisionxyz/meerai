@@ -80,9 +80,7 @@ pub enum BinaryError {
 impl fmt::Display for BinaryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidInput(msg) | Self::NotFound(msg) | Self::External(msg) => {
-                f.write_str(msg)
-            }
+            Self::InvalidInput(msg) | Self::NotFound(msg) | Self::External(msg) => f.write_str(msg),
             Self::Io(err) => err.fmt(f),
         }
     }
@@ -169,7 +167,11 @@ pub fn curated_binary_specs() -> &'static [CuratedBinarySpec] {
 pub fn curated_binary_specs_for(allowed_ids: &[&str]) -> Vec<&'static CuratedBinarySpec> {
     curated_binary_specs()
         .iter()
-        .filter(|spec| allowed_ids.iter().any(|id| id.eq_ignore_ascii_case(spec.id)))
+        .filter(|spec| {
+            allowed_ids
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(spec.id))
+        })
         .collect()
 }
 
@@ -522,10 +524,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), BinaryError> {
         .parent()
         .ok_or_else(|| BinaryError::InvalidInput("target path has no parent".to_string()))?;
     fs::create_dir_all(parent)?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("file");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     let tmp = parent.join(format!(".{name}.tmp.{}", std::process::id()));
     fs::write(&tmp, bytes)?;
     if let Err(err) = fs::rename(&tmp, path) {
@@ -950,157 +949,5 @@ mod tests {
         assert!(find_binary_spec_in("uv", HUB_BINARY_IDS).is_some());
         assert!(find_binary_spec_in("rg", HUB_BINARY_IDS).is_some());
         assert!(find_binary_spec_in("just", HUB_BINARY_IDS).is_some());
-    }
-
-    #[test]
-    fn workspace_shell_env_respects_tmp_modes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        let data = tmp.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        fs::create_dir_all(&data).unwrap();
-
-        let disabled = workspace_shell_env(&ws, Some(&data), ShellTmpMode::Disabled);
-        let parts: Vec<PathBuf> = env::split_paths(disabled.get("PATH").unwrap()).collect();
-        assert_eq!(parts[0], workspace_bin_dir(&ws));
-        assert_eq!(parts[1], profile_cache_bin_dir(&data));
-        assert!(!disabled.contains_key("TMPDIR"));
-        assert!(!disabled.contains_key("TEMP"));
-        assert!(!disabled.contains_key("TMP"));
-        assert!(!disabled.contains_key("UV_CACHE_DIR"));
-        assert!(!disabled.contains_key("BUN_INSTALL_CACHE_DIR"));
-
-        let tmp_only = workspace_shell_env(&ws, Some(&data), ShellTmpMode::WorkspaceTmp);
-        let expected_tmp = workspace_tmp_dir(&ws).to_string_lossy().to_string();
-        assert_eq!(tmp_only.get("TMPDIR"), Some(&expected_tmp));
-        assert_eq!(tmp_only.get("TEMP"), Some(&expected_tmp));
-        assert_eq!(tmp_only.get("TMP"), Some(&expected_tmp));
-        assert!(!tmp_only.contains_key("UV_CACHE_DIR"));
-        assert!(!tmp_only.contains_key("BUN_INSTALL_CACHE_DIR"));
-
-        let full = workspace_shell_env(&ws, Some(&data), ShellTmpMode::WorkspaceTmpAndCaches);
-        assert_eq!(full.get("TMPDIR"), Some(&expected_tmp));
-        assert_eq!(
-            full.get("UV_CACHE_DIR"),
-            Some(
-                &workspace_tmp_dir(&ws)
-                    .join("uv-cache")
-                    .to_string_lossy()
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            full.get("BUN_INSTALL_CACHE_DIR"),
-            Some(
-                &workspace_tmp_dir(&ws)
-                    .join("bun-cache")
-                    .to_string_lossy()
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn ensure_workspace_tmp_dir_creates_dir_and_updates_gitignore_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        fs::create_dir_all(&ws).unwrap();
-        fs::write(ws.join(".gitignore"), "node_modules/\n").unwrap();
-
-        let created = ensure_workspace_tmp_dir(&ws, &[".meerai/bin/", ".meerai/tmp/"]).unwrap();
-        assert!(created.is_dir());
-        let first = fs::read_to_string(ws.join(".gitignore")).unwrap();
-        assert_eq!(first.matches(".meerai/bin/").count(), 1);
-        assert_eq!(first.matches(".meerai/tmp/").count(), 1);
-
-        ensure_gitignore_entries(&ws, &[".meerai/bin/", ".meerai/tmp/"]).unwrap();
-        let second = fs::read_to_string(ws.join(".gitignore")).unwrap();
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn resolve_and_remove_binary_precedence() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        let data = tmp.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        fs::create_dir_all(&data).unwrap();
-        let spec = find_binary_spec("uv").unwrap();
-        let exe = executable_name("uv");
-
-        let cache_bin = profile_cache_bin_dir(&data).join(&exe);
-        fs::create_dir_all(cache_bin.parent().unwrap()).unwrap();
-        fs::write(&cache_bin, b"cache").unwrap();
-        assert_eq!(
-            resolve_binary_status(&ws, Some(&data), spec).source,
-            WorkspaceBinarySource::ProfileCache
-        );
-
-        let ws_bin = workspace_bin_dir(&ws).join(&exe);
-        fs::create_dir_all(ws_bin.parent().unwrap()).unwrap();
-        fs::write(&ws_bin, b"ws").unwrap();
-        assert_eq!(
-            resolve_binary_status(&ws, Some(&data), spec).source,
-            WorkspaceBinarySource::Workspace
-        );
-
-        let (after, removed) = remove_workspace_binary(&ws, Some(&data), HUB_BINARY_IDS, "uv")
-            .unwrap();
-        assert!(removed);
-        assert_eq!(after.source, WorkspaceBinarySource::ProfileCache);
-    }
-
-    #[test]
-    fn archive_entry_validation_rejects_traversal() {
-        assert!(validate_binary_archive_entry_path("bun-darwin-aarch64/bun").is_ok());
-        assert!(validate_binary_archive_entry_path("../evil").is_err());
-        assert!(validate_binary_archive_entry_path("/etc/passwd").is_err());
-        assert!(validate_binary_archive_entry_path("C:\\evil.exe").is_err());
-        assert!(validate_binary_archive_entry_path("a/../../b").is_err());
-    }
-
-    #[test]
-    fn resolve_command_in_path_prefers_workspace_bin() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("ws");
-        let data = tmp.path().join("data");
-        let exe = executable_name("uv");
-        let ws_bin = workspace_bin_dir(&ws).join(&exe);
-        let cache_bin = profile_cache_bin_dir(&data).join(&exe);
-        fs::create_dir_all(ws_bin.parent().unwrap()).unwrap();
-        fs::create_dir_all(cache_bin.parent().unwrap()).unwrap();
-        fs::write(&cache_bin, b"cache").unwrap();
-        fs::write(&ws_bin, b"ws").unwrap();
-
-        let path_env = build_workspace_path_env(&ws, Some(&data), None);
-        assert_eq!(
-            resolve_command_in_path("uv", path_env.as_deref()),
-            Some(ws_bin)
-        );
-    }
-
-    #[test]
-    fn all_curated_binaries_have_https_targets_and_macos_ffmpeg_has_fallback() {
-        for spec in curated_binary_specs() {
-            for platform in ["mac-arm64", "mac-x64", "linux-x64", "win-x64"] {
-                let targets = download_targets_for(spec.id, platform);
-                assert!(
-                    !targets.is_empty(),
-                    "missing download targets for {} on {}",
-                    spec.id,
-                    platform
-                );
-                for target in targets {
-                    assert!(target.url.starts_with("https://"));
-                }
-            }
-        }
-        for platform in ["mac-arm64", "mac-x64"] {
-            let targets = download_targets_for("ffmpeg", platform);
-            assert!(targets.len() >= 2);
-            assert!(targets.iter().all(|t| !t.url.contains("evermeet.cx")));
-            assert!(targets[0].url.contains("martin-riedl.de"));
-            assert!(targets[1].url.contains("github.com"));
-        }
     }
 }

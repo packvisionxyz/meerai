@@ -164,6 +164,7 @@ libc = "0.2"
 windows-sys = "0.101"
 
 # Compression
+miniz_oxide = "0.9"
 zstd = "0.14"
 
 # Shader validation

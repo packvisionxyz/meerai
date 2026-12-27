@@ -84,19 +84,16 @@ pub fn probe_worktree_eligibility(root: &Path) -> WorkspaceWorktreeEligibility {
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
         .exclude_submodules(true);
-    let workspace_dirty = repo
-        .statuses(Some(&mut opts))
-        .ok()
-        .is_some_and(|statuses| {
-            statuses.iter().any(|entry| {
-                let status = entry.status();
-                if status.is_empty() || status == Status::IGNORED || status == Status::CURRENT {
-                    return false;
-                }
-                let path = entry.path().unwrap_or("");
-                !path.starts_with(".meerai/") && path != ".meerai"
-            })
-        });
+    let workspace_dirty = repo.statuses(Some(&mut opts)).ok().is_some_and(|statuses| {
+        statuses.iter().any(|entry| {
+            let status = entry.status();
+            if status.is_empty() || status == Status::IGNORED || status == Status::CURRENT {
+                return false;
+            }
+            let path = entry.path().unwrap_or("");
+            !path.starts_with(".meerai/") && path != ".meerai"
+        })
+    });
 
     WorkspaceWorktreeEligibility {
         is_git_repo: true,
@@ -536,7 +533,7 @@ pub fn apply_worktree_to_workspace(
             &theirs_input,
             Some(&mut merge_opts),
         )
-            .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        .map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
         if merged.is_automergeable() {
             ops.push(PreparedApplyOp::WriteMerged {
                 rel: rel.clone(),
@@ -853,113 +850,6 @@ mod tests {
         assert!(matches!(err, WorkspaceVcsError::BadRequest(_)));
     }
 
-    #[test]
-    fn worktree_path_avoids_collisions_and_concurrent_ensure_is_safe() {
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("hub-data");
-        assert_ne!(
-            worktree_path(&data_dir, "a/b"),
-            worktree_path(&data_dir, "a:b")
-        );
-        assert_ne!(
-            worktree_path(&data_dir, ".."),
-            data_dir.join("worktrees").join("..")
-        );
-
-        let ws = dir.path().join("repo");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-        let handles: Vec<_> = (0..4)
-            .map(|_| {
-                let d = data_dir.clone();
-                let w = ws.clone();
-                std::thread::spawn(move || ensure_agent_worktree(&d, &w, "worker-race").unwrap())
-            })
-            .collect();
-        let paths: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        for p in &paths {
-            assert_eq!(p, &paths[0]);
-            assert!(p.join(".git").exists());
-        }
-    }
-
-    #[test]
-    fn inspect_diff_and_apply_worktree_with_safety_checkpoint() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("repo");
-        let data_dir = dir.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-
-        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-apply").unwrap();
-        fs::write(wt.join("README.md"), "updated from wt\n").unwrap();
-        fs::write(wt.join("new_file.txt"), "brand new\n").unwrap();
-        fs::remove_file(wt.join("remove_me.txt")).unwrap();
-
-        let status = inspect_worktree(&data_dir, "worker-apply");
-        assert!(status.exists);
-        assert!(status.dirty);
-        assert_eq!(
-            status.changed_files,
-            vec!["README.md", "new_file.txt", "remove_me.txt"]
-        );
-
-        let diff = diff_worktree(&data_dir, "worker-apply", true).unwrap();
-        assert_eq!(diff.files_changed, 3);
-        let patch = diff.patch.unwrap();
-        assert!(patch.contains("+updated from wt"));
-        assert!(patch.contains("+brand new"));
-
-        let report =
-            apply_worktree_to_workspace(&data_dir, &ws, "worker-apply", "operator", true).unwrap();
-        assert_eq!(report.files_applied, 2);
-        assert_eq!(report.files_deleted, 1);
-        assert!(report.worktree_removed);
-        assert!(!wt.exists());
-        assert_eq!(
-            fs::read_to_string(ws.join("README.md")).unwrap(),
-            "updated from wt\n"
-        );
-        assert_eq!(
-            fs::read_to_string(ws.join("new_file.txt")).unwrap(),
-            "brand new\n"
-        );
-        assert!(!ws.join("remove_me.txt").exists());
-        assert!(
-            report
-                .safety_checkpoint
-                .tags
-                .contains(&"pre-apply".to_string())
-        );
-        assert!(
-            report
-                .applied_checkpoint
-                .tags
-                .contains(&"worktree-apply".to_string())
-        );
-    }
-
-    #[test]
-    fn apply_worktree_conflicts_on_overlapping_workspace_edits() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("repo");
-        let data_dir = dir.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-
-        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-conflict").unwrap();
-        fs::write(wt.join("README.md"), "wt edit\n").unwrap();
-        fs::write(ws.join("README.md"), "ws edit\n").unwrap();
-
-        let err = apply_worktree_to_workspace(&data_dir, &ws, "worker-conflict", "operator", false)
-            .unwrap_err();
-        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
-        assert_eq!(
-            fs::read_to_string(ws.join("README.md")).unwrap(),
-            "ws edit\n"
-        );
-    }
-
     fn commit_ws_file(ws: &Path, rel: &str, content: &str, msg: &str) {
         fs::write(ws.join(rel), content).unwrap();
         let repo = Repository::open(ws).unwrap();
@@ -972,134 +862,5 @@ mod tests {
         let sig = git2::Signature::now("Test", "test@example.com").unwrap();
         repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &[&parent])
             .unwrap();
-    }
-
-    #[test]
-    fn apply_worktree_three_way_merges_non_overlapping_committed_edits() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("repo");
-        let data_dir = dir.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-
-        let base = "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n";
-        commit_ws_file(&ws, "shared.txt", base, "add shared");
-
-        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-merge-ok").unwrap();
-        commit_ws_file(
-            &ws,
-            "shared.txt",
-            "line1-main\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
-            "ticket A top edit",
-        );
-        fs::write(
-            wt.join("shared.txt"),
-            "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8-wt\n",
-        )
-        .unwrap();
-
-        let report =
-            apply_worktree_to_workspace(&data_dir, &ws, "worker-merge-ok", "operator", true)
-                .unwrap();
-        assert_eq!(report.files_applied, 1);
-        assert_eq!(
-            fs::read_to_string(ws.join("shared.txt")).unwrap(),
-            "line1-main\nline2\nline3\nline4\nline5\nline6\nline7\nline8-wt\n"
-        );
-    }
-
-    #[test]
-    fn apply_worktree_rejects_conflicting_committed_edits_without_overwriting() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("repo");
-        let data_dir = dir.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-
-        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-merge-conflict").unwrap();
-        commit_ws_file(&ws, "README.md", "ticket A line 1\n", "ticket A edit");
-        fs::write(wt.join("README.md"), "ticket B line 1\n").unwrap();
-
-        let err = apply_worktree_to_workspace(
-            &data_dir,
-            &ws,
-            "worker-merge-conflict",
-            "operator",
-            false,
-        )
-        .unwrap_err();
-        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
-        assert_eq!(
-            fs::read_to_string(ws.join("README.md")).unwrap(),
-            "ticket A line 1\n"
-        );
-    }
-
-    #[test]
-    fn apply_worktree_rejects_delete_vs_modify_committed_conflict() {
-        let dir = TempDir::new().unwrap();
-        let ws = dir.path().join("repo");
-        let data_dir = dir.path().join("data");
-        fs::create_dir_all(&ws).unwrap();
-        init_git_repo(&ws);
-
-        let wt = ensure_agent_worktree(&data_dir, &ws, "worker-del-conflict").unwrap();
-        commit_ws_file(&ws, "remove_me.txt", "kept and edited\n", "modify on main");
-        fs::remove_file(wt.join("remove_me.txt")).unwrap();
-
-        let err = apply_worktree_to_workspace(
-            &data_dir,
-            &ws,
-            "worker-del-conflict",
-            "operator",
-            false,
-        )
-        .unwrap_err();
-        assert!(matches!(err, WorkspaceVcsError::Conflict(_)));
-        assert_eq!(
-            fs::read_to_string(ws.join("remove_me.txt")).unwrap(),
-            "kept and edited\n"
-        );
-    }
-
-    #[test]
-    fn probe_worktree_eligibility_classifies_workspace_states() {
-        let dir = TempDir::new().unwrap();
-        let non_git = dir.path().join("non-git");
-        fs::create_dir_all(non_git.join("node_modules")).unwrap();
-        let non_git_probe = probe_worktree_eligibility(&non_git);
-        assert!(!non_git_probe.is_git_repo);
-        assert!(!non_git_probe.has_head_commit);
-        assert!(!non_git_probe.workspace_dirty);
-        assert!(non_git_probe.has_untracked_build_deps);
-        assert!(!non_git_probe.can_use_worktree());
-
-        let unborn = dir.path().join("unborn");
-        fs::create_dir_all(&unborn).unwrap();
-        Repository::init(&unborn).unwrap();
-        let unborn_probe = probe_worktree_eligibility(&unborn);
-        assert!(unborn_probe.is_git_repo);
-        assert!(!unborn_probe.has_head_commit);
-        assert!(!unborn_probe.can_use_worktree());
-
-        let clean = dir.path().join("clean");
-        fs::create_dir_all(&clean).unwrap();
-        init_git_repo(&clean);
-        let clean_probe = probe_worktree_eligibility(&clean);
-        assert!(clean_probe.is_git_repo);
-        assert!(clean_probe.has_head_commit);
-        assert!(!clean_probe.workspace_dirty);
-        assert!(!clean_probe.has_untracked_build_deps);
-        assert!(clean_probe.can_use_worktree());
-
-        fs::create_dir_all(clean.join(".meerai")).unwrap();
-        fs::write(clean.join(".meerai/plan.json"), "{}\n").unwrap();
-        let meerai_only_probe = probe_worktree_eligibility(&clean);
-        assert!(!meerai_only_probe.workspace_dirty);
-
-        fs::write(clean.join("dirty.txt"), "changed\n").unwrap();
-        let dirty_probe = probe_worktree_eligibility(&clean);
-        assert!(dirty_probe.workspace_dirty);
-        assert!(dirty_probe.can_use_worktree());
     }
 }

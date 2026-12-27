@@ -8,9 +8,10 @@ Generate and post-process images, themeable SVG icons, SFX/BGM audio, TTS voiceo
 - Route each deliverable to its native modality: `image` (concepts, textures, single icons, backdrops), `3d` (hero/prop base `.glb` meshes), `audio` (SFX, foley, ambience, BGM), `tts` (dialogue/narration beats), `video` (ambient loops, sprite source clips), and `stt` (transcripts/timing).
 - On local hardware, serialize heavy GPU jobs (image/3D generation, renders, bakes, auto-rigging) strictly one at a time. Run CPU, code, and review tasks alongside the queue.
 
-## 2. Style-Target Lock, Provenance, and Ownership
+## 2. Pre-Flight Asset Spec, Style-Target Lock, and Ownership
 
-- Lock one approved **style target image** first. Reuse its exact plain-language style words and palette in every subsequent set prompt so batches read as one world.
+- Run a pre-flight asset check before dispatching implementation subtasks: list required deliverables, tools/binaries, MCPs, media providers, and external source files (e.g., `.ttf` fonts). Escalate missing blockers upfront via `studio_escalate`.
+- Store approved style-lock reference images under `assets/references/` and reuse their exact plain-language style words and palette in every subsequent prompt so batches read as one world.
 - State the planned take count and estimated cost before batch generation. Let the owner make the final selection—a model score or aesthetic metric never replaces owner choice.
 - Never imitate an existing game's names, characters, logos, art, or music.
 - Record provenance beside every generated asset: `source`, `tool`/`model`/`version`, `prompt`, `seed`, `license`, `parents`, `selected_by`, `selected_reason`, `date`, and content `hash`.

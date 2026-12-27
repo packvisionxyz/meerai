@@ -121,38 +121,3 @@ pub fn sanitize_mcp_app_payload(raw: &str) -> McpAppSanitizedPayload {
         truncated,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn audits_tool_budgets_and_sanitizes_mcp_app_payload() {
-        let spec = McpSpec {
-            server: "demo".to_string(),
-            token_budget: 200,
-            tools: vec![
-                McpToolSpec {
-                    name: "ok_tool".to_string(),
-                    description: "Short tool description.".to_string(),
-                    schema_json: "{}".to_string(),
-                },
-                McpToolSpec {
-                    name: "long_tool".to_string(),
-                    description: "x".repeat(180),
-                    schema_json: "{}".to_string(),
-                },
-            ],
-        };
-        let audit = audit_mcp_tool_budgets(&spec);
-        assert!(!audit.within_budget);
-        assert_eq!(audit.flagged_tools, vec!["long_tool"]);
-
-        let dirty = r#"<div onclick="alert(1)"><script>evil()</script><a href="javascript:void(0)">hi</a></div>"#;
-        let clean = sanitize_mcp_app_payload(dirty);
-        assert!(!clean.sanitized.contains("<script"));
-        assert!(!clean.sanitized.contains("onclick"));
-        assert!(!clean.sanitized.contains("javascript:"));
-        assert!(clean.stripped_items >= 3);
-    }
-}

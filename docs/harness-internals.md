@@ -225,9 +225,13 @@ selected direct production edges. The diagram and build surfaces are in
   mutating `models.ini`. `llama-cpp`, Ollama (`hf.co/<owner>/<repo>:<quant>`),
   and custom providers can discover and consume models from the shared library.
   Downloads run in the background with `HF_HUB_DISABLE_PROGRESS_BARS=0` and live
-  carriage-return progress streaming; status responses expose parsed `progress`
-  (`percent`, `transferred`, `total`, `speed`, `eta`, `current_file`,
-  `summary_line`) and `discovered_models`.
+  carriage-return progress streaming. On Unix, `hf` runs with a PTY attached
+  (falling back to pipes on non-Unix platforms or PTY allocation failure) so
+  nested `tqdm` and `hf_xet` per-file byte progress bars stay active. Status
+  responses expose parsed `progress` (`percent`, `transferred`, `total`,
+  `speed`, `eta`, `current_file`, `summary_line`) and `discovered_models`, and
+  fall back to live target-directory byte and rate sampling while running when
+  CLI logs do not yet include byte-level progress.
 - `ContextSettings` fields (all `Option`; defaults live in
   `HarnessConfig`): `context_window_tokens` (128 000),
   `high_watermark_pct` (75), `spill_max_inline_tokens` (12 500),

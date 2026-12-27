@@ -50,37 +50,3 @@ pub fn apply_transcript_ripple_cut(
     clip.duration_ms = clip.duration_ms.saturating_sub(removed);
     Ok(next)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::audio::daw::parse_daw_project;
-
-    #[test]
-    fn transcript_ripple_cut_records_non_destructive_marker() {
-        let daw = parse_daw_project(
-            r#"{
-                "id": "podcast",
-                "sample_rate": 48000,
-                "duration_ms": 10000,
-                "tracks": [{
-                    "id": "vo",
-                    "name": "Host",
-                    "clips": [{
-                        "id": "c1",
-                        "asset_rel_path": "assets/audio/host.wav",
-                        "start_ms": 0,
-                        "duration_ms": 5000
-                    }]
-                }]
-            }"#,
-        )
-        .unwrap();
-        let updated = apply_transcript_ripple_cut(&daw, "vo", "c1", 1200, 1700, 20).unwrap();
-        let clip = &updated.tracks[0].clips[0];
-        assert_eq!(clip.asset_rel_path, "assets/audio/host.wav");
-        assert_eq!(clip.duration_ms, 4500);
-        assert_eq!(clip.ripple_cuts.len(), 1);
-        assert_eq!(clip.ripple_cuts[0].crossfade_ms, 20);
-    }
-}

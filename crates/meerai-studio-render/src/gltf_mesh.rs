@@ -185,10 +185,14 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
         offset = end;
     }
     let Some(json_bytes) = json_slice else {
-        return Err(RenderError::InvalidAsset("missing GLB JSON chunk".to_string()));
+        return Err(RenderError::InvalidAsset(
+            "missing GLB JSON chunk".to_string(),
+        ));
     };
     let Some(bin) = bin_slice else {
-        return Err(RenderError::InvalidAsset("missing GLB BIN chunk".to_string()));
+        return Err(RenderError::InvalidAsset(
+            "missing GLB BIN chunk".to_string(),
+        ));
     };
     let doc: serde_json::Value = serde_json::from_slice(json_bytes)
         .map_err(|err| RenderError::InvalidAsset(err.to_string()))?;
@@ -349,7 +353,9 @@ fn read_vec3_f32(
         .get(idx)
         .ok_or_else(|| RenderError::InvalidAsset("accessor index out of bounds".to_string()))?;
     if acc.get("type").and_then(|v| v.as_str()) != Some("VEC3") {
-        return Err(RenderError::InvalidAsset("expected VEC3 accessor".to_string()));
+        return Err(RenderError::InvalidAsset(
+            "expected VEC3 accessor".to_string(),
+        ));
     }
     if acc.get("componentType").and_then(|v| v.as_u64()) != Some(5126) {
         return Err(RenderError::InvalidAsset(
@@ -398,7 +404,10 @@ fn read_indices_u32(
     let acc = accessors
         .get(idx)
         .ok_or_else(|| RenderError::InvalidAsset("index accessor out of bounds".to_string()))?;
-    let comp = acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(0);
+    let comp = acc
+        .get("componentType")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let bv_idx = acc
         .get("bufferView")
         .and_then(|v| v.as_u64())

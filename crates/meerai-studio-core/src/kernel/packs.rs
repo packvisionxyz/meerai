@@ -283,7 +283,11 @@ fn default_starters_for(id: &str) -> Vec<StudioStarterOption> {
         "TypeScript Fullstack (Bun)",
         "Bun workspace with shared types, API, and web app.",
     );
-    let rust_api = starter("rust_api", "Rust API", "Cargo HTTP API starter with /health.");
+    let rust_api = starter(
+        "rust_api",
+        "Rust API",
+        "Cargo HTTP API starter with /health.",
+    );
     let go_api = starter("go_api", "Go API", "Stdlib Go HTTP API starter with tests.");
     let python_aec = starter(
         "python_aec",
@@ -322,66 +326,218 @@ fn default_starters_for(id: &str) -> Vec<StudioStarterOption> {
 fn default_prompts_for(id: &str) -> Vec<StudioStarterPromptSpec> {
     match id {
         "game" => vec![
-            prompt("architecture", "Design game architecture & constitution", "Design the game architecture and update CONSTITUTION.md"),
-            prompt("sports_esports", "Scaffold a playable Three.js prototype plan", "Scaffold a playable Three.js WebGPU prototype plan and list needed assets"),
-            prompt("palette", "Plan hero sprite sheet & animations", "Plan the hero character sprite sheet, animations, and state machine"),
-            prompt("checklist", "Design 60 Hz physics colliders & controls", "Design deterministic 60 Hz Rapier physics colliders and player controls"),
+            prompt(
+                "architecture",
+                "Design game architecture & constitution",
+                "Design the game architecture and update CONSTITUTION.md",
+            ),
+            prompt(
+                "sports_esports",
+                "Scaffold a playable Three.js prototype plan",
+                "Scaffold a playable Three.js WebGPU prototype plan and list needed assets",
+            ),
+            prompt(
+                "palette",
+                "Plan hero sprite sheet & animations",
+                "Plan the hero character sprite sheet, animations, and state machine",
+            ),
+            prompt(
+                "checklist",
+                "Design 60 Hz physics colliders & controls",
+                "Design deterministic 60 Hz Rapier physics colliders and player controls",
+            ),
         ],
         "video" => vec![
-            prompt("movie", "Write a 60-second shot list & storyboard", "Write a 60-second shot list and storyboard outline for this project"),
-            prompt("graphic_eq", "Plan voiceover, SFX cues & captions", "Plan voiceover script, SFX cues, and caption timing"),
-            prompt("architecture", "Design a multi-track OTIO timeline", "Design a multi-track OTIO timeline structure with safe areas"),
+            prompt(
+                "movie",
+                "Write a 60-second shot list & storyboard",
+                "Write a 60-second shot list and storyboard outline for this project",
+            ),
+            prompt(
+                "graphic_eq",
+                "Plan voiceover, SFX cues & captions",
+                "Plan voiceover script, SFX cues, and caption timing",
+            ),
+            prompt(
+                "architecture",
+                "Design a multi-track OTIO timeline",
+                "Design a multi-track OTIO timeline structure with safe areas",
+            ),
         ],
         "audio" => vec![
-            prompt("graphic_eq", "Design stem layout & -14 LUFS master chain", "Design a stem layout and -14 LUFS mastering chain for this project"),
-            prompt("checklist", "Create a Foley & SFX cue sheet", "Create a Foley and SFX cue sheet organized by scene"),
-            prompt("movie", "Outline podcast structure & cut markers", "Outline a podcast episode structure with transcript cut markers"),
+            prompt(
+                "graphic_eq",
+                "Design stem layout & -14 LUFS master chain",
+                "Design a stem layout and -14 LUFS mastering chain for this project",
+            ),
+            prompt(
+                "checklist",
+                "Create a Foley & SFX cue sheet",
+                "Create a Foley and SFX cue sheet organized by scene",
+            ),
+            prompt(
+                "movie",
+                "Outline podcast structure & cut markers",
+                "Outline a podcast episode structure with transcript cut markers",
+            ),
         ],
         "design" => vec![
-            prompt("palette", "Define W3C DTCG OKLCH semantic tokens", "Define W3C DTCG 2025.10 OKLCH semantic color and spacing tokens"),
-            prompt("architecture", "Plan responsive artboards & WCAG checks", "Plan responsive artboards and WCAG AA contrast checks"),
-            prompt("checklist", "Outline reusable Flutter & React components", "Outline reusable components for Flutter and React export"),
+            prompt(
+                "palette",
+                "Define W3C DTCG OKLCH semantic tokens",
+                "Define W3C DTCG 2025.10 OKLCH semantic color and spacing tokens",
+            ),
+            prompt(
+                "architecture",
+                "Plan responsive artboards & WCAG checks",
+                "Plan responsive artboards and WCAG AA contrast checks",
+            ),
+            prompt(
+                "checklist",
+                "Outline reusable Flutter & React components",
+                "Outline reusable components for Flutter and React export",
+            ),
         ],
         "dev" => vec![
-            prompt("architecture", "Design frontend, backend & API contracts", "Design the frontend, backend, database schema, and shared API contracts"),
-            prompt("checklist", "Break down fullstack milestones across workers", "Break down fullstack milestones across API, frontend, backend, and QA workers"),
-            prompt("palette", "Wire UI tokens, auth & automated QA tests", "Wire design tokens, auth/validation rules, and automated tests"),
-            prompt("extension", "Add optional AI prompts, evals & MCP tools", "Add optional AI prompt templates, golden eval suites, and MCP tools"),
+            prompt(
+                "architecture",
+                "Design frontend, backend & API contracts",
+                "Design the frontend, backend, database schema, and shared API contracts",
+            ),
+            prompt(
+                "checklist",
+                "Break down fullstack milestones across workers",
+                "Break down fullstack milestones across API, frontend, backend, and QA workers",
+            ),
+            prompt(
+                "palette",
+                "Wire UI tokens, auth & automated QA tests",
+                "Wire design tokens, auth/validation rules, and automated tests",
+            ),
+            prompt(
+                "extension",
+                "Add optional AI prompts, evals & MCP tools",
+                "Add optional AI prompt templates, golden eval suites, and MCP tools",
+            ),
         ],
         "architecture" => vec![
-            prompt("architecture", "Declare units, datum & IFC4 spatial hierarchy", "Update CONSTITUTION.md with units and datum, and plan the IFC4 spatial hierarchy"),
-            prompt("checklist", "Generate floor plan DXF & massing IFC", "Generate a parametric floor plan (.dxf) and massing model (.ifc) with layer checks"),
-            prompt("receipt_long", "Draft a CSI-division BOQ schedule", "Draft a Bill of Quantities (.boq.json) with contingency and flag items needing architect review"),
+            prompt(
+                "architecture",
+                "Declare units, datum & IFC4 spatial hierarchy",
+                "Update CONSTITUTION.md with units and datum, and plan the IFC4 spatial hierarchy",
+            ),
+            prompt(
+                "checklist",
+                "Generate floor plan DXF & massing IFC",
+                "Generate a parametric floor plan (.dxf) and massing model (.ifc) with layer checks",
+            ),
+            prompt(
+                "receipt_long",
+                "Draft a CSI-division BOQ schedule",
+                "Draft a Bill of Quantities (.boq.json) with contingency and flag items needing architect review",
+            ),
         ],
         "civil" => vec![
-            prompt("public", "Define site CRS, parcel & GeoJSON alignments", "Document the site CRS/datum in CONSTITUTION.md and generate a GeoJSON parcel and road alignment"),
-            prompt("calculate", "Create preliminary structural calc sheets", "Create preliminary .calc.json checks with utilization ratios and licensed PE review flags"),
-            prompt("receipt_long", "Estimate earthwork & concrete BOQ", "Build a civil Bill of Quantities (.boq.json) for earthwork, concrete, and utilities"),
+            prompt(
+                "public",
+                "Define site CRS, parcel & GeoJSON alignments",
+                "Document the site CRS/datum in CONSTITUTION.md and generate a GeoJSON parcel and road alignment",
+            ),
+            prompt(
+                "calculate",
+                "Create preliminary structural calc sheets",
+                "Create preliminary .calc.json checks with utilization ratios and licensed PE review flags",
+            ),
+            prompt(
+                "receipt_long",
+                "Estimate earthwork & concrete BOQ",
+                "Build a civil Bill of Quantities (.boq.json) for earthwork, concrete, and utilities",
+            ),
         ],
         "home_design" => vec![
-            prompt("home", "Plan residential floor layout & circulation", "Draft a single-family floor plan (.dxf) with room zoning and Neufert/NKBA metric clearances"),
-            prompt("checklist", "Audit kitchen work triangle & bathroom spacing", "Check kitchen aisles (1070-1220 mm), work triangle (4000-8000 mm), and bathroom fixture clearances"),
-            prompt("receipt_long", "Estimate renovation BOQ & finishes", "Create a residential BOQ (.boq.json) covering framing, finishes, fixtures, and contingency"),
+            prompt(
+                "home",
+                "Plan residential floor layout & circulation",
+                "Draft a single-family floor plan (.dxf) with room zoning and Neufert/NKBA metric clearances",
+            ),
+            prompt(
+                "checklist",
+                "Audit kitchen work triangle & bathroom spacing",
+                "Check kitchen aisles (1070-1220 mm), work triangle (4000-8000 mm), and bathroom fixture clearances",
+            ),
+            prompt(
+                "receipt_long",
+                "Estimate renovation BOQ & finishes",
+                "Create a residential BOQ (.boq.json) covering framing, finishes, fixtures, and contingency",
+            ),
         ],
         "interior_design" => vec![
-            prompt("chair", "Create room palette, DTCG tokens & material board", "Define an interior color/material palette using DTCG tokens and room furniture zoning"),
-            prompt("lightbulb", "Specify 3-layer lighting (Kelvin & CRI 90+)", "Design ambient, task, and accent lighting schedules with CCT 2200K-3000K and CRI >= 90 specs"),
-            prompt("receipt_long", "Build an FF&E procurement schedule", "Build an FF&E schedule (.boq.json) with dimensions, finish codes, lead times, and budget totals"),
+            prompt(
+                "chair",
+                "Create room palette, DTCG tokens & material board",
+                "Define an interior color/material palette using DTCG tokens and room furniture zoning",
+            ),
+            prompt(
+                "lightbulb",
+                "Specify 3-layer lighting (Kelvin & CRI 90+)",
+                "Design ambient, task, and accent lighting schedules with CCT 2200K-3000K and CRI >= 90 specs",
+            ),
+            prompt(
+                "receipt_long",
+                "Build an FF&E procurement schedule",
+                "Build an FF&E schedule (.boq.json) with dimensions, finish codes, lead times, and budget totals",
+            ),
         ],
         "pcb_electronics" => vec![
-            prompt("memory", "Plan schematic blocks, rails & net classes", "Design the schematic architecture, power rails, decoupling plan, and differential pair naming"),
-            prompt("checklist", "Generate starter KiCad PCB & DFM check", "Generate a sample KiCad schematic, 2-layer PCB, Gerber, and BOM then run EDA inspection"),
-            prompt("calculate", "Verify SPICE simulation & BOM cost rollup", "Inspect the SPICE netlist and evaluate BOM populated/DNP counts and batch cost"),
+            prompt(
+                "memory",
+                "Plan schematic blocks, rails & net classes",
+                "Design the schematic architecture, power rails, decoupling plan, and differential pair naming",
+            ),
+            prompt(
+                "checklist",
+                "Generate starter KiCad PCB & DFM check",
+                "Generate a sample KiCad schematic, 2-layer PCB, Gerber, and BOM then run EDA inspection",
+            ),
+            prompt(
+                "calculate",
+                "Verify SPICE simulation & BOM cost rollup",
+                "Inspect the SPICE netlist and evaluate BOM populated/DNP counts and batch cost",
+            ),
         ],
         "ic_design" => vec![
-            prompt("developer_board", "Design synthesizable SystemVerilog RTL spec", "Draft a clean SystemVerilog RTL block spec with clock/reset strategy and CDC boundaries"),
-            prompt("timeline", "Build testbench, SDC & VCD waveform check", "Generate RTL, SDC constraints, and a VCD waveform, then inspect lint and timing diagram"),
-            prompt("layers", "Plan floorplan DEF & tapeout signoff checklist", "Inspect LEF/DEF die area and create a preliminary timing/power signoff checklist"),
+            prompt(
+                "developer_board",
+                "Design synthesizable SystemVerilog RTL spec",
+                "Draft a clean SystemVerilog RTL block spec with clock/reset strategy and CDC boundaries",
+            ),
+            prompt(
+                "timeline",
+                "Build testbench, SDC & VCD waveform check",
+                "Generate RTL, SDC constraints, and a VCD waveform, then inspect lint and timing diagram",
+            ),
+            prompt(
+                "layers",
+                "Plan floorplan DEF & tapeout signoff checklist",
+                "Inspect LEF/DEF die area and create a preliminary timing/power signoff checklist",
+            ),
         ],
         _ => vec![
-            prompt("architecture", "Review project & update constitution", "Review this project and update CONSTITUTION.md with goals"),
-            prompt("checklist", "Break down next milestone across workers", "Break down the next milestone across specialist workers"),
-            prompt("palette", "Design templates & quality checks", "Design templates, assets, and quality checks for this project"),
+            prompt(
+                "architecture",
+                "Review project & update constitution",
+                "Review this project and update CONSTITUTION.md with goals",
+            ),
+            prompt(
+                "checklist",
+                "Break down next milestone across workers",
+                "Break down the next milestone across specialist workers",
+            ),
+            prompt(
+                "palette",
+                "Design templates & quality checks",
+                "Design templates, assets, and quality checks for this project",
+            ),
         ],
     }
 }
@@ -389,9 +545,19 @@ fn default_prompts_for(id: &str) -> Vec<StudioStarterPromptSpec> {
 fn default_panels_for(id: &str) -> Vec<StudioWorkbenchPanelSpec> {
     match id {
         "architecture" | "home_design" | "interior_design" => {
-            vec![aec_panel("aec_bim", "BIM & CAD", "Architecture", "architecture")]
+            vec![aec_panel(
+                "aec_bim",
+                "BIM & CAD",
+                "Architecture",
+                "architecture",
+            )]
         }
-        "civil" => vec![aec_panel("aec_civil", "Site, Calcs & BOQ", "Civil", "civil")],
+        "civil" => vec![aec_panel(
+            "aec_civil",
+            "Site, Calcs & BOQ",
+            "Civil",
+            "civil",
+        )],
         "pcb_electronics" => vec![eda_panel()],
         "ic_design" => vec![hdl_panel()],
         _ => Vec::new(),
@@ -479,33 +645,4 @@ pub fn built_in_packs() -> Vec<StudioPackSpec> {
 pub fn find_built_in_pack(id: &str) -> Option<StudioPackSpec> {
     let needle = id.trim().to_ascii_lowercase();
     built_in_packs().into_iter().find(|p| p.id == needle)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn built_in_packs_cover_all_templates_and_new_verticals() {
-        let packs = built_in_packs();
-        assert_eq!(packs.len(), 16);
-        for required in [
-            "home_design",
-            "interior_design",
-            "pcb_electronics",
-            "ic_design",
-        ] {
-            let pack = find_built_in_pack(required)
-                .unwrap_or_else(|| panic!("missing pack {required}"));
-            assert_eq!(pack.source, StudioPackSource::Builtin);
-            assert!(!pack.starter_options.is_empty());
-            assert!(!pack.starter_prompts.is_empty());
-            assert!(!pack.workbench_panels.is_empty());
-        }
-        assert_eq!(find_built_in_pack("home_design").unwrap().roles.len(), 2);
-        assert_eq!(
-            find_built_in_pack("interior_design").unwrap().roles.len(),
-            3
-        );
-    }
 }

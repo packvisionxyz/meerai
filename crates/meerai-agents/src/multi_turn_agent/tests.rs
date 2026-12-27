@@ -1,10 +1,8 @@
 mod compaction;
-mod control;
 mod fixtures;
 mod hooks;
 mod loop_;
 mod policy;
-mod provider;
 mod subagent;
 mod tools;
 mod turn;

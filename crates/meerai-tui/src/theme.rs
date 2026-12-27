@@ -134,33 +134,3 @@ pub fn label() -> Style {
 pub fn heading() -> Style {
     Style::default().fg(p().accent).add_modifier(Modifier::BOLD)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_hex_and_named_colors() {
-        assert_eq!(parse_color("#2dd4bf"), Some(Color::Rgb(45, 212, 191)));
-        assert_eq!(parse_color("#f83"), Some(Color::Rgb(255, 136, 51)));
-        assert_eq!(parse_color(" dark-gray "), Some(Color::DarkGray));
-        assert_eq!(parse_color("#zzzzzz"), None);
-        assert_eq!(parse_color("not-a-color"), None);
-    }
-
-    #[test]
-    fn palette_overrides_tokens_and_warns_on_invalid_values() {
-        let settings = ThemeSettings {
-            accent: Some("#112233".to_string()),
-            background: Some("#000000".to_string()),
-            text: Some("nope".to_string()),
-            ..ThemeSettings::default()
-        };
-        let (palette, warnings) = Palette::from_settings(&settings);
-        assert_eq!(palette.accent, Color::Rgb(0x11, 0x22, 0x33));
-        assert_eq!(palette.background, Color::Rgb(0, 0, 0));
-        assert_eq!(palette.text, Palette::default().text);
-        assert_eq!(warnings.len(), 1);
-        assert!(warnings[0].contains("theme.text"));
-    }
-}

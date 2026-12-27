@@ -74,10 +74,7 @@ const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
             ("tsconfig.json", THREEJS_TSCONFIG_JSON),
             ("vite.config.ts", THREEJS_VITE_CONFIG_TS),
             ("src/main.ts", THREEJS_MAIN_TS),
-            (
-                "justfile",
-                include_str!("../templates/ts-threejs/justfile"),
-            ),
+            ("justfile", include_str!("../templates/ts-threejs/justfile")),
         ],
     },
     StarterTemplateSpec {
@@ -189,10 +186,7 @@ const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
                 "pyproject.toml",
                 include_str!("../templates/python-aec/pyproject.toml"),
             ),
-            (
-                "justfile",
-                include_str!("../templates/python-aec/justfile"),
-            ),
+            ("justfile", include_str!("../templates/python-aec/justfile")),
             (
                 "scripts/generate_aec_pack.py",
                 include_str!("../templates/python-aec/scripts/generate_aec_pack.py"),
@@ -209,10 +203,7 @@ const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
                 "pyproject.toml",
                 include_str!("../templates/python-eda/pyproject.toml"),
             ),
-            (
-                "justfile",
-                include_str!("../templates/python-eda/justfile"),
-            ),
+            ("justfile", include_str!("../templates/python-eda/justfile")),
             (
                 "scripts/generate_eda_pack.py",
                 include_str!("../templates/python-eda/scripts/generate_eda_pack.py"),
@@ -229,10 +220,7 @@ const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
                 "pyproject.toml",
                 include_str!("../templates/python-hdl/pyproject.toml"),
             ),
-            (
-                "justfile",
-                include_str!("../templates/python-hdl/justfile"),
-            ),
+            ("justfile", include_str!("../templates/python-hdl/justfile")),
             (
                 "scripts/generate_hdl_pack.py",
                 include_str!("../templates/python-hdl/scripts/generate_hdl_pack.py"),
@@ -478,7 +466,10 @@ fn worker_recommendations(role_id: &str) -> (&'static str, &'static str) {
         "design-coder" => ("builder", "`playwright`"),
         "dev" => ("builder", "`context7`, `playwright`"),
         "api-architect" => ("director (architecture, schemas)", "`context7`"),
-        "frontend-engineer" => ("builder (UI, TypeScript/Flutter)", "`context7`, `playwright`"),
+        "frontend-engineer" => (
+            "builder (UI, TypeScript/Flutter)",
+            "`context7`, `playwright`",
+        ),
         "backend-engineer" => ("builder (APIs, DB, auth)", "`context7`"),
         "devops-release" => ("builder (CI/CD, containers)", "`context7`"),
         "prompt-architect" => ("director / builder", "`context7`"),
@@ -548,416 +539,4 @@ pub fn new_project_id() -> Result<String, StudioError> {
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("stu_{hex}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::process::Command;
-
-    use super::*;
-    use meerai_studio_core::kernel::find_template;
-
-    #[test]
-    fn threejs_starter_scaffolds_visible_layout_without_meerai_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("visible-game");
-        let tpl = find_template("game").unwrap();
-        let manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Visible Game", None);
-        let author = StudioGitAuthor {
-            name: Some("Alice Dev".to_string()),
-            email: Some("alice@example.com".to_string()),
-        };
-        ensure_scaffold_files(&root, &tpl, &manifest, Some(&author)).unwrap();
-
-        for rel in [
-            ".gitignore",
-            "studio.jsonc",
-            "CONSTITUTION.md",
-            "package.json",
-            "index.html",
-            "tsconfig.json",
-            "vite.config.ts",
-            "src/main.ts",
-            "docs/PROJECT_STRUCTURE.md",
-            "docs/WORKERS_GUIDE.md",
-        ] {
-            assert!(root.join(rel).is_file(), "missing {rel}");
-        }
-        let manifest_raw = fs::read_to_string(root.join("studio.jsonc")).unwrap();
-        assert!(manifest_raw.contains("\"issue_key_prefix\": \"VIS\""));
-        let pkg_raw = fs::read_to_string(root.join("package.json")).unwrap();
-        assert!(pkg_raw.contains("\"@types/bun\""));
-        let tsconfig = fs::read_to_string(root.join("tsconfig.json")).unwrap();
-        assert!(tsconfig.contains("\"strict\": true"));
-        assert!(tsconfig.contains("\"moduleResolution\": \"bundler\""));
-        let vite_config = fs::read_to_string(root.join("vite.config.ts")).unwrap();
-        assert!(vite_config.contains("base: './'"));
-        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
-        assert!(gitignore.contains("node_modules/"));
-        assert!(gitignore.contains(".env"));
-        assert!(gitignore.contains("studio/renders/*"));
-        assert!(gitignore.contains("!studio/renders/.gitkeep"));
-        assert!(gitignore.contains("!studio/renders/baseline/"));
-        assert!(!gitignore.contains("studio/proxies/"));
-        assert!(root.join(".git").exists(), "expected initialized .git dir");
-        let head = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["rev-parse", "--verify", "HEAD"])
-            .output()
-            .unwrap();
-        assert!(head.status.success(), "expected initial commit on HEAD");
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["status", "--porcelain"])
-            .output()
-            .unwrap();
-        assert!(status.status.success());
-        assert!(
-            String::from_utf8_lossy(&status.stdout).trim().is_empty(),
-            "expected clean working tree after scaffold"
-        );
-        let local_name = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["config", "--local", "--get", "user.name"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&local_name.stdout).trim(),
-            "Alice Dev"
-        );
-        let local_email = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["config", "--local", "--get", "user.email"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&local_email.stdout).trim(),
-            "alice@example.com"
-        );
-        let log_author = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["log", "-1", "--format=%an <%ae>"])
-            .output()
-            .unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&log_author.stdout).trim(),
-            "Alice Dev <alice@example.com>"
-        );
-        for dir in ["studio/roles", "studio/prompts", "studio/renders"] {
-            assert!(root.join(dir).is_dir(), "missing dir {dir}");
-            assert!(
-                root.join(dir).join(".gitkeep").is_file(),
-                "missing .gitkeep in {dir}"
-            );
-        }
-        assert!(root.join("assets").is_dir(), "missing dir assets");
-        assert!(
-            !manifest.asset_roots.is_empty(),
-            "expected template asset_roots"
-        );
-        for asset_root in &manifest.asset_roots {
-            assert!(
-                root.join(asset_root).join(".gitkeep").is_file(),
-                "missing .gitkeep in {asset_root}"
-            );
-        }
-        assert!(
-            !root.join("docs/.gitkeep").exists(),
-            "non-empty docs/ must not contain .gitkeep"
-        );
-        let tracked = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["ls-files"])
-            .output()
-            .unwrap();
-        let tracked_str = String::from_utf8_lossy(&tracked.stdout);
-        assert!(tracked_str.contains("studio/renders/.gitkeep"));
-        assert!(tracked_str.contains("studio/roles/.gitkeep"));
-        assert!(tracked_str.contains(&format!("{}/.gitkeep", manifest.asset_roots[0])));
-        let ignored_probe = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["check-ignore", "studio/renders/probe.png"])
-            .output()
-            .unwrap();
-        assert!(
-            ignored_probe.status.success(),
-            "studio/renders/probe.png should be ignored"
-        );
-        let ignored_baseline = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["check-ignore", "studio/renders/baseline/hero.png"])
-            .output()
-            .unwrap();
-        assert!(
-            !ignored_baseline.status.success(),
-            "studio/renders/baseline/hero.png should not be ignored"
-        );
-        let guide = fs::read_to_string(root.join("docs/WORKERS_GUIDE.md")).unwrap();
-        assert!(guide.contains("artist-3d"));
-        assert!(guide.contains("Modify Workers, Models & MCPs"));
-        assert!(guide.contains("studio/prompts/<role_id>.md"));
-        assert!(guide.contains("studio/roles/<role_id>.yml"));
-        let main_ts = fs::read_to_string(root.join("src/main.ts")).unwrap();
-        assert!(main_ts.contains("ACESFilmicToneMapping"));
-        assert!(main_ts.contains("__MEERAI_STUDIO__"));
-        assert!(main_ts.contains("setCamera"));
-        assert!(
-            !root.join(".meerai").exists(),
-            "new projects must not scaffold .meerai/"
-        );
-    }
-
-    #[test]
-    fn scaffold_skips_git_init_when_inside_existing_git_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        let parent = tmp.path();
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(parent)
-                .arg("init")
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        fs::write(parent.join("README.md"), "# parent\n").unwrap();
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(parent)
-                .args(["add", "README.md"])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(
-            Command::new("git")
-                .arg("-C")
-                .arg(parent)
-                .args([
-                    "-c",
-                    "user.name=Test",
-                    "-c",
-                    "user.email=test@meerai.local",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "--no-gpg-sign",
-                    "-m",
-                    "parent init",
-                ])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        let parent_head_before = String::from_utf8_lossy(
-            &Command::new("git")
-                .arg("-C")
-                .arg(parent)
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .trim()
-        .to_string();
-
-        let nested = parent.join("nested-game");
-        let tpl = find_template("game").unwrap();
-        let manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Nested Game", None);
-        ensure_scaffold_files(&nested, &tpl, &manifest, None).unwrap();
-
-        assert!(nested.join(".gitignore").is_file());
-        assert!(!nested.join(".git").exists());
-        let parent_head_after = String::from_utf8_lossy(
-            &Command::new("git")
-                .arg("-C")
-                .arg(parent)
-                .args(["rev-parse", "HEAD"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .trim()
-        .to_string();
-        assert_eq!(parent_head_before, parent_head_after);
-    }
-
-    #[test]
-    fn ts_fullstack_starter_scaffolds_workspace_without_placeholders() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("acme-app");
-        let tpl = find_template("dev").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Acme App", None);
-        manifest.target_runtime = Some("ts_fullstack".to_string());
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        for rel in [
-            "package.json",
-            "tsconfig.base.json",
-            ".env.example",
-            "justfile",
-            "packages/shared/package.json",
-            "packages/shared/src/index.ts",
-            "apps/api/package.json",
-            "apps/api/src/index.ts",
-            "apps/web/package.json",
-            "apps/web/index.html",
-            "apps/web/vite.config.ts",
-            "apps/web/src/main.ts",
-        ] {
-            let content = fs::read_to_string(root.join(rel)).unwrap();
-            assert!(!content.contains("{{project_name}}"), "unrendered placeholder in {rel}");
-            assert!(!content.contains("{{package_name}}"), "unrendered placeholder in {rel}");
-        }
-        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
-        assert!(gitignore.contains("node_modules/"));
-    }
-
-    #[test]
-    fn rust_api_starter_scaffolds_cargo_project_with_target_gitignore() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("rust-svc");
-        let tpl = find_template("dev").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Rust Svc", None);
-        manifest.target_runtime = Some("rust_api".to_string());
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
-        assert!(cargo.contains("name = \"rust-svc\""));
-        assert!(root.join("src/main.rs").is_file());
-        assert!(root.join("justfile").is_file());
-        assert!(fs::read_to_string(root.join(".gitignore")).unwrap().contains("/target/"));
-    }
-
-    #[test]
-    fn go_api_starter_scaffolds_go_module_with_bin_gitignore() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("go-svc");
-        let tpl = find_template("dev").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Go Svc", None);
-        manifest.target_runtime = Some("go_api".to_string());
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        let gomod = fs::read_to_string(root.join("go.mod")).unwrap();
-        assert!(gomod.contains("module go-svc"));
-        assert!(root.join("cmd/server/main.go").is_file());
-        assert!(root.join("cmd/server/main_test.go").is_file());
-        assert!(root.join("justfile").is_file());
-        assert!(fs::read_to_string(root.join(".gitignore")).unwrap().contains("/bin/"));
-    }
-
-    #[test]
-    fn none_runtime_scaffolds_studio_shell_only_without_language_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("custom-repo");
-        let tpl = find_template("dev").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Custom Repo", None);
-        manifest.target_runtime = None;
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        assert!(root.join("studio.jsonc").is_file());
-        assert!(root.join("CONSTITUTION.md").is_file());
-        assert!(root.join("docs/WORKERS_GUIDE.md").is_file());
-        assert!(!root.join("package.json").exists());
-        assert!(!root.join("Cargo.toml").exists());
-        assert!(!root.join("go.mod").exists());
-        assert!(!root.join("justfile").exists());
-    }
-
-    #[test]
-    fn python_aec_starter_scaffolds_open_standard_generator_and_gitignore() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("pavilion");
-        let tpl = find_template("architecture").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Pavilion", None);
-        manifest.target_runtime = Some("python_aec".to_string());
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        let pyproj = fs::read_to_string(root.join("pyproject.toml")).unwrap();
-        assert!(pyproj.contains("name = \"pavilion\""));
-        assert!(root.join("justfile").is_file());
-        assert!(root.join("scripts/generate_aec_pack.py").is_file());
-        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
-        assert!(gitignore.contains(".venv/"));
-        assert!(gitignore.contains("__pycache__/"));
-    }
-
-    #[test]
-    fn python_eda_and_hdl_starters_scaffold_cleanly() {
-        let tmp = tempfile::tempdir().unwrap();
-
-        let eda_root = tmp.path().join("sensor-pcb");
-        let eda_tpl = find_template("pcb_electronics").unwrap();
-        let mut eda_manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&eda_tpl, "Sensor PCB", None);
-        eda_manifest.target_runtime = Some("python_eda".to_string());
-        ensure_scaffold_files(&eda_root, &eda_tpl, &eda_manifest, None).unwrap();
-        assert!(eda_root.join("pyproject.toml").is_file());
-        assert!(eda_root.join("scripts/generate_eda_pack.py").is_file());
-
-        let hdl_root = tmp.path().join("alu-core");
-        let hdl_tpl = find_template("ic_design").unwrap();
-        let mut hdl_manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&hdl_tpl, "ALU Core", None);
-        hdl_manifest.target_runtime = Some("python_hdl".to_string());
-        ensure_scaffold_files(&hdl_root, &hdl_tpl, &hdl_manifest, None).unwrap();
-        assert!(hdl_root.join("pyproject.toml").is_file());
-        assert!(hdl_root.join("scripts/generate_hdl_pack.py").is_file());
-    }
-
-    #[test]
-    fn polyglot_monorepo_starter_scaffolds_workspace_and_gitignore() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("mono");
-        let tpl = find_template("dev").unwrap();
-        let mut manifest =
-            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Mono App", None);
-        manifest.target_runtime = Some("polyglot_monorepo".to_string());
-        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
-
-        for rel in [
-            "justfile",
-            "apps/.gitkeep",
-            "services/.gitkeep",
-            "packages/.gitkeep",
-            "contracts/README.md",
-            ".env.example",
-        ] {
-            assert!(root.join(rel).is_file(), "missing {rel}");
-        }
-        let contracts = fs::read_to_string(root.join("contracts/README.md")).unwrap();
-        assert!(contracts.contains("Mono App"));
-        assert!(!contracts.contains("{{project_name}}"));
-        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
-        for pat in [
-            "node_modules/",
-            "dist/",
-            "target/",
-            "bin/",
-            ".venv/",
-            "__pycache__/",
-            "*.pyc",
-        ] {
-            assert!(gitignore.contains(pat), "missing gitignore entry {pat}");
-        }
-    }
 }

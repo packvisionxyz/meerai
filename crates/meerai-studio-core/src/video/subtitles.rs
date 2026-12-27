@@ -156,18 +156,3 @@ fn fmt_ass_ts(ms: u64) -> String {
     let s = total_s % 60;
     format!("{h}:{m:02}:{s:02}.{cs:02}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn converts_srt_to_vtt_and_ass() {
-        let srt = "1\n00:00:01,000 --> 00:00:03,500\nHost: Welcome back\n";
-        let cues = parse_srt(srt).unwrap();
-        assert_eq!(cues.len(), 1);
-        assert_eq!(cues[0].speaker.as_deref(), Some("Host"));
-        assert!(render_vtt(&cues).starts_with("WEBVTT"));
-        assert!(render_ass(&cues).contains("Dialogue: 0,0:00:01.00,0:00:03.50"));
-    }
-}

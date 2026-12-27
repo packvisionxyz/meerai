@@ -23,9 +23,8 @@ pub use mcp_catalog::{
 };
 pub use packs::{
     AEC_PACK_DISCLAIMER, EDA_PACK_DISCLAIMER, HDL_PACK_DISCLAIMER, RejectedStudioPack,
-    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec,
-    StudioStarterOption, StudioStarterPromptSpec, StudioWorkbenchPanelSpec, built_in_packs,
-    find_built_in_pack,
+    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioStarterOption,
+    StudioStarterPromptSpec, StudioWorkbenchPanelSpec, built_in_packs, find_built_in_pack,
 };
 pub use security::{
     MAX_SKILL_SECURITY_BYTES, SecuritySeverity, SkillSecurityFinding, screen_skill_security,

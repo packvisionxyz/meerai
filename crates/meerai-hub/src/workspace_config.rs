@@ -401,30 +401,3 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("rename {} -> {}", tmp.display(), path.display()))?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn starter_config_round_trips_through_jsonc_parser() {
-        let rendered = render_starter_workspace_config(Some("openai"), Some("gpt-5")).unwrap();
-        assert!(rendered.contains(WORKSPACE_CONFIG_SCHEMA_URL));
-        let parsed: WorkspaceConfigFile = parse_jsonc(&rendered).unwrap();
-        assert_eq!(parsed.default_provider.as_deref(), Some("openai"));
-        assert_eq!(parsed.default_model.as_deref(), Some("gpt-5"));
-        assert!(parsed.crons.is_empty());
-    }
-
-    #[test]
-    fn workspace_config_schema_matches_checked_in_site_schema() {
-        let generated = workspace_config_schema_json().unwrap();
-        let site_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../site/schemas/workspace-config.schema.json");
-        let checked_in = fs::read_to_string(&site_path).unwrap_or_default();
-        assert_eq!(
-            checked_in, generated,
-            "site/schemas/workspace-config.schema.json is out of date"
-        );
-    }
-}

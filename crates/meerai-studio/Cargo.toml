@@ -28,6 +28,7 @@ base64 = { workspace = true }
 getrandom = { workspace = true }
 globset = { workspace = true }
 ignore = { workspace = true }
+miniz_oxide = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

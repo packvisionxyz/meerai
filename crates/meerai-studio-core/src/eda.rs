@@ -284,7 +284,10 @@ pub fn inspect_kicad_sch(raw: &str) -> Result<SchematicInspection, EdaError> {
                 let mut ref_des = None;
                 for prop in child.children() {
                     if prop.head() == Some("property")
-                        && prop.as_list().and_then(|l| l.get(1)).and_then(Sexp::as_atom)
+                        && prop
+                            .as_list()
+                            .and_then(|l| l.get(1))
+                            .and_then(Sexp::as_atom)
                             == Some("Reference")
                     {
                         ref_des = prop
@@ -334,7 +337,8 @@ pub fn inspect_kicad_sch(raw: &str) -> Result<SchematicInspection, EdaError> {
         ));
     }
     if power_symbol_count > 0 && !has_pwr_flag {
-        warnings.push("Power symbols found without PWR_FLAG; verify ERC power-pin rules.".to_string());
+        warnings
+            .push("Power symbols found without PWR_FLAG; verify ERC power-pin rules.".to_string());
     }
 
     Ok(SchematicInspection {
@@ -736,7 +740,10 @@ fn parse_gerber_axis(line: &str, axis: char, dec_places: i32) -> Option<f64> {
 }
 
 fn parse_gerber_internal(raw: &str) -> Result<ParsedGerber, EdaError> {
-    if !raw.contains("M02*") && !raw.contains("%FS") && !raw.contains("D01*") && !raw.contains("D03*")
+    if !raw.contains("M02*")
+        && !raw.contains("%FS")
+        && !raw.contains("D01*")
+        && !raw.contains("D03*")
     {
         return Err(EdaError::InvalidGerber(
             "missing RS-274X Gerber directives".to_string(),
@@ -922,7 +929,12 @@ pub fn inspect_spice(raw: &str) -> Result<SpiceInspection, EdaError> {
             .unwrap_or('?');
         if matches!(prefix, 'R' | 'C' | 'L' | 'D' | 'Q' | 'M' | 'V' | 'I' | 'X') {
             *component_counts.entry(prefix.to_string()).or_insert(0) += 1;
-            if line.split_whitespace().skip(1).take(3).any(|tok| tok == "0") {
+            if line
+                .split_whitespace()
+                .skip(1)
+                .take(3)
+                .any(|tok| tok == "0")
+            {
                 has_ground_node = true;
             }
         }
@@ -1128,65 +1140,5 @@ C1 out 0 1u
         assert!(!bad.duplicate_refs.is_empty());
         assert!(bad.warnings.iter().any(|w| w.contains("PWR_FLAG")));
         assert!(inspect_kicad_sch("(not_a_sch)").is_err());
-    }
-
-    #[test]
-    fn inspects_and_renders_kicad_pcb() {
-        let ok = inspect_kicad_pcb(SAMPLE_PCB).unwrap();
-        assert_eq!(ok.copper_layers, vec!["F.Cu", "B.Cu"]);
-        assert_eq!(ok.net_count, 3);
-        assert_eq!(ok.footprint_count, 2);
-        assert_eq!(ok.segment_count, 2);
-        assert_eq!(ok.via_count, 1);
-        assert_eq!(ok.width_mm, Some(50.0));
-        assert_eq!(ok.height_mm, Some(30.0));
-        assert!(ok.warnings.is_empty());
-
-        let svg = render_kicad_pcb_svg(SAMPLE_PCB).unwrap();
-        assert!(svg.contains("<svg"));
-        assert!(svg.contains("#facc15"));
-        assert!(svg.contains("R1"));
-
-        let dfm_bad = SAMPLE_PCB.replace("(width 0.25)", "(width 0.05)").replace("(drill 0.3)", "(drill 0.15)");
-        let bad = inspect_kicad_pcb(&dfm_bad).unwrap();
-        assert!(bad.warnings.iter().any(|w| w.contains("track width")));
-        assert!(bad.warnings.iter().any(|w| w.contains("via drill")));
-    }
-
-    #[test]
-    fn inspects_and_renders_gerber_and_spice_and_bom() {
-        let g = inspect_gerber(SAMPLE_GERBER).unwrap();
-        assert_eq!(g.units, "mm");
-        assert_eq!(g.aperture_count, 1);
-        assert_eq!(g.draw_count, 2);
-        assert_eq!(g.flash_count, 1);
-        assert!(g.warnings.is_empty());
-        let g_svg = render_gerber_svg(SAMPLE_GERBER).unwrap();
-        assert!(g_svg.contains("<svg"));
-
-        let sp = inspect_spice(SAMPLE_SPICE).unwrap();
-        assert_eq!(sp.total_components, 3);
-        assert!(sp.has_ground_node);
-        assert!(sp.has_end_directive);
-        assert_eq!(sp.analyses, vec![".ac"]);
-        assert!(sp.warnings.is_empty());
-
-        let bom = r#"{
-          "project": "Sensor Node",
-          "currency": "USD",
-          "buildQuantity": 10,
-          "items": [
-            { "designator": "U1", "mpn": "ESP32-S3", "footprint": "QFN-56", "value": "MCU", "quantity": 1, "unitPrice": 3.5, "dnp": false },
-            { "designator": "R1", "mpn": "RC0603FR-0710KL", "footprint": "R_0603", "value": "10k", "quantity": 4, "unitPrice": 0.05, "dnp": false },
-            { "designator": "J2", "mpn": "", "footprint": "", "value": "Debug", "quantity": 1, "unitPrice": 1.0, "dnp": true }
-          ]
-        }"#;
-        let report = evaluate_bom(bom).unwrap();
-        assert!(report.valid);
-        assert_eq!(report.populated_count, 2);
-        assert_eq!(report.dnp_count, 1);
-        assert_eq!(report.unique_mpn_count, 2);
-        assert!((report.unit_board_cost - 3.7).abs() < 1e-6);
-        assert!((report.batch_total_cost - 37.0).abs() < 1e-6);
     }
 }

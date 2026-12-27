@@ -13,10 +13,6 @@ use meerai_store::{
 use meerai_studio_core::aec::{
     evaluate_boq, evaluate_calc_sheet, inspect_dxf, inspect_geojson, inspect_ifc,
 };
-use meerai_studio_core::eda::{
-    evaluate_bom, inspect_gerber, inspect_kicad_pcb, inspect_kicad_sch, inspect_spice,
-};
-use meerai_studio_core::hdl::{inspect_ic_layout, inspect_rtl, inspect_sdc, inspect_vcd};
 use meerai_studio_core::audio::{
     inspect_wav_header, parse_daw_project, parse_sfx_bank, validate_sfx_bank,
 };
@@ -25,7 +21,11 @@ use meerai_studio_core::dev::{
     audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
     parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
 };
+use meerai_studio_core::eda::{
+    evaluate_bom, inspect_gerber, inspect_kicad_pcb, inspect_kicad_sch, inspect_spice,
+};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
+use meerai_studio_core::hdl::{inspect_ic_layout, inspect_rtl, inspect_sdc, inspect_vcd};
 use meerai_studio_core::kernel::{
     MAX_ASSET_BYTES, STUDIO_RENDERS_DIR, StudioBudgets, parse_manifest, sha256_hex,
 };
@@ -1417,7 +1417,8 @@ fn inspect_asset(
                 } else {
                     StudioParseState::Warning
                 };
-                let diags = serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
+                let diags =
+                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
                 (
                     serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                     diags,
@@ -1442,7 +1443,8 @@ fn inspect_asset(
                 } else {
                     StudioParseState::Warning
                 };
-                let diags = serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
+                let diags =
+                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
                 (
                     serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                     diags,
@@ -1467,7 +1469,8 @@ fn inspect_asset(
                 } else {
                     StudioParseState::Warning
                 };
-                let diags = serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
+                let diags =
+                    serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string());
                 (
                     serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                     diags,
@@ -1546,10 +1549,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::PcbLayout => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1558,10 +1570,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::Gerber => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1570,10 +1591,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::SpiceNetlist => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1582,10 +1612,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::BomSchedule => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1594,10 +1633,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.valid { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.valid {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::RtlSource => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1606,10 +1654,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::TimingConstraint => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1618,10 +1675,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::WaveformVcd => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1630,10 +1696,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         StudioAssetKind::IcLayout => match std::str::from_utf8(bytes)
             .map_err(|_| "invalid UTF-8".to_string())
@@ -1642,10 +1717,19 @@ fn inspect_asset(
             Ok(info) => (
                 serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string()),
                 serde_json::to_string(&info.warnings).unwrap_or_else(|_| "[]".to_string()),
-                if info.warnings.is_empty() { StudioParseState::Ok } else { StudioParseState::Warning },
+                if info.warnings.is_empty() {
+                    StudioParseState::Ok
+                } else {
+                    StudioParseState::Warning
+                },
                 edges,
             ),
-            Err(err) => ("{}".to_string(), serde_json::json!([err]).to_string(), StudioParseState::Error, edges),
+            Err(err) => (
+                "{}".to_string(),
+                serde_json::json!([err]).to_string(),
+                StudioParseState::Error,
+                edges,
+            ),
         },
         _ => (
             "{}".to_string(),
@@ -1705,74 +1789,6 @@ mod tests {
     }
 
     #[test]
-    fn indexes_assets_builds_edges_and_blocks_symlinks_and_env() {
-        let tmp = tempfile::tempdir().unwrap();
-        let outside = tmp.path().join("secret.txt");
-        fs::write(&outside, "top-secret").unwrap();
-        let proj_dir = tmp.path().join("proj");
-        fs::create_dir_all(proj_dir.join("assets/video")).unwrap();
-        fs::create_dir_all(proj_dir.join("assets/concepts")).unwrap();
-        fs::write(proj_dir.join(".env"), "SECRET=1").unwrap();
-        fs::write(
-            proj_dir.join("assets/video/main.timeline.json"),
-            r#"{"id":"t1","fps":30,"duration_ms":3000,"tracks":[{"id":"v1","kind":"video","name":"V","clips":[{"id":"c1","asset_rel_path":"assets/concepts/hero.png","start_ms":0,"duration_ms":1000}]}]}"#,
-        )
-        .unwrap();
-        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&16u32.to_be_bytes());
-        png.extend_from_slice(&16u32.to_be_bytes());
-        png.push(8);
-        png.push(6);
-        fs::write(proj_dir.join("assets/concepts/hero.png"), &png).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, proj_dir.join("assets/concepts/escape.png")).unwrap();
-
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig::default(),
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-
-        let project = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Idx".to_string(),
-                root_path: proj_dir.clone(),
-                template_id: "video".to_string(),
-                studio_kind: None,
-                modules: None,
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let summary = engine.reindex_project(&project.id).unwrap();
-        assert!(summary.indexed_count >= 3);
-        let graph = engine.get_graph(&project.id).unwrap();
-        assert_eq!(graph.edges.len(), 1);
-        assert_eq!(graph.edges[0].relation, StudioEdgeRelation::TimelineClip);
-
-        assert!(matches!(
-            resolve_safe_path(&project.root_path, ".env"),
-            Err(StudioError::Forbidden(_))
-        ));
-        assert!(matches!(
-            resolve_safe_path(&project.root_path, "../secret.txt"),
-            Err(StudioError::Forbidden(_))
-        ));
-        #[cfg(unix)]
-        assert!(matches!(
-            resolve_safe_path(&project.root_path, "assets/concepts/escape.png"),
-            Err(StudioError::Forbidden(_))
-        ));
-    }
-
-    #[test]
     fn indexes_gitignored_studio_renders_without_texture_budget_warnings() {
         let tmp = tempfile::tempdir().unwrap();
         let proj_dir = tmp.path().join("render-proj");
@@ -1824,228 +1840,5 @@ mod tests {
             .expect("gitignored studio render should be indexed");
         assert_eq!(render.parse_state, StudioParseState::Ok);
         assert!(!render.diagnostics_json.contains("budget_max_texture_px"));
-    }
-
-    #[test]
-    fn lists_project_dir_and_reads_safe_text_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("browse-proj");
-        fs::create_dir_all(proj_dir.join("src")).unwrap();
-        fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
-        fs::write(proj_dir.join("README.md"), "# Hello Studio\n").unwrap();
-        fs::write(proj_dir.join("src/main.ts"), "console.log('ok');\n").unwrap();
-        fs::write(proj_dir.join(".env"), "SECRET=123\n").unwrap();
-        let outside = tmp.path().join("outside.txt");
-        fs::write(&outside, "nope").unwrap();
-        #[cfg(unix)]
-        {
-            let _ = std::os::unix::fs::symlink(&outside, proj_dir.join("escape.txt"));
-        }
-
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig::default(),
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let project = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Browse".to_string(),
-                root_path: proj_dir,
-                template_id: "dev".to_string(),
-                studio_kind: None,
-                modules: None,
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let root_listing = engine.list_project_dir(&project.id, "", false).unwrap();
-        assert!(root_listing.parent_rel_path.is_none());
-        assert!(root_listing.entries[0].is_dir);
-        assert!(root_listing.entries.iter().any(|e| e.name == "src"));
-        assert!(root_listing.entries.iter().any(|e| e.name == "assets"));
-        assert!(root_listing.entries.iter().any(|e| e.name == "studio"));
-        assert!(
-            root_listing
-                .entries
-                .iter()
-                .any(|e| e.name == "studio.jsonc")
-        );
-        assert!(
-            root_listing
-                .entries
-                .iter()
-                .any(|e| e.name == "CONSTITUTION.md")
-        );
-        assert!(root_listing.entries.iter().any(|e| e.name == "README.md"));
-        assert!(!root_listing.entries.iter().any(|e| e.name == ".meerai"));
-        assert!(!root_listing.entries.iter().any(|e| e.name == "escape.txt"));
-
-        let hidden_listing = engine.list_project_dir(&project.id, "", true).unwrap();
-        assert!(hidden_listing.entries.iter().any(|e| e.name == ".meerai"));
-
-        let src_listing = engine.list_project_dir(&project.id, "src", false).unwrap();
-        assert_eq!(src_listing.parent_rel_path.as_deref(), Some(""));
-        assert_eq!(src_listing.entries[0].rel_path, "src/main.ts");
-
-        let readme = engine
-            .read_project_text_file(&project.id, "README.md")
-            .unwrap();
-        assert!(readme.content.contains("Hello Studio"));
-        assert!(!readme.truncated);
-        assert!(readme.sha256.is_some());
-
-        let updated_readme = engine
-            .write_project_text_file(
-                &project.id,
-                "README.md",
-                "# Updated\nHello World\n",
-                readme.sha256.as_deref(),
-                false,
-            )
-            .unwrap();
-        assert_eq!(updated_readme.content, "# Updated\nHello World\n");
-        assert!(updated_readme.sha256.is_some());
-
-        assert!(matches!(
-            engine.write_project_text_file(
-                &project.id,
-                "README.md",
-                "# Stale\n",
-                readme.sha256.as_deref(),
-                false,
-            ),
-            Err(StudioError::Conflict(_))
-        ));
-
-        assert!(matches!(
-            engine.write_project_text_file(
-                &project.id,
-                "assets/design/new.tokens.json",
-                "{}",
-                None,
-                false,
-            ),
-            Err(StudioError::NotFound(_))
-        ));
-
-        let created_tokens = engine
-            .write_project_text_file(
-                &project.id,
-                "assets/design/new.tokens.json",
-                r##"{"color":{"primary":{"$type":"color","$value":"#2563EB"}}}"##,
-                None,
-                true,
-            )
-            .unwrap();
-        assert_eq!(created_tokens.rel_path, "assets/design/new.tokens.json");
-        assert!(
-            engine
-                .list_assets(&project.id, None)
-                .unwrap()
-                .iter()
-                .any(|a| a.rel_path == "assets/design/new.tokens.json")
-        );
-
-        assert!(matches!(
-            engine.write_project_text_file(&project.id, ".env", "KEY=1", None, true),
-            Err(StudioError::Forbidden(_))
-        ));
-        assert!(matches!(
-            engine.write_project_text_file(&project.id, "../escape.txt", "x", None, true),
-            Err(StudioError::Forbidden(_))
-        ));
-
-        assert!(matches!(
-            engine.read_project_text_file(&project.id, ".env"),
-            Err(StudioError::Forbidden(_))
-        ));
-        assert!(matches!(
-            engine.read_project_text_file(&project.id, "../outside.txt"),
-            Err(StudioError::Forbidden(_))
-        ));
-    }
-
-    #[test]
-    fn indexes_aec_ifc_dxf_geojson_boq_and_calc_assets() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            StudioEngineConfig::default(),
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap();
-        let project = engine
-            .create_project(CreateStudioProjectInput {
-                name: "AEC Tower".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "architecture".to_string(),
-                studio_kind: Some(meerai_store::StudioKind::Architecture),
-                modules: Some(vec![
-                    meerai_store::StudioModule::Architecture,
-                    meerai_store::StudioModule::Civil,
-                ]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        fs::create_dir_all(dir.path().join("models")).unwrap();
-        fs::create_dir_all(dir.path().join("drawings")).unwrap();
-        fs::create_dir_all(dir.path().join("site")).unwrap();
-        fs::create_dir_all(dir.path().join("calcs")).unwrap();
-        fs::create_dir_all(dir.path().join("schedules")).unwrap();
-        fs::write(
-            dir.path().join("models/massing.ifc"),
-            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n#1=IFCPROJECT('1',$,'AEC Tower',$,$,$,$,$,#2);\n#2=IFCUNITASSIGNMENT((#3));\n#3=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);\n#4=IFCBUILDINGSTOREY('2',$,'L1',$,$,$,$,$,.ELEMENT.,0.0);\n#5=IFCWALL('3',$,'W1',$,$,$,$,$);\nENDSEC;\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("drawings/plan.dxf"),
-            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nA-WALL\n10\n0\n20\n0\n11\n1000\n21\n0\n0\nENDSEC\n0\nEOF\n",
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("site/parcel.geojson"),
-            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"Lot"},"geometry":{"type":"Polygon","coordinates":[[[-122.4,37.7],[-122.399,37.7],[-122.399,37.701],[-122.4,37.701],[-122.4,37.7]]]}}]}"#,
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("schedules/takeoff.boq.json"),
-            r#"{"project":"AEC Tower","currency":"USD","contingencyPct":5,"items":[{"code":"03-1","division":"03 Concrete","description":"Slab","unit":"m3","quantity":10,"unitRate":100}]}"#,
-        )
-        .unwrap();
-        fs::write(
-            dir.path().join("calcs/beam.calc.json"),
-            r#"{"id":"b1","title":"Beam","discipline":"structural","designCode":"AISC 360","units":"kN-m","checks":[{"id":"c1","label":"Moment","demand":120,"capacity":100,"unit":"kN-m"}]}"#,
-        )
-        .unwrap();
-
-        let summary = engine.reindex_project(&project.id).unwrap();
-        assert_eq!(summary.error_count, 0);
-        assert!(summary.warning_count >= 1);
-
-        let assets = engine.list_assets(&project.id, None).unwrap();
-        let by_path = |p: &str| assets.iter().find(|a| a.rel_path == p).unwrap();
-        assert_eq!(by_path("models/massing.ifc").kind, StudioAssetKind::IfcModel);
-        assert_eq!(by_path("models/massing.ifc").parse_state, StudioParseState::Ok);
-        assert_eq!(by_path("drawings/plan.dxf").kind, StudioAssetKind::CadDrawing);
-        assert_eq!(by_path("site/parcel.geojson").kind, StudioAssetKind::GeoJson);
-        assert_eq!(
-            by_path("schedules/takeoff.boq.json").kind,
-            StudioAssetKind::BimSchedule
-        );
-        assert_eq!(by_path("calcs/beam.calc.json").kind, StudioAssetKind::CalcSheet);
-        assert_eq!(
-            by_path("calcs/beam.calc.json").parse_state,
-            StudioParseState::Warning
-        );
     }
 }

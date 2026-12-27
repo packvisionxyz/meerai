@@ -19,11 +19,11 @@ use meerai_studio_core::eda::{
     evaluate_bom, inspect_gerber, inspect_kicad_pcb, inspect_kicad_sch, inspect_spice,
     render_gerber_svg, render_kicad_pcb_svg,
 };
-use meerai_studio_core::hdl::{
-    inspect_ic_layout, inspect_rtl, inspect_sdc, inspect_vcd, render_vcd_svg,
-};
 use meerai_studio_core::extended::{
     parse_comic_book, parse_course_doc, validate_comic_book, validate_course_doc,
+};
+use meerai_studio_core::hdl::{
+    inspect_ic_layout, inspect_rtl, inspect_sdc, inspect_vcd, render_vcd_svg,
 };
 use serde_json::{Value, json};
 
@@ -109,13 +109,16 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_request_permission",
-                "Ask the operator to approve a project network host, standalone binary download into .meerai/bin/ (bun, uv, ffmpeg, rg, just), or project MCP server.",
+                "Request a network host, binary (curated install or host-installed), or MCP server; auto-escalates an active Change Request when blocking.",
                 json!({
                     "type": "object",
                     "properties": {
                         "kind": {"type": "string", "enum": ["network", "binary", "mcp"]},
                         "target": {"type": "string"},
-                        "reason": {"type": "string"}
+                        "reason": {"type": "string"},
+                        "change_request_id": {"type": "string"},
+                        "subtask_id": {"type": "string"},
+                        "blocking": {"type": "boolean"}
                     },
                     "required": ["kind", "target"]
                 }),
@@ -142,6 +145,7 @@ impl StudioToolset {
                         "model": {"type": "string"},
                         "output_rel_path": {"type": "string"},
                         "source_rel_path": {"type": "string"},
+                        "reference_paths": {"type": "array", "items": {"type": "string"}},
                         "size": {"type": "string"},
                         "voice": {"type": "string"}
                     },
@@ -399,12 +403,12 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_submit_cr_review",
-                "Submit an automated QA review verdict (approve or request_changes) for a change request.",
+                "Submit a QA review verdict (approve, request_changes, or escalate) for a change request.",
                 json!({
                     "type": "object",
                     "properties": {
                         "change_request_id": {"type": "string"},
-                        "verdict": {"type": "string", "enum": ["approve", "request_changes"]},
+                        "verdict": {"type": "string", "enum": ["approve", "request_changes", "escalate"]},
                         "summary": {"type": "string"},
                         "feedback": {"type": "array", "items": {"type": "string"}}
                     },
@@ -440,12 +444,31 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_escalate",
-                "Surface a blocking question or decision to Needs Review.",
+                "Escalate a blocking missing tool, MCP, media provider, asset, or decision on a Change Request to the operator and Director (skips QA).",
                 json!({
                     "type": "object",
                     "properties": {
                         "change_request_id": {"type": "string"},
-                        "message": {"type": "string"}
+                        "subtask_id": {"type": "string"},
+                        "category": {
+                            "type": "string",
+                            "enum": [
+                                "missing_tool",
+                                "missing_mcp",
+                                "missing_media_provider",
+                                "missing_asset",
+                                "missing_network",
+                                "decision",
+                                "other"
+                            ]
+                        },
+                        "message": {"type": "string"},
+                        "missing_items": {"type": "array", "items": {"type": "string"}},
+                        "suggested_fix": {"type": "string"},
+                        "prompt_text": {"type": "string"},
+                        "reference_paths": {"type": "array", "items": {"type": "string"}},
+                        "drop_path": {"type": "string"},
+                        "target": {"type": "string", "enum": ["operator", "director"]}
                     },
                     "required": ["message"]
                 }),
@@ -683,6 +706,47 @@ impl StudioToolset {
         }
 
         if self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Design)
+            || self.has_module(StudioModule::Motion)
+        {
+            defs.push(tool_def(
+                "studio_render_pixel_spec",
+                "Render an LLM-authored .pixelspec.json (pixels, shapes, palette, mirrors) into a sprite sheet PNG, .sprite.json, and .atlas.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "spec_rel_path": {"type": "string"},
+                        "spec": {"type": "object"},
+                        "output_dir": {"type": "string"}
+                    }
+                }),
+            ));
+            defs.push(tool_def(
+                "studio_extract_sprite_sheet",
+                "Extract a raw sprite strip PNG onto a clean pixel grid with pink-safe keying, auto-mirror, and QA metrics.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "source_rel_path": {"type": "string"},
+                        "cols": {"type": "integer"},
+                        "rows": {"type": "integer"},
+                        "target_cell_w": {"type": "integer"},
+                        "target_cell_h": {"type": "integer"},
+                        "key_hex": {"type": "string"},
+                        "fuzz_pct": {"type": "integer"},
+                        "auto_mirror": {"type": "boolean"},
+                        "perspective": {"type": "string", "enum": ["top_down_4dir", "iso_8dir", "side_2d"]},
+                        "binary_alpha": {"type": "boolean"},
+                        "add_outline": {"type": "boolean"},
+                        "output_dir": {"type": "string"}
+                    },
+                    "required": ["name", "source_rel_path", "cols", "rows", "target_cell_w", "target_cell_h"]
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Game)
             || self.has_module(StudioModule::Spatial3d)
             || self.has_module(StudioModule::Video)
             || self.has_module(StudioModule::Motion)
@@ -909,6 +973,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_handoff"
         | "studio_apply_codegen"
         | "studio_pack_atlas"
+        | "studio_render_pixel_spec"
+        | "studio_extract_sprite_sheet"
         | "studio_capture_turntable"
         | "studio_migrate_project" => EffectClass::Write,
         "studio_audio_bounce"
@@ -1022,19 +1088,164 @@ impl Toolset for StudioToolset {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let raw_subtask_id = parsed
+                        .get("subtask_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let blocking = parsed
+                        .get("blocking")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
                     let kind = meerai_store::StudioPermissionKind::parse(kind_raw)
                         .map_err(|e| e.to_string())?;
-                    self.engine
-                        .request_permission(
-                            &self.project_id,
-                            None,
-                            &self.role_id,
-                            kind,
-                            target,
-                            reason,
-                        )
-                        .map(|req| serde_json::to_value(req).unwrap_or(json!({})))
-                        .map_err(|e| e.to_string())
+                    if target.is_empty() {
+                        return Err(format!("{} target cannot be empty", kind.as_str()));
+                    }
+                    let is_non_curated_binary = kind == meerai_store::StudioPermissionKind::Binary
+                        && crate::binaries::find_binary_spec(&target.to_ascii_lowercase()).is_none();
+                    if is_non_curated_binary {
+                        if blocking {
+                            let reason_text = if reason.is_empty() {
+                                "required to complete the active task".to_string()
+                            } else {
+                                reason.to_string()
+                            };
+                            let payload = EscalationPayload {
+                                change_request_id: raw_cr_id,
+                                subtask_id: raw_subtask_id,
+                                category: Some(EscalationCategory::MissingTool),
+                                target: Some(EscalationTarget::Operator),
+                                message: format!(
+                                    "Missing host binary '{target}' (not a curated one-click install): {reason_text}"
+                                ),
+                                missing_items: vec![target.to_string()],
+                                suggested_fix: Some(format!(
+                                    "Install '{target}' on the host PATH or configure an alternative, then resume this Change Request."
+                                )),
+                                prompt_text: None,
+                                drop_path: None,
+                                reference_paths: Vec::new(),
+                            };
+                            let applied = self.apply_escalation(&payload, true);
+                            let mut val = json!({
+                                "curated": false,
+                                "permissionRequestCreated": false,
+                                "kind": "binary",
+                                "target": target,
+                                "escalated": applied.escalated,
+                                "summary": applied.summary,
+                            });
+                            insert_applied_escalation(&mut val, &applied);
+                            Ok(val)
+                        } else {
+                            Ok(json!({
+                                "ok": false,
+                                "curated": false,
+                                "permissionRequestCreated": false,
+                                "kind": "binary",
+                                "target": target,
+                                "escalated": false,
+                                "message": format!(
+                                    "'{target}' is not a curated one-click binary (bun, uv, ffmpeg, rg, just). Pass blocking: true or call studio_escalate if it blocks acceptance criteria."
+                                ),
+                            }))
+                        }
+                    } else {
+                        let req = self
+                            .engine
+                            .request_permission(
+                                &self.project_id,
+                                None,
+                                &self.role_id,
+                                kind,
+                                target,
+                                reason,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        let mut val = serde_json::to_value(&req).unwrap_or(json!({}));
+                        if blocking {
+                            let reason_text = if reason.is_empty() {
+                                "required to complete the active task".to_string()
+                            } else {
+                                reason.to_string()
+                            };
+                            let (category, message, suggested_fix) = match req.kind {
+                                meerai_store::StudioPermissionKind::Binary => (
+                                    EscalationCategory::MissingTool,
+                                    format!(
+                                        "Missing binary '{}': {reason_text}",
+                                        req.target
+                                    ),
+                                    format!(
+                                        "Approve '{}' in Needs Review -> Access to install it into .meerai/bin/, then resume this Change Request.",
+                                        req.target
+                                    ),
+                                ),
+                                meerai_store::StudioPermissionKind::Network => (
+                                    EscalationCategory::MissingNetwork,
+                                    format!(
+                                        "Blocked network host '{}': {reason_text}",
+                                        req.target
+                                    ),
+                                    format!(
+                                        "Approve '{}' in Needs Review -> Access to add it to the project network allowlist, then resume this Change Request.",
+                                        req.target
+                                    ),
+                                ),
+                                meerai_store::StudioPermissionKind::Mcp => (
+                                    EscalationCategory::MissingMcp,
+                                    format!(
+                                        "Missing MCP server '{}': {reason_text}",
+                                        req.target
+                                    ),
+                                    format!(
+                                        "Approve '{}' in Needs Review -> Access to enable and trust it (and allowlist it for role '{}' if needed), then resume this Change Request.",
+                                        req.target, self.role_id
+                                    ),
+                                ),
+                            };
+                            let payload = EscalationPayload {
+                                change_request_id: raw_cr_id,
+                                subtask_id: raw_subtask_id,
+                                category: Some(category),
+                                target: Some(EscalationTarget::Operator),
+                                message,
+                                missing_items: vec![req.target.clone()],
+                                suggested_fix: Some(suggested_fix),
+                                prompt_text: None,
+                                drop_path: None,
+                                reference_paths: Vec::new(),
+                            };
+                            let applied = self.apply_escalation(&payload, false);
+                            if let Some(obj) = val.as_object_mut() {
+                                obj.insert("escalated".to_string(), Value::Bool(applied.escalated));
+                            }
+                            insert_applied_escalation(&mut val, &applied);
+                            if !applied.escalated
+                                && !applied.ambiguous_change_requests.is_empty()
+                                && let Some(obj) = val.as_object_mut()
+                            {
+                                obj.insert(
+                                    "hint".to_string(),
+                                    Value::String(
+                                        "Multiple running Change Requests match this role; pass change_request_id to escalate the blocked ticket."
+                                            .to_string(),
+                                    ),
+                                );
+                            }
+                        } else if let Some(obj) = val.as_object_mut() {
+                            obj.insert("escalated".to_string(), Value::Bool(false));
+                        }
+                        Ok(val)
+                    }
                 }
                 "studio_migrate_project" => {
                     let apply = parsed
@@ -1940,27 +2151,115 @@ impl Toolset for StudioToolset {
                     Ok(json!({ "subtask": updated, "unlockedSubtaskIds": unlocked }))
                 }
                 "studio_escalate" => {
-                    let cr_id = parsed
+                    let raw_cr_id = parsed
                         .get("change_request_id")
                         .and_then(Value::as_str)
-                        .unwrap_or("project");
-                    let message = parsed.get("message").and_then(Value::as_str).unwrap_or("");
-                    let _ = self.engine.create_review(
-                        &self.project_id,
-                        cr_id,
-                        None,
-                        &format!("Escalation: {}", message.trim()),
-                        StudioReviewSeverity::Blocker,
-                        StudioAnchorKind::DesignNode,
-                        "{}",
-                    );
-                    self.engine
-                        .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
-                            project_id: self.project_id.clone(),
-                            change_request_id: cr_id.to_string(),
-                            status: "escalated".to_string(),
-                        });
-                    Ok(json!({ "escalated": true, "message": message }))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let raw_subtask_id = parsed
+                        .get("subtask_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let message = parsed
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if message.is_empty() {
+                        return Err("message is required".to_string());
+                    }
+                    let category = match parsed
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(raw) => Some(EscalationCategory::parse(raw)?),
+                        None => None,
+                    };
+                    let missing_items: Vec<String> = parsed
+                        .get("missing_items")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let suggested_fix = parsed
+                        .get("suggested_fix")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let prompt_text = parsed
+                        .get("prompt_text")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let drop_path = parsed
+                        .get("drop_path")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                    let reference_paths: Vec<String> = parsed
+                        .get("reference_paths")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let target = parsed
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .and_then(EscalationTarget::parse);
+                    let payload = EscalationPayload {
+                        change_request_id: raw_cr_id,
+                        subtask_id: raw_subtask_id,
+                        category,
+                        target,
+                        message: message.to_string(),
+                        missing_items,
+                        suggested_fix,
+                        prompt_text,
+                        drop_path,
+                        reference_paths,
+                    };
+                    let applied = self.apply_escalation(&payload, true);
+                    if let Some(cr_id) = applied.change_request_id {
+                        Ok(json!({
+                            "escalated": true,
+                            "changeRequestId": cr_id,
+                            "issueKey": applied.issue_key,
+                            "status": applied.cr_status,
+                            "verdict": applied.verdict,
+                            "summary": applied.summary,
+                            "message": payload.message,
+                            "dropPath": payload.drop_path,
+                            "referencePaths": payload.reference_paths,
+                            "promptText": payload.prompt_text,
+                            "nextStep": applied.next_step,
+                        }))
+                    } else {
+                        Ok(json!({
+                            "escalated": applied.escalated,
+                            "summary": applied.summary,
+                            "message": payload.message,
+                        }))
+                    }
                 }
                 "studio_reindex" => self
                     .engine
@@ -2061,9 +2360,10 @@ impl Toolset for StudioToolset {
                         Some(StudioReviewVerdict::ChangesRequested) => {
                             StudioReviewVerdict::ChangesRequested
                         }
-                        _ => {
+                        Some(StudioReviewVerdict::Escalated) => StudioReviewVerdict::Escalated,
+                        None => {
                             return Err(format!(
-                                "invalid verdict '{raw_verdict}'; expected 'approve' or 'request_changes'"
+                                "invalid verdict '{raw_verdict}'; expected 'approve', 'request_changes', or 'escalate'"
                             ));
                         }
                     };
@@ -2830,6 +3130,12 @@ impl Toolset for StudioToolset {
                         }))
                     }
                 }
+                "studio_render_pixel_spec" => {
+                    execute_render_pixel_spec(&self.engine, &self.project_id, &parsed)
+                }
+                "studio_extract_sprite_sheet" => {
+                    execute_extract_sprite_sheet(&self.engine, &self.project_id, &parsed)
+                }
                 "studio_generate_media" => {
                     execute_generate_media(&self.engine, &self.project_id, &parsed).await
                 }
@@ -2842,6 +3148,702 @@ impl Toolset for StudioToolset {
             Err(msg) => Ok(ToolOutput::Fail(msg)),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum EscalationCategory {
+    MissingTool,
+    MissingMcp,
+    MissingMediaProvider,
+    MissingAsset,
+    MissingNetwork,
+    Decision,
+    Other,
+}
+
+impl EscalationCategory {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "missing_tool" => Ok(Self::MissingTool),
+            "missing_mcp" => Ok(Self::MissingMcp),
+            "missing_media_provider" => Ok(Self::MissingMediaProvider),
+            "missing_asset" => Ok(Self::MissingAsset),
+            "missing_network" => Ok(Self::MissingNetwork),
+            "decision" => Ok(Self::Decision),
+            "other" => Ok(Self::Other),
+            _ => Err(format!("invalid escalation category '{raw}'")),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingTool => "missing_tool",
+            Self::MissingMcp => "missing_mcp",
+            Self::MissingMediaProvider => "missing_media_provider",
+            Self::MissingAsset => "missing_asset",
+            Self::MissingNetwork => "missing_network",
+            Self::Decision => "decision",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EscalationTarget {
+    Operator,
+    Director,
+}
+
+impl EscalationTarget {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "operator" => Some(Self::Operator),
+            "director" => Some(Self::Director),
+            _ => None,
+        }
+    }
+}
+
+struct EscalationPayload {
+    change_request_id: Option<String>,
+    subtask_id: Option<String>,
+    category: Option<EscalationCategory>,
+    target: Option<EscalationTarget>,
+    message: String,
+    missing_items: Vec<String>,
+    suggested_fix: Option<String>,
+    prompt_text: Option<String>,
+    drop_path: Option<String>,
+    reference_paths: Vec<String>,
+}
+
+enum ResolvedEscalationCr {
+    Matched(
+        Box<crate::board_store::StudioChangeRequest>,
+        Vec<crate::board_store::StudioCrSubtask>,
+    ),
+    Ambiguous(Vec<String>),
+    None,
+}
+
+struct AppliedEscalation {
+    change_request_id: Option<String>,
+    issue_key: Option<String>,
+    escalated: bool,
+    cr_status: Option<String>,
+    verdict: Option<String>,
+    summary: String,
+    ambiguous_change_requests: Vec<String>,
+    next_step: Option<String>,
+}
+
+fn insert_applied_escalation(val: &mut Value, applied: &AppliedEscalation) {
+    let Some(obj) = val.as_object_mut() else {
+        return;
+    };
+    if let Some(cr_id) = applied.change_request_id.as_deref() {
+        obj.insert(
+            "changeRequestId".to_string(),
+            Value::String(cr_id.to_string()),
+        );
+    }
+    if let Some(issue_key) = applied.issue_key.as_deref() {
+        obj.insert("issueKey".to_string(), Value::String(issue_key.to_string()));
+    }
+    if let Some(cr_status) = applied.cr_status.as_deref() {
+        obj.insert("crStatus".to_string(), Value::String(cr_status.to_string()));
+    }
+    if let Some(verdict) = applied.verdict.as_deref() {
+        obj.insert("verdict".to_string(), Value::String(verdict.to_string()));
+    }
+    if applied.escalated {
+        obj.insert(
+            "summary".to_string(),
+            Value::String(applied.summary.clone()),
+        );
+    }
+    if let Some(next_step) = applied.next_step.as_deref() {
+        obj.insert("nextStep".to_string(), Value::String(next_step.to_string()));
+    }
+    if !applied.ambiguous_change_requests.is_empty() {
+        obj.insert(
+            "ambiguousChangeRequests".to_string(),
+            json!(applied.ambiguous_change_requests),
+        );
+    }
+}
+
+impl StudioToolset {
+    fn resolve_escalation_cr(
+        &self,
+        raw_cr_id: Option<&str>,
+        raw_subtask_id: Option<&str>,
+    ) -> ResolvedEscalationCr {
+        let cr_id = raw_cr_id.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(id) = cr_id.filter(|id| *id != "project") {
+            let detail = match self.engine.get_change_request_detail(&self.project_id, id) {
+                Ok(detail) => Some(detail),
+                Err(crate::error::StudioError::NotFound(_)) => self
+                    .engine
+                    .list_change_requests(&self.project_id, None, None)
+                    .ok()
+                    .and_then(|list| {
+                        list.into_iter()
+                            .find(|c| c.id == id || c.issue_key.eq_ignore_ascii_case(id))
+                    })
+                    .and_then(|c| {
+                        self.engine
+                            .get_change_request_detail(&self.project_id, &c.id)
+                            .ok()
+                    }),
+                Err(_) => None,
+            };
+            return match detail {
+                Some((cr, subtasks)) => ResolvedEscalationCr::Matched(Box::new(cr), subtasks),
+                None => ResolvedEscalationCr::None,
+            };
+        }
+        if let Some(sid) = raw_subtask_id.map(str::trim).filter(|s| !s.is_empty()) {
+            let detail = self
+                .engine
+                .get_cr_subtask(&self.project_id, sid)
+                .ok()
+                .flatten()
+                .and_then(|st| {
+                    self.engine
+                        .get_change_request_detail(&self.project_id, &st.change_request_id)
+                        .ok()
+                });
+            return match detail {
+                Some((cr, subtasks)) => ResolvedEscalationCr::Matched(Box::new(cr), subtasks),
+                None => ResolvedEscalationCr::None,
+            };
+        }
+        if cr_id == Some("project") {
+            return ResolvedEscalationCr::None;
+        }
+        let Ok(in_progress) = self.engine.list_change_requests(
+            &self.project_id,
+            None,
+            Some(StudioChangeRequestStatus::InProgress),
+        ) else {
+            return ResolvedEscalationCr::None;
+        };
+        let mut matches = Vec::new();
+        for cr in in_progress {
+            let Ok(subtasks) = self.engine.list_cr_subtasks(&self.project_id, &cr.id) else {
+                continue;
+            };
+            let has_running_for_role = subtasks.iter().any(|s| {
+                s.kind != StudioSubtaskKind::Review
+                    && s.status == StudioSubtaskStatus::Running
+                    && s.role_id == self.role_id
+            });
+            if has_running_for_role {
+                matches.push((cr, subtasks));
+            }
+        }
+        match matches.len() {
+            1 => {
+                let (cr, subtasks) = matches.remove(0);
+                ResolvedEscalationCr::Matched(Box::new(cr), subtasks)
+            }
+            n if n > 1 => ResolvedEscalationCr::Ambiguous(
+                matches
+                    .into_iter()
+                    .map(|(cr, _)| {
+                        if cr.issue_key.is_empty() {
+                            cr.id
+                        } else {
+                            cr.issue_key
+                        }
+                    })
+                    .collect(),
+            ),
+            _ => ResolvedEscalationCr::None,
+        }
+    }
+
+    fn apply_escalation(
+        &self,
+        payload: &EscalationPayload,
+        allow_project_fallback: bool,
+    ) -> AppliedEscalation {
+        let mut summary = String::new();
+        if let Some(cat) = payload.category {
+            summary.push_str(&format!("[{}] ", cat.as_str()));
+        }
+        summary.push_str(&format!("Escalated by {}", self.role_id));
+        if payload.target == Some(EscalationTarget::Director) {
+            summary.push_str(" (to Director & operator)");
+        }
+        summary.push_str(&format!(": {}", payload.message));
+        if !payload.missing_items.is_empty() {
+            summary.push_str(&format!(" Missing: {}.", payload.missing_items.join(", ")));
+        }
+        if let Some(fix) = payload.suggested_fix.as_deref() {
+            summary.push_str(&format!(" Suggested fix: {fix}"));
+        }
+        if let Some(dp) = payload.drop_path.as_deref() {
+            summary.push_str(&format!(" Drop file at: {dp}."));
+        }
+        if !payload.reference_paths.is_empty() {
+            summary.push_str(&format!(
+                " References: {}.",
+                payload.reference_paths.join(", ")
+            ));
+        }
+        if let Some(pt) = payload.prompt_text.as_deref() {
+            summary.push_str(&format!(" Prompt: {pt}"));
+        }
+
+        match self.resolve_escalation_cr(
+            payload.change_request_id.as_deref(),
+            payload.subtask_id.as_deref(),
+        ) {
+            ResolvedEscalationCr::Matched(cr, subtasks) => {
+                let resolved_cr_id = cr.id.clone();
+                let _ = self.engine.store_update_change_request(
+                    &self.project_id,
+                    &resolved_cr_id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::InReview),
+                        column_id: Some(None),
+                        last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
+                        last_review_summary: Some(Some(summary.clone())),
+                        actor: Some(self.role_id.clone()),
+                        ..Default::default()
+                    },
+                );
+                let matched_st = payload
+                    .subtask_id
+                    .as_deref()
+                    .and_then(|sid| subtasks.iter().find(|s| s.id == sid))
+                    .or_else(|| {
+                        subtasks.iter().rev().find(|s| {
+                            s.kind != StudioSubtaskKind::Review
+                                && s.status == StudioSubtaskStatus::Running
+                                && s.role_id == self.role_id
+                        })
+                    });
+                let matched_job_id = matched_st.and_then(|s| s.job_id.clone());
+                let matched_subtask_id = matched_st.map(|s| s.id.clone());
+                if let Some(st) = matched_st {
+                    let _ = self.engine.update_cr_subtask(
+                        &self.project_id,
+                        &st.id,
+                        StudioCrSubtaskPatch {
+                            handoff_note: Some(Some(summary.clone())),
+                            actor: Some(self.role_id.clone()),
+                            ..Default::default()
+                        },
+                    );
+                }
+                self.engine.append_cr_log_for_task(
+                    &resolved_cr_id,
+                    "decision",
+                    &self.role_id,
+                    summary.clone(),
+                    matched_job_id,
+                    matched_subtask_id,
+                );
+                let _ = self.engine.store_append_cr_history(
+                    &self.project_id,
+                    &resolved_cr_id,
+                    &self.role_id,
+                    "escalated",
+                    &summary,
+                );
+                let _ = self.engine.create_review(
+                    &self.project_id,
+                    &resolved_cr_id,
+                    None,
+                    &format!("Escalation: {summary}"),
+                    StudioReviewSeverity::Blocker,
+                    StudioAnchorKind::DesignNode,
+                    "{}",
+                );
+                self.engine
+                    .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
+                        project_id: self.project_id.clone(),
+                        change_request_id: resolved_cr_id.clone(),
+                        status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+                    });
+                AppliedEscalation {
+                    change_request_id: Some(resolved_cr_id),
+                    issue_key: Some(cr.issue_key),
+                    escalated: true,
+                    cr_status: Some("in_review".to_string()),
+                    verdict: Some("escalated".to_string()),
+                    summary,
+                    ambiguous_change_requests: Vec::new(),
+                    next_step: Some(
+                        "Stop working on this blocked deliverable; summarize the blocker clearly for the operator/Director."
+                            .to_string(),
+                    ),
+                }
+            }
+            ResolvedEscalationCr::Ambiguous(keys) if !allow_project_fallback => AppliedEscalation {
+                change_request_id: None,
+                issue_key: None,
+                escalated: false,
+                cr_status: None,
+                verdict: None,
+                summary,
+                ambiguous_change_requests: keys,
+                next_step: None,
+            },
+            ResolvedEscalationCr::Ambiguous(_) | ResolvedEscalationCr::None => {
+                if allow_project_fallback {
+                    let cr_id = payload
+                        .change_request_id
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("project");
+                    let _ = self.engine.create_review(
+                        &self.project_id,
+                        cr_id,
+                        None,
+                        &format!("Escalation: {summary}"),
+                        StudioReviewSeverity::Blocker,
+                        StudioAnchorKind::DesignNode,
+                        "{}",
+                    );
+                    self.engine
+                        .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
+                            project_id: self.project_id.clone(),
+                            change_request_id: cr_id.to_string(),
+                            status: "escalated".to_string(),
+                        });
+                    AppliedEscalation {
+                        change_request_id: None,
+                        issue_key: None,
+                        escalated: true,
+                        cr_status: None,
+                        verdict: None,
+                        summary,
+                        ambiguous_change_requests: Vec::new(),
+                        next_step: None,
+                    }
+                } else {
+                    AppliedEscalation {
+                        change_request_id: None,
+                        issue_key: None,
+                        escalated: false,
+                        cr_status: None,
+                        verdict: None,
+                        summary,
+                        ambiguous_change_requests: Vec::new(),
+                        next_step: None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sanitize_sprite_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(format!("invalid sprite name '{raw}'"));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn resolve_sprite_output_dir(
+    root: &str,
+    raw_dir: Option<&str>,
+) -> Result<(String, std::path::PathBuf), String> {
+    let rel = raw_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("assets/sprites")
+        .trim_end_matches('/');
+    if rel.contains("..") || rel.starts_with('/') {
+        return Err("output_dir escapes project root".to_string());
+    }
+    let dir_path = std::path::Path::new(root).join(rel);
+    if let Ok(safe) = crate::indexer::resolve_safe_path(root, rel) {
+        return Ok((rel.to_string(), safe.path));
+    }
+    Ok((rel.to_string(), dir_path))
+}
+
+fn execute_render_pixel_spec(
+    engine: &StudioEngine,
+    project_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    use meerai_studio_core::sprite::{PixelSpec, render_pixel_spec};
+
+    let project = engine.get_project(project_id).map_err(|e| e.to_string())?;
+    let spec_rel_arg = args
+        .get("spec_rel_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (spec, saved_inline_json) = if let Some(rel) = spec_rel_arg {
+        let safe = crate::indexer::resolve_safe_path(&project.root_path, rel)
+            .map_err(|e| e.to_string())?;
+        let raw = std::fs::read_to_string(&safe.path).map_err(|e| e.to_string())?;
+        let parsed: PixelSpec =
+            meerai_studio_core::kernel::parse_jsonc(&raw).map_err(|e| e.to_string())?;
+        (parsed, None)
+    } else if let Some(inline) = args.get("spec") {
+        let parsed: PixelSpec = serde_json::from_value(inline.clone())
+            .map_err(|e| format!("invalid pixel spec: {e}"))?;
+        let pretty = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
+        (parsed, Some(pretty))
+    } else {
+        return Err("either spec_rel_path or spec is required".to_string());
+    };
+
+    let name = sanitize_sprite_name(&spec.name)?;
+    let (dir_rel, dir_path) = resolve_sprite_output_dir(
+        &project.root_path,
+        args.get("output_dir").and_then(Value::as_str),
+    )?;
+    let out = render_pixel_spec(&spec).map_err(|e| e.to_string())?;
+    let png = meerai_studio_render::encode_rgba8_png(out.width, out.height, &out.rgba8);
+    let png_rel = format!("{dir_rel}/{name}.png");
+    let json_rel = format!("{dir_rel}/{name}.sprite.json");
+    let atlas_rel = format!("{dir_rel}/{name}.atlas");
+    std::fs::create_dir_all(&dir_path).map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(&dir_path.join(format!("{name}.png")), &png)
+        .map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(
+        &dir_path.join(format!("{name}.sprite.json")),
+        out.sprite_json.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(
+        &dir_path.join(format!("{name}.atlas")),
+        out.libgdx_atlas.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    let spec_path = if let Some(pretty) = saved_inline_json {
+        let rel = format!("{dir_rel}/{name}.pixelspec.json");
+        crate::scaffold::write_file_atomic(
+            &dir_path.join(format!("{name}.pixelspec.json")),
+            pretty.as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        Some(rel)
+    } else {
+        spec_rel_arg.map(ToOwned::to_owned)
+    };
+    let _ = engine.reindex_project(project_id);
+    Ok(json!({
+        "ok": true,
+        "artSource": "pixelspec",
+        "pngPath": png_rel,
+        "spriteJsonPath": json_rel,
+        "atlasPath": atlas_rel,
+        "specPath": spec_path,
+        "width": out.width,
+        "height": out.height,
+        "cols": out.cols,
+        "rows": out.rows,
+        "cellW": out.cell_w,
+        "cellH": out.cell_h,
+        "frameCount": out.frame_names.len(),
+    }))
+}
+
+fn execute_extract_sprite_sheet(
+    engine: &StudioEngine,
+    project_id: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    use meerai_studio_core::sprite::{
+        SpriteExtractOptions, SpritePerspective, extract_sprite_sheet, parse_hex_rgb,
+    };
+
+    let name = sanitize_sprite_name(args.get("name").and_then(Value::as_str).unwrap_or(""))?;
+    let source_rel = args
+        .get("source_rel_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if source_rel.is_empty() {
+        return Err("source_rel_path is required".to_string());
+    }
+    let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let target_cell_w = args
+        .get("target_cell_w")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let target_cell_h = args
+        .get("target_cell_h")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as u32;
+    let key_rgb = match args
+        .get("key_hex")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(hex) => Some(parse_hex_rgb(hex).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let perspective = match args
+        .get("perspective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(SpritePerspective::parse(raw).map_err(|e| e.to_string())?),
+        None => None,
+    };
+    let opts = SpriteExtractOptions {
+        cols,
+        rows,
+        target_cell_w,
+        target_cell_h,
+        key_rgb,
+        fuzz_pct: args.get("fuzz_pct").and_then(Value::as_u64).unwrap_or(28) as u8,
+        auto_mirror: args
+            .get("auto_mirror")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        perspective,
+        binary_alpha: args
+            .get("binary_alpha")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        add_outline: args
+            .get("add_outline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+
+    let project = engine.get_project(project_id).map_err(|e| e.to_string())?;
+    let safe_src = crate::indexer::resolve_safe_path(&project.root_path, source_rel)
+        .map_err(|e| e.to_string())?;
+    let src_bytes = std::fs::read(&safe_src.path).map_err(|e| e.to_string())?;
+    let (src_w, src_h, src_rgba) = crate::sprite_png::decode_png_rgba8(&src_bytes)?;
+    let out =
+        extract_sprite_sheet(src_w, src_h, &src_rgba, &name, &opts).map_err(|e| e.to_string())?;
+    let (dir_rel, dir_path) = resolve_sprite_output_dir(
+        &project.root_path,
+        args.get("output_dir").and_then(Value::as_str),
+    )?;
+    let png = meerai_studio_render::encode_rgba8_png(out.width, out.height, &out.rgba8);
+    let png_rel = format!("{dir_rel}/{name}.png");
+    let json_rel = format!("{dir_rel}/{name}.sprite.json");
+    let atlas_rel = format!("{dir_rel}/{name}.atlas");
+    std::fs::create_dir_all(&dir_path).map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(&dir_path.join(format!("{name}.png")), &png)
+        .map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(
+        &dir_path.join(format!("{name}.sprite.json")),
+        out.sprite_json.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    crate::scaffold::write_file_atomic(
+        &dir_path.join(format!("{name}.atlas")),
+        out.libgdx_atlas.as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = engine.reindex_project(project_id);
+    Ok(json!({
+        "ok": true,
+        "artSource": "extracted",
+        "pngPath": png_rel,
+        "spriteJsonPath": json_rel,
+        "atlasPath": atlas_rel,
+        "metrics": out.metrics,
+    }))
+}
+
+fn infer_image_mime(rel_path: &str) -> &'static str {
+    let lower = rel_path.to_ascii_lowercase();
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
+fn load_media_reference_images(
+    root: &str,
+    args: &Value,
+) -> Result<Vec<(String, &'static str, Vec<u8>)>, String> {
+    let mut paths = Vec::new();
+    if let Some(src) = args
+        .get("source_rel_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        paths.push(src.to_string());
+    }
+    if let Some(arr) = args.get("reference_paths").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                && !paths.iter().any(|p| p == s)
+            {
+                paths.push(s.to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for rel in paths.into_iter().take(4) {
+        let safe = crate::indexer::resolve_safe_path(root, &rel).map_err(|e| e.to_string())?;
+        let bytes = std::fs::read(&safe.path).map_err(|e| e.to_string())?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err(format!("reference image '{rel}' exceeds 10 MiB limit"));
+        }
+        out.push((rel.clone(), infer_image_mime(&rel), bytes));
+    }
+    Ok(out)
+}
+
+fn build_multipart_image_edit(
+    boundary: &str,
+    model: &str,
+    prompt: &str,
+    size: &str,
+    refs: &[(String, &'static str, Vec<u8>)],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (field, val) in [("model", model), ("prompt", prompt), ("size", size)] {
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{val}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    let field_name = if refs.len() > 1 { "image[]" } else { "image" };
+    for (idx, (rel, mime, bytes)) in refs.iter().enumerate() {
+        let fname = std::path::Path::new(rel)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("ref.png");
+        let name = if refs.len() > 1 {
+            format!("ref{idx}_{fname}")
+        } else {
+            fname.to_string()
+        };
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    body
 }
 
 async fn execute_generate_media(
@@ -2884,7 +3886,7 @@ async fn execute_generate_media(
             "configured": false,
             "modality": modality,
             "message": format!(
-                "No media provider with an API key is configured for modality '{modality}'. You can generate procedural Three.js/GLTF/SVG/Canvas/WGSL/WAV assets directly with code-write_file and code-shell, or ask the operator to configure a provider in Studio Settings -> Media Providers."
+                "No media provider with an API key is configured for modality '{modality}'. Generate procedural Three.js/GLTF/SVG/Canvas/WGSL/WAV assets via code-write_file/code-shell, or if procedural output cannot meet acceptance criteria, call studio_escalate with category 'missing_media_provider'."
             )
         }));
     };
@@ -2925,39 +3927,101 @@ async fn execute_generate_media(
             _ => "gpt-image-1",
         });
     let client = reqwest::Client::new();
-    let (url, body) = match modality.as_str() {
-        "image" => (
-            format!("{base_url}/images/generations"),
-            json!({
-                "model": model,
-                "prompt": prompt,
-                "size": args.get("size").and_then(Value::as_str).unwrap_or("1024x1024"),
-            }),
-        ),
-        "tts" => (
-            format!("{base_url}/audio/speech"),
-            json!({
-                "model": model,
-                "input": prompt,
-                "voice": args.get("voice").and_then(Value::as_str).unwrap_or("alloy"),
-            }),
-        ),
-        _ => (
-            base_url.to_string(),
-            json!({
-                "modality": modality,
-                "model": model,
-                "prompt": prompt,
-            }),
-        ),
+    let is_gemini = modality == "image"
+        && (base_url.contains("generativelanguage.googleapis.com")
+            || model.starts_with("gemini-")
+            || model.starts_with("nano-banana")
+            || provider.id.contains("gemini")
+            || provider.id.contains("nano-banana"));
+    let refs = if modality == "image" {
+        load_media_reference_images(&project.root_path, args)?
+    } else {
+        Vec::new()
     };
-    let resp = client
-        .post(&url)
-        .bearer_auth(&api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("media provider request failed: {e}"))?;
+
+    let resp = if is_gemini {
+        let mut parts: Vec<Value> = refs
+            .iter()
+            .map(|(_, mime, raw)| {
+                json!({
+                    "inlineData": {
+                        "mimeType": mime,
+                        "data": base64::engine::general_purpose::STANDARD.encode(raw),
+                    }
+                })
+            })
+            .collect();
+        parts.push(json!({ "text": prompt }));
+        let gemini_base = if base_url.contains("generativelanguage.googleapis.com") {
+            base_url
+        } else {
+            "https://generativelanguage.googleapis.com/v1beta"
+        };
+        let url = format!("{gemini_base}/models/{model}:generateContent");
+        let body = json!({
+            "contents": [{ "parts": parts }],
+            "generationConfig": { "responseModalities": ["IMAGE", "TEXT"] },
+        });
+        client
+            .post(&url)
+            .header("x-goog-api-key", &api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("media provider request failed: {e}"))?
+    } else if modality == "image" && !refs.is_empty() {
+        let boundary = format!("meerai-boundary-{}", meerai_core::env::now_millis());
+        let size = args
+            .get("size")
+            .and_then(Value::as_str)
+            .unwrap_or("1024x1024");
+        let payload = build_multipart_image_edit(&boundary, model, prompt, size, &refs);
+        client
+            .post(format!("{base_url}/images/edits"))
+            .bearer_auth(&api_key)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(payload)
+            .send()
+            .await
+            .map_err(|e| format!("media provider request failed: {e}"))?
+    } else {
+        let (url, body) = match modality.as_str() {
+            "image" => (
+                format!("{base_url}/images/generations"),
+                json!({
+                    "model": model,
+                    "prompt": prompt,
+                    "size": args.get("size").and_then(Value::as_str).unwrap_or("1024x1024"),
+                }),
+            ),
+            "tts" => (
+                format!("{base_url}/audio/speech"),
+                json!({
+                    "model": model,
+                    "input": prompt,
+                    "voice": args.get("voice").and_then(Value::as_str).unwrap_or("alloy"),
+                }),
+            ),
+            _ => (
+                base_url.to_string(),
+                json!({
+                    "modality": modality,
+                    "model": model,
+                    "prompt": prompt,
+                }),
+            ),
+        };
+        client
+            .post(&url)
+            .bearer_auth(&api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("media provider request failed: {e}"))?
+    };
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
@@ -2974,10 +4038,19 @@ async fn execute_generate_media(
             .json()
             .await
             .map_err(|e| format!("invalid JSON from media provider: {e}"))?;
-        let b64 = payload
-            .pointer("/data/0/b64_json")
-            .or_else(|| payload.get("b64_json"))
-            .and_then(Value::as_str);
+        let gemini_b64 = payload
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+            .and_then(|parts| {
+                parts.iter().find_map(|part| {
+                    part.pointer("/inlineData/data")
+                        .or_else(|| part.pointer("/inline_data/data"))
+                        .and_then(Value::as_str)
+                })
+            });
+        let b64 = gemini_b64
+            .or_else(|| payload.pointer("/data/0/b64_json").and_then(Value::as_str))
+            .or_else(|| payload.get("b64_json").and_then(Value::as_str));
         if let Some(encoded) = b64 {
             let raw = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
@@ -3140,576 +4213,6 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn links_enforce_read_only_root_and_sha_and_reviews_round_trip() {
-        let dir_a = tempfile::tempdir().unwrap();
-        let dir_b = tempfile::tempdir().unwrap();
-        let design_dir = dir_b.path().join("assets/design");
-        fs::create_dir_all(&design_dir).unwrap();
-        let token_path = design_dir.join("tokens.json");
-        let token_bytes = br#"{"color":"ok"}"#;
-        fs::write(&token_path, token_bytes).unwrap();
-        let outside_path = dir_b.path().join("secret.txt");
-        fs::write(&outside_path, b"nope").unwrap();
-
-        let engine = test_engine();
-        let proj_a = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Game A".to_string(),
-                root_path: dir_a.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let proj_b = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Design B".to_string(),
-                root_path: dir_b.path().to_path_buf(),
-                template_id: "design".to_string(),
-                studio_kind: Some(StudioKind::Design),
-                modules: Some(vec![StudioModule::Design]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        assert!(
-            engine
-                .create_project_link(
-                    &proj_a.id,
-                    &proj_a.id,
-                    "self",
-                    vec!["assets".to_string()],
-                    None,
-                )
-                .is_err()
-        );
-
-        let good_sha = sha256_hex(token_bytes);
-        let link = engine
-            .create_project_link(
-                &proj_a.id,
-                &proj_b.id,
-                "brand",
-                vec!["assets/design".to_string()],
-                Some(good_sha),
-            )
-            .unwrap();
-        assert!(link.read_only);
-        assert_eq!(
-            engine
-                .read_linked_asset_readonly(&proj_a.id, "brand", "assets/design/tokens.json")
-                .unwrap(),
-            token_bytes
-        );
-        assert!(
-            engine
-                .read_linked_asset_readonly(&proj_a.id, "brand", "secret.txt")
-                .is_err()
-        );
-        assert!(
-            engine
-                .read_linked_asset_readonly(&proj_a.id, "brand", "assets/design/../secret.txt")
-                .is_err()
-        );
-
-        fs::write(&token_path, br#"{"color":"tampered"}"#).unwrap();
-        assert!(
-            engine
-                .read_linked_asset_readonly(&proj_a.id, "brand", "assets/design/tokens.json")
-                .is_err()
-        );
-
-        engine
-            .store()
-            .studio()
-            .upsert_asset(meerai_store::UpsertStudioAsset {
-                id: "asset-1".to_string(),
-                project_id: proj_a.id.clone(),
-                rel_path: "assets/hero.png".to_string(),
-                kind: meerai_store::StudioAssetKind::Concept,
-                content_sha256: "sha-1".to_string(),
-                size_bytes: 16,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: meerai_store::StudioParseState::Ok,
-            })
-            .unwrap();
-
-        let rev = engine
-            .create_review(
-                &proj_a.id,
-                "asset-1",
-                None,
-                "Check rim light",
-                StudioReviewSeverity::Major,
-                StudioAnchorKind::Camera3d,
-                r#"{"yaw":30}"#,
-            )
-            .unwrap();
-        let rev = engine
-            .update_review_status(&proj_a.id, &rev.id, StudioReviewStatus::ChangesRequested)
-            .unwrap();
-        assert_eq!(rev.status, StudioReviewStatus::ChangesRequested);
-        engine
-            .add_review_comment(&proj_a.id, &rev.id, StudioAuthorKind::Operator, "Fix seam.")
-            .unwrap();
-        assert_eq!(
-            engine
-                .list_review_comments(&proj_a.id, &rev.id)
-                .unwrap()
-                .len(),
-            1
-        );
-
-        let diff = engine
-            .diff_snapshots_rgba8(&proj_a.id, 2, 2, &[0; 16], &[255; 16], 5)
-            .unwrap();
-        assert_eq!(diff.changed_pixels, 4);
-    }
-
-    #[test]
-    fn toolset_filters_by_active_modules_and_wraps_lazy() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Comic".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "comic_story".to_string(),
-                studio_kind: Some(StudioKind::ComicStory),
-                modules: Some(vec![StudioModule::ComicStory]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let ts = StudioToolset::new(engine.clone(), &proj.id);
-        assert!(ts.contain("studio_reindex"));
-        assert!(ts.contain("studio_comic_validate"));
-        assert!(!ts.contain("studio_spine_eval"));
-        assert!(!ts.contain("studio_audio_bounce"));
-        for def in ts.definition() {
-            assert!(
-                def.description.len() <= 160,
-                "description too long for {}",
-                def.name
-            );
-        }
-
-        let lazy = studio_lazy_toolset(engine, &proj.id);
-        assert_eq!(lazy.name(), "studio");
-    }
-
-    #[tokio::test]
-    async fn aec_tools_are_module_gated_and_available_in_read_only_mode() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Bridge Study".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "civil".to_string(),
-                studio_kind: Some(StudioKind::Civil),
-                modules: Some(vec![StudioModule::Civil]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        std::fs::create_dir_all(dir.path().join("drawings")).unwrap();
-        std::fs::write(
-            dir.path().join("drawings/site.dxf"),
-            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nC-ROAD\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n",
-        )
-        .unwrap();
-
-        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
-        for name in [
-            "studio_inspect_ifc",
-            "studio_inspect_dxf",
-            "studio_inspect_geojson",
-            "studio_evaluate_boq",
-            "studio_evaluate_calc_sheet",
-        ] {
-            assert!(ro.contain(name), "missing {name} in read-only AEC toolset");
-        }
-        assert!(!ro.contain("studio_capture_turntable"));
-        for def in ro.definition() {
-            assert!(
-                def.description.len() <= 160,
-                "description too long for {}",
-                def.name
-            );
-        }
-
-        let res = ro
-            .invoke(
-                "studio_inspect_dxf",
-                r#"{"rel_path":"drawings/site.dxf","include_svg":true}"#,
-            )
-            .await
-            .unwrap();
-        let payload: Value = match res {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(payload["inspection"]["units"], "m");
-        assert!(payload["svg"].as_str().unwrap().contains("<svg"));
-    }
-
-    #[tokio::test]
-    async fn product_manager_board_tools_manage_milestones_and_change_requests() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "PM Board".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ts = StudioToolset::new(engine.clone(), &proj.id);
-
-        let created_ms = ts
-            .invoke(
-                "studio_create_milestone",
-                &json!({
-                    "title": "Alpha Slice",
-                    "description": "Core playable loop",
-                    "sort_order": 1
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let ms_json: Value = match created_ms {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        let ms_id = ms_json["milestone"]["id"].as_str().unwrap();
-
-        let updated_ms = ts
-            .invoke(
-                "studio_update_milestone",
-                &json!({
-                    "milestone_id": ms_id,
-                    "title": "Alpha Slice v2",
-                    "status": "active"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(updated_ms, ToolOutput::Text(s) if s.contains("Alpha Slice v2")));
-
-        let plan_out = ts
-            .invoke(
-                "studio_plan_change_request",
-                &json!({
-                    "milestone_id": ms_id,
-                    "title": "Player movement",
-                    "brief": "Add WASD controls",
-                    "acceptance_criteria": ["Player moves smoothly"]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let plan_json: Value = match plan_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
-
-        let updated_cr = ts
-            .invoke(
-                "studio_update_change_request",
-                &json!({
-                    "change_request_id": cr_id,
-                    "status": "in_progress"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(updated_cr, ToolOutput::Text(s) if s.contains("in_progress")));
-
-        let board_out = ts
-            .invoke(
-                "studio_list_board",
-                &json!({ "milestone_id": ms_id }).to_string(),
-            )
-            .await
-            .unwrap();
-        let board_json: Value = match board_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(board_json["milestones"].as_array().unwrap().len(), 1);
-        assert_eq!(board_json["changeRequests"].as_array().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn director_delegation_enforces_deps_publishes_edges_and_handoff_unlocks() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Collab".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        engine
-            .store()
-            .studio()
-            .upsert_asset(meerai_store::UpsertStudioAsset {
-                id: "src-concept".to_string(),
-                project_id: proj.id.clone(),
-                rel_path: "concepts/hero.png".to_string(),
-                kind: meerai_store::StudioAssetKind::Concept,
-                content_sha256: "sha".to_string(),
-                size_bytes: 10,
-                metadata_json: "{}".to_string(),
-                diagnostics_json: "[]".to_string(),
-                thumbnail_rel_path: None,
-                parse_state: meerai_store::StudioParseState::Ok,
-            })
-            .unwrap();
-
-        let ts = StudioToolset::new(engine.clone(), &proj.id);
-        let plan_out = ts
-            .invoke(
-                "studio_plan_change_request",
-                &json!({
-                    "title": "Hero asset pipeline",
-                    "brief": "Concept then model",
-                    "subtasks": [
-                        { "id": "st-concept", "role_id": "artist-2d", "title": "Concept", "prompt_text": "Draw hero" },
-                        { "id": "st-model", "role_id": "artist-3d", "title": "Model", "prompt_text": "Build GLB", "depends_on": ["st-concept"] }
-                    ]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let plan_json: Value = match plan_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
-
-        let blocked = ts
-            .invoke(
-                "studio_assign_worker",
-                &json!({ "change_request_id": cr_id, "subtask_id": "st-model" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(blocked, ToolOutput::Fail(msg) if msg.contains("blocked")));
-
-        let pub_out = ts
-            .invoke(
-                "studio_publish_deliverable",
-                &json!({
-                    "subtask_id": "st-concept",
-                    "output_paths": ["assets/hero_sheet.png"],
-                    "source_asset_id": "src-concept",
-                    "handoff_note": "Sheet ready"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(pub_out, ToolOutput::Text(_)));
-        let edges = engine
-            .store()
-            .studio()
-            .list_edges_from_asset("src-concept")
-            .unwrap();
-        assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].to_rel_path, "assets/hero_sheet.png");
-
-        let handoff_out = ts
-            .invoke(
-                "studio_handoff",
-                &json!({
-                    "subtask_id": "st-concept",
-                    "handoff_note": "Ready for 3D"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let handoff_json: Value = match handoff_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(handoff_json["unlockedSubtaskIds"], json!(["st-model"]));
-    }
-
-    #[tokio::test]
-    async fn assign_worker_captures_base_checkpoint_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "CheckpointAssign".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-
-        let ts = StudioToolset::new(engine.clone(), &proj.id).with_role_id("director");
-        let plan_out = ts
-            .invoke(
-                "studio_plan_change_request",
-                &json!({
-                    "title": "Audio pass",
-                    "brief": "Add SFX and music",
-                    "subtasks": [
-                        { "id": "st-1", "role_id": "audio-designer", "title": "SFX", "prompt_text": "Add SFX" },
-                        { "id": "st-2", "role_id": "composer", "title": "Music", "prompt_text": "Add music" }
-                    ]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let plan_json: Value = match plan_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
-
-        let first = ts
-            .invoke(
-                "studio_assign_worker",
-                &json!({
-                    "change_request_id": cr_id,
-                    "subtask_id": "st-1",
-                    "approved_by_operator": true
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(first, ToolOutput::Text(_)));
-
-        let (cr_after_first, _) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
-        let first_cp_id = cr_after_first
-            .base_checkpoint_id
-            .expect("expected base_checkpoint_id after first dispatch");
-        let checkpoints = engine.list_checkpoints(&proj.id, 10).unwrap();
-        assert!(checkpoints.iter().any(|cp| cp.id == first_cp_id));
-
-        let second = ts
-            .invoke(
-                "studio_assign_worker",
-                &json!({
-                    "change_request_id": cr_id,
-                    "subtask_id": "st-2",
-                    "approved_by_operator": true
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(second, ToolOutput::Text(_)));
-
-        let (cr_after_second, _) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
-        assert_eq!(
-            cr_after_second.base_checkpoint_id.as_deref(),
-            Some(first_cp_id.as_str())
-        );
-    }
-
-    #[tokio::test]
-    async fn studio_inspect_3d_and_generate_media_fallback() {
-        let tmp = tempfile::tempdir().unwrap();
-        let proj_dir = tmp.path().join("media-proj");
-        std::fs::create_dir_all(proj_dir.join("assets/models")).unwrap();
-        let total_len: u32 = 64;
-        let json_body = br#"{"asset":{"version":"2.0"}}"#;
-        let chunk_len = total_len - 20;
-        let mut glb = Vec::with_capacity(total_len as usize);
-        glb.extend_from_slice(b"glTF");
-        glb.extend_from_slice(&2u32.to_le_bytes());
-        glb.extend_from_slice(&total_len.to_le_bytes());
-        glb.extend_from_slice(&chunk_len.to_le_bytes());
-        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-        glb.extend_from_slice(json_body);
-        glb.resize(total_len as usize, 0x20);
-        std::fs::write(proj_dir.join("assets/models/cube.glb"), glb).unwrap();
-
-        let store = meerai_store::Store::open(":memory:").unwrap();
-        let engine = StudioEngine::new(
-            crate::StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(tmp.path().join("data")),
-            },
-            store,
-            std::sync::Arc::new(DummyOpener),
-            meerai_host::SessionRegistry::new(),
-            std::sync::Arc::new(meerai_common::secrets::MemorySecretStore::new()),
-        )
-        .unwrap();
-        let project = engine
-            .create_project(crate::CreateStudioProjectInput {
-                name: "Media".to_string(),
-                root_path: proj_dir,
-                template_id: "game".to_string(),
-                studio_kind: None,
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ts = StudioToolset::new(engine, project.id);
-
-        let inspect = ts
-            .invoke(
-                "studio_inspect_3d",
-                &json!({ "rel_path": "assets/models/cube.glb" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(inspect, ToolOutput::Text(ref s) if s.contains("mesh")));
-
-        let gen_out = ts
-            .invoke(
-                "studio_generate_media",
-                &json!({
-                    "modality": "image",
-                    "prompt": "sci-fi crate icon"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(
-            gen_out,
-            ToolOutput::Text(ref s)
-                if s.contains("procedural") || s.contains("not configured") || s.contains("configured")
-        ));
-    }
-
     #[tokio::test]
     async fn readonly_toolset_allows_review_pins_and_snapshots_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -3789,293 +4292,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn submit_cr_review_resolves_issue_key_and_normalizes_feedback() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Submit Review".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Dev]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let cr = engine
-            .create_change_request(&proj.id, None, "Add login", "Need auth", vec![], None)
-            .unwrap();
-        let review_st = engine
-            .create_cr_subtask(
-                &proj.id,
-                crate::board_store::NewStudioCrSubtask {
-                    id: "sst_review_key".to_string(),
-                    change_request_id: cr.id.clone(),
-                    project_id: proj.id.clone(),
-                    role_id: "critic-qa".to_string(),
-                    title: "AI Review".to_string(),
-                    prompt_text: "Check login".to_string(),
-                    depends_on: Vec::new(),
-                    status: crate::board_store::StudioSubtaskStatus::Running,
-                    kind: crate::board_store::StudioSubtaskKind::Review,
-                    sort_order: None,
-                    job_id: None,
-                    thread_id: None,
-                    output_paths: Vec::new(),
-                    handoff_note: None,
-                },
-            )
-            .unwrap();
-        let ro = StudioToolset::new(engine.clone(), &proj.id)
-            .with_role_id("critic-qa")
-            .with_read_only(true);
-        let out = ro
-            .invoke(
-                "studio_submit_cr_review",
-                &json!({
-                    "change_request_id": cr.issue_key.to_ascii_lowercase(),
-                    "verdict": "needs_changes",
-                    "summary": "Missing CSRF check",
-                    "feedback": [
-                        { "file": "src/auth.rs", "line": 12, "message": "Verify origin header" },
-                        "Add regression test"
-                    ]
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        match out {
-            ToolOutput::Text(s) => {
-                assert!(s.contains(&cr.id), "got {s}");
-                assert!(s.contains("changes_requested"), "got {s}");
-            }
-            other => panic!("expected Text output, got {other:?}"),
-        }
-        let updated_st = engine
-            .get_cr_subtask(&proj.id, &review_st.id)
-            .unwrap()
-            .unwrap();
-        let outcome = updated_st.review_outcome.expect("review_outcome saved");
-        assert_eq!(outcome.verdict, StudioReviewVerdict::ChangesRequested);
-        assert_eq!(
-            outcome.feedback,
-            vec![
-                "src/auth.rs:12: Verify origin header".to_string(),
-                "Add regression test".to_string(),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn capture_turntable_writes_six_snapshots_for_game_module() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Turntable".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ts = StudioToolset::new(engine, &proj.id);
-        assert!(ts.contain("studio_capture_turntable"));
-        assert!(ts.contain("studio_list_snapshots"));
-
-        let out = ts
-            .invoke(
-                "studio_capture_turntable",
-                &json!({
-                    "scene_spec": {
-                        "id": "hero",
-                        "nodes": [{ "id": "body", "center": [0, 0, 0], "radius": 1.0, "color": [120, 180, 240] }]
-                    },
-                    "width": 64,
-                    "height": 64
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        let val: Value = match out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(val["snapshots"].as_array().unwrap().len(), 6);
-
-        let listed = ts.invoke("studio_list_snapshots", "{}").await.unwrap();
-        let listed_val: Value = match listed {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
-        };
-        assert_eq!(listed_val["snapshots"].as_array().unwrap().len(), 6);
-        let renders_dir = dir.path().join("studio/renders");
-        let png_count = std::fs::read_dir(&renders_dir)
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("png"))
-            .count();
-        assert_eq!(png_count, 6);
-    }
-
-    #[tokio::test]
-    async fn validate_shader_runs_in_readonly_mode_for_wgsl_glsl_and_vfx() {
-        let dir = tempfile::tempdir().unwrap();
-        let vfx_dir = dir.path().join("assets/vfx");
-        std::fs::create_dir_all(&vfx_dir).unwrap();
-        std::fs::write(
-            vfx_dir.join("glow.wgsl"),
-            "@fragment\nfn main() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }\n",
-        )
-        .unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "Shaders".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
-        assert!(ro.contain("studio_validate_shader"));
-
-        let wgsl_ok = ro
-            .invoke(
-                "studio_validate_shader",
-                &json!({ "rel_path": "assets/vfx/glow.wgsl" }).to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(wgsl_ok, ToolOutput::Text(ref s) if s.contains("\"valid\":true")));
-
-        let wgsl_bad = ro
-            .invoke(
-                "studio_validate_shader",
-                &json!({
-                    "kind": "wgsl",
-                    "source": "@fragment fn main() -> @location(0) vec4<f32> { return 1.0; }"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(wgsl_bad, ToolOutput::Text(ref s) if s.contains("\"valid\":false")));
-
-        let glsl_ok = ro
-            .invoke(
-                "studio_validate_shader",
-                &json!({
-                    "kind": "glsl",
-                    "stage": "fragment",
-                    "source": "#version 450\nlayout(location=0) out vec4 c;\nvoid main(){ c = vec4(1.0); }\n"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(glsl_ok, ToolOutput::Text(ref s) if s.contains("\"valid\":true")));
-
-        let vfx_bad = ro
-            .invoke(
-                "studio_validate_shader",
-                &json!({
-                    "kind": "vfx",
-                    "source": "{\"id\":\"x\",\"flipbook\":{\"cols\":0,\"rows\":2,\"fps\":24,\"frame_px\":128}}"
-                })
-                .to_string(),
-            )
-            .await
-            .unwrap();
-        assert!(matches!(vfx_bad, ToolOutput::Text(ref s) if s.contains("\"valid\":false")));
-    }
-
-    #[tokio::test]
-    async fn migrate_project_tool_respects_readonly_and_applies_safely() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "MigrateTool".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        std::fs::write(
-            dir.path().join("studio.jsonc"),
-            r#"{"project_name":"MigrateTool","studio_kind":"game","modules":["game"],"target_runtime":"ts_threejs"}"#,
-        )
-        .unwrap();
-
-        let ro = StudioToolset::new(engine.clone(), &proj.id).with_read_only(true);
-        assert!(!ro.contain("studio_migrate_project"));
-        let denied = ro
-            .invoke("studio_migrate_project", r#"{"apply":true}"#)
-            .await
-            .unwrap();
-        assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
-
-        let rw = StudioToolset::new(engine, &proj.id);
-        let dry = rw
-            .invoke("studio_migrate_project", r#"{"apply":false}"#)
-            .await
-            .unwrap();
-        assert!(matches!(dry, ToolOutput::Text(ref s) if s.contains("\"dry_run\":true")));
-
-        let applied = rw
-            .invoke("studio_migrate_project", r#"{"apply":true}"#)
-            .await
-            .unwrap();
-        assert!(matches!(applied, ToolOutput::Text(ref s) if s.contains("\"up_to_date\":true")));
-    }
-
-    #[tokio::test]
-    async fn browser_probe_tool_allows_readonly_and_rejects_writes_and_remote_urls() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = test_engine();
-        let proj = engine
-            .create_project(CreateStudioProjectInput {
-                name: "ProbeTool".to_string(),
-                root_path: dir.path().to_path_buf(),
-                template_id: "game".to_string(),
-                studio_kind: Some(StudioKind::Game),
-                modules: Some(vec![StudioModule::Game]),
-                target_runtime: None,
-                scaffold: true,
-            })
-            .unwrap();
-        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
-        assert!(ro.contain("studio_browser_probe"));
-
-        let deny_save = ro
-            .invoke(
-                "studio_browser_probe",
-                r#"{"url":"http://127.0.0.1:5173/","save_snapshots":true}"#,
-            )
-            .await
-            .unwrap();
-        assert!(matches!(deny_save, ToolOutput::Fail(ref s) if s.contains("readonly")));
-
-        let deny_remote = ro
-            .invoke("studio_browser_probe", r#"{"url":"https://example.com/"}"#)
-            .await
-            .unwrap();
-        assert!(matches!(deny_remote, ToolOutput::Fail(ref s) if s.contains("loopback")));
-    }
-
-    #[tokio::test]
     async fn list_binaries_and_request_permission_tools_work_and_respect_readonly() {
         let dir = tempfile::tempdir().unwrap();
         let engine = test_engine();
@@ -4125,12 +4341,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workers_and_managers_can_assign_tickets_and_reassign_subtasks_with_history() {
+    async fn sprite_pipeline_pixelspec_extract_and_mode_b_relay() {
         let dir = tempfile::tempdir().unwrap();
         let engine = test_engine();
         let proj = engine
             .create_project(CreateStudioProjectInput {
-                name: "AssignFlow".to_string(),
+                name: "Sprite Pipe".to_string(),
                 root_path: dir.path().to_path_buf(),
                 template_id: "game".to_string(),
                 studio_kind: Some(StudioKind::Game),
@@ -4139,99 +4355,136 @@ mod tests {
                 scaffold: true,
             })
             .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Add drone sprite",
+                "Author custom sprite",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let ts = StudioToolset::new(engine.clone(), &proj.id).with_role_id("artist-2d");
 
-        let pm = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
-        let plan_out = pm
+        let s_out = ts
             .invoke(
-                "studio_plan_change_request",
+                "studio_render_pixel_spec",
                 &json!({
-                    "title": "Combat audio",
-                    "brief": "Add SFX and hit reactions",
-                    "priority": "high",
-                    "assignee": "gameplay-coder",
-                    "subtasks": [
-                        { "id": "st-1", "title": "Wire hooks", "prompt_text": "Hook audio events" },
-                        { "id": "st-2", "role_id": "artist-2d", "title": "Hit flash", "prompt_text": "Draw flash" }
-                    ]
+                    "spec": {
+                        "name": "drone",
+                        "cell_w": 8,
+                        "cell_h": 8,
+                        "palette": { "b": "#3B82F6", "e": "#FFFFFF" },
+                        "outline_hex": "#111111",
+                        "animations": [{
+                            "name": "east",
+                            "frames": [
+                                { "pixels": ["........", "..bbbb..", "..bbbe..", "..bbbb.."] },
+                                { "shapes": [{ "kind": "rect", "x": 2, "y": 2, "w": 4, "h": 4, "color": "b" }] }
+                            ]
+                        }],
+                        "mirrors": [{ "name": "west", "from": "east", "axis": "horizontal" }]
+                    }
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        let plan_json: Value = match plan_out {
-            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
-            other => panic!("unexpected: {other:?}"),
+        let ToolOutput::Text(s_raw) = s_out else {
+            panic!("expected pixelspec output, got {s_out:?}");
         };
-        let cr_id = plan_json["changeRequest"]["id"].as_str().unwrap();
-        let subtasks = plan_json["subtasks"].as_array().unwrap();
-        assert_eq!(subtasks[0]["role_id"].as_str(), Some("gameplay-coder"));
-        assert_eq!(subtasks[1]["role_id"].as_str(), Some("artist-2d"));
+        let s_val: Value = serde_json::from_str(&s_raw).unwrap();
+        assert_eq!(s_val["artSource"], "pixelspec");
+        assert_eq!(s_val["frameCount"], 4);
+        assert!(
+            dir.path()
+                .join(s_val["pngPath"].as_str().unwrap())
+                .is_file()
+        );
+        assert!(
+            dir.path()
+                .join(s_val["specPath"].as_str().unwrap())
+                .is_file()
+        );
+        assert!(
+            dir.path()
+                .join(s_val["atlasPath"].as_str().unwrap())
+                .is_file()
+        );
 
-        let worker = StudioToolset::new(engine.clone(), &proj.id).with_role_id("gameplay-coder");
-        let updated_cr = worker
+        let m_out = ts
             .invoke(
-                "studio_update_change_request",
+                "studio_render_pixel_spec",
                 &json!({
-                    "change_request_id": cr_id,
-                    "assignee": "artist-3d",
-                    "priority": "urgent"
+                    "spec": {
+                        "name": "drone_mann",
+                        "cell_w": 8,
+                        "cell_h": 8,
+                        "background_hex": "#FF00FF",
+                        "palette": { "g": "#A8A8A8" },
+                        "animations": [{
+                            "name": "east",
+                            "frames": [{ "shapes": [{ "kind": "rect", "x": 2, "y": 2, "w": 4, "h": 4, "color": "g" }] }]
+                        }]
+                    }
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(updated_cr, ToolOutput::Text(_)));
+        let ToolOutput::Text(m_raw) = m_out else {
+            panic!("expected mannequin output, got {m_out:?}");
+        };
+        let m_val: Value = serde_json::from_str(&m_raw).unwrap();
+        let mannequin_path = m_val["pngPath"].as_str().unwrap();
 
-        let updated_st = worker
+        let e_out = ts
             .invoke(
-                "studio_update_subtask",
+                "studio_extract_sprite_sheet",
                 &json!({
-                    "change_request_id": cr_id,
-                    "subtask_id": "st-1",
-                    "role_id": "audio-designer"
+                    "name": "drone_ext",
+                    "source_rel_path": mannequin_path,
+                    "cols": 1,
+                    "rows": 1,
+                    "target_cell_w": 8,
+                    "target_cell_h": 8,
+                    "perspective": "side_2d",
+                    "auto_mirror": false,
+                    "binary_alpha": true
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(updated_st, ToolOutput::Text(_)));
+        let ToolOutput::Text(e_raw) = e_out else {
+            panic!("expected extract output, got {e_out:?}");
+        };
+        let e_val: Value = serde_json::from_str(&e_raw).unwrap();
+        assert_eq!(e_val["metrics"]["frame_count"], 1);
+        assert_eq!(e_val["metrics"]["partial_alpha_px"], 0);
 
-        let (cr, loaded_subtasks) = engine.get_change_request_detail(&proj.id, cr_id).unwrap();
-        assert_eq!(cr.origin, StudioTicketOrigin::ProductManager);
-        assert_eq!(cr.assignee.as_deref(), Some("artist-3d"));
-        assert_eq!(cr.priority, StudioIssuePriority::Urgent);
-        let st1 = loaded_subtasks.iter().find(|s| s.id == "st-1").unwrap();
-        assert_eq!(st1.role_id, "audio-designer");
-        assert!(
-            cr.history
-                .iter()
-                .any(|h| h.actor == "gameplay-coder" && h.kind == "agent")
-        );
-        assert!(
-            cr.history
-                .iter()
-                .any(|h| h.actor == "gameplay-coder" && h.kind == "priority")
-        );
-        assert!(
-            cr.history
-                .iter()
-                .any(|h| h.actor == "gameplay-coder" && h.kind == "subtask_updated")
-        );
-
-        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
-        assert!(!ro.contain("studio_update_subtask"));
-        let denied = ro
+        let drop_path = "assets/raw/drone_raw.png";
+        let esc_out = ts
             .invoke(
-                "studio_update_subtask",
+                "studio_escalate",
                 &json!({
-                    "change_request_id": cr_id,
-                    "subtask_id": "st-1",
-                    "role_id": "dev"
+                    "change_request_id": cr.issue_key,
+                    "category": "missing_media_provider",
+                    "message": "No Gemini/OpenAI image provider configured",
+                    "drop_path": drop_path,
+                    "reference_paths": [mannequin_path],
+                    "prompt_text": "Restyle the custom drone mannequin on #FF00FF"
                 })
                 .to_string(),
             )
             .await
             .unwrap();
-        assert!(matches!(denied, ToolOutput::Fail(ref s) if s.contains("readonly")));
+        let ToolOutput::Text(esc_raw) = esc_out else {
+            panic!("expected escalation output, got {esc_out:?}");
+        };
+        let esc_val: Value = serde_json::from_str(&esc_raw).unwrap();
+        assert_eq!(esc_val["dropPath"], drop_path);
+        assert_eq!(esc_val["referencePaths"][0], mannequin_path);
     }
 }

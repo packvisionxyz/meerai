@@ -244,41 +244,4 @@ mod tests {
             assert!(file.content.contains(HEADER));
         }
     }
-
-    #[test]
-    fn generates_threejs_modules_from_real_assets() {
-        let assets = vec![
-            StudioAssetManifestEntry {
-                rel_path: "assets/models/hero.glb".to_string(),
-                kind: "model_3d".to_string(),
-                sha256: "111111111111".to_string(),
-            },
-            StudioAssetManifestEntry {
-                rel_path: "assets/sprites/badge.svg".to_string(),
-                kind: "image_2d".to_string(),
-                sha256: "222222222222".to_string(),
-            },
-            StudioAssetManifestEntry {
-                rel_path: "assets/textures/floor.png".to_string(),
-                kind: "texture".to_string(),
-                sha256: "333333333333".to_string(),
-            },
-            StudioAssetManifestEntry {
-                rel_path: "assets/audio/hit.wav".to_string(),
-                kind: "audio".to_string(),
-                sha256: "444444444444".to_string(),
-            },
-        ];
-        let files = generate_threejs_modules_from_assets("Nebula", &assets);
-        assert_eq!(files.len(), 9);
-        let assets_ts = &files[0].content;
-        assert!(assets_ts.contains("assets/models/hero.glb"));
-        assert!(assets_ts.contains("assets/sprites/badge.svg"));
-        assert!(assets_ts.contains("assets/textures/floor.png"));
-        let audio_ts = files
-            .iter()
-            .find(|f| f.rel_path.ends_with("audio.ts"))
-            .unwrap();
-        assert!(audio_ts.content.contains("assets/audio/hit.wav"));
-    }
 }

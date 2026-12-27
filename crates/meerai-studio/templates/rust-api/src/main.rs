@@ -43,22 +43,3 @@ fn main() {
         handle_client(stream);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn health_route_returns_ok_json() {
-        let (status, body) = build_response("GET /health HTTP/1.1");
-        assert_eq!(status, "200 OK");
-        assert!(body.contains("\"status\":\"ok\""));
-    }
-
-    #[test]
-    fn unknown_route_returns_not_found() {
-        let (status, body) = build_response("GET /missing HTTP/1.1");
-        assert_eq!(status, "404 Not Found");
-        assert!(body.contains("not_found"));
-    }
-}

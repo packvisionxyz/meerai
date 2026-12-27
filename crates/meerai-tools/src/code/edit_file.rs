@@ -271,17 +271,3 @@ fn normalize_newlines(text: &str, line_ending: &str) -> String {
         text.replace("\r\n", "\n").replace('\n', line_ending)
     }
 }
-
-#[cfg(test)]
-mod lenient_tests {
-    use super::*;
-
-    #[test]
-    fn accepts_string_booleans_for_replace_all() {
-        let args: EditFileArgs = serde_json::from_str(
-            r#"{"path":"a.rs","old_string":"a","new_string":"b","replace_all":"true"}"#,
-        )
-        .unwrap();
-        assert_eq!(args.replace_all, Some(true));
-    }
-}

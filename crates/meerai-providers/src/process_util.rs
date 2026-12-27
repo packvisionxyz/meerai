@@ -9,6 +9,22 @@ use tokio::process::{Child, Command};
 
 const MAX_LOG_LINES: usize = 400;
 const MAX_LOG_LINE_BYTES: usize = 4096;
+const PROGRESS_BAR_MATCH_WINDOW: usize = 6;
+
+fn progress_bar_label(line: &str) -> Option<&str> {
+    let pos = line.find("%|")?;
+    let prefix = line[..pos].trim_end();
+    let digit_start = prefix
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let digits = &prefix[digit_start..];
+    if digits.is_empty() {
+        return None;
+    }
+    let label = prefix[..digit_start].trim();
+    (!label.is_empty()).then_some(label)
+}
 
 pub(crate) struct LogBuffer {
     lines: VecDeque<String>,
@@ -23,8 +39,31 @@ impl LogBuffer {
         }
     }
 
+    fn replace_matching_bar(&mut self, line: &str) -> bool {
+        let Some(label) = progress_bar_label(line) else {
+            return false;
+        };
+        let len = self.lines.len();
+        let start = len.saturating_sub(PROGRESS_BAR_MATCH_WINDOW);
+        for idx in (start..len).rev() {
+            if progress_bar_label(&self.lines[idx]) == Some(label) {
+                self.lines[idx] = line.to_string();
+                return true;
+            }
+        }
+        false
+    }
+
     fn push_line(&mut self, raw: String) {
+        let has_escape = raw.contains('\x1b');
         let line = sanitize_log_line(raw.trim_end_matches(['\r', '\n']));
+        if has_escape && line.is_empty() {
+            return;
+        }
+        if self.replace_matching_bar(&line) {
+            self.last_was_carriage = false;
+            return;
+        }
         if self.last_was_carriage {
             self.last_was_carriage = false;
             if let Some(back) = self.lines.back_mut() {
@@ -33,6 +72,9 @@ impl LogBuffer {
             }
         }
         self.last_was_carriage = false;
+        if self.lines.back().is_some_and(|prev| prev == &line) {
+            return;
+        }
         if self.lines.len() >= MAX_LOG_LINES {
             self.lines.pop_front();
         }
@@ -42,6 +84,10 @@ impl LogBuffer {
     fn push_progress(&mut self, raw: String) {
         let line = sanitize_log_line(raw.trim_end_matches(['\r', '\n']));
         if line.is_empty() {
+            return;
+        }
+        if self.replace_matching_bar(&line) {
+            self.last_was_carriage = true;
             return;
         }
         if self.last_was_carriage
@@ -175,67 +221,168 @@ pub(crate) async fn terminate_child(child: &mut Child) {
     let _ = child.wait().await;
 }
 
+struct LogLineParser {
+    pending: Vec<u8>,
+    saw_cr: bool,
+}
+
+impl LogLineParser {
+    fn new() -> Self {
+        Self {
+            pending: Vec::new(),
+            saw_cr: false,
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8], logs: &Arc<Mutex<LogBuffer>>) {
+        for &byte in chunk {
+            if self.saw_cr {
+                self.saw_cr = false;
+                if byte == b'\n' {
+                    let line = String::from_utf8_lossy(&self.pending).into_owned();
+                    self.pending.clear();
+                    push_log_line(logs, line);
+                    continue;
+                }
+                let line = String::from_utf8_lossy(&self.pending).into_owned();
+                self.pending.clear();
+                if let Ok(mut guard) = logs.lock() {
+                    guard.push_progress(line);
+                }
+            }
+            if byte == b'\n' {
+                let line = String::from_utf8_lossy(&self.pending).into_owned();
+                self.pending.clear();
+                push_log_line(logs, line);
+            } else if byte == b'\r' {
+                self.saw_cr = true;
+            } else if self.pending.len() < MAX_LOG_LINE_BYTES * 2 {
+                self.pending.push(byte);
+            }
+        }
+        if !self.pending.is_empty() {
+            let line = String::from_utf8_lossy(&self.pending).into_owned();
+            if let Ok(mut guard) = logs.lock() {
+                guard.push_progress(line);
+            }
+        }
+    }
+
+    fn finish(&mut self, logs: &Arc<Mutex<LogBuffer>>) {
+        if !self.pending.is_empty() {
+            let line = String::from_utf8_lossy(&self.pending).into_owned();
+            self.pending.clear();
+            if self.saw_cr {
+                if let Ok(mut guard) = logs.lock() {
+                    guard.push_progress(line);
+                }
+            } else {
+                push_log_line(logs, line);
+            }
+        }
+        self.saw_cr = false;
+    }
+}
+
 pub(crate) fn spawn_log_reader<R>(mut reader: R, logs: Arc<Mutex<LogBuffer>>)
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
     tokio::spawn(async move {
         let mut buf = [0u8; 4096];
-        let mut pending: Vec<u8> = Vec::new();
-        let mut saw_cr = false;
+        let mut parser = LogLineParser::new();
 
         loop {
             match reader.read(&mut buf).await {
-                Ok(0) => {
-                    if !pending.is_empty() {
-                        let line = String::from_utf8_lossy(&pending).into_owned();
-                        if saw_cr {
-                            if let Ok(mut guard) = logs.lock() {
-                                guard.push_progress(line);
-                            }
-                        } else {
-                            push_log_line(&logs, line);
-                        }
-                    }
+                Ok(0) | Err(_) => {
+                    parser.finish(&logs);
                     break;
                 }
                 Ok(n) => {
-                    for &byte in &buf[..n] {
-                        if saw_cr {
-                            saw_cr = false;
-                            if byte == b'\n' {
-                                let line = String::from_utf8_lossy(&pending).into_owned();
-                                pending.clear();
-                                push_log_line(&logs, line);
-                                continue;
-                            }
-                            let line = String::from_utf8_lossy(&pending).into_owned();
-                            pending.clear();
-                            if let Ok(mut guard) = logs.lock() {
-                                guard.push_progress(line);
-                            }
-                        }
-                        if byte == b'\n' {
-                            let line = String::from_utf8_lossy(&pending).into_owned();
-                            pending.clear();
-                            push_log_line(&logs, line);
-                        } else if byte == b'\r' {
-                            saw_cr = true;
-                        } else if pending.len() < MAX_LOG_LINE_BYTES * 2 {
-                            pending.push(byte);
-                        }
-                    }
-                    if !pending.is_empty() {
-                        let line = String::from_utf8_lossy(&pending).into_owned();
-                        if let Ok(mut guard) = logs.lock() {
-                            guard.push_progress(line);
-                        }
-                    }
+                    parser.push_chunk(&buf[..n], &logs);
                 }
-                Err(_) => break,
             }
         }
     });
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_blocking_log_reader(mut reader: std::fs::File, logs: Arc<Mutex<LogBuffer>>) {
+    use std::io::Read;
+
+    tokio::task::spawn_blocking(move || {
+        let mut buf = [0u8; 4096];
+        let mut parser = LogLineParser::new();
+
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    parser.finish(&logs);
+                    break;
+                }
+                Ok(n) => {
+                    parser.push_chunk(&buf[..n], &logs);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    parser.finish(&logs);
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[cfg(unix)]
+pub(crate) struct PtyPair {
+    pub(crate) master: std::fs::File,
+    pub(crate) slave: std::fs::File,
+}
+
+#[cfg(unix)]
+pub(crate) fn open_output_pty(cols: u16, rows: u16) -> Option<PtyPair> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    let mut master_fd: libc::c_int = -1;
+    let mut slave_fd: libc::c_int = -1;
+    let mut ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let rc = unsafe {
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut() as _,
+            &mut ws as *mut libc::winsize as _,
+        )
+    };
+    if rc != 0 || master_fd < 0 || slave_fd < 0 {
+        return None;
+    }
+    let master = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+
+    // FD_CLOEXEC prevents the child from inheriting the master fd so EOF/EIO fires on exit.
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } != 0 {
+            return None;
+        }
+    }
+
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(slave.as_raw_fd(), &mut termios) == 0 {
+            termios.c_lflag &= !libc::ECHO;
+            let _ = libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &termios);
+        }
+    }
+
+    Some(PtyPair { master, slave })
 }
 
 pub(crate) fn find_binary(binary: &str) -> Option<PathBuf> {

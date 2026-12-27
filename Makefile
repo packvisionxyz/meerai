@@ -92,13 +92,15 @@ watch: ## Watch source changes and rerun meerai (requires watchexec)
 dev: ## Watch, rebuild, and restart `meerai serve` only after a green build (requires watchexec)
 	python3 scripts/dev.py $(DEV_ARGS)
 
-fmt: ## Format all workspace Rust crates
+fmt: ## Format all workspace and desktop bridge Rust crates
 	cargo fmt --all
+	cargo fmt --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
 
 format: fmt ## Alias for fmt
 
-fmt-check: ## Check workspace formatting without modifying files
+fmt-check: ## Check workspace and desktop bridge formatting without modifying files
 	cargo fmt --all -- --check
+	cargo fmt --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml -- --check
 
 lint: ## Run clippy across all workspace targets
 	cargo clippy --workspace --all-targets

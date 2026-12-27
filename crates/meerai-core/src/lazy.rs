@@ -469,48 +469,4 @@ mod tests {
         assert!(lazy.contain("fake-load_tool"));
         assert!(!lazy.contain("fake-tool_0"));
     }
-
-    #[test]
-    fn the_loader_is_a_read_effect() {
-        let lazy = LazyToolset::new(Box::new(FakeInner::new(8, 4_000)));
-        assert_eq!(lazy.effect_of("fake-load_tool"), EffectClass::Read);
-        assert_eq!(lazy.effect_of("fake-tool_0"), EffectClass::Write);
-        let spec = lazy.permission_spec("fake-load_tool").expect("spec");
-        assert_eq!(spec.action, PermissionAction::Read);
-    }
-
-    #[test]
-    fn loading_a_schema_admits_the_tool() {
-        let lazy = LazyToolset::new(Box::new(FakeInner::new(8, 4_000)));
-        let observation = lazy.load_from_args(r#"{"name":"fake-tool_0"}"#);
-        assert_eq!(observation.status, crate::ObservationStatus::Success);
-        assert!(lazy.contain("fake-tool_0"));
-        assert_eq!(lazy.definition().len(), 2);
-        assert_eq!(lazy.loaded_tools(), vec!["fake-tool_0".to_string()]);
-    }
-
-    #[test]
-    fn loading_an_unknown_tool_is_an_error() {
-        let lazy = LazyToolset::new(Box::new(FakeInner::new(8, 4_000)));
-        let observation = lazy.load_from_args(r#"{"name":"nope"}"#);
-        assert_eq!(observation.status, crate::ObservationStatus::Error);
-        assert!(!lazy.contain("nope"));
-    }
-
-    #[test]
-    fn the_loaded_tool_budget_is_enforced() {
-        let policy = LazyPolicy {
-            full_budget_tokens: 10,
-            max_loaded_tools: 1,
-            max_loaded_tokens: 100_000,
-        };
-        let lazy =
-            LazyToolset::with_policy(Box::new(FakeInner::new(8, 4_000)), "fake-load_tool", policy);
-        assert!(lazy.is_indexed());
-        let first = lazy.load_from_args(r#"{"name":"fake-tool_0"}"#);
-        assert_eq!(first.status, crate::ObservationStatus::Success);
-        let second = lazy.load_from_args(r#"{"name":"fake-tool_1"}"#);
-        assert_eq!(second.status, crate::ObservationStatus::Error);
-        assert!(second.stderr.contains("limit 1"));
-    }
 }

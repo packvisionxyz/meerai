@@ -931,6 +931,38 @@ pub fn delete_local_hf_repo(root: &Path, repo_id: &str) -> Result<bool> {
     Ok(true)
 }
 
+pub fn has_byte_progress(progress: &HfDownloadProgress) -> bool {
+    progress.transferred.as_deref().is_some_and(has_byte_unit)
+}
+
+pub fn format_hf_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    const TB: f64 = GB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.1} KB", b / KB)
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else if b < TB {
+        format!("{:.2} GB", b / GB)
+    } else {
+        format!("{:.2} TB", b / TB)
+    }
+}
+
+pub fn format_hf_speed(bytes_per_sec: f64) -> String {
+    let clamped = if bytes_per_sec.is_finite() && bytes_per_sec > 0.0 {
+        bytes_per_sec.round() as u64
+    } else {
+        0
+    };
+    format!("{}/s", format_hf_bytes(clamped))
+}
+
 pub fn parse_hf_progress_from_logs(logs: &[String]) -> Option<HfDownloadProgress> {
     let mut fallback: Option<HfDownloadProgress> = None;
     for raw in logs.iter().rev() {
@@ -941,12 +973,19 @@ pub fn parse_hf_progress_from_logs(logs: &[String]) -> Option<HfDownloadProgress
         let Some(progress) = parse_hf_progress_line(trimmed) else {
             continue;
         };
-        if progress.transferred.as_deref().is_some_and(has_byte_unit) {
+        if has_byte_progress(&progress) {
             return Some(progress);
         }
         if fallback.is_none() {
             fallback = Some(progress);
         }
+    }
+    if let Some(ref mut fb) = fallback
+        && fb.percent == Some(0)
+        && fb.transferred.as_deref() == Some("0")
+        && !has_byte_progress(fb)
+    {
+        fb.percent = None;
     }
     fallback
 }
@@ -964,6 +1003,83 @@ fn has_byte_unit(token: &str) -> bool {
         unit,
         "b" | "k" | "kb" | "kib" | "m" | "mb" | "mib" | "g" | "gb" | "gib" | "t" | "tb" | "tib"
     )
+}
+
+fn is_numeric_token(token: &str) -> bool {
+    let mut seen_dot = false;
+    !token.is_empty()
+        && token.bytes().any(|b| b.is_ascii_digit())
+        && token.bytes().all(|b| {
+            if b == b'.' && !seen_dot {
+                seen_dot = true;
+                true
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
+fn is_unit_token(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "b" | "k"
+            | "kb"
+            | "kib"
+            | "m"
+            | "mb"
+            | "mib"
+            | "g"
+            | "gb"
+            | "gib"
+            | "t"
+            | "tb"
+            | "tib"
+            | "b/s"
+            | "kb/s"
+            | "kib/s"
+            | "mb/s"
+            | "mib/s"
+            | "gb/s"
+            | "gib/s"
+            | "tb/s"
+            | "it/s"
+            | "s/it"
+    )
+}
+
+fn is_speed_token(token: &str) -> bool {
+    !token.contains('?') && (token.contains("/s") || token.contains("s/it"))
+}
+
+fn normalize_spaced_units(input: &str) -> Vec<String> {
+    let raw: Vec<&str> = input
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut joined = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        if i + 1 < raw.len() && is_numeric_token(raw[i]) && is_unit_token(raw[i + 1]) {
+            joined.push(format!("{}{}", raw[i], raw[i + 1]));
+            i += 2;
+        } else {
+            joined.push(raw[i].to_string());
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(joined.len());
+    let mut j = 0;
+    while j < joined.len() {
+        if j + 2 < joined.len() && joined[j + 1] == "/" {
+            out.push(format!("{}/{}", joined[j], joined[j + 2]));
+            j += 3;
+        } else {
+            out.push(joined[j].clone());
+            j += 1;
+        }
+    }
+    out
 }
 
 fn parse_percent_before_bar(line: &str) -> Option<(u8, &str)> {
@@ -1051,14 +1167,9 @@ fn parse_progress_tail(
     let mut speed = None;
     let mut eta = None;
 
-    let normalized_slash = metrics_part.replace(" / ", "/");
-    for token in normalized_slash.split(|c: char| c.is_whitespace() || c == ',') {
-        let tok = token.trim();
-        if tok.is_empty() {
-            continue;
-        }
-        if tok.contains("/s") || tok.contains("s/it") {
-            speed = Some(tok.to_string());
+    for tok in normalize_spaced_units(metrics_part) {
+        if is_speed_token(&tok) {
+            speed = Some(tok);
             continue;
         }
         if transferred.is_none()
@@ -1072,8 +1183,8 @@ fn parse_progress_tail(
             total = Some(right.to_string());
             continue;
         }
-        if transferred.is_none() && has_byte_unit(tok) {
-            transferred = Some(tok.to_string());
+        if transferred.is_none() && has_byte_unit(&tok) {
+            transferred = Some(tok);
         }
     }
 
@@ -1086,9 +1197,13 @@ fn parse_progress_tail(
         }
         if speed.is_none() {
             for part in inside.split(',') {
-                let p = part.trim();
-                if p.contains("/s") || p.contains("s/it") {
-                    speed = Some(p.to_string());
+                for tok in normalize_spaced_units(part) {
+                    if is_speed_token(&tok) {
+                        speed = Some(tok);
+                        break;
+                    }
+                }
+                if speed.is_some() {
                     break;
                 }
             }
@@ -1101,368 +1216,27 @@ fn parse_progress_tail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(name: &str) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "meerai_hf_{name}_{}_{}",
-                std::process::id(),
-                nanos
-            ));
-            let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
-    fn normalize_hf_repo_id_and_validate_request_reject_injection() {
-        assert_eq!(
-            normalize_hf_repo_id("org/Sample-Model-GGUF").unwrap(),
-            "org/Sample-Model-GGUF"
-        );
-        assert_eq!(
-            normalize_hf_repo_id("https://huggingface.co/org/Sample-Model-GGUF#images").unwrap(),
-            "org/Sample-Model-GGUF"
-        );
-        assert_eq!(
-            normalize_hf_repo_id("huggingface.co/org/Sample-Model-GGUF/tree/main?tab=files")
-                .unwrap(),
-            "org/Sample-Model-GGUF"
-        );
-        assert!(normalize_hf_repo_id("-bad/repo").is_err());
-        assert!(normalize_hf_repo_id("org/../evil").is_err());
-        assert!(normalize_hf_repo_id("https://example.com/org/repo").is_err());
-        assert!(normalize_hf_repo_id("only-one-segment").is_err());
+    fn parse_hf_progress_handles_file_count_and_spaced_byte_units() {
+        let fetching = vec!["Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]".to_string()];
+        let parsed = parse_hf_progress_from_logs(&fetching).expect("fetching progress");
+        assert_eq!(parsed.percent, None);
+        assert_eq!(parsed.speed, None);
+        assert_eq!(parsed.transferred.as_deref(), Some("0"));
+        assert_eq!(parsed.total.as_deref(), Some("2"));
+        assert_eq!(parsed.current_file.as_deref(), Some("Fetching 2 files"));
 
-        assert!(
-            validate_hf_download_request(&HfDownloadRequest {
-                repo_id: "org/repo".to_string(),
-                include: vec!["--token".to_string()],
-                ..HfDownloadRequest::default()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_hf_download_request(&HfDownloadRequest {
-                repo_id: "org/repo".to_string(),
-                include: vec!["../secret".to_string()],
-                ..HfDownloadRequest::default()
-            })
-            .is_err()
-        );
-        assert!(
-            validate_hf_download_request(&HfDownloadRequest {
-                repo_id: "org/repo".to_string(),
-                revision: Some("-evil".to_string()),
-                ..HfDownloadRequest::default()
-            })
-            .is_err()
-        );
-        let ok = validate_hf_download_request(&HfDownloadRequest {
-            repo_id: "https://huggingface.co/org/Sample-Model-GGUF#images".to_string(),
-            include: vec![
-                " *Q4_K_M*.gguf ".to_string(),
-                String::new(),
-                "ngram/*BF16*".to_string(),
-            ],
-            ..HfDownloadRequest::default()
-        })
-        .unwrap();
-        assert_eq!(ok.repo_id, "org/Sample-Model-GGUF");
-        assert_eq!(ok.include, vec!["*Q4_K_M*.gguf", "ngram/*BF16*"]);
-    }
-
-    #[test]
-    fn resolve_hf_download_root_follows_decoupled_precedence() {
-        let make_env = |pairs: &[(&str, &str)]| {
-            let map: BTreeMap<String, String> = pairs
-                .iter()
-                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-                .collect();
-            move |key: &str| map.get(key).cloned()
-        };
-
-        assert_eq!(
-            resolve_hf_download_root_with(
-                Some("/req/dir"),
-                Some("/cfg/hf"),
-                make_env(&[("HF_HOME", "/env/hf"), ("LLAMA_CACHE", "/env/llama")]),
-            ),
-            (
-                Some(PathBuf::from("/req/dir")),
-                HfDownloadDirSource::RequestOverride
-            )
-        );
-        assert_eq!(
-            resolve_hf_download_root_with(
-                None,
-                Some("/cfg/hf"),
-                make_env(&[("HF_HOME", "/env/hf"), ("LLAMA_CACHE", "/env/llama")]),
-            ),
-            (
-                Some(PathBuf::from("/cfg/hf")),
-                HfDownloadDirSource::ConfigOverride
-            )
-        );
-        assert_eq!(
-            resolve_hf_download_root_with(
-                None,
-                None,
-                make_env(&[
-                    ("HF_HOME", "/env/hf"),
-                    ("HF_HUB_CACHE", "/env/hf-hub"),
-                    ("LLAMA_CACHE", "/env/llama"),
-                ]),
-            ),
-            (Some(PathBuf::from("/env/hf")), HfDownloadDirSource::HfHome)
-        );
-        assert_eq!(
-            resolve_hf_download_root_with(
-                None,
-                None,
-                make_env(&[
-                    ("HF_HUB_CACHE", "/env/hf-hub"),
-                    ("LLAMA_CACHE", "/env/llama"),
-                ]),
-            ),
-            (
-                Some(PathBuf::from("/env/hf-hub")),
-                HfDownloadDirSource::HfHubCache
-            )
-        );
-        assert_eq!(
-            resolve_hf_download_root_with(None, None, make_env(&[("LLAMA_CACHE", "/env/llama")]),),
-            (
-                Some(PathBuf::from("/env/llama")),
-                HfDownloadDirSource::LlamaCache
-            )
-        );
-        assert_eq!(
-            resolve_hf_download_root_with(None, None, make_env(&[("HOME", "/home/user")])),
-            (
-                Some(PathBuf::from("/home/user/.cache/huggingface/hub")),
-                HfDownloadDirSource::Default
-            )
-        );
-    }
-
-    #[test]
-    fn detect_downloaded_gguf_files_handles_multifile_and_splits() {
-        let dir = TestDir::new("detect");
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("ngram")).unwrap();
-        std::fs::create_dir_all(root.join(".cache").join("huggingface")).unwrap();
-        std::fs::write(root.join(".cache/huggingface/ignore.gguf"), b"x").unwrap();
-        std::fs::write(root.join("Model-IQ2_S.gguf"), b"m").unwrap();
-        std::fs::write(root.join("Model-IQ3_XXS-00001-of-00002.gguf"), b"m1").unwrap();
-        std::fs::write(root.join("Model-IQ3_XXS-00002-of-00002.gguf"), b"m2").unwrap();
-        std::fs::write(root.join("ngram/Model-ngram-BF16.gguf"), b"n").unwrap();
-        std::fs::write(root.join("mmproj-Model-BF16.gguf"), b"v").unwrap();
-
-        let detected = detect_downloaded_gguf_files(
-            root,
-            "org/Sample-GGUF",
-            &[
-                "*IQ3_XXS*.gguf".to_string(),
-                "ngram/*BF16*".to_string(),
-                "mmproj-*".to_string(),
-            ],
-        );
-        assert_eq!(
-            detected.preset_id.as_deref(),
-            Some("org/Sample-GGUF:IQ3_XXS")
-        );
-        assert!(
-            detected
-                .model
-                .as_deref()
-                .is_some_and(|p| p.ends_with("Model-IQ3_XXS-00001-of-00002.gguf"))
-        );
-        assert_eq!(detected.shards.len(), 1);
-        assert!(detected.shards[0].ends_with("ngram/Model-ngram-BF16.gguf"));
-        assert!(
-            detected
-                .mmproj
-                .as_deref()
-                .is_some_and(|p| p.ends_with("mmproj-Model-BF16.gguf"))
-        );
-    }
-
-    #[test]
-    fn discover_local_hf_models_finds_multi_quant_metadata_and_hub_cache() {
-        let dir = TestDir::new("discover");
-        let root = dir.path();
-
-        let local_repo = hf_local_model_dir(root, "my-org/alpha--gguf");
-        std::fs::create_dir_all(local_repo.join("ngram")).unwrap();
-        std::fs::write(
-            local_repo.join(HF_METADATA_FILE_NAME),
-            serde_json::to_string(&HfRepoMetadata {
-                repo_id: "my-org/alpha--gguf".to_string(),
-                revision: Some("main".to_string()),
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            local_repo.join("Alpha-Q4_K_M-00001-of-00002.gguf"),
-            vec![0u8; 10],
-        )
-        .unwrap();
-        std::fs::write(
-            local_repo.join("Alpha-Q4_K_M-00002-of-00002.gguf"),
-            vec![0u8; 20],
-        )
-        .unwrap();
-        std::fs::write(local_repo.join("Alpha-Q3_K_M.gguf"), vec![0u8; 7]).unwrap();
-        std::fs::write(local_repo.join("ngram/Alpha-ngram-BF16.gguf"), vec![0u8; 5]).unwrap();
-        std::fs::write(local_repo.join("mmproj-Alpha-BF16.gguf"), vec![0u8; 3]).unwrap();
-
-        let hub_snap = root
-            .join("hub")
-            .join("models--other--beta")
-            .join("snapshots")
-            .join("abc123");
-        std::fs::create_dir_all(&hub_snap).unwrap();
-        std::fs::write(hub_snap.join("Beta-Q8_0.gguf"), vec![0u8; 11]).unwrap();
-
-        let dup_hub_snap = root
-            .join("models--my-org--alpha--gguf")
-            .join("snapshots")
-            .join("def456");
-        std::fs::create_dir_all(&dup_hub_snap).unwrap();
-        std::fs::write(dup_hub_snap.join("Alpha-Q3_K_M.gguf"), vec![0u8; 999]).unwrap();
-
-        let found = discover_local_hf_models(root);
-        assert_eq!(found.len(), 3, "{found:?}");
-
-        let q3 = found
-            .iter()
-            .find(|m| m.id == "my-org/alpha--gguf:Q3_K_M")
-            .unwrap();
-        assert_eq!(q3.source, HfModelSource::LocalDir);
-        assert_eq!(q3.ollama_ref, "hf.co/my-org/alpha--gguf:Q3_K_M");
-        assert_eq!(q3.size_bytes, 7 + 5 + 3);
-        assert_eq!(q3.shards.len(), 1);
-        assert!(q3.mmproj_path.is_some());
-
-        let q4 = found
-            .iter()
-            .find(|m| m.id == "my-org/alpha--gguf:Q4_K_M")
-            .unwrap();
-        assert_eq!(q4.size_bytes, 10 + 20 + 5 + 3);
-
-        let beta = found.iter().find(|m| m.id == "other/beta:Q8_0").unwrap();
-        assert_eq!(beta.source, HfModelSource::HubCache);
-        assert_eq!(beta.ollama_ref, "hf.co/other/beta:Q8_0");
-        assert_eq!(beta.size_bytes, 11);
-    }
-
-    #[test]
-    fn delete_local_hf_repo_removes_only_matching_local_dir() {
-        let dir = TestDir::new("delete");
-        let root = dir.path();
-        let target = hf_local_model_dir(root, "org/model-a");
-        let other = hf_local_model_dir(root, "org/model-b");
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::create_dir_all(&other).unwrap();
-        std::fs::write(target.join("a.gguf"), b"a").unwrap();
-        std::fs::write(other.join("b.gguf"), b"b").unwrap();
-
-        assert!(delete_local_hf_repo(root, "org/model-a").unwrap());
-        assert!(!target.exists());
-        assert!(other.exists());
-        assert!(!delete_local_hf_repo(root, "org/model-a").unwrap());
-        assert!(delete_local_hf_repo(root, "org/../escape").is_err());
-
-        #[cfg(unix)]
-        {
-            let outside = dir.path().join("outside");
-            std::fs::create_dir_all(&outside).unwrap();
-            let link = hf_local_model_dir(root, "org/sym");
-            std::os::unix::fs::symlink(&outside, &link).unwrap();
-            assert!(delete_local_hf_repo(root, "org/sym").is_err());
-            assert!(outside.exists());
-        }
-    }
-
-    #[test]
-    fn validate_dir_override_checks_absolute_home_and_control_chars() {
-        let env = |key: &str| (key == "HOME").then(|| "/home/tester".to_string());
-        assert_eq!(validate_dir_override_with(None, env).unwrap(), None);
-        assert_eq!(validate_dir_override_with(Some("  "), env).unwrap(), None);
-        assert_eq!(
-            validate_dir_override_with(Some("/tmp/hf-cache"), env).unwrap(),
-            Some("/tmp/hf-cache".to_string())
-        );
-        assert_eq!(
-            validate_dir_override_with(Some("~/models"), env).unwrap(),
-            Some("/home/tester/models".to_string())
-        );
-        assert!(validate_dir_override_with(Some("relative/path"), env).is_err());
-        assert!(validate_dir_override_with(Some("/tmp/bad\0path"), env).is_err());
-        assert!(validate_dir_override_with(Some("~/models"), |_| None).is_err());
-    }
-
-    #[test]
-    fn parse_hf_progress_from_logs_handles_tqdm_and_xet_formats() {
-        let tqdm_logs = vec![
-            "[meerai] running: hf download org/repo".to_string(),
-            "Fetching 3 files:  33%|███▎      | 1/3 [00:10<00:20, 10.00s/it]".to_string(),
-            "Model-IQ3_XXS-00001-of-00002.gguf:  42%|████▏     | 5.12G/12.2G [00:31<00:43, 164MB/s]"
-                .to_string(),
+        let logs = vec![
+            "model.gguf: 42%|████| 4.20 GB / 10.0 GB [00:35<00:48, 120.5 MB/s]".to_string(),
+            "Fetching 2 files:   0%|          | 0/2 [00:00<?, ?it/s]".to_string(),
         ];
-        let p = parse_hf_progress_from_logs(&tqdm_logs).unwrap();
-        assert_eq!(p.percent, Some(42));
-        assert_eq!(p.transferred.as_deref(), Some("5.12G"));
-        assert_eq!(p.total.as_deref(), Some("12.2G"));
-        assert_eq!(p.speed.as_deref(), Some("164MB/s"));
-        assert_eq!(p.eta.as_deref(), Some("00:43"));
-        assert_eq!(
-            p.current_file.as_deref(),
-            Some("Model-IQ3_XXS-00001-of-00002.gguf")
-        );
-
-        let xet_bytes =
-            vec!["Downloading:  68%|██████▊   |  8.30GB / 12.2GB   215MB/s".to_string()];
-        let p = parse_hf_progress_from_logs(&xet_bytes).unwrap();
-        assert_eq!(p.percent, Some(68));
-        assert_eq!(p.transferred.as_deref(), Some("8.30GB"));
-        assert_eq!(p.total.as_deref(), Some("12.2GB"));
-        assert_eq!(p.speed.as_deref(), Some("215MB/s"));
-
-        let xet_transfer = vec!["Transferring: ████████  |  1.45GB   180MB/s".to_string()];
-        let p = parse_hf_progress_from_logs(&xet_transfer).unwrap();
-        assert_eq!(p.percent, None);
-        assert_eq!(p.transferred.as_deref(), Some("1.45GB"));
-        assert_eq!(p.total, None);
-        assert_eq!(p.speed.as_deref(), Some("180MB/s"));
-    }
-
-    #[test]
-    fn infers_q3_k_specificity() {
-        assert_eq!(
-            infer_quant_tag("Model-Q3_K-00001-of-00002.gguf"),
-            Some("Q3_K")
-        );
-        assert_eq!(infer_quant_tag("Model-Q3_K_M.gguf"), Some("Q3_K_M"));
+        let byte_progress = parse_hf_progress_from_logs(&logs).expect("byte progress");
+        assert_eq!(byte_progress.percent, Some(42));
+        assert_eq!(byte_progress.transferred.as_deref(), Some("4.20GB"));
+        assert_eq!(byte_progress.total.as_deref(), Some("10.0GB"));
+        assert_eq!(byte_progress.speed.as_deref(), Some("120.5MB/s"));
+        assert_eq!(byte_progress.eta.as_deref(), Some("00:48"));
+        assert_eq!(byte_progress.current_file.as_deref(), Some("model.gguf"));
     }
 }

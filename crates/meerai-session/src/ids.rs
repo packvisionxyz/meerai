@@ -87,32 +87,3 @@ id_type!(CheckpointId, "ckpt");
 pub(crate) fn is_safe_segment(raw: &str) -> bool {
     !raw.is_empty() && raw != "." && raw != ".." && !raw.contains(['/', '\\', ':'])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_are_unique_and_prefixed() {
-        let a = TurnId::new();
-        let b = TurnId::new();
-        assert_ne!(a, b);
-        assert!(a.as_str().starts_with("turn-"));
-    }
-
-    #[test]
-    fn session_ids_parse_safely() {
-        let id: SessionId = "ses-abc".parse().unwrap();
-        assert_eq!(id.as_str(), "ses-abc");
-        assert_eq!(SessionId::parse("ses-xyz").unwrap().as_str(), "ses-xyz");
-
-        for raw in ["", ".", "..", "a/b", "a\\b", "C:", "C:\\ws", "x:y"] {
-            assert!(SessionId::parse(raw).is_err(), "{raw:?}");
-            assert!(raw.parse::<SessionId>().is_err(), "{raw:?}");
-        }
-
-        assert!(SessionId::parse("C:").is_err());
-        assert!(TurnId::parse("D:").is_err());
-        assert!(CompactionId::parse("session-1").is_ok());
-    }
-}

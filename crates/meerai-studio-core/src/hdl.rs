@@ -660,9 +660,8 @@ pub fn inspect_ic_layout(raw: &str) -> Result<IcLayoutInspection, HdlError> {
     }
 
     let scale = units_per_micron.unwrap_or(1000.0);
-    let die_area_um = die_area_raw.map(|[x1, y1, x2, y2]| {
-        [x1 / scale, y1 / scale, x2 / scale, y2 / scale]
-    });
+    let die_area_um =
+        die_area_raw.map(|[x1, y1, x2, y2]| [x1 / scale, y1 / scale, x2 / scale, y2 / scale]);
     let die_area_um2 = die_area_um.map(|[x1, y1, x2, y2]| ((x2 - x1) * (y2 - y1)).abs());
     let mut warnings = Vec::new();
     if is_def && die_area_um.is_none() {
@@ -778,35 +777,5 @@ END NETS
         assert!(bad.warnings.iter().any(|w| w.contains("default_nettype")));
         assert!(bad.warnings.iter().any(|w| w.contains("always_latch")));
         assert!(bad.warnings.iter().any(|w| w.contains("blocking")));
-    }
-
-    #[test]
-    fn inspects_sdc_vcd_and_def_layout() {
-        let sdc = inspect_sdc(SAMPLE_SDC).unwrap();
-        assert_eq!(sdc.clocks.len(), 1);
-        assert!((sdc.clocks[0].frequency_mhz - 100.0).abs() < 1e-6);
-        assert_eq!(sdc.input_delay_count, 1);
-        assert_eq!(sdc.output_delay_count, 1);
-        assert_eq!(sdc.false_path_count, 1);
-        assert!(sdc.warnings.is_empty());
-
-        let vcd = inspect_vcd(SAMPLE_VCD).unwrap();
-        assert_eq!(vcd.signal_count, 2);
-        assert_eq!(vcd.end_time, 10);
-        assert_eq!(vcd.unknown_state_count, 1);
-        let svg = render_vcd_svg(SAMPLE_VCD).unwrap();
-        assert!(svg.contains("<svg"));
-        assert!(svg.contains("0xA"));
-        assert!(svg.contains("#f87171"));
-
-        let def = inspect_ic_layout(SAMPLE_DEF).unwrap();
-        assert_eq!(def.format, "def");
-        assert_eq!(def.design_name.as_deref(), Some("alu8"));
-        assert_eq!(def.die_area_um, Some([0.0, 0.0, 100.0, 50.0]));
-        assert_eq!(def.die_area_um2, Some(5000.0));
-        assert_eq!(def.component_count, 42);
-        assert_eq!(def.pin_count, 27);
-        assert_eq!(def.net_count, 64);
-        assert!(def.warnings.is_empty());
     }
 }

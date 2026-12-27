@@ -343,9 +343,7 @@ pub fn raycast_physics_world(
     for body in &spec.bodies {
         let hit = match body.collider {
             ColliderShape::Sphere { radius } => ray_sphere(origin, d, body.position, radius),
-            ColliderShape::Box { half_extents } => {
-                ray_aabb(origin, d, body.position, half_extents)
-            }
+            ColliderShape::Box { half_extents } => ray_aabb(origin, d, body.position, half_extents),
             ColliderShape::Capsule {
                 half_height,
                 radius,
@@ -632,18 +630,25 @@ fn resolve_pair_contact(
     states[ib].velocity = add3(states[ib].velocity, scale3(impulse, inv_b));
 
     let rv_after = sub3(states[ib].velocity, states[ia].velocity);
-    let tangent_raw = sub3(rv_after, scale3(contact.normal, dot3(rv_after, contact.normal)));
+    let tangent_raw = sub3(
+        rv_after,
+        scale3(contact.normal, dot3(rv_after, contact.normal)),
+    );
     let t_len = len3(tangent_raw);
     if t_len > 1e-5 {
         let tangent = scale3(tangent_raw, 1.0 / t_len);
-        let jt = (-dot3(rv_after, tangent) / inv_sum)
-            .clamp(-j * (body_a.friction * body_b.friction).sqrt(), j * (body_a.friction * body_b.friction).sqrt());
+        let jt = (-dot3(rv_after, tangent) / inv_sum).clamp(
+            -j * (body_a.friction * body_b.friction).sqrt(),
+            j * (body_a.friction * body_b.friction).sqrt(),
+        );
         let fric_imp = scale3(tangent, jt);
         states[ia].velocity = sub3(states[ia].velocity, scale3(fric_imp, inv_a));
         states[ib].velocity = add3(states[ib].velocity, scale3(fric_imp, inv_b));
         let torque = cross3(contact.normal, fric_imp);
-        states[ia].angular_velocity = sub3(states[ia].angular_velocity, scale3(torque, inv_a * 0.5));
-        states[ib].angular_velocity = add3(states[ib].angular_velocity, scale3(torque, inv_b * 0.5));
+        states[ia].angular_velocity =
+            sub3(states[ia].angular_velocity, scale3(torque, inv_a * 0.5));
+        states[ib].angular_velocity =
+            add3(states[ib].angular_velocity, scale3(torque, inv_b * 0.5));
     }
 }
 
@@ -1008,7 +1013,10 @@ mod tests {
         .unwrap();
         let j_res = simulate_physics_ticks(&jointed, 60, 1.0 / 60.0);
         let dist = len3(sub3(j_res.bodies[1].position, j_res.bodies[0].position));
-        assert!((dist - 2.0).abs() < 0.1, "expected distance ~2.0, got {dist}");
+        assert!(
+            (dist - 2.0).abs() < 0.1,
+            "expected distance ~2.0, got {dist}"
+        );
 
         let masked = parse_physics_world(
             r#"{
