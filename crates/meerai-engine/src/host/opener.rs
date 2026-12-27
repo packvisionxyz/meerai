@@ -409,10 +409,15 @@ impl SessionHost {
     ) -> Result<OpenedSession> {
         let meta = session.meta();
         let events = session.events();
+        let acp_cwd = if meta.cwd.as_os_str().is_empty() {
+            self.workspace_root.clone()
+        } else {
+            meta.cwd.clone()
+        };
         let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
             session,
             preset,
-            cwd: self.workspace_root.clone(),
+            cwd: acp_cwd,
             start,
         });
         let approval_mode = meta
@@ -1071,6 +1076,28 @@ impl SessionOpener for SessionHost {
         )
         .await?;
         let _ = AGY;
+        self.build_acp_opened_session(session, preset, AcpStart::New)
+    }
+
+    async fn create_acp_session_at(&self, cwd: &Path, preset_id: &str) -> Result<OpenedSession> {
+        let Some(preset) = find_preset(preset_id) else {
+            bail!(
+                "unknown ACP preset: {preset_id}. Available: {}",
+                meerai_acp::presets()
+                    .iter()
+                    .map(|preset| preset.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        };
+        let target = cwd
+            .canonicalize()
+            .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
+        if !target.is_dir() {
+            bail!("not a directory: {}", target.display());
+        }
+        let session =
+            Session::open_or_create(&self.session_config, SessionId::new(), target).await?;
         self.build_acp_opened_session(session, preset, AcpStart::New)
     }
 
@@ -2592,5 +2619,14 @@ fn map_auth_status(item: EngineMcpAuthStatus) -> HostMcpAuthStatus {
         env_keys: item.env_keys,
         tools: item.tools,
         detail: item.detail,
+    }
+}
+
+#[cfg(test)]
+mod acp_preset_tests {
+    #[test]
+    fn builtin_acp_preset_ids_match_meerai_acp_catalog() {
+        let catalog_ids: Vec<&str> = meerai_acp::presets().iter().map(|p| p.id).collect();
+        assert_eq!(catalog_ids, meerai_host::BUILTIN_ACP_PRESET_IDS);
     }
 }

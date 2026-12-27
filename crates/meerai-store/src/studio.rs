@@ -406,6 +406,8 @@ pub struct StudioWorkerConfig {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
     pub tool_profile: StudioToolProfile,
     pub approval_mode: StudioApprovalMode,
@@ -420,6 +422,7 @@ pub struct UpsertStudioWorkerConfig {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
     pub tool_profile: StudioToolProfile,
     pub approval_mode: StudioApprovalMode,
@@ -742,6 +745,7 @@ impl StudioRepo<'_> {
             provider: input.provider,
             model: input.model,
             effort: input.effort,
+            acp_preset: input.acp_preset,
             mcp_servers: input.mcp_servers,
             tool_profile: input.tool_profile,
             approval_mode: input.approval_mode,
@@ -751,13 +755,14 @@ impl StudioRepo<'_> {
         self.store.immediate(|tx| {
             tx.execute(
                 "INSERT INTO studio_worker_configs (
-                    project_id, role_id, provider, model, effort, mcp_servers_json,
+                    project_id, role_id, provider, model, effort, acp_preset, mcp_servers_json,
                     tool_profile, approval_mode, max_cost_usd, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(project_id, role_id) DO UPDATE SET
                     provider = excluded.provider,
                     model = excluded.model,
                     effort = excluded.effort,
+                    acp_preset = excluded.acp_preset,
                     mcp_servers_json = excluded.mcp_servers_json,
                     tool_profile = excluded.tool_profile,
                     approval_mode = excluded.approval_mode,
@@ -769,6 +774,7 @@ impl StudioRepo<'_> {
                     config.provider,
                     config.model,
                     config.effort,
+                    config.acp_preset,
                     mcp_servers_json,
                     config.tool_profile.as_str(),
                     config.approval_mode.as_str(),
@@ -788,7 +794,7 @@ impl StudioRepo<'_> {
     ) -> Result<Option<StudioWorkerConfig>> {
         self.store.read(|conn| {
             conn.query_row(
-                "SELECT project_id, role_id, provider, model, effort, mcp_servers_json,
+                "SELECT project_id, role_id, provider, model, effort, acp_preset, mcp_servers_json,
                         tool_profile, approval_mode, max_cost_usd, updated_at_ms
                  FROM studio_worker_configs
                  WHERE project_id = ?1 AND role_id = ?2",
@@ -803,7 +809,7 @@ impl StudioRepo<'_> {
     pub fn list_worker_configs(&self, project_id: &str) -> Result<Vec<StudioWorkerConfig>> {
         self.store.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT project_id, role_id, provider, model, effort, mcp_servers_json,
+                "SELECT project_id, role_id, provider, model, effort, acp_preset, mcp_servers_json,
                         tool_profile, approval_mode, max_cost_usd, updated_at_ms
                  FROM studio_worker_configs
                  WHERE project_id = ?1
@@ -1988,26 +1994,27 @@ fn row_to_permission_request(row: &Row<'_>) -> rusqlite::Result<StudioPermission
 }
 
 fn row_to_worker_config(row: &Row<'_>) -> rusqlite::Result<StudioWorkerConfig> {
-    let mcp_raw: String = row.get(5)?;
-    let profile_raw: String = row.get(6)?;
-    let approval_raw: String = row.get(7)?;
+    let mcp_raw: String = row.get(6)?;
+    let profile_raw: String = row.get(7)?;
+    let approval_raw: String = row.get(8)?;
     let mcp_servers: Vec<String> = serde_json::from_str(&mcp_raw)
-        .map_err(|err| sql_conv_error(5, anyhow::anyhow!("invalid mcp_servers_json: {err}")))?;
+        .map_err(|err| sql_conv_error(6, anyhow::anyhow!("invalid mcp_servers_json: {err}")))?;
     let tool_profile =
-        StudioToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(6, err))?;
+        StudioToolProfile::parse(&profile_raw).map_err(|err| sql_conv_error(7, err))?;
     let approval_mode =
-        StudioApprovalMode::parse(&approval_raw).map_err(|err| sql_conv_error(7, err))?;
+        StudioApprovalMode::parse(&approval_raw).map_err(|err| sql_conv_error(8, err))?;
     Ok(StudioWorkerConfig {
         project_id: row.get(0)?,
         role_id: row.get(1)?,
         provider: row.get(2)?,
         model: row.get(3)?,
         effort: row.get(4)?,
+        acp_preset: row.get(5)?,
         mcp_servers,
         tool_profile,
         approval_mode,
-        max_cost_usd: row.get(8)?,
-        updated_at_ms: row.get(9)?,
+        max_cost_usd: row.get(9)?,
+        updated_at_ms: row.get(10)?,
     })
 }
 
@@ -2316,7 +2323,7 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
 
         let expected_tables = [
             "studio_projects",
@@ -2482,21 +2489,19 @@ mod tests {
                 provider: Some("openai".to_string()),
                 model: Some("gpt-5".to_string()),
                 effort: Some("high".to_string()),
+                acp_preset: Some("claude".to_string()),
                 mcp_servers: vec!["image-gen".to_string(), "comfyui".to_string()],
                 tool_profile: StudioToolProfile::Creative,
                 approval_mode: StudioApprovalMode::Ask,
                 max_cost_usd: Some(3.0),
             })
             .unwrap();
+        assert_eq!(cfg.acp_preset.as_deref(), Some("claude"));
         assert_eq!(cfg.mcp_servers.len(), 2);
         assert_eq!(repo.list_worker_configs("proj-w").unwrap().len(), 1);
-        assert_eq!(
-            repo.get_worker_config("proj-w", "artist-2d")
-                .unwrap()
-                .unwrap()
-                .approval_mode,
-            StudioApprovalMode::Ask
-        );
+        let reloaded_cfg = repo.get_worker_config("proj-w", "artist-2d").unwrap().unwrap();
+        assert_eq!(reloaded_cfg.approval_mode, StudioApprovalMode::Ask);
+        assert_eq!(reloaded_cfg.acp_preset.as_deref(), Some("claude"));
 
         let src = repo
             .upsert_asset(UpsertStudioAsset {

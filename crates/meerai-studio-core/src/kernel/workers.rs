@@ -66,11 +66,15 @@ fn role_summary(role_id: &str) -> &'static str {
         "accessibility-auditor" => "Audits WCAG AA/AAA contrast, focus order, and touch targets.",
         "design-coder" => "Exports tokens and artboards into Flutter, React, SwiftUI, or Compose.",
         "dev" => "Implements fullstack code, integrations, tests, and build tooling.",
+        "api-architect" => "Designs system architecture, OpenAPI/shared contracts, database schemas, and migrations.",
+        "frontend-engineer" => "Builds responsive web/app UI, state, design-token wiring, and browser E2E tests.",
+        "backend-engineer" => "Builds HTTP/RPC APIs, database persistence, auth/RBAC, background jobs, and integration tests.",
+        "devops-release" => "Maintains CI/CD, containers, env configs, health checks, and reproducible release builds.",
         "prompt-architect" => "Versions prompt templates, schemas, and multi-model Arena runs.",
         "eval-engineer" => "Builds golden datasets, assertions, and regression benchmarks.",
         "workflow-builder" => "Designs multi-agent graphs, RAG steps, and A2A agent cards.",
         "mcp-engineer" => "Configures, probes, and secures MCP tools and auth flows.",
-        "red-teamer" => "Probes prompts and tools for injection, leaks, and safety issues.",
+        "red-teamer" => "Audits apps, APIs, prompts, and tools for auth, injection, leak, and safety issues.",
         "product-stager" => {
             "Stages 3D products, Three.js lighting rigs, colorways, and turntables (Blender optional)."
         }
@@ -386,6 +390,42 @@ pub fn built_in_worker_roles() -> Vec<StudioWorkerRoleSpec> {
             4.0,
         ),
         role(
+            "api-architect",
+            "API & Data Architect",
+            "dev",
+            Some(Dev),
+            &["context7"],
+            "full",
+            2.5,
+        ),
+        role(
+            "frontend-engineer",
+            "Frontend Engineer",
+            "dev",
+            Some(Dev),
+            &["context7", "playwright"],
+            "full",
+            3.5,
+        ),
+        role(
+            "backend-engineer",
+            "Backend Engineer",
+            "dev",
+            Some(Dev),
+            &["context7"],
+            "full",
+            3.5,
+        ),
+        role(
+            "devops-release",
+            "DevOps & Release",
+            "dev",
+            Some(Dev),
+            &["context7"],
+            "full",
+            2.0,
+        ),
+        role(
             "prompt-architect",
             "Prompt Architect",
             "dev",
@@ -488,6 +528,31 @@ mod tests {
         assert!(game.iter().any(|r| r.role_id == "product-manager"));
         assert!(game.iter().any(|r| r.role_id == "artist-2d"));
         assert!(!game.iter().any(|r| r.role_id == "eval-engineer"));
+        for dev_role in [
+            "api-architect",
+            "frontend-engineer",
+            "backend-engineer",
+            "devops-release",
+        ] {
+            assert!(
+                !game.iter().any(|r| r.role_id == dev_role),
+                "{dev_role} should not appear in Game-only projects"
+            );
+        }
+
+        let dev_only = roles_for_modules(&[StudioModuleId::Dev]);
+        for dev_role in [
+            "dev",
+            "api-architect",
+            "frontend-engineer",
+            "backend-engineer",
+            "devops-release",
+        ] {
+            assert!(
+                dev_only.iter().any(|r| r.role_id == dev_role),
+                "missing {dev_role} in Dev projects"
+            );
+        }
 
         let hybrid = roles_for_modules(&[StudioModuleId::Game, StudioModuleId::Dev]);
         assert!(hybrid.iter().any(|r| r.role_id == "artist-2d"));

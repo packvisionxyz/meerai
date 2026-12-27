@@ -3,6 +3,7 @@ pub mod binaries;
 pub mod blueprint;
 pub mod brain;
 pub mod checkpoints;
+pub(crate) mod commit;
 pub mod connector;
 pub mod connector_packs;
 pub mod connector_runtime;
@@ -82,8 +83,8 @@ pub use dto::{
 pub use dto::{
     CleanupWorkspaceRequest, CleanupWorkspaceResponse, HubCleanupScope, HubCreateWorkspaceRequest,
     HubDirPermissionDto, HubWorkspaceDirDto, HubWorkspaceDto, ResetWorkspaceCounts,
-    ResetWorkspaceResponse, UpdateWorkspaceBudgetRequest, UpdateWorkspaceHoldRequest,
-    UpdateWorkspaceNetworkRequest,
+    ResetWorkspaceResponse, UpdateWorkspaceAutoCommitRequest, UpdateWorkspaceBudgetRequest,
+    UpdateWorkspaceHoldRequest, UpdateWorkspaceNetworkRequest,
 };
 pub use dto::{
     ClearWorkspaceMcpAuthRequest, CompleteWorkspaceMcpAuthRequest, DeleteWorkspaceMcpRequest,

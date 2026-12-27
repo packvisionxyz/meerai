@@ -346,6 +346,18 @@ class HubApiClient
     return HubWorkspaceCatalog.fromJson(json);
   }
 
+  Future<HubWorkspaceCatalog> updateWorkspaceAutoCommit(
+    String workspace,
+    bool enabled,
+  ) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/auto-commit',
+      body: {'workspace': workspace, 'enabled': enabled},
+    ) as Map<String, dynamic>;
+    return HubWorkspaceCatalog.fromJson(json);
+  }
+
   Future<HubWorkspace> trustWorkspace(String workspace, String kind) async {
     final json = await _request(
       'POST',
@@ -2027,6 +2039,23 @@ class HubApiClient
       '/api/hub/workspaces/changes/stage',
       body: {'workspace': workspace, 'path': path, 'staged': staged},
     );
+  }
+
+  Future<Map<String, dynamic>> commitWorkspaceGitChanges(
+    String workspace, {
+    required String message,
+    List<String>? paths,
+  }) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/workspaces/changes/commit',
+      body: {
+        'workspace': workspace,
+        'message': message,
+        if (paths != null) 'paths': paths,
+      },
+    );
+    return _expectMap(json, 'commitWorkspaceGitChanges');
   }
 
   Future<WorkspaceDocProposalInfo> proposeWorkspaceInstructions(

@@ -11,9 +11,7 @@ use meerai_studio_core::kernel::{
 
 use crate::error::StudioError;
 
-const STUDIO_GITIGNORE: &str = "\
-node_modules/
-dist/
+const STUDIO_BASE_GITIGNORE: &str = "\
 .DS_Store
 *.log
 .env
@@ -44,190 +42,179 @@ pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Stu
 - `docs/WORKERS_GUIDE.md` — Per-worker LLM tier, optional MCP list, built-in skills, and customization steps.\n\
 - `docs/` — Project documentation and design notes.\n";
 
-pub(crate) const THREEJS_VITE_CONFIG_TS: &str = "\
-import { defineConfig } from 'vite';
+pub(crate) const THREEJS_VITE_CONFIG_TS: &str =
+    include_str!("../templates/threejs-webgpu/vite.config.ts");
+pub(crate) const THREEJS_TSCONFIG_JSON: &str =
+    include_str!("../templates/threejs-webgpu/tsconfig.json");
+pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/threejs-webgpu/src/main.ts");
 
-export default defineConfig({
-  base: './',
-});
-";
-
-pub(crate) const THREEJS_TSCONFIG_JSON: &str = r#"{
-  "compilerOptions": {
-    "target": "ES2022",
-    "useDefineForClassFields": true,
-    "module": "ESNext",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "skipLibCheck": true,
-    "moduleResolution": "bundler",
-    "allowImportingTsExtensions": true,
-    "isolatedModules": true,
-    "moduleDetection": "force",
-    "noEmit": true,
-    "strict": true
-  },
-  "include": ["src", "vite.config.ts"]
-}
-"#;
-
-pub(crate) const THREEJS_MAIN_TS: &str = r#"import * as THREE from 'three';
-
-type QualityTier = 'low' | 'med' | 'high';
-type CameraPreset = 'hero' | 'wide' | 'closeup' | 'overhead';
-
-const CAMERA_PRESETS: Record<CameraPreset, { pos: [number, number, number]; target: [number, number, number] }> = {
-  hero: { pos: [3.2, 2.2, 4.4], target: [0, 0.75, 0] },
-  wide: { pos: [7.5, 4.8, 9.0], target: [0, 0.5, 0] },
-  closeup: { pos: [1.6, 1.35, 2.1], target: [0, 0.85, 0] },
-  overhead: { pos: [0.1, 8.5, 2.2], target: [0, 0.4, 0] },
-};
-
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+pub struct StarterTemplateSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub summary: &'static str,
+    pub gitignore_extra: &'static str,
+    pub files: &'static [(&'static str, &'static str)],
 }
 
-const params = new URLSearchParams(window.location.search);
-const initialCam = (params.get('cam') as CameraPreset) || 'hero';
-const initialQuality = (params.get('quality') as QualityTier) || 'med';
-const seed = Number.parseInt(params.get('seed') || '42', 10) || 42;
-const rng = mulberry32(seed);
+const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
+    StarterTemplateSpec {
+        id: "threejs_webgpu",
+        label: "Three.js WebGPU",
+        summary: "Vite + TypeScript + Three.js starter with QA hooks and justfile.",
+        gitignore_extra: "node_modules/\ndist/\n",
+        files: &[
+            (
+                "package.json",
+                include_str!("../templates/threejs-webgpu/package.json"),
+            ),
+            (
+                "index.html",
+                include_str!("../templates/threejs-webgpu/index.html"),
+            ),
+            ("tsconfig.json", THREEJS_TSCONFIG_JSON),
+            ("vite.config.ts", THREEJS_VITE_CONFIG_TS),
+            ("src/main.ts", THREEJS_MAIN_TS),
+            (
+                "justfile",
+                include_str!("../templates/threejs-webgpu/justfile"),
+            ),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "fullstack_ts",
+        label: "Fullstack TS (Bun)",
+        summary: "Bun workspace with shared types, Bun.serve API, Vite web app, and justfile.",
+        gitignore_extra: "node_modules/\ndist/\n",
+        files: &[
+            (
+                "package.json",
+                include_str!("../templates/fullstack-ts/package.json"),
+            ),
+            (
+                "tsconfig.base.json",
+                include_str!("../templates/fullstack-ts/tsconfig.base.json"),
+            ),
+            (
+                ".env.example",
+                include_str!("../templates/fullstack-ts/.env.example"),
+            ),
+            (
+                "justfile",
+                include_str!("../templates/fullstack-ts/justfile"),
+            ),
+            (
+                "packages/shared/package.json",
+                include_str!("../templates/fullstack-ts/packages/shared/package.json"),
+            ),
+            (
+                "packages/shared/src/index.ts",
+                include_str!("../templates/fullstack-ts/packages/shared/src/index.ts"),
+            ),
+            (
+                "apps/api/package.json",
+                include_str!("../templates/fullstack-ts/apps/api/package.json"),
+            ),
+            (
+                "apps/api/src/index.ts",
+                include_str!("../templates/fullstack-ts/apps/api/src/index.ts"),
+            ),
+            (
+                "apps/web/package.json",
+                include_str!("../templates/fullstack-ts/apps/web/package.json"),
+            ),
+            (
+                "apps/web/index.html",
+                include_str!("../templates/fullstack-ts/apps/web/index.html"),
+            ),
+            (
+                "apps/web/vite.config.ts",
+                include_str!("../templates/fullstack-ts/apps/web/vite.config.ts"),
+            ),
+            (
+                "apps/web/src/main.ts",
+                include_str!("../templates/fullstack-ts/apps/web/src/main.ts"),
+            ),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "rust_api",
+        label: "Rust API",
+        summary: "Zero-dependency Cargo HTTP API starter with /health route, tests, and justfile.",
+        gitignore_extra: "/target/\n",
+        files: &[
+            (
+                "Cargo.toml",
+                include_str!("../templates/rust-api/Cargo.toml"),
+            ),
+            (
+                "src/main.rs",
+                include_str!("../templates/rust-api/src/main.rs"),
+            ),
+            (
+                ".env.example",
+                include_str!("../templates/rust-api/.env.example"),
+            ),
+            ("justfile", include_str!("../templates/rust-api/justfile")),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "go_api",
+        label: "Go API",
+        summary: "Stdlib Go HTTP API starter with /health route, httptest suite, and justfile.",
+        gitignore_extra: "/bin/\n",
+        files: &[
+            ("go.mod", include_str!("../templates/go-api/go.mod")),
+            (
+                "cmd/server/main.go",
+                include_str!("../templates/go-api/cmd/server/main.go"),
+            ),
+            (
+                "cmd/server/main_test.go",
+                include_str!("../templates/go-api/cmd/server/main_test.go"),
+            ),
+            (
+                ".env.example",
+                include_str!("../templates/go-api/.env.example"),
+            ),
+            ("justfile", include_str!("../templates/go-api/justfile")),
+        ],
+    },
+];
 
-const container = document.getElementById('app')!;
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0e1014);
-scene.fog = new THREE.FogExp2(0x0e1014, 0.045);
-
-const camera = new THREE.PerspectiveCamera(
-  50,
-  window.innerWidth / window.innerHeight,
-  0.1,
-  1000,
-);
-
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.setSize(window.innerWidth, window.innerHeight);
-container.appendChild(renderer.domElement);
-
-scene.add(new THREE.HemisphereLight(0xdce8ff, 0x262933, 0.95));
-
-const keyLight = new THREE.DirectionalLight(0xfff5e8, 2.4);
-keyLight.position.set(4.5, 7, 3.5);
-keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(1024, 1024);
-scene.add(keyLight);
-
-const rimLight = new THREE.DirectionalLight(0x6ea8fe, 0.9);
-rimLight.position.set(-4, 3, -4);
-scene.add(rimLight);
-
-const floor = new THREE.Mesh(
-  new THREE.CircleGeometry(14, 48),
-  new THREE.MeshStandardMaterial({ color: 0x161a24, roughness: 0.88, metalness: 0.08 }),
-);
-floor.rotation.x = -Math.PI / 2;
-floor.receiveShadow = true;
-scene.add(floor);
-
-const grid = new THREE.GridHelper(12, 12, 0x3b4252, 0x1f2430);
-grid.position.y = 0.005;
-scene.add(grid);
-
-const hero = new THREE.Mesh(
-  new THREE.IcosahedronGeometry(0.75, 1),
-  new THREE.MeshStandardMaterial({ color: 0x6ea8fe, roughness: 0.35, metalness: 0.25 }),
-);
-hero.position.y = 0.95;
-hero.castShadow = true;
-scene.add(hero);
-
-const accentColor = new THREE.Color().setHSL(0.55 + rng() * 0.15, 0.65, 0.62);
-(hero.material as THREE.MeshStandardMaterial).color.copy(accentColor);
-
-let activeCam: CameraPreset = CAMERA_PRESETS[initialCam] ? initialCam : 'hero';
-let activeQuality: QualityTier = ['low', 'med', 'high'].includes(initialQuality)
-  ? initialQuality
-  : 'med';
-let simTime = 0;
-
-function setCamera(preset: CameraPreset) {
-  const cfg = CAMERA_PRESETS[preset] ?? CAMERA_PRESETS.hero;
-  activeCam = CAMERA_PRESETS[preset] ? preset : 'hero';
-  camera.position.set(...cfg.pos);
-  camera.lookAt(...cfg.target);
+pub fn built_in_starter_templates() -> &'static [StarterTemplateSpec] {
+    STARTER_TEMPLATES
 }
 
-function setQuality(tier: QualityTier) {
-  activeQuality = tier;
-  const maxRatio = tier === 'low' ? 1 : tier === 'med' ? 1.5 : 2;
-  const shadowSize = tier === 'low' ? 512 : tier === 'med' ? 1024 : 2048;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxRatio));
-  keyLight.shadow.mapSize.set(shadowSize, shadowSize);
-  keyLight.shadow.map?.dispose();
-  keyLight.shadow.map = null;
-  renderer.shadowMap.enabled = tier !== 'low';
+pub fn find_starter_template(id: &str) -> Option<&'static StarterTemplateSpec> {
+    let needle = id.trim().to_ascii_lowercase();
+    STARTER_TEMPLATES.iter().find(|spec| spec.id == needle)
 }
 
-function step(dtSec: number) {
-  const clamped = Math.min(Math.max(dtSec, 0), 0.1);
-  simTime += clamped;
-  hero.rotation.y = simTime * 0.6;
-  hero.position.y = 0.95 + Math.sin(simTime * 2) * 0.08;
+fn render_starter_content(raw: &str, project_name: &str, package_name: &str) -> String {
+    raw.replace("{{project_name}}", project_name)
+        .replace("{{package_name}}", package_name)
 }
 
-function getState() {
-  return {
-    camera: activeCam,
-    quality: activeQuality,
-    seed,
-    timeSec: simTime,
-    drawCalls: renderer.info.render.calls,
-    triangles: renderer.info.render.triangles,
-  };
-}
-
-declare global {
-  interface Window {
-    __MEERAI_STUDIO__: {
-      setCamera: (preset: CameraPreset) => void;
-      setQuality: (tier: QualityTier) => void;
-      step: (dtSec: number) => void;
-      getState: () => ReturnType<typeof getState>;
+fn write_starter_template(
+    root: &Path,
+    starter: &StarterTemplateSpec,
+    project_name: &str,
+) -> Result<(), StudioError> {
+    let safe_pkg = safe_package_name(project_name);
+    let package_name = if safe_pkg.is_empty() {
+        "meerai-studio-app"
+    } else {
+        &safe_pkg
     };
-  }
+    for (rel_path, content) in starter.files {
+        let dest = root.join(rel_path);
+        if !dest.exists() {
+            let rendered = render_starter_content(content, project_name, package_name);
+            write_file_atomic(&dest, rendered.as_bytes())?;
+        }
+    }
+    Ok(())
 }
-
-window.__MEERAI_STUDIO__ = { setCamera, setQuality, step, getState };
-
-setCamera(activeCam);
-setQuality(activeQuality);
-
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
-
-let lastMs = performance.now();
-function animate(nowMs: number) {
-  requestAnimationFrame(animate);
-  step((nowMs - lastMs) / 1000);
-  lastMs = nowMs;
-  renderer.render(scene, camera);
-}
-requestAnimationFrame(animate);
-"#;
 
 pub(crate) fn safe_package_name(project_name: &str) -> String {
     project_name
@@ -313,74 +300,31 @@ pub fn ensure_scaffold_files(
         let guide = render_workers_guide(&manifest.modules);
         let _ = write_file_atomic(&workers_guide_doc, guide.as_bytes());
     }
-    if template.target_runtime.as_deref() == Some("threejs_webgpu") {
-        scaffold_threejs_starter(root, &manifest.project_name)?;
+    let starter = manifest
+        .target_runtime
+        .as_deref()
+        .and_then(find_starter_template);
+    if let Some(starter) = starter {
+        write_starter_template(root, starter, &manifest.project_name)?;
     }
+    let gitignore = match starter {
+        Some(spec) if !spec.gitignore_extra.is_empty() => {
+            format!("{}{STUDIO_BASE_GITIGNORE}", spec.gitignore_extra)
+        }
+        _ => STUDIO_BASE_GITIGNORE.to_string(),
+    };
     for dir in &created_dirs {
         meerai_host::ensure_gitkeep_if_empty(dir);
     }
     let _ = meerai_host::init_workspace_git_repo(
         root,
-        Some(STUDIO_GITIGNORE),
+        Some(&gitignore),
         git_author,
         "Meerai Studio",
         "studio@meerai.local",
         "chore(studio): initial project scaffold",
     );
     read_manifest_sha256(root)
-}
-
-fn scaffold_threejs_starter(root: &Path, project_name: &str) -> Result<(), StudioError> {
-    let pkg_path = root.join("package.json");
-    if !pkg_path.exists() {
-        let safe_pkg = safe_package_name(project_name);
-        let pkg = serde_json::json!({
-            "name": if safe_pkg.is_empty() { "meerai-studio-app" } else { &safe_pkg },
-            "private": true,
-            "version": "0.1.0",
-            "type": "module",
-            "scripts": {
-                "dev": "vite",
-                "build": "vite build",
-                "preview": "vite preview"
-            },
-            "dependencies": {
-                "three": "^0.174.0"
-            },
-            "devDependencies": {
-                "@types/bun": "^1.2.0",
-                "@types/three": "^0.174.0",
-                "typescript": "^5.8.0",
-                "vite": "^6.2.0"
-            }
-        });
-        write_file_atomic(
-            &pkg_path,
-            serde_json::to_string_pretty(&pkg)
-                .unwrap_or_else(|_| "{}".to_string())
-                .as_bytes(),
-        )?;
-    }
-    let html_path = root.join("index.html");
-    if !html_path.exists() {
-        let html = format!(
-            "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n  <title>{project_name}</title>\n  <style>html,body,#app{{margin:0;height:100%;overflow:hidden;background:#0e1014;}}</style>\n</head>\n<body>\n  <div id=\"app\"></div>\n  <script type=\"module\" src=\"/src/main.ts\"></script>\n</body>\n</html>\n"
-        );
-        write_file_atomic(&html_path, html.as_bytes())?;
-    }
-    let tsconfig_path = root.join("tsconfig.json");
-    if !tsconfig_path.exists() {
-        write_file_atomic(&tsconfig_path, THREEJS_TSCONFIG_JSON.as_bytes())?;
-    }
-    let vite_config_path = root.join("vite.config.ts");
-    if !vite_config_path.exists() {
-        write_file_atomic(&vite_config_path, THREEJS_VITE_CONFIG_TS.as_bytes())?;
-    }
-    let main_path = root.join("src/main.ts");
-    if !main_path.exists() {
-        write_file_atomic(&main_path, THREEJS_MAIN_TS.as_bytes())?;
-    }
-    Ok(())
 }
 
 pub fn read_manifest_sha256(root: &Path) -> Result<Option<String>, StudioError> {
@@ -441,6 +385,10 @@ fn worker_recommendations(role_id: &str) -> (&'static str, &'static str) {
         "accessibility-auditor" => ("critic (vision)", "`playwright`"),
         "design-coder" => ("builder", "`playwright`"),
         "dev" => ("builder", "`context7`, `playwright`"),
+        "api-architect" => ("director (architecture, schemas)", "`context7`"),
+        "frontend-engineer" => ("builder (UI, TypeScript/Flutter)", "`context7`, `playwright`"),
+        "backend-engineer" => ("builder (APIs, DB, auth)", "`context7`"),
+        "devops-release" => ("builder (CI/CD, containers)", "`context7`"),
         "prompt-architect" => ("director / builder", "`context7`"),
         "eval-engineer" => ("builder", "`context7`"),
         "workflow-builder" => ("builder", "`context7`"),
@@ -754,5 +702,91 @@ mod tests {
         .trim()
         .to_string();
         assert_eq!(parent_head_before, parent_head_after);
+    }
+
+    #[test]
+    fn fullstack_ts_starter_scaffolds_workspace_without_placeholders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("acme-app");
+        let tpl = find_template("dev").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Acme App", None);
+        manifest.target_runtime = Some("fullstack_ts".to_string());
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        for rel in [
+            "package.json",
+            "tsconfig.base.json",
+            ".env.example",
+            "justfile",
+            "packages/shared/package.json",
+            "packages/shared/src/index.ts",
+            "apps/api/package.json",
+            "apps/api/src/index.ts",
+            "apps/web/package.json",
+            "apps/web/index.html",
+            "apps/web/vite.config.ts",
+            "apps/web/src/main.ts",
+        ] {
+            let content = fs::read_to_string(root.join(rel)).unwrap();
+            assert!(!content.contains("{{project_name}}"), "unrendered placeholder in {rel}");
+            assert!(!content.contains("{{package_name}}"), "unrendered placeholder in {rel}");
+        }
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(gitignore.contains("node_modules/"));
+    }
+
+    #[test]
+    fn rust_api_starter_scaffolds_cargo_project_with_target_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("rust-svc");
+        let tpl = find_template("dev").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Rust Svc", None);
+        manifest.target_runtime = Some("rust_api".to_string());
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        let cargo = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        assert!(cargo.contains("name = \"rust-svc\""));
+        assert!(root.join("src/main.rs").is_file());
+        assert!(root.join("justfile").is_file());
+        assert!(fs::read_to_string(root.join(".gitignore")).unwrap().contains("/target/"));
+    }
+
+    #[test]
+    fn go_api_starter_scaffolds_go_module_with_bin_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("go-svc");
+        let tpl = find_template("dev").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Go Svc", None);
+        manifest.target_runtime = Some("go_api".to_string());
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        let gomod = fs::read_to_string(root.join("go.mod")).unwrap();
+        assert!(gomod.contains("module go-svc"));
+        assert!(root.join("cmd/server/main.go").is_file());
+        assert!(root.join("cmd/server/main_test.go").is_file());
+        assert!(root.join("justfile").is_file());
+        assert!(fs::read_to_string(root.join(".gitignore")).unwrap().contains("/bin/"));
+    }
+
+    #[test]
+    fn none_runtime_scaffolds_studio_shell_only_without_language_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("custom-repo");
+        let tpl = find_template("dev").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Custom Repo", None);
+        manifest.target_runtime = None;
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        assert!(root.join("studio.jsonc").is_file());
+        assert!(root.join("CONSTITUTION.md").is_file());
+        assert!(root.join("docs/WORKERS_GUIDE.md").is_file());
+        assert!(!root.join("package.json").exists());
+        assert!(!root.join("Cargo.toml").exists());
+        assert!(!root.join("go.mod").exists());
+        assert!(!root.join("justfile").exists());
     }
 }

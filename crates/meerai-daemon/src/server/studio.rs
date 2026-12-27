@@ -403,6 +403,10 @@ async fn dispatch_get(
                         StatusCode::OK,
                         &StudioWorkersResponse {
                             workers: workers.into_iter().map(map_worker).collect(),
+                            acp_presets: meerai_host::BUILTIN_ACP_PRESET_IDS
+                                .iter()
+                                .map(|id| (*id).to_string())
+                                .collect(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -3744,6 +3748,7 @@ async fn dispatch_put(
                 provider: body.provider,
                 model: body.model,
                 effort: body.effort,
+                acp_preset: body.acp_preset,
                 mcp_servers: body.mcp_servers,
                 tool_profile,
                 approval_mode,
@@ -4781,6 +4786,7 @@ fn map_worker(worker: StudioWorkerView) -> StudioWorkerDto {
         provider: worker.provider,
         model: worker.model,
         effort: worker.effort,
+        acp_preset: worker.acp_preset,
         mcp_servers: worker.mcp_servers,
         tool_profile: worker.tool_profile.as_str().to_string(),
         approval_mode: worker.approval_mode.as_str().to_string(),
@@ -5328,6 +5334,7 @@ mod tests {
                 provider: Some("openai".to_string()),
                 model: Some("gpt-5".to_string()),
                 effort: None,
+                acp_preset: None,
                 mcp_servers: vec!["image-gen".to_string()],
                 tool_profile: "creative".to_string(),
                 approval_mode: "ask".to_string(),
@@ -5337,6 +5344,130 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(update_worker.status(), StatusCode::OK);
+
+        let acp_update = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: None,
+                model: None,
+                effort: None,
+                acp_preset: Some("claude".to_string()),
+                mcp_servers: vec!["image-gen".to_string()],
+                tool_profile: "creative".to_string(),
+                approval_mode: "auto".to_string(),
+                max_cost_usd: Some(0.10),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(acp_update.status(), StatusCode::OK);
+        let acp_worker: StudioWorkerDto = acp_update.json().await.unwrap();
+        assert_eq!(acp_worker.acp_preset.as_deref(), Some("claude"));
+
+        let listed_workers: StudioWorkersResponse = client
+            .get(format!("{base}/api/studio/projects/{}/workers", project.id))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed_workers.acp_presets, vec!["agy", "claude", "codex"]);
+        assert_eq!(
+            listed_workers
+                .workers
+                .iter()
+                .find(|w| w.role_id == "artist-2d")
+                .and_then(|w| w.acp_preset.as_deref()),
+            Some("claude")
+        );
+
+        let reject_director = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/director",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: None,
+                model: None,
+                effort: None,
+                acp_preset: Some("agy".to_string()),
+                mcp_servers: Vec::new(),
+                tool_profile: "full".to_string(),
+                approval_mode: "auto".to_string(),
+                max_cost_usd: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reject_director.status(), StatusCode::BAD_REQUEST);
+
+        let reject_readonly = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: None,
+                model: None,
+                effort: None,
+                acp_preset: Some("agy".to_string()),
+                mcp_servers: Vec::new(),
+                tool_profile: "readonly".to_string(),
+                approval_mode: "auto".to_string(),
+                max_cost_usd: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reject_readonly.status(), StatusCode::BAD_REQUEST);
+
+        let reject_plan = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: None,
+                model: None,
+                effort: None,
+                acp_preset: Some("agy".to_string()),
+                mcp_servers: Vec::new(),
+                tool_profile: "creative".to_string(),
+                approval_mode: "plan".to_string(),
+                max_cost_usd: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reject_plan.status(), StatusCode::BAD_REQUEST);
+
+        let _ = client
+            .put(format!(
+                "{base}/api/studio/projects/{}/workers/artist-2d",
+                project.id
+            ))
+            .header("Origin", &origin)
+            .json(&UpdateStudioWorkerRequest {
+                provider: Some("openai".to_string()),
+                model: Some("gpt-5".to_string()),
+                effort: None,
+                acp_preset: None,
+                mcp_servers: vec!["image-gen".to_string()],
+                tool_profile: "creative".to_string(),
+                approval_mode: "ask".to_string(),
+                max_cost_usd: Some(0.10),
+            })
+            .send()
+            .await
+            .unwrap();
 
         let proj_defaults_res: StudioManifestResponse = client
             .put(format!(
@@ -5385,6 +5516,7 @@ mod tests {
                 provider: None,
                 model: None,
                 effort: None,
+                acp_preset: None,
                 mcp_servers: vec!["blender".to_string()],
                 tool_profile: "creative".to_string(),
                 approval_mode: "ask".to_string(),

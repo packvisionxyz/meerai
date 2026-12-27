@@ -134,6 +134,8 @@ pub struct HubWorkspaceDto {
     pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
     pub dispatch_held: bool,
+    #[serde(default = "default_true")]
+    pub auto_commit: bool,
     pub dirs: Vec<HubWorkspaceDirDto>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -154,6 +156,7 @@ impl From<HubWorkspace> for HubWorkspaceDto {
             cost_window: value.cost_window,
             network_policy: value.network_policy,
             dispatch_held: value.dispatch_held,
+            auto_commit: value.auto_commit,
             dirs: value
                 .dirs
                 .into_iter()
@@ -1149,6 +1152,8 @@ pub struct WorkspaceCatalogDto {
     pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
     pub dispatch_held: bool,
+    #[serde(default = "default_true")]
+    pub auto_commit: bool,
     #[serde(default)]
     pub connectors: Vec<WorkspaceConnectorDto>,
     #[serde(default)]
@@ -1190,6 +1195,12 @@ pub struct UpdateWorkspaceNetworkRequest {
 pub struct UpdateWorkspaceHoldRequest {
     pub workspace: String,
     pub held: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateWorkspaceAutoCommitRequest {
+    pub workspace: String,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

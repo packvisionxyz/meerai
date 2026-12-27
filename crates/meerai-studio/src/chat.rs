@@ -2087,6 +2087,7 @@ mod tests {
                     provider: None,
                     model: None,
                     effort: None,
+                    acp_preset: None,
                     mcp_servers: Vec::new(),
                     tool_profile: StudioToolProfile::Full,
                     approval_mode: StudioApprovalMode::Ask,

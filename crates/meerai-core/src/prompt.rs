@@ -146,11 +146,11 @@ pub const STUDIO_PRODUCT_MANAGER_INSTRUCTIONS: &str = "Agentic Studio Product Ma
                                                        studio_update_milestone, \
                                                        studio_plan_change_request.";
 
-pub const STUDIO_CRITIC_QA_INSTRUCTIONS: &str = "Autonomous Studio QA gate. Verify renders, 3D \
-                                                 meshes (studio_inspect_3d), audio, code, and \
-                                                 evals against CONSTITUTION.md. Name the single \
-                                                 worst defect first and report unverified checks \
-                                                 as gaps. Emit review pins without editing.";
+pub const STUDIO_CRITIC_QA_INSTRUCTIONS: &str = "Autonomous Studio QA gate. Verify apps, APIs, \
+                                                 renders, 3D meshes (studio_inspect_3d), audio, \
+                                                 and evals against CONSTITUTION.md. Name the \
+                                                 single worst defect first and report unverified \
+                                                 checks as gaps. Emit review pins.";
 
 pub const STUDIO_GAME_SPECIALIST_INSTRUCTIONS: &str = "Autonomous Game Studio agent with code and \
                                                        shell. Build Three.js, Rapier, Spine, \
@@ -180,9 +180,10 @@ pub const STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS: &str = "Autonomous Design agent
                                                          contrast and touch targets.";
 
 pub const STUDIO_DEV_SPECIALIST_INSTRUCTIONS: &str = "Autonomous fullstack Dev agent with code and \
-                                                     shell. Build, test, and verify code, prompts, \
-                                                     evals, OTel traces, A2A cards, and MCPs in \
-                                                     src/, assets/, docs/. Respect cost ceilings.";
+                                                     shell. Build, test, and verify frontend, \
+                                                     backend, APIs, schemas, and optional AI \
+                                                     prompts, evals, traces, or MCPs in src/, \
+                                                     assets/, docs/. Respect cost ceilings.";
 
 pub const STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS: &str = "Autonomous Studio agent with code and \
                                                            shell. Build Three.js 3D staging, \

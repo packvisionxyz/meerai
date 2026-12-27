@@ -66,6 +66,24 @@ fn is_untouched_legacy_threejs_main(source: &str) -> bool {
         && source.lines().count() <= 65
 }
 
+fn is_customized_project_structure(doc: &str) -> bool {
+    doc.lines()
+        .any(|line| line.trim_start().starts_with("## "))
+        || doc.lines().filter(|line| !line.trim().is_empty()).count() > 25
+}
+
+fn has_current_studio_structure_entries(doc: &str) -> bool {
+    [
+        "studio.jsonc",
+        "CONSTITUTION.md",
+        "studio/plan.json",
+        "studio/reviews.json",
+        "docs/WORKERS_GUIDE.md",
+    ]
+    .iter()
+    .all(|entry| doc.contains(entry))
+}
+
 fn missing_project_dirs(root: &Path, asset_roots: &[String]) -> Vec<String> {
     let mut missing = Vec::new();
     for dir in [
@@ -210,20 +228,44 @@ impl StudioEngine {
 
         let structure_path = root.join("docs/PROJECT_STRUCTURE.md");
         let current_structure = fs::read_to_string(&structure_path).unwrap_or_default();
-        if current_structure != PROJECT_STRUCTURE_DOC {
+        if !structure_path.is_file() || current_structure.trim().is_empty() {
             write_structure_doc = true;
             items.push(StudioMigrationItem {
                 kind: StudioMigrationItemKind::ProjectStructureDoc,
                 action: StudioMigrationAction::AutoApply,
                 rel_path: "docs/PROJECT_STRUCTURE.md".to_string(),
-                summary: if structure_path.is_file() {
-                    "Refresh docs/PROJECT_STRUCTURE.md.".to_string()
-                } else {
-                    "Create docs/PROJECT_STRUCTURE.md.".to_string()
-                },
+                summary: "Create docs/PROJECT_STRUCTURE.md.".to_string(),
                 guidance: None,
                 applied: false,
             });
+        } else if current_structure != PROJECT_STRUCTURE_DOC {
+            if is_customized_project_structure(&current_structure) {
+                if !has_current_studio_structure_entries(&current_structure) {
+                    items.push(StudioMigrationItem {
+                        kind: StudioMigrationItemKind::ProjectStructureDoc,
+                        action: StudioMigrationAction::LlmMergeRequired,
+                        rel_path: "docs/PROJECT_STRUCTURE.md".to_string(),
+                        summary:
+                            "Merge current Studio layout entries into customized docs/PROJECT_STRUCTURE.md."
+                                .to_string(),
+                        guidance: Some(
+                            "Preserve custom project documentation while adding any missing Studio paths (studio.jsonc, CONSTITUTION.md, studio/plan.json, studio/reviews.json, docs/WORKERS_GUIDE.md)."
+                                .to_string(),
+                        ),
+                        applied: false,
+                    });
+                }
+            } else {
+                write_structure_doc = true;
+                items.push(StudioMigrationItem {
+                    kind: StudioMigrationItemKind::ProjectStructureDoc,
+                    action: StudioMigrationAction::AutoApply,
+                    rel_path: "docs/PROJECT_STRUCTURE.md".to_string(),
+                    summary: "Refresh docs/PROJECT_STRUCTURE.md.".to_string(),
+                    guidance: None,
+                    applied: false,
+                });
+            }
         }
 
         let guide_path = root.join("docs/WORKERS_GUIDE.md");
@@ -784,5 +826,49 @@ void renderer;
         assert_eq!(clean_prompt, "Playtest the scene");
         assert_eq!(clean_display, None);
         assert_eq!(clean_mark, None);
+    }
+
+    #[test]
+    fn preserves_customized_project_structure_doc_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let engine = make_engine(data.path());
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Custom Docs".to_string(),
+                root_path: tmp.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let complete_custom = format!("{PROJECT_STRUCTURE_DOC}\n## Custom MCP Server\n\nDetails about tools/mcp/rules.\n");
+        let doc_path = tmp.path().join("docs/PROJECT_STRUCTURE.md");
+        fs::write(&doc_path, &complete_custom).unwrap();
+        let report_complete = engine.migrate_project(&proj.id, true).unwrap();
+        assert!(report_complete.up_to_date);
+        assert!(
+            !report_complete
+                .items
+                .iter()
+                .any(|item| item.kind == StudioMigrationItemKind::ProjectStructureDoc)
+        );
+        assert_eq!(fs::read_to_string(&doc_path).unwrap(), complete_custom);
+
+        let partial_custom = "# Project Structure\n\n- `studio.jsonc`\n\n## Custom Rules\n\nDo not overwrite.\n";
+        fs::write(&doc_path, partial_custom).unwrap();
+        let report_partial = engine.migrate_project(&proj.id, true).unwrap();
+        assert!(!report_partial.up_to_date);
+        let doc_item = report_partial
+            .items
+            .iter()
+            .find(|item| item.kind == StudioMigrationItemKind::ProjectStructureDoc)
+            .expect("expected ProjectStructureDoc merge item");
+        assert_eq!(doc_item.action, StudioMigrationAction::LlmMergeRequired);
+        assert!(!doc_item.applied);
+        assert_eq!(fs::read_to_string(&doc_path).unwrap(), partial_custom);
     }
 }

@@ -85,6 +85,32 @@ List<StarterPrompt> studioStarterPromptsForKind(String studioKind) {
         prompt: 'Outline reusable components for Flutter and React export',
       ),
     ],
+    'dev' => const [
+      StarterPrompt(
+        icon: Icons.architecture_outlined,
+        title: 'Design frontend, backend & API contracts',
+        prompt:
+            'Design the frontend, backend, database schema, and shared API contracts',
+      ),
+      StarterPrompt(
+        icon: Icons.checklist_outlined,
+        title: 'Break down fullstack milestones across workers',
+        prompt:
+            'Break down fullstack milestones across API, frontend, backend, and QA workers',
+      ),
+      StarterPrompt(
+        icon: Icons.palette_outlined,
+        title: 'Wire UI tokens, auth & automated QA tests',
+        prompt:
+            'Wire design tokens, auth/validation rules, and automated tests',
+      ),
+      StarterPrompt(
+        icon: Icons.extension_outlined,
+        title: 'Add optional AI prompts, evals & MCP tools',
+        prompt:
+            'Add optional AI prompt templates, golden eval suites, and MCP tools',
+      ),
+    ],
     _ => const [
       StarterPrompt(
         icon: Icons.architecture_outlined,

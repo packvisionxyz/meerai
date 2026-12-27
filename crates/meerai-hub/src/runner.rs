@@ -1269,6 +1269,63 @@ impl HubRunner {
         self.workspace_catalog(&canonical).await
     }
 
+    pub async fn update_workspace_auto_commit(
+        &self,
+        req: crate::dto::UpdateWorkspaceAutoCommitRequest,
+    ) -> Result<WorkspaceCatalogDto, HubError> {
+        let canonical = canonicalize_workspace(Path::new(&req.workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let hub = self.store.hub();
+        hub.register_workspace(&canonical)?;
+        if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+            hub.update_workspace(
+                &existing.id,
+                &HubWorkspacePatch {
+                    auto_commit: Some(req.enabled),
+                    ..Default::default()
+                },
+            )?;
+        } else {
+            let name = Path::new(&canonical)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or("workspace")
+                .to_string();
+            hub.create_workspace(&NewHubWorkspace {
+                name,
+                path: canonical.clone(),
+                orchestrator_provider: None,
+                orchestrator_model: None,
+                default_effort: None,
+                default_temperature: None,
+                max_cost_usd: None,
+                cost_window: HubCostWindow::Lifetime,
+                network_policy: None,
+                dirs: Vec::new(),
+            })?;
+            if let Some(existing) = hub.get_workspace_by_path(&canonical)? {
+                hub.update_workspace(
+                    &existing.id,
+                    &HubWorkspacePatch {
+                        auto_commit: Some(req.enabled),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+        self.record_audit(
+            AuditEvent::operator(crate::audit::ACTION_WORKSPACE_AUTO_COMMIT)
+                .workspace(canonical.clone())
+                .detail(if req.enabled { "enabled" } else { "disabled" }),
+        );
+        self.emit_sse(HubSseEvent::WorkspaceUpdated {
+            workspace: canonical.clone(),
+        });
+        self.workspace_catalog(&canonical).await
+    }
+
     pub async fn update_workspace_network(
         &self,
         req: UpdateWorkspaceNetworkRequest,
@@ -3874,13 +3931,36 @@ impl HubRunner {
         let data_dir = self
             .data_dir()
             .ok_or_else(|| HubError::Conflict("hub data_dir is not configured".to_string()))?;
-        crate::worktree::apply_worktree_to_workspace(
+        let report = crate::worktree::apply_worktree_to_workspace(
             data_dir,
             Path::new(&agent.workspace),
             &agent.id,
             "operator",
             remove_after,
-        )
+        )?;
+        if !report.changed_paths.is_empty()
+            && let Some(commit) = crate::commit::auto_commit_hub_paths(
+                &self.store,
+                &agent.workspace,
+                &agent.name,
+                "apply worktree changes",
+                &report.changed_paths,
+            )
+        {
+            self.record_audit(
+                AuditEvent::operator(crate::audit::ACTION_WORKSPACE_GIT_COMMIT)
+                    .workspace(agent.workspace.clone())
+                    .target(crate::audit::TARGET_AGENT, agent.id.clone())
+                    .detail(format!(
+                        "committed {} file(s) ({})",
+                        commit.files_committed, commit.short_oid
+                    )),
+            );
+            self.emit_sse(HubSseEvent::WorkspaceUpdated {
+                workspace: agent.workspace.clone(),
+            });
+        }
+        Ok(report)
     }
 
     pub fn discard_agent_worktree(&self, agent_id: &str) -> Result<(), HubError> {
@@ -3936,6 +4016,33 @@ impl HubRunner {
             .map_err(|err| HubError::BadRequest(err.to_string()))?;
         let _ = meerai_host::stage_workspace_git_file(Path::new(&canonical), rel_path, staged)?;
         Ok(())
+    }
+
+    pub fn commit_workspace_git_changes(
+        &self,
+        workspace: &str,
+        message: &str,
+        paths: Option<&[String]>,
+    ) -> Result<Option<meerai_host::WorkspaceGitCommitReport>, HubError> {
+        let canonical = canonicalize_workspace(Path::new(workspace))
+            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+        let report =
+            meerai_host::commit_workspace_changes(Path::new(&canonical), message, paths, None)?;
+        if let Some(ref committed) = report {
+            self.record_audit(
+                AuditEvent::operator(crate::audit::ACTION_WORKSPACE_GIT_COMMIT)
+                    .workspace(canonical.clone())
+                    .target(crate::audit::TARGET_WORKSPACE, canonical.clone())
+                    .detail(format!(
+                        "committed {} file(s) ({})",
+                        committed.files_committed, committed.short_oid
+                    )),
+            );
+            self.emit_sse(HubSseEvent::WorkspaceUpdated {
+                workspace: canonical,
+            });
+        }
+        Ok(report)
     }
 
     fn hub_instructions_rel_path(agent_id: Option<&str>) -> Result<String, HubError> {

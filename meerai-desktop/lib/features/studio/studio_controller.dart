@@ -58,7 +58,8 @@ String studioModuleDescription(String id) {
     'video' => 'Timeline NLE, captions, OTIO/MP4 export, and shot workflows.',
     'audio' => 'DAW multitrack mixing, SFX bank, Foley, and LUFS mastering.',
     'design' => 'Design Canvas artboards, WCAG audits, and DTCG tokens.',
-    'dev' => 'Prompt Arena, Eval Matrix, Agent Flows, Traces, and MCP Lab.',
+    'dev' =>
+      'Frontend, backend, APIs, tests, plus optional Prompt Arena, Evals, Traces, and MCP Lab.',
     'motion' => 'Motion Canvas kinetic typography and dotLottie animation.',
     'spatial_3d' => 'Spatial 3D staging, lighting rigs, and product turntables.',
     'comic_story' => 'Comic panels, gutters, speech balloons, and story sheets.',

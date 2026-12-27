@@ -1276,6 +1276,7 @@ class HubWorkspace {
     this.runningRuns = 0,
     this.failedRuns = 0,
     this.dispatchHeld = false,
+    this.autoCommit = true,
     this.discovery,
   });
 
@@ -1294,6 +1295,7 @@ class HubWorkspace {
   final int runningRuns;
   final int failedRuns;
   final bool dispatchHeld;
+  final bool autoCommit;
   final HubWorkspaceDiscovery? discovery;
 
   factory HubWorkspace.fromJson(Map<String, dynamic> json) {
@@ -1330,6 +1332,7 @@ class HubWorkspace {
       runningRuns: (json['running_runs'] as num?)?.toInt() ?? 0,
       failedRuns: (json['failed_runs'] as num?)?.toInt() ?? 0,
       dispatchHeld: json['dispatch_held'] == true,
+      autoCommit: json['auto_commit'] != false,
       discovery: rawDiscovery is Map
           ? HubWorkspaceDiscovery.fromJson(
               Map<String, dynamic>.from(rawDiscovery),
@@ -1365,6 +1368,7 @@ class HubWorkspaceCatalog {
     this.networkMode = 'deny',
     this.networkAllowlist = const [],
     this.dispatchHeld = false,
+    this.autoCommit = true,
     this.mcpServers = const [],
     this.connectors = const [],
     this.connectorPacks = const [],
@@ -1391,6 +1395,7 @@ class HubWorkspaceCatalog {
   final String networkMode;
   final List<String> networkAllowlist;
   final bool dispatchHeld;
+  final bool autoCommit;
   final List<HubWorkspaceCatalogItem> mcpServers;
   final List<HubWorkspaceCatalogItem> connectors;
   final List<Map<String, dynamic>> connectorPacks;
@@ -1465,6 +1470,7 @@ class HubWorkspaceCatalog {
           ? rawAllowlist.map((e) => e.toString()).toList(growable: false)
           : const [],
       dispatchHeld: json['dispatch_held'] == true,
+      autoCommit: json['auto_commit'] != false,
       mcpServers: parseItems(rawMcps, 'name'),
       connectors: parseItems(rawConns, 'title'),
       connectorPacks: rawPacks,

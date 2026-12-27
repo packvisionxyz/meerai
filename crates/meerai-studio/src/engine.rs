@@ -773,7 +773,8 @@ impl StudioEngine {
         }
         if let Some(target_runtime) = input.target_runtime {
             let trimmed = target_runtime.trim().to_string();
-            manifest.target_runtime = (!trimmed.is_empty()).then_some(trimmed);
+            manifest.target_runtime =
+                (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none")).then_some(trimmed);
         }
 
         let manifest_sha256 = if input.scaffold {
@@ -957,13 +958,6 @@ impl StudioEngine {
                 last_indexed_at_ms: None,
             },
         )?;
-        let _ = self.auto_commit_studio_files(
-            id,
-            crate::commit::StudioCommitType::Chore,
-            "studio",
-            "update project manifest",
-            &[rel_path.to_string()],
-        );
         let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
             project_id: id.to_string(),
         });
@@ -990,15 +984,6 @@ impl StudioEngine {
             let path = root.join(STUDIO_MANIFEST_REL_PATH);
             write_file_atomic(&path, rendered.as_bytes())?;
             new_sha = Some(sha256_hex(rendered.as_bytes()));
-        }
-        if new_sha.is_some() {
-            let _ = self.auto_commit_studio_files(
-                id,
-                crate::commit::StudioCommitType::Chore,
-                "studio",
-                &format!("rename project to {trimmed}"),
-                &[STUDIO_MANIFEST_REL_PATH.to_string()],
-            );
         }
         let updated = self
             .inner
@@ -1078,13 +1063,6 @@ impl StudioEngine {
             let rendered = render_manifest_jsonc(&manifest)?;
             write_file_atomic(&path, rendered.as_bytes())?;
             next_sha = Some(sha256_hex(rendered.as_bytes()));
-            let _ = self.auto_commit_studio_files(
-                id,
-                crate::commit::StudioCommitType::Chore,
-                "studio",
-                "update project modules",
-                &[STUDIO_MANIFEST_REL_PATH.to_string()],
-            );
         } else if base_sha256.is_some() {
             return Err(StudioError::Conflict(
                 "manifest does not exist on disk (base_sha256 mismatch)".to_string(),
@@ -1269,11 +1247,26 @@ mod tests {
         );
         assert_eq!(dev.studio_kind, StudioKind::Dev);
         assert_eq!(dev.modules, vec![StudioModule::Dev, StudioModule::Design]);
+        assert_eq!(dev.target_runtime, None);
+
+        let none_game = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Blank Game".to_string(),
+                root_path: tmp.path().join("blank-game"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: Some("none".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+        assert_eq!(none_game.target_runtime, None);
+        assert!(!PathBuf::from(&none_game.root_path).join("package.json").exists());
         assert_eq!(
             hybrid.modules,
             vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio]
         );
-        assert_eq!(engine.list_projects().unwrap().len(), 3);
+        assert_eq!(engine.list_projects().unwrap().len(), 4);
 
         let manifest_doc = engine.read_manifest(&game.id).unwrap();
         assert!(matches!(
@@ -1381,6 +1374,7 @@ mod tests {
                     provider: Some("anthropic".to_string()),
                     model: Some("claude-sonnet-4-5".to_string()),
                     effort: Some("high".to_string()),
+                    acp_preset: None,
                     mcp_servers: vec!["context7".to_string()],
                     tool_profile: meerai_store::StudioToolProfile::Full,
                     approval_mode: meerai_store::StudioApprovalMode::Ask,

@@ -386,6 +386,7 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
       _budgetError = null;
     }
     final held = cat?.dispatchHeld == true;
+    final autoCommit = cat?.autoCommit != false;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -468,6 +469,16 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
                 widget.controller.updateWorkspaceHold(!active),
           ),
         ],
+        const SizedBox(height: AppSpacing.md),
+        SwitchRow(
+          title: 'Auto-commit workspace changes',
+          subtitle: autoCommit
+              ? 'Hub commits scoped outputs from completed runs and worktree applies.'
+              : 'Changes stay uncommitted until you commit them manually.',
+          value: autoCommit,
+          onChanged: (enabled) =>
+              widget.controller.updateWorkspaceAutoCommit(enabled),
+        ),
       ],
     );
   }

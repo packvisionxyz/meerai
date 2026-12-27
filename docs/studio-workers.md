@@ -1,6 +1,6 @@
 # Studio Workers, Models & Optional MCP Guide
 
-Reference guide for all 40 built-in Studio worker roles across every module. No external MCP service or media provider is required by default — workers can build Three.js, SVG, Canvas, WGSL/TSL shaders, audio DSP scripts, UI code, and tests directly with code and shell tools. Attach optional MCP services or generative models when you want AI-generated media or external DCC control.
+Reference guide for all 44 built-in Studio worker roles across every module. No external MCP service or media provider is required by default — workers can build Three.js, SVG, Canvas, WGSL/TSL shaders, audio DSP scripts, UI code, and tests directly with code and shell tools. Attach optional MCP services or generative models when you want AI-generated media or external DCC control.
 
 Related: [studio.md](studio.md) · [threat-model.md](threat-model.md)
 
@@ -75,16 +75,20 @@ All roles default to `approval_mode = "auto"` inside the project directory. `rea
 | `accessibility-auditor` | `readonly` | `critic` (WCAG AA/AAA, vision) | `playwright` (live DOM/contrast checks) | `studio_browser_probe` (DOM/touch targets), static contrast, focus order, and touch-target audits |
 | `design-coder` | `full` | `builder` (Flutter, React, SwiftUI, Compose) | `playwright` (visual verification) | Multi-target token & component codegen |
 
-### Dev & AI (`dev`)
+### Dev (`dev`)
 
 | Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
 | `dev` | `full` | `builder` (fullstack coding, tests) | `context7`, `playwright` | Direct code, shell, and test runner |
+| `api-architect` | `full` | `director` (architecture, schemas) | `context7` | OpenAPI/JSON schemas, DB migrations, architecture specs |
+| `frontend-engineer` | `full` | `builder` (UI, TypeScript/Flutter) | `context7`, `playwright` | Web/app UI, design tokens, `studio_browser_probe` E2E checks |
+| `backend-engineer` | `full` | `builder` (APIs, DB, auth) | `context7` | HTTP/RPC APIs, persistence, RBAC, integration tests |
+| `devops-release` | `full` | `builder` (CI/CD, containers) | `context7` | Docker, CI workflows, health checks, release scripts |
 | `prompt-architect` | `creative` | `director` or `builder` | `context7` | Prompt templates, JSON schemas, Arena runs |
 | `eval-engineer` | `full` | `builder` (datasets, assertions) | `context7` | Golden eval suites, regression matrices |
 | `workflow-builder` | `full` | `builder` (graphs, A2A) | `context7` | Agent graph JSON and A2A agent cards |
 | `mcp-engineer` | `full` | `builder` (protocols, auth) | `context7` | `.meerai/mcp.json`, schema probes, docs |
-| `red-teamer` | `readonly` | `critic` (security reasoning) | None required | Prompt injection, leak, and boundary audits |
+| `red-teamer` | `readonly` | `critic` (security reasoning) | None required | App, API, prompt injection, leak, and boundary audits |
 
 ### Extended (`spatial_3d`, `comic_story`, `course_docs`)
 
@@ -109,9 +113,11 @@ All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, 
 
 ## 4. How to Modify Workers, Models & MCPs
 
-### A. Change Models & Role-Tier Defaults
+### A. Change Models, ACP Backend & Role-Tier Defaults
 1. Open **Project Settings → Models & Routing** to set default `provider/model` pairs for `director`, `builder`, `critic`, and `fast`.
-2. Open **Project Settings → Workers → Configure** on any role to override its `provider`, `model`, `effort`, `tool_profile` (`full` / `creative` / `readonly`), `approval_mode` (`auto` / `ask` / `plan`), `mcp_servers`, and `max_cost_usd`.
+2. Open **Project Settings → Workers → Configure** on any role to override its `provider`, `model`, `effort`, `acpPreset` (optional external ACP backend: `agy`, `claude`, or `codex`), `tool_profile` (`full` / `creative` / `readonly`), `approval_mode` (`auto` / `ask` / `plan`), `mcp_servers`, and `max_cost_usd`.
+3. `acpPreset` is operator-owned in local SQLite (`studio_worker_configs.acp_preset`, schema v24) and is never read from repository files (`studio.jsonc` or `studio/roles/*.md`). `director`, `readonly` roles, `plan` approval mode, and automated `review` subtasks cannot use ACP because external ACP agents enforce their own policy and cannot be made read-only.
+4. On fresh ACP worker jobs, Studio prepends the resolved role and project instructions to the task prompt because `AcpWorker` ignores `ApplyAgent`. In `auto` approval mode, ACP permission requests whose preview `path:` lines resolve inside the project/worktree root are auto-approved (matching `acp-run`); out-of-root and `ask`-mode requests are forwarded to the operator UI.
 
 ### B. Connect & Assign MCP Servers
 1. Open **Project Settings → MCPs & Tools → Open MCP Vault** (Global or Project scope), or edit `.meerai/mcp.json` in the project root.
@@ -146,7 +152,7 @@ Put the role instructions in `studio/prompts/<role_id>.md`. Studio appends that 
 Configure OpenAI-compatible or generic HTTP endpoints under **Studio Settings → Media Providers**. Once configured, workers can invoke `studio_generate_media` for `image`, `3d`, `audio`, `tts`, `video`, or `stt` and save outputs directly under `assets/generated/`.
 
 ### G. Built-In Studio Craft Skills
-Studio embeds nineteen module-filtered progressive-disclosure craft skills that workers load on demand via `skill-load` (including supporting reference files):
+Studio embeds twenty-one module-filtered progressive-disclosure craft skills that workers load on demand via `skill-load` (including supporting reference files):
 
 | Skill ID | Modules | Supporting Files |
 | --- | --- | --- |
@@ -167,7 +173,9 @@ Studio embeds nineteen module-filtered progressive-disclosure craft skills that 
 | `studio-video-editing` | `video`, `motion`, `course_docs` | `ffmpeg-recipes.md` |
 | `studio-sound-mixing` | `audio`, `video`, `game` | `mix-and-dsp-targets.md` |
 | `studio-game-ui` | `game`, `design` | `hud-and-touch-layouts.md` |
-| `studio-3d-debug-profiler` | `game`, `spatial_3d`, `dev` | `diagnostics-and-budgets.md` |
+| `studio-frontend-web` | `dev`, `design` | `architecture-and-checks.md` |
+| `studio-backend-api` | `dev` | `contracts-and-reliability.md` |
+| `studio-3d-debug-profiler` | `game`, `spatial_3d` | `diagnostics-and-budgets.md` |
 | `studio-qa-release` | `game`, `spatial_3d`, `dev` | `code-audit-checklist.md`, `release-gates-and-metrics.md` |
 
 To override any built-in skill for a project, add `.meerai/skills/<skill_id>/SKILL.md`. Studio always prefers the project skill with the same ID.

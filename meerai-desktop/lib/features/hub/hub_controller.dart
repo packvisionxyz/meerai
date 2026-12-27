@@ -2760,6 +2760,22 @@ class HubController extends ChangeNotifier {
     }
   }
 
+  Future<void> updateWorkspaceAutoCommit(bool enabled) async {
+    final ws = _selectedWorkspace;
+    if (ws == null) return;
+    final wsEpoch = _workspaceEpoch;
+    try {
+      final updated = await client.updateWorkspaceAutoCommit(ws, enabled);
+      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+        _catalog = updated;
+        _notify();
+      }
+    } catch (err) {
+      _error = formatApiError(err);
+      _notify();
+    }
+  }
+
   Future<void> trustWorkspace(String kind) async {
     final ws = _selectedWorkspace;
     if (ws == null) return;

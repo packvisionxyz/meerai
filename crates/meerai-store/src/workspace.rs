@@ -45,9 +45,15 @@ pub struct HubWorkspace {
     pub network_policy: Option<HubNetworkPolicy>,
     #[serde(default)]
     pub dispatch_held: bool,
+    #[serde(default = "default_auto_commit")]
+    pub auto_commit: bool,
     pub dirs: Vec<HubWorkspaceDir>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+fn default_auto_commit() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +82,7 @@ pub struct HubWorkspacePatch {
     pub cost_window: Option<HubCostWindow>,
     pub network_policy: Option<Option<HubNetworkPolicy>>,
     pub dispatch_held: Option<bool>,
+    pub auto_commit: Option<bool>,
     pub dirs: Option<Vec<HubWorkspaceDir>>,
 }
 
@@ -229,6 +236,9 @@ impl HubRepo {
         if let Some(dispatch_held) = patch.dispatch_held {
             current.dispatch_held = dispatch_held;
         }
+        if let Some(auto_commit) = patch.auto_commit {
+            current.auto_commit = auto_commit;
+        }
         if let Some(dirs) = &patch.dirs {
             current.dirs = normalize_dirs(dirs)?;
         }
@@ -249,7 +259,7 @@ impl HubRepo {
                     orchestrator_model = ?5, default_effort = ?6,
                     default_temperature = ?7, max_cost_usd = ?8,
                     cost_window = ?9, network_policy_json = ?10, dispatch_held = ?11,
-                    updated_at_ms = ?12
+                    auto_commit = ?12, updated_at_ms = ?13
                  WHERE id = ?1",
                 params![
                     workspace_id,
@@ -263,6 +273,7 @@ impl HubRepo {
                     current.cost_window.as_str(),
                     network_policy_json,
                     i64::from(current.dispatch_held),
+                    i64::from(current.auto_commit),
                     ts,
                 ],
             )?;
@@ -308,7 +319,7 @@ impl HubRepo {
 
 const WORKSPACE_COLUMNS: &str = "id, name, path, state, orchestrator_provider, \
     orchestrator_model, default_effort, default_temperature, max_cost_usd, cost_window, \
-    network_policy_json, dispatch_held, created_at_ms, updated_at_ms";
+    network_policy_json, dispatch_held, auto_commit, created_at_ms, updated_at_ms";
 
 fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
     let state_raw: String = row.get(3)?;
@@ -333,9 +344,10 @@ fn workspace_row(row: &Row<'_>) -> rusqlite::Result<HubWorkspace> {
             .map_err(|err| rusqlite::Error::InvalidParameterName(err.to_string()))?,
         network_policy,
         dispatch_held: row.get::<_, i64>(11)? != 0,
+        auto_commit: row.get::<_, i64>(12)? != 0,
         dirs: Vec::new(),
-        created_at_ms: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
-        updated_at_ms: u64::try_from(row.get::<_, i64>(13)?).unwrap_or(0),
+        created_at_ms: u64::try_from(row.get::<_, i64>(13)?).unwrap_or(0),
+        updated_at_ms: u64::try_from(row.get::<_, i64>(14)?).unwrap_or(0),
     })
 }
 

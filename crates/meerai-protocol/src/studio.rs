@@ -156,6 +156,8 @@ pub struct StudioWorkerDto {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
     pub tool_profile: String,
     pub approval_mode: String,
@@ -170,6 +172,8 @@ pub struct StudioWorkerDto {
 #[serde(rename_all = "camelCase")]
 pub struct StudioWorkersResponse {
     pub workers: Vec<StudioWorkerDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_presets: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -181,6 +185,8 @@ pub struct UpdateStudioWorkerRequest {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
     #[serde(default)]
     pub mcp_servers: Vec<String>,
     pub tool_profile: String,

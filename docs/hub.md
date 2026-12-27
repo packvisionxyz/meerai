@@ -756,8 +756,12 @@ Hub Desktop exposes shared workspace version-control panels inside **Workspace &
 - `GET /api/hub/workspaces/changes?workspace=<ws>`
 - `GET /api/hub/workspaces/changes/diff?workspace=<ws>&path=<rel>&status=<st>`
 - `POST /api/hub/workspaces/changes/stage`
+- `POST /api/hub/workspaces/changes/commit` (manual scoped Git commit using `meerai_host::commit_workspace_changes`)
+- `POST /api/hub/workspaces/auto-commit` (operator-owned SQLite `hub_workspaces.auto_commit` toggle; default on, never enabled by untrusted repo files)
 - `POST /api/hub/workspaces/instructions/propose`
 - `POST /api/hub/workspaces/instructions/apply` (takes an automatic pre-edit shadow-git checkpoint and returns `409` on stale `baseSha256`)
+
+When workspace `auto_commit` is enabled (default `true` on `hub_workspaces`, schema v23), Hub creates scoped commits via the neutral isolated-index helper `meerai_host::commit_workspace_changes` only for completed writable runs (diffed against an automatic pre-run shadow-git checkpoint so unrelated dirty files stay untouched) and `apply_agent_worktree` — not individual workspace config, prompt, or connector edits.
 
 Visual media captures (`studio_snapshots`) remain Studio-only; Hub shares only shadow-git checkpoints, worktrees, working-tree Git changes, and prompt-driven document diff/apply.
 

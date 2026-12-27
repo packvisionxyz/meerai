@@ -455,6 +455,9 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
   }
 
   String _workerModelLabel(StudioWorkerInfo worker) {
+    if (worker.acpPreset != null && worker.acpPreset!.isNotEmpty) {
+      return 'ACP: ${worker.acpPreset}';
+    }
     if (worker.provider != null || worker.model != null) {
       final provider = worker.provider ?? 'default';
       final model = worker.model ?? 'default';
@@ -497,7 +500,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
       ),
       'dev' => (
         'Dev Studio Launchpad',
-        'Coordinate fullstack engineering, Prompt Arena comparisons, eval suites, and MCP tools.',
+        'Coordinate frontend, backend, APIs, design tokens, tests, and optional AI evals or MCP tools.',
       ),
       _ => (
         'Studio Launchpad',
@@ -943,6 +946,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
   late String _provider;
   late String _model;
   late String _effort;
+  late String _acpPreset;
   late String _approvalMode;
   late String _toolProfile;
   late final Set<String> _selectedMcps;
@@ -957,6 +961,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
     super.initState();
     _provider = widget.worker.provider ?? '';
     _effort = widget.worker.effort ?? '';
+    _acpPreset = widget.worker.acpPreset ?? '';
     _approvalMode = _normalizeApproval(widget.worker.approvalMode);
     _toolProfile = _normalizeToolProfile(widget.worker.toolProfile);
     _selectedMcps = widget.worker.mcpServers.toSet();
@@ -1047,9 +1052,14 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
       await widget.client.updateWorker(
         widget.projectId,
         widget.worker.roleId,
-        provider: _provider.isEmpty ? null : _provider,
-        model: effectiveModel,
-        effort: _effort.isEmpty ? null : _effort,
+        provider: _acpPreset.isNotEmpty
+            ? null
+            : (_provider.isEmpty ? null : _provider),
+        model: _acpPreset.isNotEmpty ? null : effectiveModel,
+        effort: _acpPreset.isNotEmpty
+            ? null
+            : (_effort.isEmpty ? null : _effort),
+        acpPreset: _acpPreset.isEmpty ? null : _acpPreset,
         mcpServers: mergedMcps,
         toolProfile: _toolProfile,
         approvalMode: _approvalMode,
@@ -1142,57 +1152,107 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
       child: ListView(
         padding: AppInsets.dialogContent,
         children: [
-          Field(
-            label: 'Provider',
-            child: Select<String>(
-              dropdownKey: const Key('studio-worker-config-provider'),
-              value: _provider,
-              options: providerOptions,
-              onChanged: (next) {
-                setState(() {
-                  _provider = next ?? '';
-                  _model = '';
-                });
-              },
-            ),
-          ),
-          const SizedBox(height: 12),
-          Field(
-            label: 'Model',
-            child: Select<String>(
-              dropdownKey: const Key('studio-worker-config-model'),
-              value: _model,
-              options: modelOptions,
-              onChanged: (next) => setState(() => _model = next ?? ''),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Field(
-            label: 'Custom model ID (optional override)',
-            child: TextField(
-              key: const Key('studio-worker-config-custom-model'),
-              controller: _customModelCtrl,
-              decoration: const InputDecoration(
-                hintText: 'Leave blank to use selected model',
-                isDense: true,
+          if (widget.worker.roleId != 'director') ...[
+            Field(
+              label: 'Execution backend',
+              child: Select<String>(
+                dropdownKey: const Key('studio-worker-config-acp-preset'),
+                value: _acpPreset,
+                options: const [
+                  SelectOption(value: '', label: 'Native MeerAI'),
+                  SelectOption(value: 'agy', label: 'ACP: agy'),
+                  SelectOption(value: 'claude', label: 'ACP: claude'),
+                  SelectOption(value: 'codex', label: 'ACP: codex'),
+                ],
+                onChanged: (next) {
+                  setState(() {
+                    _acpPreset = next ?? '';
+                    if (_acpPreset.isNotEmpty) {
+                      if (_toolProfile == 'readonly') {
+                        _toolProfile = 'creative';
+                      }
+                      if (_approvalMode == 'plan') {
+                        _approvalMode = 'auto';
+                      }
+                    }
+                  });
+                },
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: Field(
-                  label: 'Effort',
-                  child: Select<String>(
-                    dropdownKey: const Key('studio-worker-config-effort'),
-                    value: _effort,
-                    options: _kEffortOptions,
-                    onChanged: (next) => setState(() => _effort = next ?? ''),
+            if (_acpPreset.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: colors.warning.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: colors.warning.withValues(alpha: 0.4),
                   ),
                 ),
+                child: Text(
+                  'External ACP agent: meerai permissions, plan mode, path guards, redaction, and sandbox do not apply. Requires Creative/Full tool profile and Ask/Auto approval mode.',
+                  style: TextStyle(fontSize: 12, color: colors.foreground),
+                ),
               ),
-              const SizedBox(width: 12),
+            ],
+            const SizedBox(height: 12),
+          ],
+          if (_acpPreset.isEmpty) ...[
+            Field(
+              label: 'Provider',
+              child: Select<String>(
+                dropdownKey: const Key('studio-worker-config-provider'),
+                value: _provider,
+                options: providerOptions,
+                onChanged: (next) {
+                  setState(() {
+                    _provider = next ?? '';
+                    _model = '';
+                  });
+                },
+              ),
+            ),
+            const SizedBox(height: 12),
+            Field(
+              label: 'Model',
+              child: Select<String>(
+                dropdownKey: const Key('studio-worker-config-model'),
+                value: _model,
+                options: modelOptions,
+                onChanged: (next) => setState(() => _model = next ?? ''),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Field(
+              label: 'Custom model ID (optional override)',
+              child: TextField(
+                key: const Key('studio-worker-config-custom-model'),
+                controller: _customModelCtrl,
+                decoration: const InputDecoration(
+                  hintText: 'Leave blank to use selected model',
+                  isDense: true,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Row(
+            children: [
+              if (_acpPreset.isEmpty) ...[
+                Expanded(
+                  child: Field(
+                    label: 'Effort',
+                    child: Select<String>(
+                      dropdownKey: const Key('studio-worker-config-effort'),
+                      value: _effort,
+                      options: _kEffortOptions,
+                      onChanged: (next) => setState(() => _effort = next ?? ''),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+              ],
               Expanded(
                 child: Field(
                   label: 'Tool profile',

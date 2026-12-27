@@ -2841,17 +2841,6 @@ impl StudioEngine {
                 subtasks.len()
             ),
         );
-        let _ = self.store_append_cr_history(
-            project_id,
-            &updated.id,
-            "scheduler",
-            "executed",
-            format!(
-                "Started execution ({}) with {} subtask(s)",
-                effective_mode.as_str(),
-                subtasks.len()
-            ),
-        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated.id.clone(),
@@ -3522,9 +3511,13 @@ impl StudioEngine {
         );
 
         if auto_commit && is_git_repo(&root) {
-            let plan_rel = meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH;
-            if root.join(plan_rel).is_file() && !touched_paths.iter().any(|p| p == plan_rel) {
-                touched_paths.push(plan_rel.to_string());
+            for rel in [
+                meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH,
+                meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH,
+            ] {
+                if root.join(rel).is_file() && !touched_paths.iter().any(|p| p == rel) {
+                    touched_paths.push(rel.to_string());
+                }
             }
             let subject =
                 crate::commit::format_ticket_commit(&cr.issue_key, &cr.title, &touched_paths);
@@ -4794,8 +4787,8 @@ mod tests {
         engine
             .update_project_automation_policy(
                 &proj.id,
-                StudioAutomationPolicy {
-                    mode: StudioReviewAutomationMode::Manual,
+                meerai_store::StudioAutomationPolicy {
+                    mode: meerai_store::StudioReviewAutomationMode::Manual,
                     auto_commit: false,
                     max_review_rounds: 3,
                     reviewer_role: "critic-qa".to_string(),
@@ -6709,5 +6702,187 @@ mod tests {
         for started in &ng_res.started {
             assert_eq!(started.execution_mode, StudioExecutionMode::CheckpointDirect);
         }
+    }
+
+    #[test]
+    fn board_plan_auto_commits_and_keeps_running_state_out_of_plan_json() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Board Auto Commit".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let plan_rel = meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH;
+        let is_plan_dirty = |e: &StudioEngine| {
+            e.list_project_git_changes(&proj.id)
+                .unwrap()
+                .entries
+                .iter()
+                .any(|entry| entry.path == plan_rel)
+        };
+
+        let ms = engine
+            .create_milestone(&proj.id, "Alpha", "Core loop", 0, None)
+            .unwrap();
+        assert!(is_plan_dirty(&engine));
+        let _ = engine
+            .update_milestone(
+                &proj.id,
+                &ms.id,
+                StudioMilestonePatch {
+                    title: Some("Alpha 1".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(is_plan_dirty(&engine));
+
+        let cr1 = engine
+            .create_change_request(
+                &proj.id,
+                Some(ms.id.clone()),
+                "First ticket",
+                "Add feature 1",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let (_, st1) = engine
+            .add_cr_subtask(&proj.id, &cr1.id, "Implement 1", Some("developer"), Some("do 1"), None)
+            .unwrap();
+        let cr2 = engine
+            .create_change_request(
+                &proj.id,
+                Some(ms.id),
+                "Second ticket",
+                "Add feature 2",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let (_, st2) = engine
+            .add_cr_subtask(&proj.id, &cr2.id, "Implement 2", Some("developer"), Some("do 2"), None)
+            .unwrap();
+        let _ = engine
+            .update_change_request(
+                &proj.id,
+                &cr2.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Queued),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(is_plan_dirty(&engine));
+
+        let _ = engine.execute_change_request(&proj.id, &cr1.id, None).unwrap();
+        assert_eq!(
+            engine
+                .get_change_request_detail(&proj.id, &cr1.id)
+                .unwrap()
+                .0
+                .status,
+            StudioChangeRequestStatus::InProgress
+        );
+        assert_eq!(
+            engine
+                .get_cr_subtask(&proj.id, &st1.id)
+                .unwrap()
+                .unwrap()
+                .status,
+            StudioSubtaskStatus::Running
+        );
+
+        let raw_plan = fs::read_to_string(proj_dir.join(plan_rel)).unwrap();
+        let plan_json: serde_json::Value = serde_json::from_str(&raw_plan).unwrap();
+        for cr_val in plan_json["changeRequests"].as_array().unwrap() {
+            assert_ne!(cr_val["status"].as_str(), Some("in_progress"));
+            for st_val in cr_val["subtasks"].as_array().unwrap() {
+                assert_ne!(st_val["status"].as_str(), Some("running"));
+            }
+        }
+
+        let rev = engine
+            .create_review(
+                &proj.id,
+                "asset-hero",
+                None,
+                "Check rim light",
+                crate::board_store::StudioReviewSeverity::Minor,
+                crate::board_store::StudioAnchorKind::Camera3d,
+                r#"{"cam":"hero"}"#,
+            )
+            .unwrap();
+        let _ = rev;
+        let reviews_rel = meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH;
+
+        fs::create_dir_all(proj_dir.join("src")).unwrap();
+        fs::write(proj_dir.join("src/one.ts"), "export const one = 1;\n").unwrap();
+        let _ = engine
+            .apply_change_request_with_options(&proj.id, &cr1.id, true, "operator")
+            .unwrap();
+
+        let (cr2_after, cr2_subtasks) = engine
+            .get_change_request_detail(&proj.id, &cr2.id)
+            .unwrap();
+        assert_eq!(cr2_after.status, StudioChangeRequestStatus::InProgress);
+        assert_eq!(cr2_subtasks[0].id, st2.id);
+        assert_eq!(cr2_subtasks[0].status, StudioSubtaskStatus::Running);
+        assert!(!is_plan_dirty(&engine));
+        assert!(
+            !engine
+                .list_project_git_changes(&proj.id)
+                .unwrap()
+                .entries
+                .iter()
+                .any(|entry| entry.path == reviews_rel)
+        );
+
+        let report = engine.reconcile_interrupted_change_requests(&proj.id).unwrap();
+        assert_eq!(report.paused_in_progress, vec![cr2.id.clone()]);
+        assert_eq!(
+            engine
+                .get_change_request_detail(&proj.id, &cr2.id)
+                .unwrap()
+                .0
+                .status,
+            StudioChangeRequestStatus::Paused
+        );
+
+        engine
+            .update_project_automation_policy(
+                &proj.id,
+                meerai_store::StudioAutomationPolicy {
+                    mode: meerai_store::StudioReviewAutomationMode::Manual,
+                    auto_commit: false,
+                    max_review_rounds: 3,
+                    reviewer_role: "critic-qa".to_string(),
+                },
+            )
+            .unwrap();
+        let _ = engine
+            .create_change_request(&proj.id, None, "Third ticket", "Uncommitted", vec![], None)
+            .unwrap();
+        assert!(is_plan_dirty(&engine));
     }
 }

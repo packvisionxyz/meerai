@@ -207,6 +207,15 @@ tier is `External`: `plan` denies it, `ask` asks, `auto` allows (in Hub `Auto`
 mode `implementer` inherits `Allow`, while `Ask` prompts). The external agent
 still has its own tools and policy.
 
+Studio specialist workers can also be pinned to an ACP preset (`agy`, `claude`,
+or `codex`) in operator-owned SQLite (`studio_worker_configs.acp_preset`,
+schema v24) via **Project Settings → Workers → Configure**. `director`,
+`readonly` profiles, `plan` approval mode, and automated `review` subtasks
+reject ACP presets. Fresh ACP worker jobs prepend resolved role and project
+instructions to the task prompt and auto-approve only workspace-scoped
+permission requests in `auto` mode (forwarding out-of-root and `ask`-mode
+requests to the operator UI). See [studio-workers.md](studio-workers.md).
+
 ### 2.9 Tests
 
 In-crate unit tests cover the preset catalog and every pure mapping (text,

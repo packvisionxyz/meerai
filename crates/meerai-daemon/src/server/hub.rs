@@ -1014,6 +1014,47 @@ async fn dispatch_hub_post(
                 Err(err) => hub_err_response(HubError::Internal(err.into())),
             };
         }
+        "/api/hub/workspaces/changes/commit" => {
+            let body: meerai_protocol::WorkspaceGitCommitRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            let Some(ws) = body.workspace.as_deref().filter(|s| !s.trim().is_empty()) else {
+                return hub_err_response(HubError::BadRequest(
+                    "missing required field 'workspace'".to_string(),
+                ));
+            };
+            let runner_clone = Arc::clone(runner);
+            let ws_owned = ws.to_string();
+            let message_owned = body.message;
+            let paths_owned = body.paths;
+            return match tokio::task::spawn_blocking(move || {
+                runner_clone.commit_workspace_git_changes(
+                    &ws_owned,
+                    &message_owned,
+                    paths_owned.as_deref(),
+                )
+            })
+            .await
+            {
+                Ok(Ok(Some(report))) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::WorkspaceGitCommitResponse {
+                        committed: true,
+                        commit_oid: Some(report.commit_oid),
+                        short_oid: Some(report.short_oid),
+                        files_committed: report.files_committed,
+                        subject: Some(report.message),
+                    },
+                ),
+                Ok(Ok(None)) => json_response(
+                    StatusCode::OK,
+                    &meerai_protocol::WorkspaceGitCommitResponse::default(),
+                ),
+                Ok(Err(err)) => hub_err_response(err),
+                Err(err) => hub_err_response(HubError::Internal(err.into())),
+            };
+        }
         "/api/hub/workspaces/instructions/propose" => {
             let body: meerai_protocol::WorkspaceDocProposalRequest = match parse_json(req).await {
                 Ok(v) => v,
@@ -1309,6 +1350,16 @@ async fn dispatch_hub_post(
                 Err(resp) => return resp,
             };
             return match runner.update_workspace_hold(body).await {
+                Ok(catalog) => json_response(StatusCode::OK, &catalog),
+                Err(err) => hub_err_response(err),
+            };
+        }
+        "/api/hub/workspaces/auto-commit" => {
+            let body: meerai_hub::UpdateWorkspaceAutoCommitRequest = match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+            return match runner.update_workspace_auto_commit(body).await {
                 Ok(catalog) => json_response(StatusCode::OK, &catalog),
                 Err(err) => hub_err_response(err),
             };
@@ -3158,6 +3209,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stage_res.status(), reqwest::StatusCode::OK);
+
+        let commit_res: meerai_protocol::WorkspaceGitCommitResponse = client
+            .post(format!("{base}/api/hub/workspaces/changes/commit"))
+            .header("Origin", &origin)
+            .json(&meerai_protocol::WorkspaceGitCommitRequest {
+                workspace: Some(ws_str.clone()),
+                message: "chore(hub): update README".to_string(),
+                paths: Some(vec!["README.md".to_string()]),
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(commit_res.committed);
+        assert_eq!(commit_res.files_committed, 1);
+
+        let auto_off: meerai_hub::WorkspaceCatalogDto = client
+            .post(format!("{base}/api/hub/workspaces/auto-commit"))
+            .header("Origin", &origin)
+            .json(&meerai_hub::UpdateWorkspaceAutoCommitRequest {
+                workspace: ws_str.clone(),
+                enabled: false,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!auto_off.auto_commit);
+
+        let auto_on: meerai_hub::WorkspaceCatalogDto = client
+            .post(format!("{base}/api/hub/workspaces/auto-commit"))
+            .header("Origin", &origin)
+            .json(&meerai_hub::UpdateWorkspaceAutoCommitRequest {
+                workspace: ws_str.clone(),
+                enabled: true,
+            })
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(auto_on.auto_commit);
 
         let prop: meerai_protocol::WorkspaceDocProposalResponse = client
             .post(format!("{base}/api/hub/workspaces/instructions/propose"))

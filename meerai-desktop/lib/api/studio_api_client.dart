@@ -2325,6 +2325,7 @@ class StudioApiClient
     String? provider,
     String? model,
     String? effort,
+    String? acpPreset,
     required List<String> mcpServers,
     required String toolProfile,
     required String approvalMode,
@@ -2338,6 +2339,7 @@ class StudioApiClient
           'provider': ?provider,
           'model': ?model,
           'effort': ?effort,
+          'acpPreset': ?acpPreset,
           'mcpServers': mcpServers,
           'toolProfile': toolProfile,
           'approvalMode': approvalMode,
@@ -4414,6 +4416,7 @@ class StudioWorkerInfo {
     this.provider,
     this.model,
     this.effort,
+    this.acpPreset,
     required this.mcpServers,
     required this.toolProfile,
     required this.approvalMode,
@@ -4430,6 +4433,7 @@ class StudioWorkerInfo {
   final String? provider;
   final String? model;
   final String? effort;
+  final String? acpPreset;
   final List<String> mcpServers;
   final String toolProfile;
   final String approvalMode;
@@ -4447,6 +4451,7 @@ class StudioWorkerInfo {
       provider: json['provider']?.toString(),
       model: json['model']?.toString(),
       effort: json['effort']?.toString(),
+      acpPreset: json['acpPreset']?.toString(),
       mcpServers: (json['mcpServers'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),

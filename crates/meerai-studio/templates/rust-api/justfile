@@ -1,0 +1,11 @@
+dev:
+  cargo run
+
+test:
+  cargo test
+
+build:
+  cargo build --release
+
+check:
+  cargo clippy --all-targets

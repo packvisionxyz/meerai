@@ -70,6 +70,16 @@ pub struct ChatGptLogin {
     pub result_rx: tokio::sync::oneshot::Receiver<Result<ChatGptLoginOutcome>>,
 }
 
+pub const BUILTIN_ACP_PRESET_IDS: &[&str] = &["agy", "claude", "codex"];
+
+pub fn normalize_acp_preset(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    BUILTIN_ACP_PRESET_IDS
+        .iter()
+        .copied()
+        .find(|id| id.eq_ignore_ascii_case(trimmed))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcpPresetInfo {
     pub id: String,
@@ -525,6 +535,9 @@ pub trait SessionOpener: Send + Sync {
     async fn delete_session(&self, id: &SessionId) -> Result<bool>;
     async fn create_acp_session(&self, _preset: &str) -> Result<OpenedSession> {
         anyhow::bail!("ACP sessions are not supported by this client")
+    }
+    async fn create_acp_session_at(&self, _cwd: &Path, preset: &str) -> Result<OpenedSession> {
+        self.create_acp_session(preset).await
     }
     async fn read_session_events(&self, _id: &SessionId) -> Result<Vec<LoggedEvent>> {
         Err(anyhow::anyhow!("reading session events is not supported"))

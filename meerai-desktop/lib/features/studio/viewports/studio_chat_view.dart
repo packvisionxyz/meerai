@@ -1239,6 +1239,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         provider: existing?.provider,
         model: existing?.model,
         effort: existing?.effort,
+        acpPreset: existing?.acpPreset,
         mcpServers: existing?.mcpServers ?? const [],
         toolProfile: existing?.toolProfile ?? fallbackProfile,
         approvalMode: nextMode,

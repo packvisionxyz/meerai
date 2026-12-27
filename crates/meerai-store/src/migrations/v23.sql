@@ -1,0 +1,1 @@
+ALTER TABLE hub_workspaces ADD COLUMN auto_commit INTEGER NOT NULL DEFAULT 1;

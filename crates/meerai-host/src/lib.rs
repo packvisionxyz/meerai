@@ -59,7 +59,8 @@ pub use search::{
     search_content, search_files,
 };
 pub use session::{
-    AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, ForgetModel, HostAgentInfo,
+    AcpPresetInfo, BUILTIN_ACP_PRESET_IDS, Backend, ChatGptLogin, ChatGptLoginOutcome,
+    ForgetModel, HostAgentInfo,
     HostAuthKind, HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
     HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
     HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
@@ -68,6 +69,7 @@ pub use session::{
     HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
     ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
     StudioSessionPolicy, StudioSessionToolProfile, definition_token_estimate,
+    normalize_acp_preset,
 };
 pub use text_proposal::{
     WorkspaceDocApplyReport, WorkspaceDocProposal, apply_document_update_with_checkpoint,

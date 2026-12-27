@@ -1,0 +1,11 @@
+dev:
+  bun run dev
+
+build:
+  bun run build
+
+test:
+  bun test
+
+check:
+  bun run typecheck

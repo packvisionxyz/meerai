@@ -62,7 +62,19 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
   final TextEditingController _gitEmailController = TextEditingController();
   StudioTemplateInfo? _selected;
   Set<String> _modules = <String>{};
+  String _targetRuntime = 'none';
   String? _validationError;
+
+  static const _starterOptions = [
+    ('none', 'None (Director / existing code)'),
+    ('threejs_webgpu', 'Three.js WebGPU'),
+    ('fullstack_ts', 'Fullstack TS (Bun)'),
+    ('rust_api', 'Rust API'),
+    ('go_api', 'Go API'),
+  ];
+
+  bool get _isSetupMode =>
+      widget.bannerMessage != null && widget.bannerMessage!.isNotEmpty;
 
   @override
   void initState() {
@@ -125,6 +137,12 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     setState(() {
       _selected = template;
       _modules = template.modules.toSet();
+      _targetRuntime = _isSetupMode
+          ? 'none'
+          : (template.targetRuntime != null &&
+                  _starterOptions.any((o) => o.$1 == template.targetRuntime)
+              ? template.targetRuntime!
+              : 'none');
       _validationError = null;
     });
   }
@@ -161,7 +179,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
         templateId: template.id,
         studioKind: template.studioKind,
         modules: _modules.toList(growable: false),
-        targetRuntime: template.targetRuntime,
+        targetRuntime: _targetRuntime,
         gitUserName: gitName.isEmpty ? null : gitName,
         gitUserEmail: gitEmail.isEmpty ? null : gitEmail,
       ),
@@ -307,8 +325,31 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
             ],
             const SizedBox(height: 4),
             Text(
-              'Creates studio.jsonc, CONSTITUTION.md, src/, assets/, studio/, and docs/ so this folder stays clean and portable.',
+              'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code. Choose None to set up your stack with Director.',
               style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  'Starter:',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+                for (final (id, label) in _starterOptions)
+                  ChoiceChip(
+                    key: Key('studio-template-starter-$id'),
+                    label: Text(label),
+                    selected: _targetRuntime == id,
+                    onSelected: (_) => setState(() => _targetRuntime = id),
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
             Wrap(

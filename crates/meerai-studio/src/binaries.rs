@@ -233,13 +233,6 @@ impl StudioEngine {
         )
         .await
         .map_err(map_binary_err)?;
-        let _ = self.auto_commit_studio_files(
-            &project.id,
-            crate::commit::StudioCommitType::Chore,
-            "studio",
-            &format!("ignore runtime binaries for {binary_id}"),
-            &[".gitignore".to_string()],
-        );
         self.emit(StudioEvent::ProjectUpdated {
             project_id: project.id,
         });

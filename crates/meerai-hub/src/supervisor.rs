@@ -188,6 +188,7 @@ struct ParkState {
 struct ActiveRunState {
     run_id: String,
     agent_id: String,
+    agent_name: String,
     workspace: String,
     origin: HubRunOrigin,
     chain_depth: u32,
@@ -198,6 +199,7 @@ struct ActiveRunState {
     park: ParkState,
     active_permit: Option<OwnedSemaphorePermit>,
     write_guard: Option<WriteLockGuard>,
+    pre_run_checkpoint_id: Option<String>,
     budget_exceeded: Option<String>,
     latest_prompt_tokens: Option<u64>,
     last_event_at_ms: u64,
@@ -1775,6 +1777,46 @@ impl HubSupervisor {
             .usage()
             .cost_by_workspace_since(&agent.workspace, workspace_window_start_ms)
             .unwrap_or(0.0);
+        let pre_run_checkpoint_id = if agent.tool_profile != meerai_store::HubToolProfile::Readonly
+            && !agent.approval_mode.eq_ignore_ascii_case("plan")
+            && agent.workspace_isolation != HubWorkspaceIsolation::GitWorktree
+            && crate::commit::workspace_auto_commit_enabled(&self.store, &agent.workspace)
+            && meerai_host::is_git_repo(Path::new(&agent.workspace))
+        {
+            let ws_path = PathBuf::from(&agent.workspace);
+            let data_dir = self.data_dir.clone();
+            let label = format!("Pre-run: {}", agent.name);
+            let created_by = format!("agent:{}", agent.id);
+            let run_tag = queued.run_id.clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::checkpoints::create_checkpoint(
+                    &ws_path,
+                    data_dir.as_deref(),
+                    crate::checkpoints::CheckpointCreateRequest {
+                        label,
+                        created_by,
+                        reason: Some("Pre-run snapshot for auto-commit".to_string()),
+                        snapshot_id: None,
+                        tags: vec!["hub".to_string(), "pre_run".to_string(), run_tag],
+                    },
+                )
+            })
+            .await
+            {
+                Ok(Ok(cp)) => Some(cp.id),
+                Ok(Err(err)) => {
+                    eprintln!("meerai-hub: pre-run checkpoint failed for {}: {err}", agent.id);
+                    None
+                }
+                Err(err) => {
+                    eprintln!("meerai-hub: pre-run checkpoint join failed for {}: {err}", agent.id);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -1802,6 +1844,7 @@ impl HubSupervisor {
             ActiveRunState {
                 run_id: queued.run_id.clone(),
                 agent_id: agent.id.clone(),
+                agent_name: agent.name.clone(),
                 workspace: agent.workspace.clone(),
                 origin: queued.origin,
                 chain_depth: queued.chain_depth,
@@ -1822,6 +1865,7 @@ impl HubSupervisor {
                 park: ParkState::default(),
                 active_permit: Some(permit),
                 write_guard,
+                pre_run_checkpoint_id,
                 budget_exceeded: None,
                 latest_prompt_tokens: None,
                 last_event_at_ms: now,
@@ -2603,7 +2647,7 @@ impl HubSupervisor {
             set.remove(&active.run_id);
         }
         self.registry.clear_pending_inputs(session_id);
-        drop(active.write_guard.take());
+        let deferred_write_guard = active.write_guard.take();
         drop(active.active_permit.take());
 
         let (final_state, error) = if let Some(msg) = active.budget_exceeded {
@@ -2628,6 +2672,16 @@ impl HubSupervisor {
                     Some("turn interrupted".to_string()),
                 ),
             }
+        };
+
+        let commit_task = if final_state == HubRunState::Done {
+            active
+                .pre_run_checkpoint_id
+                .take()
+                .map(|cp_id| (cp_id, deferred_write_guard))
+        } else {
+            drop(deferred_write_guard);
+            None
         };
 
         if let Ok(Some(updated)) = self.store.hub().update_run_state(
@@ -2689,7 +2743,71 @@ impl HubSupervisor {
         }
         self.handle_worker_after_terminal_run(&active.agent_id);
         self.emit_sse(HubSseEvent::InboxUpdated);
-        self.dispatch_notify.notify_one();
+        if let Some((cp_id, write_guard)) = commit_task {
+            let sup = Arc::clone(self);
+            let workspace = active.workspace.clone();
+            let agent_id = active.agent_id.clone();
+            let agent_name = active.agent_name.clone();
+            let origin = active.origin;
+            let run_id = active.run_id.clone();
+            let short_run_id: String = run_id.chars().take(12).collect();
+            tokio::spawn(async move {
+                let _guard = write_guard;
+                let store = sup.store.clone();
+                let data_dir = sup.data_dir.clone();
+                let ws_for_diff = workspace.clone();
+                let commit_result = tokio::task::spawn_blocking(move || {
+                    let diff = crate::checkpoints::diff_checkpoint(
+                        Path::new(&ws_for_diff),
+                        data_dir.as_deref(),
+                        &cp_id,
+                        None,
+                        false,
+                    )
+                    .ok()?;
+                    let changed_paths: Vec<String> =
+                        diff.files.into_iter().map(|entry| entry.path).collect();
+                    if changed_paths.is_empty() {
+                        return None;
+                    }
+                    let desc = format!("{} run ({short_run_id})", origin.as_str());
+                    crate::commit::auto_commit_hub_paths(
+                        &store,
+                        &ws_for_diff,
+                        &agent_name,
+                        &desc,
+                        &changed_paths,
+                    )
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(commit) = commit_result {
+                    let _ = sup
+                        .store
+                        .hub_audit()
+                        .append(meerai_store::NewHubAuditEntry {
+                            workspace: Some(workspace.clone()),
+                            actor_kind: meerai_store::HubAuditActorKind::System,
+                            actor_id: Some(agent_id),
+                            action: crate::audit::ACTION_WORKSPACE_GIT_COMMIT.to_string(),
+                            target_kind: Some(crate::audit::TARGET_RUN.to_string()),
+                            target_id: Some(run_id),
+                            outcome: meerai_store::HubAuditOutcome::Allowed,
+                            detail: Some(format!(
+                                "committed {} file(s) ({})",
+                                commit.files_committed, commit.short_oid
+                            )),
+                            source_ip: None,
+                        });
+                    sup.emit_sse(HubSseEvent::WorkspaceUpdated { workspace });
+                }
+                drop(_guard);
+                sup.dispatch_notify.notify_one();
+            });
+        } else {
+            self.dispatch_notify.notify_one();
+        }
     }
 
     fn clear_task_active_run(&self, run_id: &str) {

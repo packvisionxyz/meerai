@@ -94,6 +94,14 @@ const DEBUG_PROFILER_SKILL: &str = include_str!("../skills/studio-3d-debug-profi
 const DEBUG_PROFILER_DIAG: &str =
     include_str!("../skills/studio-3d-debug-profiler/diagnostics-and-budgets.md");
 
+const FRONTEND_WEB_SKILL: &str = include_str!("../skills/studio-frontend-web/SKILL.md");
+const FRONTEND_WEB_ARCH: &str =
+    include_str!("../skills/studio-frontend-web/architecture-and-checks.md");
+
+const BACKEND_API_SKILL: &str = include_str!("../skills/studio-backend-api/SKILL.md");
+const BACKEND_API_CONTRACTS: &str =
+    include_str!("../skills/studio-backend-api/contracts-and-reliability.md");
+
 const QA_RELEASE_SKILL: &str = include_str!("../skills/studio-qa-release/SKILL.md");
 const QA_RELEASE_AUDIT: &str = include_str!("../skills/studio-qa-release/code-audit-checklist.md");
 const QA_RELEASE_METRICS: &str =
@@ -297,13 +305,23 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         files: &[("hud-and-touch-layouts.md", GAME_UI_LAYOUTS)],
     },
     BuiltinStudioSkillSpec {
+        id: "studio-frontend-web",
+        description: "Stack-agnostic web UI craft, DTCG tokens, states, a11y, XSS guards, and browser probe E2E checks.",
+        modules: &[StudioModuleId::Dev, StudioModuleId::Design],
+        body: FRONTEND_WEB_SKILL,
+        files: &[("architecture-and-checks.md", FRONTEND_WEB_ARCH)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-backend-api",
+        description: "Contract-first APIs, migrations, auth/RBAC, idempotency, error envelopes, and integration tests.",
+        modules: &[StudioModuleId::Dev],
+        body: BACKEND_API_SKILL,
+        files: &[("contracts-and-reliability.md", BACKEND_API_CONTRACTS)],
+    },
+    BuiltinStudioSkillSpec {
         id: "studio-3d-debug-profiler",
         description: "Three.js blank-canvas triage, HDR NaN guards, DPR resize fixes, memory audits, and draw-call budgets.",
-        modules: &[
-            StudioModuleId::Game,
-            StudioModuleId::Spatial3d,
-            StudioModuleId::Dev,
-        ],
+        modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
         body: DEBUG_PROFILER_SKILL,
         files: &[("diagnostics-and-budgets.md", DEBUG_PROFILER_DIAG)],
     },
@@ -672,7 +690,7 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 19);
+        assert_eq!(skills.len(), 21);
         let mut index_bytes = 0usize;
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
@@ -858,6 +876,7 @@ mod tests {
                 "studio-asset-generation",
                 "studio-motion-graphics",
                 "studio-game-ui",
+                "studio-frontend-web",
             ]
         );
 
@@ -867,7 +886,11 @@ mod tests {
             .collect();
         assert_eq!(
             dev_ids,
-            vec!["studio-3d-debug-profiler", "studio-qa-release"]
+            vec![
+                "studio-frontend-web",
+                "studio-backend-api",
+                "studio-qa-release",
+            ]
         );
 
         let motion_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Motion])
@@ -908,7 +931,7 @@ mod tests {
         );
 
         let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 19);
+        assert_eq!(all_ids.len(), 21);
 
         let mut skills = vec![SkillDefinition {
             id: "studio-shader-craft".to_string(),

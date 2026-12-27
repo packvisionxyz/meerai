@@ -35,6 +35,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
   final TextEditingController _gitNameCtrl = TextEditingController();
   final TextEditingController _gitEmailCtrl = TextEditingController();
   String _preset = 'game';
+  String _starterTemplate = 'threejs_webgpu';
   bool _kickoffInterview = true;
   bool _creating = false;
   String? _error;
@@ -47,6 +48,29 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     ('dev', 'Dev'),
     ('custom', 'Custom'),
   ];
+
+  static List<(String, String)> _startersForPreset(String preset) {
+    return switch (preset) {
+      'game' => const [
+        ('threejs_webgpu', 'Three.js WebGPU'),
+        ('none', 'None (setup with Director)'),
+      ],
+      'dev' => const [
+        ('none', 'None (setup with Director)'),
+        ('fullstack_ts', 'Fullstack TS (Bun)'),
+        ('rust_api', 'Rust API'),
+        ('go_api', 'Go API'),
+      ],
+      'custom' => const [
+        ('none', 'None (setup with Director)'),
+        ('fullstack_ts', 'Fullstack TS (Bun)'),
+        ('rust_api', 'Rust API'),
+        ('go_api', 'Go API'),
+        ('threejs_webgpu', 'Three.js WebGPU'),
+      ],
+      _ => const [('none', 'None (setup with Director)')],
+    };
+  }
 
   @override
   void initState() {
@@ -139,14 +163,19 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
         templateId: _preset,
         studioKind: _preset == 'custom' ? 'custom' : _preset,
         modules: _preset == 'custom' ? const ['dev'] : null,
+        targetRuntime: _starterTemplate,
         scaffold: true,
         gitUserName: gitName.isEmpty ? null : gitName,
         gitUserEmail: gitEmail.isEmpty ? null : gitEmail,
       );
       if (_kickoffInterview) {
         final goal = pitch.isEmpty ? 'Craft $name from idea to ship.' : pitch;
+        final stackGuidance = _stackGuidanceForPreset(
+          _preset,
+          _starterTemplate,
+        );
         final constitution =
-            '# $name Constitution\n\n## Vision\n\n$goal\n\n## Stack & Workflow\n\n- Studio preset: $_preset\n- Primary 3D/2D pipeline: Three.js WebGPU, procedural geometry/shaders, SVG/Canvas 2D, and optional AI media providers (Blender/Aseprite optional).\n';
+            '# $name Constitution\n\n## Vision\n\n$goal\n\n## Stack & Workflow\n\n- Studio preset: $_preset\n- Starter template: $_starterTemplate\n- $stackGuidance\n';
         try {
           final current = await client.getConstitution(project.id);
           await client.updateConstitution(
@@ -163,9 +192,14 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
           description: 'Align constitution, architecture, and core assets.',
           sortOrder: 1,
         );
+        final sliceTitle = switch (_preset) {
+          'game' => 'Playable Slice',
+          'dev' => 'Working Slice',
+          _ => 'First Deliverable',
+        };
         await client.createMilestone(
           project.id,
-          title: 'Playable Slice',
+          title: sliceTitle,
           description: 'Build and verify the first end-to-end slice.',
           sortOrder: 2,
         );
@@ -195,6 +229,55 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     }
   }
 
+  String _stackGuidanceForPreset(String preset, String starterTemplate) {
+    if (starterTemplate == 'none') {
+      return 'No starter template scaffolded; configure stack and setup with Director (or keep existing repo stack).';
+    }
+    if (starterTemplate == 'fullstack_ts') {
+      return 'Primary pipeline: Bun workspace (packages/shared, apps/web, apps/api), design tokens, automated tests, and optional AI tooling.';
+    }
+    if (starterTemplate == 'rust_api') {
+      return 'Primary pipeline: Rust HTTP API starter (Cargo), /health contract, unit/integration tests, and justfile commands.';
+    }
+    if (starterTemplate == 'go_api') {
+      return 'Primary pipeline: Go HTTP API starter (go.mod), /health contract, httptest suite, and justfile commands.';
+    }
+    return switch (preset) {
+      'game' =>
+        'Primary 3D/2D pipeline: Three.js WebGPU, procedural geometry/shaders, SVG/Canvas 2D, and optional AI media providers (Blender/Aseprite optional).',
+      'dev' =>
+        'Primary pipeline: Frontend, backend, shared API/data contracts, automated tests, design tokens, and optional AI tooling (Prompt Arena, evals, MCP).',
+      'video' =>
+        'Primary pipeline: Storyboards, .timeline.json/.otio, Motion Canvas, captions, and optional AI media/FFmpeg.',
+      'audio' =>
+        'Primary pipeline: Multitrack .daw.json stems, Foley/SFX, TTS, and -14 LUFS mastering.',
+      'design' =>
+        'Primary pipeline: W3C DTCG 2025.10 tokens, artboards, WCAG AA/AAA audits, and multi-target UI codegen.',
+      _ =>
+        'Primary pipeline: Composable Studio workspace aligned with enabled modules.',
+    };
+  }
+
+  String _kickoffPlanPromptForPreset(
+    String preset,
+    String starterTemplate,
+    String pitch,
+  ) {
+    if (starterTemplate == 'none') {
+      return 'New project pitch: "$pitch"\n\nNo starter template was scaffolded. Inspect the workspace first, confirm or propose the best stack (Rust, Go, TypeScript, Python, etc.) for this pitch, update CONSTITUTION.md once aligned, and outline bootstrap plus the first Change Requests.';
+    }
+    final planFocus = switch (preset) {
+      'game' => 'a concrete Three.js-native (Blender-optional) plan',
+      'dev' =>
+        'a concrete architecture, frontend/backend stack, and contract plan',
+      'video' => 'a concrete shot-list and timeline plan',
+      'audio' => 'a concrete stem and mix plan',
+      'design' => 'a concrete design system and token plan',
+      _ => 'a concrete architecture plan aligned with the enabled modules',
+    };
+    return 'New project pitch: "$pitch"\n\nReview the constitution and milestones, propose $planFocus, and outline the first Change Requests we should execute.';
+  }
+
   Future<void> _sendKickoffPrompt(
     StudioApiClient client,
     String projectId,
@@ -205,8 +288,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
       await client.sendThreadPrompt(
         projectId,
         threadId,
-        prompt:
-            'New project pitch: "$pitch"\n\nReview the constitution and milestones, propose a concrete Three.js-native (Blender-optional) plan, and outline the first Change Requests we should execute.',
+        prompt: _kickoffPlanPromptForPreset(_preset, _starterTemplate, pitch),
         roleId: 'director',
       );
     } catch (_) {}
@@ -300,9 +382,45 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                           ChoiceChip(
                             label: Text(label),
                             selected: _preset == id,
-                            onSelected: (_) => setState(() => _preset = id),
+                            onSelected: (_) => setState(() {
+                              _preset = id;
+                              _starterTemplate =
+                                  _startersForPreset(id).first.$1;
+                            }),
                           ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Starter Template',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final (id, label) in _startersForPreset(_preset))
+                          ChoiceChip(
+                            key: Key('studio-idea-starter-$id'),
+                            label: Text(label),
+                            selected: _starterTemplate == id,
+                            onSelected: (_) =>
+                                setState(() => _starterTemplate = id),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Choose a starter template, or select None to configure your stack with Director.',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colors.mutedForeground,
+                      ),
                     ),
                     const SizedBox(height: 8),
                     TextField(

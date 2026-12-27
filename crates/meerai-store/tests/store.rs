@@ -69,7 +69,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
         let journal: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         assert_eq!(journal, "wal");
         for (pragma, expected) in [
-            ("user_version", 22),
+            ("user_version", 24),
             ("synchronous", 1),
             ("foreign_keys", 1),
             ("busy_timeout", 5000),
@@ -83,7 +83,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(version, "22");
+        assert_eq!(version, "24");
         conn.pragma_update(None, "user_version", 42)?;
         Ok(())
     })?;
@@ -140,7 +140,7 @@ fn migrates_v1_sessions_to_head_with_provider_and_hub_columns() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
         conn.execute(
             "SELECT provider, agent_id, external_thread_key FROM sessions LIMIT 0",
             [],
@@ -194,7 +194,7 @@ fn migrates_v2_to_head_with_hub_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
         conn.execute("SELECT id FROM hub_agents LIMIT 0", [])?;
         conn.execute("SELECT id FROM hub_tasks LIMIT 0", [])?;
         conn.execute("SELECT from_workspace FROM hub_workspace_links LIMIT 0", [])?;
@@ -242,7 +242,7 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
         conn.execute("SELECT effort, temperature FROM sessions LIMIT 0", [])?;
         conn.execute("SELECT effort, temperature FROM hub_agents LIMIT 0", [])?;
         conn.execute(
@@ -775,6 +775,7 @@ fn v9_drops_notifications_and_clears_legacy_schedule_triggers() -> Result<()> {
         conn.execute_batch(
             "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
             ALTER TABLE hub_workspaces DROP COLUMN dispatch_held;
+            ALTER TABLE hub_workspaces DROP COLUMN auto_commit;
             DROP TABLE IF EXISTS hub_signals;
             DROP TABLE IF EXISTS hub_env_requests;
             DROP TABLE IF EXISTS hub_env_entries;
@@ -1120,6 +1121,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
         [],
     )?;
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN dispatch_held", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN auto_commit", [])?;
     conn.execute(
         "ALTER TABLE hub_workspaces ADD COLUMN root_dir TEXT NOT NULL DEFAULT ''",
         [],
@@ -1146,7 +1148,7 @@ fn migrates_v4_to_head_without_the_workspace_root_dir_column() -> Result<()> {
     assert_eq!(workspace.path, "/work/legacy");
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
         assert!(
             conn.execute("SELECT root_dir FROM hub_workspaces LIMIT 0", [])
                 .is_err(),
@@ -1368,6 +1370,7 @@ fn migrates_v7_to_head_preserving_existing_rows() -> Result<()> {
         [],
     )?;
     conn.execute("ALTER TABLE hub_workspaces DROP COLUMN dispatch_held", [])?;
+    conn.execute("ALTER TABLE hub_workspaces DROP COLUMN auto_commit", [])?;
     conn.execute(
         "INSERT INTO hub_workspaces (id, name, path, state, created_at_ms, updated_at_ms)
          VALUES ('ws_v7', 'v7biz', '/work/v7', 'active', 1, 1)",
@@ -1640,6 +1643,7 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
     conn.execute_batch(
         "DROP TABLE hub_audit;
          ALTER TABLE hub_workspaces DROP COLUMN dispatch_held;
+         ALTER TABLE hub_workspaces DROP COLUMN auto_commit;
          DROP TABLE IF EXISTS hub_signals;
          DROP TABLE IF EXISTS hub_connector_items;
          DROP TABLE IF EXISTS hub_connector_state;",
@@ -1657,7 +1661,7 @@ fn v14_migrates_to_v15_with_hub_audit() -> Result<()> {
     let store = Store::open(&path)?;
     store.read(|conn| {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
         conn.execute("SELECT id FROM hub_audit LIMIT 0", [])?;
         Ok(())
     })?;
@@ -2022,6 +2026,7 @@ fn v10_hub_env_entries_and_requests_round_trip_and_v9_migration() -> Result<()> 
     conn.execute_batch(
         "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
          ALTER TABLE hub_workspaces DROP COLUMN dispatch_held;
+         ALTER TABLE hub_workspaces DROP COLUMN auto_commit;
          ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_signals;
@@ -2096,6 +2101,7 @@ fn v11_workspace_network_policy_round_trips_and_v10_migrates() -> Result<()> {
     conn.execute_batch(
         "ALTER TABLE hub_workspaces DROP COLUMN network_policy_json;
          ALTER TABLE hub_workspaces DROP COLUMN dispatch_held;
+         ALTER TABLE hub_workspaces DROP COLUMN auto_commit;
          ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_signals;
@@ -2160,6 +2166,7 @@ fn v12_mcp_tool_cache_round_trips_and_v11_migrates() -> Result<()> {
     conn.execute_batch(
         "DROP TABLE mcp_tool_cache;
          ALTER TABLE hub_workspaces DROP COLUMN dispatch_held;
+         ALTER TABLE hub_workspaces DROP COLUMN auto_commit;
          ALTER TABLE hub_runs DROP COLUMN dismissed_at_ms;
          ALTER TABLE hub_runs DROP COLUMN chain_depth;
          DROP TABLE IF EXISTS hub_signals;
@@ -2657,7 +2664,7 @@ fn v18_to_v19_migration_preserves_rows_and_foreign_keys() -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
     assert!(fk_rows.is_empty(), "foreign_key_check failed: {fk_rows:?}");
     let version: i64 = verify_conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    assert_eq!(version, 22);
+    assert_eq!(version, 24);
 
     let hub = store.hub();
     let orch = hub.get_agent("orch-1")?.unwrap();
@@ -2680,6 +2687,49 @@ fn v18_to_v19_migration_preserves_rows_and_foreign_keys() -> Result<()> {
         .list_in_scope("/tmp/mig-ws", &meerai_store::MemoryScope::Workspace)?;
     assert_eq!(mems.len(), 1);
     assert_eq!(mems[0].scope, meerai_store::MemoryScope::Workspace);
+    Ok(())
+}
+
+#[test]
+fn hub_workspace_auto_commit_defaults_true_and_updates() -> Result<()> {
+    let store = Store::open(":memory:")?;
+    let hub = store.hub();
+    let created = hub.create_workspace(&meerai_store::NewHubWorkspace {
+        name: "AutoCommitWs".to_string(),
+        path: "/tmp/auto-commit-ws".to_string(),
+        orchestrator_provider: None,
+        orchestrator_model: None,
+        default_effort: None,
+        default_temperature: None,
+        max_cost_usd: None,
+        cost_window: meerai_store::HubCostWindow::Lifetime,
+        network_policy: None,
+        dirs: Vec::new(),
+    })?;
+    assert!(created.auto_commit);
+
+    let updated = hub
+        .update_workspace(
+            &created.id,
+            &meerai_store::HubWorkspacePatch {
+                auto_commit: Some(false),
+                ..Default::default()
+            },
+        )?
+        .expect("workspace exists");
+    assert!(!updated.auto_commit);
+    assert!(!hub.get_workspace(&created.id)?.unwrap().auto_commit);
+
+    let reenabled = hub
+        .update_workspace(
+            &created.id,
+            &meerai_store::HubWorkspacePatch {
+                auto_commit: Some(true),
+                ..Default::default()
+            },
+        )?
+        .expect("workspace exists");
+    assert!(reenabled.auto_commit);
     Ok(())
 }
 

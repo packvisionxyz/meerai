@@ -756,6 +756,10 @@ struct CrRuntimeEntry {
     head_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_status: Option<StudioChangeRequestStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_execution_mode: Option<StudioExecutionMode>,
 }
 
 impl CrRuntimeEntry {
@@ -764,6 +768,8 @@ impl CrRuntimeEntry {
             && self.base_checkpoint_id.is_none()
             && self.head_checkpoint_id.is_none()
             && self.thread_id.is_none()
+            && self.live_status.is_none()
+            && self.live_execution_mode.is_none()
     }
 }
 
@@ -774,11 +780,13 @@ struct SubtaskRuntimeEntry {
     job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_status: Option<StudioSubtaskStatus>,
 }
 
 impl SubtaskRuntimeEntry {
     fn is_empty(&self) -> bool {
-        self.job_id.is_none() && self.thread_id.is_none()
+        self.job_id.is_none() && self.thread_id.is_none() && self.live_status.is_none()
     }
 }
 
@@ -993,13 +1001,15 @@ fn hydrate_cr(
         acceptance_criteria: cr.acceptance_criteria,
         depends_on: cr.depends_on,
         owned_paths: cr.owned_paths,
-        status: cr.status,
+        status: rt.and_then(|r| r.live_status).unwrap_or(cr.status),
         priority: cr.priority,
         assignee: cr.assignee,
         column_id: cr.column_id,
         origin: cr.origin,
         history: cr.history,
-        execution_mode: cr.execution_mode,
+        execution_mode: rt
+            .and_then(|r| r.live_execution_mode)
+            .unwrap_or(cr.execution_mode),
         worktree_path: rt.and_then(|r| r.worktree_path.clone()),
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
         head_checkpoint_id: rt.and_then(|r| r.head_checkpoint_id.clone()),
@@ -1044,7 +1054,7 @@ fn hydrate_subtask(
         title: st.title,
         prompt_text: st.prompt_text,
         depends_on: st.depends_on,
-        status: st.status,
+        status: rt.and_then(|r| r.live_status).unwrap_or(st.status),
         kind: st.kind,
         review_outcome: st.review_outcome,
         sort_order: st.sort_order,
@@ -1347,7 +1357,14 @@ impl StudioEngine {
             Ok(plan
                 .change_requests
                 .into_iter()
-                .filter(|cr| status_filter.is_none_or(|st| cr.status == st))
+                .filter(|cr| {
+                    let effective_status = runtime
+                        .change_requests
+                        .get(&cr.id)
+                        .and_then(|r| r.live_status)
+                        .unwrap_or(cr.status);
+                    status_filter.is_none_or(|st| effective_status == st)
+                })
                 .map(|cr| {
                     let fb = fallbacks
                         .get(&cr.id)
@@ -1393,6 +1410,20 @@ impl StudioEngine {
                 &input.id,
                 &input.depends_on,
             )?;
+            let rt_entry = CrRuntimeEntry {
+                worktree_path: input.worktree_path,
+                base_checkpoint_id: input.base_checkpoint_id,
+                head_checkpoint_id: input.head_checkpoint_id,
+                thread_id: input.thread_id,
+                live_status: (input.status == StudioChangeRequestStatus::InProgress)
+                    .then_some(StudioChangeRequestStatus::InProgress),
+                live_execution_mode: None,
+            };
+            let stored_status = if input.status == StudioChangeRequestStatus::InProgress {
+                StudioChangeRequestStatus::Planned
+            } else {
+                input.status
+            };
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
@@ -1402,7 +1433,7 @@ impl StudioEngine {
                 acceptance_criteria: input.acceptance_criteria,
                 depends_on: normalized_deps,
                 owned_paths: normalized_owned,
-                status: input.status,
+                status: stored_status,
                 priority: input.priority,
                 assignee: input.assignee,
                 column_id: input.column_id,
@@ -1417,12 +1448,6 @@ impl StudioEngine {
                 subtasks: Vec::new(),
                 created_at_ms: now,
                 updated_at_ms: now,
-            };
-            let rt_entry = CrRuntimeEntry {
-                worktree_path: input.worktree_path,
-                base_checkpoint_id: input.base_checkpoint_id,
-                head_checkpoint_id: input.head_checkpoint_id,
-                thread_id: input.thread_id,
             };
             if !rt_entry.is_empty() {
                 runtime.change_requests.insert(input.id.clone(), rt_entry);
@@ -1517,44 +1542,51 @@ impl StudioEngine {
                 .unwrap_or("operator");
             let mut portable_changed = false;
             let mut runtime_changed = false;
-            if let Some(milestone_id) = patch.milestone_id {
+            let rt = runtime.change_requests.entry(id.to_string()).or_default();
+            let is_entering_in_progress =
+                patch.status == Some(StudioChangeRequestStatus::InProgress);
+            if let Some(milestone_id) = patch.milestone_id
+                && cr.milestone_id != milestone_id
+            {
                 cr.milestone_id = milestone_id;
                 portable_changed = true;
             }
-            if let Some(title) = patch.title {
-                if cr.title != title {
-                    push_history(&mut cr.history, now, actor, "updated", "Updated title");
-                }
+            if let Some(title) = patch.title
+                && cr.title != title
+            {
+                push_history(&mut cr.history, now, actor, "updated", "Updated title");
                 cr.title = title;
                 portable_changed = true;
             }
-            if let Some(brief) = patch.brief {
-                if cr.brief != brief {
-                    push_history(
-                        &mut cr.history,
-                        now,
-                        actor,
-                        "updated",
-                        "Updated description",
-                    );
-                }
+            if let Some(brief) = patch.brief
+                && cr.brief != brief
+            {
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "updated",
+                    "Updated description",
+                );
                 cr.brief = brief;
                 portable_changed = true;
             }
-            if let Some(ac) = patch.acceptance_criteria {
+            if let Some(ac) = patch.acceptance_criteria
+                && cr.acceptance_criteria != ac
+            {
                 cr.acceptance_criteria = ac;
                 portable_changed = true;
             }
-            if let Some(next_deps) = validated_deps {
-                if cr.depends_on != next_deps {
-                    push_history(
-                        &mut cr.history,
-                        now,
-                        actor,
-                        "updated",
-                        format!("Dependencies updated ({})", next_deps.len()),
-                    );
-                }
+            if let Some(next_deps) = validated_deps
+                && cr.depends_on != next_deps
+            {
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "updated",
+                    format!("Dependencies updated ({})", next_deps.len()),
+                );
                 cr.depends_on = next_deps;
                 portable_changed = true;
             }
@@ -1568,104 +1600,142 @@ impl StudioEngine {
                         "updated",
                         format!("Owned paths updated ({})", next_paths.len()),
                     );
+                    cr.owned_paths = next_paths;
+                    portable_changed = true;
                 }
-                cr.owned_paths = next_paths;
-                portable_changed = true;
             }
             if let Some(status) = patch.status {
-                if cr.status != status {
-                    push_history(
-                        &mut cr.history,
-                        now,
-                        actor,
-                        "status",
-                        format!("Status: {} -> {}", cr.status.as_str(), status.as_str()),
-                    );
+                if status == StudioChangeRequestStatus::InProgress {
+                    if rt.live_status != Some(StudioChangeRequestStatus::InProgress) {
+                        rt.live_status = Some(StudioChangeRequestStatus::InProgress);
+                        runtime_changed = true;
+                    }
+                } else {
+                    let prev_effective = rt.live_status.unwrap_or(cr.status);
+                    if rt.live_status.take().is_some() {
+                        runtime_changed = true;
+                    }
+                    if rt.live_execution_mode.take().is_some() {
+                        runtime_changed = true;
+                    }
+                    if cr.status != status {
+                        push_history(
+                            &mut cr.history,
+                            now,
+                            actor,
+                            "status",
+                            format!("Status: {} -> {}", prev_effective.as_str(), status.as_str()),
+                        );
+                        cr.status = status;
+                        portable_changed = true;
+                    }
                 }
-                cr.status = status;
-                portable_changed = true;
             }
-            if let Some(priority) = patch.priority {
-                if cr.priority != priority {
-                    push_history(
-                        &mut cr.history,
-                        now,
-                        actor,
-                        "priority",
-                        format!(
-                            "Priority: {} -> {}",
-                            cr.priority.as_str(),
-                            priority.as_str()
-                        ),
-                    );
-                }
+            if let Some(priority) = patch.priority
+                && cr.priority != priority
+            {
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "priority",
+                    format!(
+                        "Priority: {} -> {}",
+                        cr.priority.as_str(),
+                        priority.as_str()
+                    ),
+                );
                 cr.priority = priority;
                 portable_changed = true;
             }
-            if let Some(assignee) = patch.assignee {
-                if cr.assignee != assignee {
-                    let prev_label = cr.assignee.as_deref().unwrap_or("director");
-                    let next_label = assignee.as_deref().unwrap_or("director");
-                    push_history(
-                        &mut cr.history,
-                        now,
-                        actor,
-                        "agent",
-                        format!("Lead agent: {prev_label} -> {next_label}"),
-                    );
-                }
+            if let Some(assignee) = patch.assignee
+                && cr.assignee != assignee
+            {
+                let prev_label = cr.assignee.as_deref().unwrap_or("director");
+                let next_label = assignee.as_deref().unwrap_or("director");
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "agent",
+                    format!("Lead agent: {prev_label} -> {next_label}"),
+                );
                 cr.assignee = assignee;
                 portable_changed = true;
             }
-            if let Some(column_id) = patch.column_id {
-                if cr.column_id != column_id {
-                    let summary = match column_id.as_deref() {
-                        Some(col) => format!("Moved to column {col}"),
-                        None => "Cleared custom column".to_string(),
-                    };
-                    push_history(&mut cr.history, now, actor, "column", summary);
-                }
+            if let Some(column_id) = patch.column_id
+                && cr.column_id != column_id
+            {
+                let summary = match column_id.as_deref() {
+                    Some(col) => format!("Moved to column {col}"),
+                    None => "Cleared custom column".to_string(),
+                };
+                push_history(&mut cr.history, now, actor, "column", summary);
                 cr.column_id = column_id;
                 portable_changed = true;
             }
             if let Some(execution_mode) = patch.execution_mode {
-                cr.execution_mode = execution_mode;
-                portable_changed = true;
+                if is_entering_in_progress {
+                    if rt.live_execution_mode != Some(execution_mode) {
+                        rt.live_execution_mode = Some(execution_mode);
+                        runtime_changed = true;
+                    }
+                } else if cr.execution_mode != execution_mode {
+                    cr.execution_mode = execution_mode;
+                    portable_changed = true;
+                }
             }
-            if let Some(review_round) = patch.review_round {
+            if let Some(review_round) = patch.review_round
+                && cr.review_round != review_round
+            {
                 cr.review_round = review_round;
                 portable_changed = true;
             }
-            if let Some(verdict) = patch.last_review_verdict {
+            if let Some(verdict) = patch.last_review_verdict
+                && cr.last_review_verdict != verdict
+            {
                 cr.last_review_verdict = verdict;
                 portable_changed = true;
             }
-            if let Some(summary) = patch.last_review_summary {
+            if let Some(summary) = patch.last_review_summary
+                && cr.last_review_summary != summary
+            {
                 cr.last_review_summary = summary;
                 portable_changed = true;
             }
-            if let Some(sort_order) = patch.sort_order {
+            if let Some(sort_order) = patch.sort_order
+                && cr.sort_order != sort_order
+            {
                 cr.sort_order = sort_order;
                 portable_changed = true;
             }
-            if let Some(total_cost_usd) = patch.total_cost_usd {
+            if let Some(total_cost_usd) = patch.total_cost_usd
+                && cr.total_cost_usd != total_cost_usd
+            {
                 cr.total_cost_usd = total_cost_usd;
                 portable_changed = true;
             }
-            let rt = runtime.change_requests.entry(id.to_string()).or_default();
-            if let Some(worktree_path) = patch.worktree_path {
+            if let Some(worktree_path) = patch.worktree_path
+                && rt.worktree_path != worktree_path
+            {
                 rt.worktree_path = worktree_path;
                 runtime_changed = true;
             }
-            if let Some(base_cp) = patch.base_checkpoint_id {
+            if let Some(base_cp) = patch.base_checkpoint_id
+                && rt.base_checkpoint_id != base_cp
+            {
                 rt.base_checkpoint_id = base_cp;
                 runtime_changed = true;
             }
-            if let Some(head_cp) = patch.head_checkpoint_id {
+            if let Some(head_cp) = patch.head_checkpoint_id
+                && rt.head_checkpoint_id != head_cp
+            {
                 rt.head_checkpoint_id = head_cp;
                 runtime_changed = true;
             }
-            if let Some(thread_id) = patch.thread_id {
+            if let Some(thread_id) = patch.thread_id
+                && rt.thread_id != thread_id
+            {
                 rt.thread_id = thread_id;
                 runtime_changed = true;
             }
@@ -1771,13 +1841,24 @@ impl StudioEngine {
             let sort_order = input.sort_order.unwrap_or_else(|| {
                 cr.subtasks.iter().map(|s| s.sort_order).max().unwrap_or(-1) + 1
             });
+            let rt_entry = SubtaskRuntimeEntry {
+                job_id: input.job_id,
+                thread_id: input.thread_id,
+                live_status: (input.status == StudioSubtaskStatus::Running)
+                    .then_some(StudioSubtaskStatus::Running),
+            };
+            let stored_status = if input.status == StudioSubtaskStatus::Running {
+                StudioSubtaskStatus::Pending
+            } else {
+                input.status
+            };
             let stored = StoredSubtask {
                 id: input.id.clone(),
                 role_id: input.role_id,
                 title: input.title,
                 prompt_text: input.prompt_text,
                 depends_on: input.depends_on,
-                status: input.status,
+                status: stored_status,
                 kind: input.kind,
                 review_outcome: None,
                 sort_order,
@@ -1786,10 +1867,6 @@ impl StudioEngine {
                 cost_usd: 0.0,
                 created_at_ms: now,
                 completed_at_ms: None,
-            };
-            let rt_entry = SubtaskRuntimeEntry {
-                job_id: input.job_id,
-                thread_id: input.thread_id,
             };
             if !rt_entry.is_empty() {
                 runtime.subtasks.insert(input.id.clone(), rt_entry);
@@ -1834,74 +1911,105 @@ impl StudioEngine {
                 if let Some(st_idx) = cr.subtasks.iter().position(|s| s.id == subtask_id) {
                     let mut history_notes = Vec::new();
                     let st = &mut cr.subtasks[st_idx];
-                    if let Some(role_id) = patch.role_id {
-                        if st.role_id != role_id {
-                            history_notes.push(format!(
-                                "Subtask \"{}\" agent: {} -> {}",
-                                st.title, st.role_id, role_id
-                            ));
-                        }
+                    let rt = runtime.subtasks.entry(subtask_id.to_string()).or_default();
+                    if let Some(role_id) = patch.role_id
+                        && st.role_id != role_id
+                    {
+                        history_notes.push(format!(
+                            "Subtask \"{}\" agent: {} -> {}",
+                            st.title, st.role_id, role_id
+                        ));
                         st.role_id = role_id;
                         portable_changed = true;
                     }
-                    if let Some(title) = patch.title {
-                        if st.title != title {
-                            history_notes
-                                .push(format!("Renamed subtask \"{}\" -> \"{}\"", st.title, title));
-                        }
+                    if let Some(title) = patch.title
+                        && st.title != title
+                    {
+                        history_notes
+                            .push(format!("Renamed subtask \"{}\" -> \"{}\"", st.title, title));
                         st.title = title;
                         portable_changed = true;
                     }
-                    if let Some(prompt_text) = patch.prompt_text {
+                    if let Some(prompt_text) = patch.prompt_text
+                        && st.prompt_text != prompt_text
+                    {
                         st.prompt_text = prompt_text;
                         portable_changed = true;
                     }
                     if let Some(status) = patch.status {
-                        if st.status != status {
-                            history_notes.push(format!(
-                                "Subtask \"{}\": {} -> {}",
-                                st.title,
-                                st.status.as_str(),
-                                status.as_str()
-                            ));
+                        if status == StudioSubtaskStatus::Running {
+                            if rt.live_status != Some(StudioSubtaskStatus::Running) {
+                                rt.live_status = Some(StudioSubtaskStatus::Running);
+                                runtime_changed = true;
+                            }
+                        } else {
+                            let prev_effective = rt.live_status.unwrap_or(st.status);
+                            if rt.live_status.take().is_some() {
+                                runtime_changed = true;
+                            }
+                            if st.status != status {
+                                history_notes.push(format!(
+                                    "Subtask \"{}\": {} -> {}",
+                                    st.title,
+                                    prev_effective.as_str(),
+                                    status.as_str()
+                                ));
+                                st.status = status;
+                                portable_changed = true;
+                            }
                         }
-                        st.status = status;
-                        portable_changed = true;
                     }
-                    if let Some(kind) = patch.kind {
+                    if let Some(kind) = patch.kind
+                        && st.kind != kind
+                    {
                         st.kind = kind;
                         portable_changed = true;
                     }
-                    if let Some(review_outcome) = patch.review_outcome {
+                    if let Some(review_outcome) = patch.review_outcome
+                        && st.review_outcome != review_outcome
+                    {
                         st.review_outcome = review_outcome;
                         portable_changed = true;
                     }
-                    if let Some(sort_order) = patch.sort_order {
+                    if let Some(sort_order) = patch.sort_order
+                        && st.sort_order != sort_order
+                    {
                         st.sort_order = sort_order;
                         portable_changed = true;
                     }
-                    if let Some(output_paths) = patch.output_paths {
+                    if let Some(output_paths) = patch.output_paths
+                        && st.output_paths != output_paths
+                    {
                         st.output_paths = output_paths;
                         portable_changed = true;
                     }
-                    if let Some(handoff_note) = patch.handoff_note {
+                    if let Some(handoff_note) = patch.handoff_note
+                        && st.handoff_note != handoff_note
+                    {
                         st.handoff_note = handoff_note;
                         portable_changed = true;
                     }
-                    if let Some(cost_usd) = patch.cost_usd {
+                    if let Some(cost_usd) = patch.cost_usd
+                        && st.cost_usd != cost_usd
+                    {
                         st.cost_usd = cost_usd;
                         portable_changed = true;
                     }
-                    if let Some(completed_at_ms) = patch.completed_at_ms {
+                    if let Some(completed_at_ms) = patch.completed_at_ms
+                        && st.completed_at_ms != completed_at_ms
+                    {
                         st.completed_at_ms = completed_at_ms;
                         portable_changed = true;
                     }
-                    let rt = runtime.subtasks.entry(subtask_id.to_string()).or_default();
-                    if let Some(job_id) = patch.job_id {
+                    if let Some(job_id) = patch.job_id
+                        && rt.job_id != job_id
+                    {
                         rt.job_id = job_id;
                         runtime_changed = true;
                     }
-                    if let Some(thread_id) = patch.thread_id {
+                    if let Some(thread_id) = patch.thread_id
+                        && rt.thread_id != thread_id
+                    {
                         rt.thread_id = thread_id;
                         runtime_changed = true;
                     }

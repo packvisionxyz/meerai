@@ -1,0 +1,16 @@
+{
+  "name": "{{package_name}}",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "bun --filter '*' dev",
+    "build": "bun --filter '*' build",
+    "test": "bun test",
+    "typecheck": "bun --filter '*' typecheck"
+  }
+}

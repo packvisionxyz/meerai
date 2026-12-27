@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use meerai_agents::events::ApprovalDecision;
 use meerai_agents::{AgentEvent, ItemDelta};
 use meerai_common::settings::EffortLevel;
 use meerai_common::workspace_tools::{CustomToolEffect, CustomWorkspaceTool};
@@ -106,6 +107,8 @@ pub struct StudioWorkerView {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
     pub tool_profile: StudioToolProfile,
     pub approval_mode: StudioApprovalMode,
@@ -119,10 +122,106 @@ pub struct UpdateStudioWorkerInput {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
     pub tool_profile: StudioToolProfile,
     pub approval_mode: StudioApprovalMode,
     pub max_cost_usd: Option<f64>,
+}
+
+pub(crate) fn validate_worker_acp_config(
+    role_id: &str,
+    raw_preset: Option<&str>,
+    tool_profile: StudioToolProfile,
+    approval_mode: StudioApprovalMode,
+) -> Result<Option<String>, StudioError> {
+    let Some(raw) = raw_preset.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(canonical) = meerai_host::normalize_acp_preset(raw) else {
+        return Err(StudioError::InvalidInput(format!(
+            "unknown ACP preset '{raw}'. Available: {}",
+            meerai_host::BUILTIN_ACP_PRESET_IDS.join(", ")
+        )));
+    };
+    if role_id == "director" {
+        return Err(StudioError::InvalidInput(
+            "Director must use the native MeerAI engine because it owns interactive Studio coordination tools"
+                .to_string(),
+        ));
+    }
+    if tool_profile == StudioToolProfile::Readonly {
+        return Err(StudioError::InvalidInput(
+            "ACP external agents cannot be enforced read-only; switch tool_profile to creative or full"
+                .to_string(),
+        ));
+    }
+    if approval_mode == StudioApprovalMode::Plan {
+        return Err(StudioError::InvalidInput(
+            "ACP external agents do not support plan mode because they cannot be made read-only"
+                .to_string(),
+        ));
+    }
+    Ok(Some(canonical.to_string()))
+}
+
+fn normalize_acp_path_against(base: &Path, raw: &Path) -> PathBuf {
+    use std::path::Component;
+    let joined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        base.join(raw)
+    };
+    let mut lexical = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            Component::ParentDir => {
+                lexical.pop();
+            }
+            Component::CurDir => {}
+            other => lexical.push(other.as_os_str()),
+        }
+    }
+    if let Ok(canon) = fs::canonicalize(&lexical) {
+        return canon;
+    }
+    let mut cur = lexical.as_path();
+    let mut suffix = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = fs::canonicalize(parent) {
+            let mut out = canon_parent;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        cur = parent;
+    }
+    lexical
+}
+
+pub(crate) fn acp_permission_paths_within_root(detail: &str, root: &Path) -> bool {
+    let paths: Vec<&str> = detail
+        .lines()
+        .filter_map(|line| line.strip_prefix("path: "))
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if paths.is_empty() {
+        return true;
+    }
+    let mut roots = vec![root.to_path_buf()];
+    let normalized_root = normalize_acp_path_against(root, root);
+    if !roots.contains(&normalized_root) {
+        roots.push(normalized_root);
+    }
+    paths.iter().all(|raw| {
+        let resolved = normalize_acp_path_against(root, Path::new(raw));
+        roots.iter().any(|allowed| resolved.starts_with(allowed))
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -193,13 +292,6 @@ impl StudioEngine {
             .studio()
             .increment_constitution_version(project_id)
             .unwrap_or(next_version);
-        let _ = self.auto_commit_studio_files(
-            &project.id,
-            crate::commit::StudioCommitType::Docs,
-            "constitution",
-            &format!("update constitution to v{version}"),
-            &[STUDIO_CONSTITUTION_REL_PATH.to_string()],
-        );
         self.emit(StudioEvent::ConstitutionUpdated {
             project_id: project.id.clone(),
             version,
@@ -400,15 +492,7 @@ impl StudioEngine {
         role_id: &str,
         content: &str,
     ) -> Result<StudioRoleInstructions, StudioError> {
-        let res = self.write_role_instructions_file(project_id, role_id, content)?;
-        let _ = self.auto_commit_studio_files(
-            project_id,
-            crate::commit::StudioCommitType::Chore,
-            "prompts",
-            &format!("update prompt for {role_id}"),
-            std::slice::from_ref(&res.rel_path),
-        );
-        Ok(res)
+        self.write_role_instructions_file(project_id, role_id, content)
     }
 
     pub fn list_custom_roles(
@@ -459,20 +543,11 @@ impl StudioEngine {
         let rendered =
             serde_yaml::to_string(&spec).map_err(|err| StudioError::Internal(err.to_string()))?;
         write_file_atomic(&target, rendered.as_bytes())?;
-        let mut touched_paths = vec![role_rel];
         if let Some(text) = instructions
             && !text.trim().is_empty()
         {
-            let prompt_res = self.write_role_instructions_file(project_id, &spec.role_id, text)?;
-            touched_paths.push(prompt_res.rel_path);
+            let _ = self.write_role_instructions_file(project_id, &spec.role_id, text)?;
         }
-        let _ = self.auto_commit_studio_files(
-            &project.id,
-            crate::commit::StudioCommitType::Chore,
-            "roles",
-            &format!("update custom role {}", spec.role_id),
-            &touched_paths,
-        );
         self.emit(StudioEvent::WorkerConfigUpdated {
             project_id: project.id,
             role_id: spec.role_id.clone(),
@@ -500,13 +575,6 @@ impl StudioEngine {
             }
         }
         if deleted {
-            let _ = self.auto_commit_studio_files(
-                &project.id,
-                crate::commit::StudioCommitType::Chore,
-                "roles",
-                &format!("remove custom role {role_id}"),
-                &deleted_paths,
-            );
             self.emit(StudioEvent::WorkerConfigUpdated {
                 project_id: project.id,
                 role_id: role_id.to_string(),
@@ -551,13 +619,6 @@ impl StudioEngine {
         let rendered =
             serde_yaml::to_string(&tool).map_err(|err| StudioError::Internal(err.to_string()))?;
         write_file_atomic(&target, rendered.as_bytes())?;
-        let _ = self.auto_commit_studio_files(
-            &project.id,
-            crate::commit::StudioCommitType::Chore,
-            "tools",
-            &format!("update workspace tool {id}"),
-            &[format!(".meerai/tools/{id}.yml")],
-        );
         self.emit(StudioEvent::ProjectUpdated {
             project_id: project.id,
         });
@@ -575,13 +636,6 @@ impl StudioEngine {
         let target = PathBuf::from(&project.root_path).join(&tool_rel);
         if target.is_file() {
             fs::remove_file(&target)?;
-            let _ = self.auto_commit_studio_files(
-                &project.id,
-                crate::commit::StudioCommitType::Chore,
-                "tools",
-                &format!("remove workspace tool {tool_id}"),
-                &[tool_rel],
-            );
             self.emit(StudioEvent::ProjectUpdated {
                 project_id: project.id,
             });
@@ -706,6 +760,7 @@ impl StudioEngine {
                 provider: cfg.and_then(|c| c.provider.clone()),
                 model: cfg.and_then(|c| c.model.clone()),
                 effort: cfg.and_then(|c| c.effort.clone()),
+                acp_preset: cfg.and_then(|c| c.acp_preset.clone()),
                 mcp_servers: cfg
                     .map(|c| c.mcp_servers.clone())
                     .unwrap_or(spec.default_mcps),
@@ -740,6 +795,7 @@ impl StudioEngine {
                 provider: cfg.and_then(|c| c.provider.clone()),
                 model: cfg.and_then(|c| c.model.clone()),
                 effort: cfg.and_then(|c| c.effort.clone()),
+                acp_preset: cfg.and_then(|c| c.acp_preset.clone()),
                 mcp_servers: cfg
                     .map(|c| c.mcp_servers.clone())
                     .unwrap_or(custom.mcp_servers),
@@ -804,6 +860,12 @@ impl StudioEngine {
                 "max_cost_usd must be non-negative".to_string(),
             ));
         }
+        let acp_preset = validate_worker_acp_config(
+            &spec.role_id,
+            input.acp_preset.as_deref(),
+            input.tool_profile,
+            input.approval_mode,
+        )?;
         let saved = self
             .store()
             .studio()
@@ -813,6 +875,7 @@ impl StudioEngine {
                 provider: input.provider,
                 model: input.model,
                 effort: input.effort,
+                acp_preset,
                 mcp_servers: input.mcp_servers,
                 tool_profile: input.tool_profile,
                 approval_mode: input.approval_mode,
@@ -851,6 +914,7 @@ impl StudioEngine {
             provider: saved.provider,
             model: saved.model,
             effort: saved.effort,
+            acp_preset: saved.acp_preset,
             mcp_servers: saved.mcp_servers,
             tool_profile: saved.tool_profile,
             approval_mode: saved.approval_mode,
@@ -1483,14 +1547,50 @@ impl StudioEngine {
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| PathBuf::from(&project.root_path));
         let mut policy = self.build_worker_session_policy(project_id, &job.worker_role)?;
-        if let Some(subtask_id) = subtask_id_opt.as_deref()
-            && self
-                .get_cr_subtask(project_id, subtask_id)
-                .ok()
-                .flatten()
-                .is_some_and(|st| st.kind == crate::board_store::StudioSubtaskKind::Review)
-        {
+        let is_review_subtask = subtask_id_opt
+            .as_deref()
+            .and_then(|subtask_id| self.get_cr_subtask(project_id, subtask_id).ok().flatten())
+            .is_some_and(|st| st.kind == crate::board_store::StudioSubtaskKind::Review);
+        if is_review_subtask {
             policy.read_only_drift = meerai_agents::ReadOnlyDriftPolicy::Exempt;
+        }
+        let acp_preset = saved
+            .as_ref()
+            .and_then(|c| c.acp_preset.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let is_acp = acp_preset.is_some();
+        if let Some(preset) = acp_preset {
+            if is_review_subtask {
+                self.finish_job_failed(
+                    project_id,
+                    job_id,
+                    &job.worker_role,
+                    params,
+                    format!(
+                        "ACP preset '{preset}' cannot run automated review subtasks because external agents cannot be enforced read-only"
+                    ),
+                );
+                return Ok(());
+            }
+            if let Err(err) = validate_worker_acp_config(
+                &job.worker_role,
+                Some(preset),
+                saved
+                    .as_ref()
+                    .map(|c| c.tool_profile)
+                    .unwrap_or(StudioToolProfile::Creative),
+                approval_mode,
+            ) {
+                self.finish_job_failed(
+                    project_id,
+                    job_id,
+                    &job.worker_role,
+                    params,
+                    err.to_string(),
+                );
+                return Ok(());
+            }
         }
         let resume_sid = params
             .get("resumeSessionId")
@@ -1498,7 +1598,35 @@ impl StudioEngine {
             .filter(|s| !s.trim().is_empty())
             .map(String::from);
         let mut resumed = false;
-        let opened = if let Some(ref sid) = resume_sid {
+        let opened = if let Some(preset) = acp_preset {
+            if let Some(ref sid) = resume_sid {
+                match self
+                    .opener()
+                    .open_studio_session(&SessionId::from_raw(sid.clone()), &root, policy.clone())
+                    .await
+                {
+                    Ok(session) => {
+                        resumed = true;
+                        push_log(
+                            &mut job_logs,
+                            "info",
+                            format!("Resumed prior ACP session {sid}"),
+                        );
+                        if let Some(cr_id) = cr_id_opt.as_deref() {
+                            self.emit(StudioEvent::ChangeRequestUpdated {
+                                project_id: project_id.to_string(),
+                                change_request_id: cr_id.to_string(),
+                                status: "log".to_string(),
+                            });
+                        }
+                        Ok(session)
+                    }
+                    Err(_) => self.opener().create_acp_session_at(&root, preset).await,
+                }
+            } else {
+                self.opener().create_acp_session_at(&root, preset).await
+            }
+        } else if let Some(ref sid) = resume_sid {
             match self
                 .opener()
                 .open_studio_session(&SessionId::from_raw(sid.clone()), &root, policy.clone())
@@ -1541,6 +1669,15 @@ impl StudioEngine {
         let summary = self.registry().register_opened(opened);
         let session_id = summary.session_id;
         params["sessionId"] = serde_json::Value::String(session_id.to_string());
+        if let Some(preset) = acp_preset {
+            push_log(
+                &mut job_logs,
+                "decision",
+                format!(
+                    "Running on external ACP agent '{preset}' (external process — meerai policy, path guards, and sandbox do not apply)"
+                ),
+            );
+        }
         if let Ok(val) = serde_json::to_value(&job_logs) {
             params["logs"] = val;
         }
@@ -1552,63 +1689,83 @@ impl StudioEngine {
             },
         );
 
-        if !resumed {
-            let instructions = self
-                .resolve_role_prompt(project_id, &job.worker_role)
-                .unwrap_or_default();
-            let _ = self.registry().apply_agent(
-                &session_id,
-                ResolvedAgentApplication {
-                    name: job.worker_role.clone(),
-                    instructions,
-                    model: None,
-                    context_window_tokens: None,
-                    effort_levels: None,
-                },
-            );
-        }
-        let _ = self
-            .registry()
-            .set_approval_mode(&session_id, host_approval);
-        let remaining_budget = max_cost_usd.map(|cap| {
-            let prior = self
-                .store()
-                .studio()
-                .sum_role_cost_usd(project_id, &job.worker_role)
-                .unwrap_or(0.0);
-            (cap - prior).max(0.0)
-        });
-        let _ = self
-            .registry()
-            .set_budget(&session_id, None, remaining_budget);
-
-        if let Some(model_id) = eff_model.as_deref() {
-            let provider_id = eff_provider.as_deref().unwrap_or(summary.provider.as_str());
-            if let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id) {
-                let effort = eff_effort.as_deref().and_then(parse_effort_level);
-                let _ = self.registry().set_model(
+        let submitted_prompt = if is_acp {
+            if !resumed {
+                let instructions = self
+                    .resolve_role_prompt(project_id, &job.worker_role)
+                    .unwrap_or_default();
+                if instructions.trim().is_empty() {
+                    job.prompt_text.clone()
+                } else {
+                    format!(
+                        "[Studio Worker Role & Project Instructions]\n{}\n\n[Task]\n{}",
+                        instructions.trim(),
+                        job.prompt_text
+                    )
+                }
+            } else {
+                job.prompt_text.clone()
+            }
+        } else {
+            if !resumed {
+                let instructions = self
+                    .resolve_role_prompt(project_id, &job.worker_role)
+                    .unwrap_or_default();
+                let _ = self.registry().apply_agent(
                     &session_id,
-                    resolved.provider,
-                    resolved.display_model,
-                    resolved.command_model,
-                    resolved.context_window_tokens,
-                    ModelSampling {
-                        effort,
-                        effort_levels: resolved.effort_levels,
-                        temperature: None,
+                    ResolvedAgentApplication {
+                        name: job.worker_role.clone(),
+                        instructions,
+                        model: None,
+                        context_window_tokens: None,
+                        effort_levels: None,
                     },
                 );
             }
-        } else if let Some(effort) = eff_effort.as_deref().and_then(parse_effort_level) {
             let _ = self
                 .registry()
-                .set_sampling(&session_id, Some(effort), None);
-        }
+                .set_approval_mode(&session_id, host_approval);
+            let remaining_budget = max_cost_usd.map(|cap| {
+                let prior = self
+                    .store()
+                    .studio()
+                    .sum_role_cost_usd(project_id, &job.worker_role)
+                    .unwrap_or(0.0);
+                (cap - prior).max(0.0)
+            });
+            let _ = self
+                .registry()
+                .set_budget(&session_id, None, remaining_budget);
+
+            if let Some(model_id) = eff_model.as_deref() {
+                let provider_id = eff_provider.as_deref().unwrap_or(summary.provider.as_str());
+                if let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id) {
+                    let effort = eff_effort.as_deref().and_then(parse_effort_level);
+                    let _ = self.registry().set_model(
+                        &session_id,
+                        resolved.provider,
+                        resolved.display_model,
+                        resolved.command_model,
+                        resolved.context_window_tokens,
+                        ModelSampling {
+                            effort,
+                            effort_levels: resolved.effort_levels,
+                            temperature: None,
+                        },
+                    );
+                }
+            } else if let Some(effort) = eff_effort.as_deref().and_then(parse_effort_level) {
+                let _ = self
+                    .registry()
+                    .set_sampling(&session_id, Some(effort), None);
+            }
+            job.prompt_text.clone()
+        };
 
         let mut rx = self.registry().subscribe_agent_events();
         if let Err(err) = self
             .registry()
-            .submit_prompt(&session_id, job.prompt_text.clone(), None)
+            .submit_prompt(&session_id, submitted_prompt, None)
         {
             self.finish_job_failed(
                 project_id,
@@ -1653,6 +1810,33 @@ impl StudioEngine {
                     }
                 }
                 AgentEvent::ApprovalRequested { request } => {
+                    if is_acp
+                        && approval_mode == StudioApprovalMode::Auto
+                        && acp_permission_paths_within_root(&request.preview.detail, &root)
+                    {
+                        push_log(
+                            &mut job_logs,
+                            "decision",
+                            format!(
+                                "Auto-approved workspace-scoped ACP permission: {}",
+                                request.preview.title
+                            ),
+                        );
+                        if let Some(cr_id) = cr_id_opt.as_deref() {
+                            self.emit(StudioEvent::ChangeRequestUpdated {
+                                project_id: project_id.to_string(),
+                                change_request_id: cr_id.to_string(),
+                                status: "log".to_string(),
+                            });
+                        }
+                        let _ = self.registry().decide_approval(
+                            &session_id,
+                            request.request_id,
+                            ApprovalDecision::AcceptForSession,
+                            None,
+                        );
+                        continue;
+                    }
                     push_log(
                         &mut job_logs,
                         "decision",
@@ -2671,7 +2855,8 @@ fn base_role_instruction(role_id: &str) -> &'static str {
         | "icon-smith"
         | "accessibility-auditor"
         | "design-coder" => prompt::STUDIO_DESIGN_SPECIALIST_INSTRUCTIONS,
-        "dev" | "prompt-architect" | "eval-engineer" | "workflow-builder" | "mcp-engineer"
+        "dev" | "api-architect" | "frontend-engineer" | "backend-engineer" | "devops-release"
+        | "prompt-architect" | "eval-engineer" | "workflow-builder" | "mcp-engineer"
         | "red-teamer" => prompt::STUDIO_DEV_SPECIALIST_INSTRUCTIONS,
         _ => prompt::STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS,
     }
@@ -2796,7 +2981,7 @@ pub(crate) fn parse_cr_review_outcome_from_text(
 
 fn role_tier_for(role_id: &str) -> &'static str {
     match role_id {
-        "director" | "product-manager" => "director",
+        "director" | "product-manager" | "api-architect" => "director",
         "critic-qa" | "accessibility-auditor" | "red-teamer" | "eval-engineer" => "critic",
         "localization" | "icon-smith" => "fast",
         _ => "builder",
@@ -3092,7 +3277,10 @@ mod tests {
                 root_path: proj_dir.clone(),
                 template_id: "game".to_string(),
                 studio_kind: None,
-                modules: Some(vec![meerai_store::StudioModule::Game]),
+                modules: Some(vec![
+                    meerai_store::StudioModule::Game,
+                    meerai_store::StudioModule::Dev,
+                ]),
                 target_runtime: None,
                 scaffold: true,
             })
@@ -3214,7 +3402,10 @@ mod tests {
                 root_path: proj_dir.clone(),
                 template_id: "game".to_string(),
                 studio_kind: None,
-                modules: Some(vec![meerai_store::StudioModule::Game]),
+                modules: Some(vec![
+                    meerai_store::StudioModule::Game,
+                    meerai_store::StudioModule::Dev,
+                ]),
                 target_runtime: None,
                 scaffold: true,
             })
@@ -3271,7 +3462,10 @@ mod tests {
                 root_path: proj_dir,
                 template_id: "game".to_string(),
                 studio_kind: None,
-                modules: Some(vec![meerai_store::StudioModule::Game]),
+                modules: Some(vec![
+                    meerai_store::StudioModule::Game,
+                    meerai_store::StudioModule::Dev,
+                ]),
                 target_runtime: None,
                 scaffold: true,
             })
@@ -3290,5 +3484,356 @@ mod tests {
             dev_policy.read_only_drift,
             meerai_agents::ReadOnlyDriftPolicy::Enforce
         );
+    }
+
+    #[test]
+    fn worker_acp_config_validation_and_path_scope_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(crate::CreateStudioProjectInput {
+                name: "ACP Config Test".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![
+                    meerai_store::StudioModule::Game,
+                    meerai_store::StudioModule::Dev,
+                ]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+
+        let saved = engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: Some("Claude".to_string()),
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Full,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: Some(2.0),
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.acp_preset.as_deref(), Some("claude"));
+
+        let listed = engine.list_workers(&proj.id).unwrap();
+        let dev = listed.iter().find(|w| w.role_id == "dev").unwrap();
+        assert_eq!(dev.acp_preset.as_deref(), Some("claude"));
+
+        let cleared = engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: Some("   ".to_string()),
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Full,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: Some(2.0),
+                },
+            )
+            .unwrap();
+        assert_eq!(cleared.acp_preset, None);
+
+        for (role, preset, profile, mode) in [
+            ("director", "agy", StudioToolProfile::Full, StudioApprovalMode::Auto),
+            ("dev", "unknown", StudioToolProfile::Full, StudioApprovalMode::Auto),
+            ("dev", "agy", StudioToolProfile::Readonly, StudioApprovalMode::Auto),
+            ("dev", "agy", StudioToolProfile::Full, StudioApprovalMode::Plan),
+        ] {
+            let err = engine
+                .upsert_worker_config(
+                    &proj.id,
+                    role,
+                    UpdateStudioWorkerInput {
+                        provider: None,
+                        model: None,
+                        effort: None,
+                        acp_preset: Some(preset.to_string()),
+                        mcp_servers: Vec::new(),
+                        tool_profile: profile,
+                        approval_mode: mode,
+                        max_cost_usd: None,
+                    },
+                )
+                .unwrap_err();
+            assert!(matches!(err, StudioError::InvalidInput(_)), "{err:?}");
+        }
+
+        assert!(acp_permission_paths_within_root("run cargo test", &proj_dir));
+        assert!(acp_permission_paths_within_root(
+            "path: src/main.ts\npath: assets/hero.png",
+            &proj_dir
+        ));
+        assert!(!acp_permission_paths_within_root(
+            "path: ../outside.txt",
+            &proj_dir
+        ));
+        assert!(!acp_permission_paths_within_root(
+            "path: /etc/passwd",
+            &proj_dir
+        ));
+    }
+
+    #[tokio::test]
+    async fn background_acp_job_uses_cwd_injects_role_prompt_and_scopes_auto_approval() {
+        use std::sync::Mutex;
+        use meerai_agents::events::{
+            ApprovalDecision, ApprovalKind, ApprovalPreview, RequestId,
+        };
+        use meerai_agents::{AgentCommand, AgentEvent, ApprovalRequest, TurnEndReason};
+        use meerai_host::{Backend, OpenedSession};
+        use meerai_session::SessionId;
+        use tokio::sync::mpsc;
+
+        struct AcpFakeOpener {
+            calls: Arc<Mutex<Vec<(PathBuf, String)>>>,
+            submitted: Arc<Mutex<Vec<String>>>,
+            approvals: Arc<Mutex<Vec<(RequestId, ApprovalDecision)>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl SessionOpener for AcpFakeOpener {
+            async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+                Ok(Vec::new())
+            }
+            async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn create_acp_session_at(
+                &self,
+                cwd: &Path,
+                preset: &str,
+            ) -> anyhow::Result<OpenedSession> {
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((cwd.to_path_buf(), preset.to_string()));
+                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+                let (event_tx, event_rx) = mpsc::unbounded_channel();
+                let sid = SessionId::new();
+                let submitted = Arc::clone(&self.submitted);
+                let approvals = Arc::clone(&self.approvals);
+                tokio::spawn(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            AgentCommand::SubmitPrompt(prompt) => {
+                                submitted.lock().unwrap().push(prompt);
+                                let _ = event_tx.send(AgentEvent::ApprovalRequested {
+                                    request: ApprovalRequest {
+                                        request_id: RequestId::from("req-in"),
+                                        turn_id: TurnId::from("t1"),
+                                        kind: ApprovalKind::ExternalAgent,
+                                        preview: ApprovalPreview {
+                                            title: "write inside".to_string(),
+                                            detail: "path: src/app.ts".to_string(),
+                                        },
+                                        effect: None,
+                                    },
+                                });
+                                let _ = event_tx.send(AgentEvent::ApprovalRequested {
+                                    request: ApprovalRequest {
+                                        request_id: RequestId::from("req-out"),
+                                        turn_id: TurnId::from("t1"),
+                                        kind: ApprovalKind::ExternalAgent,
+                                        preview: ApprovalPreview {
+                                            title: "write outside".to_string(),
+                                            detail: "path: /etc/hosts".to_string(),
+                                        },
+                                        effect: None,
+                                    },
+                                });
+                            }
+                            AgentCommand::Approve {
+                                request_id,
+                                decision,
+                                ..
+                            } => {
+                                approvals.lock().unwrap().push((request_id, decision));
+                                let _ = event_tx.send(AgentEvent::TurnCompleted {
+                                    turn_id: TurnId::from("t1"),
+                                    reason: TurnEndReason::Completed,
+                                });
+                            }
+                            AgentCommand::Quit => break,
+                            _ => {}
+                        }
+                    }
+                });
+                Ok(OpenedSession {
+                    session_id: sid,
+                    title: None,
+                    backend: Backend::Acp {
+                        preset: preset.to_string(),
+                        remote_session_id: None,
+                    },
+                    provider: format!("acp:{preset}"),
+                    model: preset.to_string(),
+                    approval_mode: ApprovalMode::Auto,
+                    transient: false,
+                    effort: None,
+                    temperature: None,
+                    cwd: cwd.to_path_buf(),
+                    events: Vec::new(),
+                    cmd_tx,
+                    event_rx,
+                })
+            }
+            async fn fork_session(
+                &self,
+                _id: &SessionId,
+                _t: &TurnId,
+            ) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let proj_dir = dir.path().join("proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let submitted = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Arc::new(Mutex::new(Vec::new()));
+        let opener = Arc::new(AcpFakeOpener {
+            calls: Arc::clone(&calls),
+            submitted: Arc::clone(&submitted),
+            approvals: Arc::clone(&approvals),
+        });
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            opener,
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(crate::CreateStudioProjectInput {
+                name: "ACP Job Test".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![
+                    meerai_store::StudioModule::Game,
+                    meerai_store::StudioModule::Dev,
+                ]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: Some("codex".to_string()),
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Full,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: None,
+                },
+            )
+            .unwrap();
+        let mut events = engine.subscribe();
+        let job = engine
+            .dispatch_worker(
+                &proj.id,
+                DispatchWorkerInput {
+                    role_id: "dev".to_string(),
+                    job_kind: StudioJobKind::Generate,
+                    mcp_server: None,
+                    mcp_tool: None,
+                    prompt_text: "Build main loop".to_string(),
+                    seed: None,
+                    source_rel_path: None,
+                    output_rel_path: None,
+                    estimated_cost_usd: None,
+                    approved_by_operator: true,
+                },
+            )
+            .unwrap();
+        let mut saw_out_approval = false;
+        let mut saw_in_approval = false;
+        let job_handle = tokio::spawn({
+            let engine = engine.clone();
+            let pid = proj.id.clone();
+            let jid = job.id.clone();
+            async move { engine.run_job_background(&pid, &jid).await }
+        });
+        let timeout = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while let Ok(ev) = events.recv().await {
+                match ev {
+                    StudioEvent::ApprovalRequested { request_id, .. } => {
+                        if request_id == "req-in" {
+                            saw_in_approval = true;
+                        } else if request_id == "req-out" {
+                            saw_out_approval = true;
+                        }
+                    }
+                    StudioEvent::JobUpdated { status, .. } if status == "completed" => break,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(timeout.is_ok(), "timed out waiting for ACP job completion");
+        job_handle.await.unwrap().unwrap();
+
+        let recorded_calls = calls.lock().unwrap();
+        assert_eq!(recorded_calls.len(), 1);
+        assert_eq!(recorded_calls[0].1, "codex");
+        assert_eq!(
+            fs::canonicalize(&recorded_calls[0].0).unwrap(),
+            fs::canonicalize(&proj_dir).unwrap()
+        );
+        let prompts = submitted.lock().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert!(prompts[0].contains("[Studio Worker Role & Project Instructions]"));
+        assert!(prompts[0].contains("Build main loop"));
+        let recorded_approvals = approvals.lock().unwrap();
+        assert_eq!(recorded_approvals.len(), 1);
+        assert_eq!(recorded_approvals[0].0, RequestId::from("req-in"));
+        assert_eq!(
+            recorded_approvals[0].1,
+            ApprovalDecision::AcceptForSession
+        );
+        assert!(!saw_in_approval);
+        assert!(saw_out_approval);
     }
 }
