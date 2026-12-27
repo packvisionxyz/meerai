@@ -265,7 +265,7 @@ class _AudioDawViewState extends State<AudioDawView> {
                               Text(
                                 'Stems: ${b.stemPaths.join(', ')}',
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -365,12 +365,12 @@ class _TrackStripRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text('Gain ${gain.toStringAsFixed(1)}dB', style: const TextStyle(fontSize: 10.5)),
+          Text('Gain ${gain.toStringAsFixed(1)}dB', style: const TextStyle(fontSize: 11.5)),
           SizedBox(
             width: 96,
             child: Slider(value: gain, min: -24, max: 12, onChanged: onGainChanged),
           ),
-          Text('Pan ${pan.toStringAsFixed(1)}', style: const TextStyle(fontSize: 10.5)),
+          Text('Pan ${pan.toStringAsFixed(1)}', style: const TextStyle(fontSize: 11.5)),
           SizedBox(
             width: 72,
             child: Slider(value: pan, min: -1, max: 1, onChanged: onPanChanged),
@@ -380,7 +380,7 @@ class _TrackStripRow extends StatelessWidget {
               child: Text(
                 dspNodes.join(' → '),
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 11, color: colors.mutedForeground),
               ),
             ),
         ],

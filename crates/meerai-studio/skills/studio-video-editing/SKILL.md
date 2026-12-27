@@ -1,8 +1,8 @@
-# Studio Video Editing & FFmpeg Mastering
+# Studio Video Editing and FFmpeg Mastering
 
 Assemble, grade, caption, and master non-linear video timelines deterministically with `.timeline.json`, OpenTimelineIO (`.otio`), `.cube` LUTs, and opt-in `ffmpeg`.
 
-## 1. Zero-GPL Policy & Binary Discovery
+## 1. Zero-GPL Policy and Binary Discovery
 
 - MeerAI Studio never statically links GPL/LGPL FFmpeg libraries.
 - Check availability with `studio_list_binaries`; if `ffmpeg` is missing, request operator opt-in via `studio_request_permission(kind: "binary", target: "ffmpeg")`.
@@ -12,11 +12,17 @@ Assemble, grade, caption, and master non-linear video timelines deterministicall
 
 1. **Probe source media first:** Inspect codec, frame rate, resolution, duration, and audio channels before cutting (`ffprobe -v error -print_format json -show_format -show_streams`).
 2. **Author `.timeline.json`:** Keep source clips immutable under `assets/video/` and `assets/audio/`. Store cuts, speed ramps, opacity keyframes, transitions, and `gain_db` in `.timeline.json`.
-3. **Round-trip interop:** Export `.otio` (`Timeline.1`) for DaVinci Resolve / Premiere / Blender VSE handoffs.
-4. **Silence & scene cuts:** Detect dead air (`silencedetect`) or shot boundaries (`scdet`) to tighten pacing automatically.
-5. **Color grading & captions:** Apply `.cube` 3D LUTs (`lut3d`) and burn or sidecar `.srt`/`.vtt`/`.ass` captions derived from exact measured timestamps.
-6. **Master & verify:** Normalize integrated loudness to `-14 LUFS` / `-1.0 dBTP` true peak, encode delivery formats from `ffmpeg-recipes.md`, and inspect output duration, stream integrity, and sample frames.
+3. **Round-trip interop:** Export `.otio` (`Timeline.1`) for DaVinci Resolve, Premiere, or Blender VSE handoffs.
+4. **Silence and scene cuts:** Detect dead air (`silencedetect`) or shot boundaries (`scdet`) to tighten pacing automatically.
+5. **Color grading and captions:** Apply `.cube` 3D LUTs (`lut3d`) and burn or sidecar `.srt`/`.vtt`/`.ass` captions derived from exact measured timestamps.
+6. **Master and encode:** Normalize integrated loudness to `-14 LUFS` / `-1.0 dBTP` true peak and encode delivery formats from [ffmpeg-recipes.md](ffmpeg-recipes.md).
+
+## Verification
+
+1. Probe the final rendered file to confirm codec, pixel format (`yuv420p` for H.264), even dimensions, sample rate (`48000 Hz`), duration, and stream integrity.
+2. Verify measured two-pass loudness (`-14 LUFS +/- 1`, `<= -1.0 dBTP`) and inspect sample transition/caption frames.
+3. Report output path, file size, probe summary, loudness stats, and note whether human playback review is still needed.
 
 ## References
 
-- `ffmpeg-recipes.md` — exact safe CLI flags for H.264, WebM VP9, ProRes, `xfade`, `lut3d`, subtitles, silence cuts, and two-pass `loudnorm`.
+- [ffmpeg-recipes.md](ffmpeg-recipes.md) — safe CLI flags for H.264, WebM VP9, ProRes, `xfade`, `lut3d`, subtitles, silence cuts, and two-pass `loudnorm`.

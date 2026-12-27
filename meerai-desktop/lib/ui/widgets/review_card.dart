@@ -39,6 +39,7 @@ class ReviewCard extends StatelessWidget {
     this.detail,
     this.body,
     this.actions = const [],
+    this.trailingActions = const [],
     this.footer,
   });
 
@@ -53,6 +54,7 @@ class ReviewCard extends StatelessWidget {
   final String? detail;
   final Widget? body;
   final List<ReviewCardAction> actions;
+  final List<Widget> trailingActions;
   final Widget? footer;
 
   @override
@@ -161,14 +163,16 @@ class ReviewCard extends StatelessWidget {
       children.add(body!);
     }
 
-    if (actions.isNotEmpty) {
+    if (actions.isNotEmpty || trailingActions.isNotEmpty) {
       if (children.isNotEmpty) children.add(const SizedBox(height: 10));
       children.add(
         Wrap(
           spacing: 6,
           runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             for (final action in actions) _buildAction(context, action),
+            ...trailingActions,
           ],
         ),
       );

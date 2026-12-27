@@ -251,7 +251,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                             '${(_timeMs / 1000).toStringAsFixed(2)}s',
                             style: TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 10.5,
+                              fontSize: 11.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -363,7 +363,7 @@ class _MotionStagePainter extends CustomPainter {
         final tp = TextPainter(
           text: TextSpan(
             text: label,
-            style: TextStyle(fontSize: 9.5, color: textColor),
+            style: TextStyle(fontSize: 11.0, color: textColor),
           ),
           textDirection: TextDirection.ltr,
           maxLines: 1,

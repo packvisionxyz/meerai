@@ -55,66 +55,99 @@ class DrawerTabBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final showUtilityDivider = moreMenu != null || quickActions.isNotEmpty;
     return Container(
       key: barKey,
-      height: 40,
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
       color: Colors.transparent,
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: Row(
-              children: [
-                Flexible(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final tab in tabs)
-                          DrawerTabChip(
-                            tab: tab,
-                            selected: tab.id == activeTabId,
-                            onSelect: () => onSelectTab(tab.id),
-                            onClose: () => onCloseTab(tab.id),
+          SizedBox(
+            key: const Key('drawer-quick-actions-row'),
+            height: 32,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 2),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: quickActions.isEmpty
+                        ? const SizedBox.shrink()
+                        : SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (var i = 0; i < quickActions.length; i++) ...[
+                                  if (i > 0) const SizedBox(width: 2),
+                                  quickActions[i],
+                                ],
+                              ],
+                            ),
                           ),
-                      ],
-                    ),
                   ),
-                ),
-                if (onNewTab != null) ...[
-                  const SizedBox(width: 2),
+                  if (moreMenu != null) ...[
+                    const SizedBox(width: 4),
+                    moreMenu!,
+                  ],
+                  if (showUtilityDivider)
+                    Container(
+                      width: 1,
+                      height: 14,
+                      color: colors.hairline,
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
                   DrawerTabIconButton(
-                    buttonKey: newTabButtonKey,
-                    tooltip: 'New tab',
-                    icon: Icons.add,
-                    iconSize: 15,
+                    buttonKey: closePaneButtonKey,
+                    tooltip: 'Hide pane',
+                    icon: Icons.close,
+                    iconSize: 14.5,
                     active: false,
-                    onPressed: onNewTab!,
+                    onPressed: onClosePane,
                   ),
                 ],
-              ],
+              ),
             ),
           ),
-          if (quickActions.isNotEmpty) ...[
-            const SizedBox(width: 4),
-            for (var i = 0; i < quickActions.length; i++) ...[
-              if (i > 0) const SizedBox(width: 2),
-              quickActions[i],
-            ],
-          ],
-          if (moreMenu != null) ...[
-            const SizedBox(width: 2),
-            moreMenu!,
-          ],
-          const SizedBox(width: 2),
-          DrawerTabIconButton(
-            buttonKey: closePaneButtonKey,
-            tooltip: 'Hide pane',
-            icon: Icons.close,
-            iconSize: 14.5,
-            active: false,
-            onPressed: onClosePane,
+          SizedBox(
+            key: const Key('drawer-tab-strip-row'),
+            height: 34,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final tab in tabs)
+                            DrawerTabChip(
+                              tab: tab,
+                              selected: tab.id == activeTabId,
+                              onSelect: () => onSelectTab(tab.id),
+                              onClose: () => onCloseTab(tab.id),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (onNewTab != null) ...[
+                    const SizedBox(width: 2),
+                    DrawerTabIconButton(
+                      buttonKey: newTabButtonKey,
+                      tooltip: 'New tab',
+                      icon: Icons.add,
+                      iconSize: 15,
+                      active: false,
+                      onPressed: onNewTab!,
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ],
       ),

@@ -3192,6 +3192,43 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/change-requests/orchestrate-todo")
+            {
+                #[derive(serde::Deserialize, Default)]
+                #[serde(rename_all = "camelCase")]
+                struct OrchestrateTodoRequest {
+                    #[serde(default)]
+                    advisor_role: Option<String>,
+                }
+                let body: OrchestrateTodoRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount
+                    .engine
+                    .orchestrate_todo_change_requests(project_id, body.advisor_role.as_deref())
+                    .await
+                {
+                    Ok(outcome) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::BulkScheduleStudioCrsResponse {
+                            started: outcome
+                                .started
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                            queued: outcome
+                                .queued
+                                .into_iter()
+                                .map(|cr| map_change_request_for_mount(mount, cr))
+                                .collect(),
+                            skipped: outcome.skipped,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/change-requests/schedule-bulk")
             {
                 let body: meerai_protocol::studio::BulkScheduleStudioCrsRequest =
@@ -8517,6 +8554,42 @@ mod tests {
             .unwrap();
         let listed_cr2 = listed.change_requests.iter().find(|c| c.id == cr2.id).unwrap();
         assert_eq!(listed_cr2.review_queue_position, Some(2));
+
+        let auto_cr: StudioChangeRequestDto = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "title": "Auto Mode Ticket",
+                "brief": "Let Director decide",
+                "status": "queued"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(auto_cr.execution_mode, "auto");
+
+        let orch: meerai_protocol::studio::BulkScheduleStudioCrsResponse = client
+            .post(format!(
+                "{base}/api/studio/projects/{}/change-requests/orchestrate-todo",
+                proj.id
+            ))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(orch.started.len(), 1);
+        assert_eq!(orch.started[0].id, auto_cr.id);
+        assert_eq!(orch.started[0].execution_mode, "checkpoint_direct");
 
         server.shutdown().await.unwrap();
     }

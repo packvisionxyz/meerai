@@ -269,13 +269,13 @@ fn main() {}
       return false;
     }
 
-    expect(hasSpanWithSize('First paragraph', 13.5), isTrue);
+    expect(hasSpanWithSize('First paragraph', 14.0), isTrue);
     final sendMsgFinder = find.text('sendMessage');
     expect(sendMsgFinder, findsOneWidget);
     final sendMsgText = tester.widget<Text>(sendMsgFinder);
-    expect(sendMsgText.style?.fontSize, 12.0);
-    expect(hasSpanWithSize('Bullet item one', 13.5), isTrue);
-    expect(hasSpanWithSize('fn', 12.5), isTrue);
+    expect(sendMsgText.style?.fontSize, 12.5);
+    expect(hasSpanWithSize('Bullet item one', 14.0), isTrue);
+    expect(hasSpanWithSize('fn', 13.0), isTrue);
     expect(
       texts.any((t) => (t.textSpan?.toPlainText() ?? '').contains('fn main()')),
       isTrue,

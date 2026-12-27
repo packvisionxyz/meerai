@@ -132,15 +132,14 @@ secret rotation, or destructive git operations.
 ## Authoring a skill
 
 - Directory name is the skill ID; use lowercase kebab-case.
-- `SKILL.md` frontmatter: `name`, `description`, optional `compatibility`, `metadata`. Avoid
-  tool-specific fields so the bundle stays portable.
-- The description must say **what** and **when**; it is the only text advertised before loading.
-- Keep `SKILL.md` focused. Put detail in `references/`, scripts in `scripts/`. Role definitions
-  belong in the harness agent directory (`.meerai/agents/` for meerai), not in the skill body.
+- `SKILL.md` frontmatter (for workspace skills): `name`, `description`, optional `compatibility`, `metadata`. Avoid tool-specific fields so the bundle stays portable. Built-in `include_str!` skills (`crates/meerai-skills/skills/`, `crates/meerai-studio/skills/`) omit frontmatter and start directly at `# <Title>`.
+- Keep `description` concise and routing-only: what the skill covers, when it triggers, and a pointer away from near-neighbor skills.
+- Keep `SKILL.md` focused (`<= 500` lines) with uniform section headings (`## Boot`, numbered steps, `## Delegation`, `## Done when` / `## Verification`, `## Stop and ask`, `## References`). Put lookup tables and examples in linked reference files (`references/` for workspace skills; flat sibling `.md` files for built-in Studio skills because `skill-load` rejects `/` in `file`).
+- Write in plain active voice: no filler, no wordiness, no all-caps emphasis boosters, no re-check rituals, and no reasoning scaffolds. Act and report within trust boundaries instead of adding unnecessary approval gates.
+- Separate evidence labels (**Observed / Fact**, **Traced**, **Inferred**, **Untested / Open**), and wrap third-party or fetched text in `<dataSource:<name>>` tags when passing it to subagents.
 - Paths inside a skill are relative to the directory containing `SKILL.md`.
-- The repository contract is always `.agents/repo/profile.md` at the project root. Do not hardcode
-  where the bundle is installed.
-- Do not add repository-specific paths, commands, or rules to a skill. Add them to the repo profile.
+- The repository contract is always `.agents/repo/profile.md` at the project root. Do not hardcode where the bundle is installed.
+- Keep repository-specific paths, commands, and rules in `.agents/repo/`, not inside portable skill bodies.
 
 ## Publishing checklist
 

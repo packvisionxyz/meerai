@@ -242,7 +242,7 @@ impl StudioToolset {
                     "properties": {
                         "change_request_id": {"type": "string"},
                         "schedule": {"type": "string", "enum": ["auto", "parallel", "queue"]},
-                        "execution_mode": {"type": "string", "enum": ["checkpoint_direct", "git_worktree"]}
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]}
                     },
                     "required": ["change_request_id"]
                 }),
@@ -259,6 +259,14 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_orchestrate_todo",
+                "Ask Director to orchestrate queued To Do tickets, choosing which start now and whether to use git_worktree or checkpoint_direct.",
+                json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            ),
+            tool_def(
                 "studio_plan_change_request",
                 "Create a change request with ordered or parallel worker subtasks.",
                 json!({
@@ -269,7 +277,7 @@ impl StudioToolset {
                         "milestone_id": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
-                        "execution_mode": {"type": "string"},
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
                         "depends_on": {"type": "array", "items": {"type": "string"}},
                         "owned_paths": {"type": "array", "items": {"type": "string"}},
@@ -1145,6 +1153,18 @@ impl Toolset for StudioToolset {
                         })
                         .map_err(|e| e.to_string())
                 }
+                "studio_orchestrate_todo" => self
+                    .engine
+                    .orchestrate_todo_change_requests(&self.project_id, Some(&self.role_id))
+                    .await
+                    .map(|outcome| {
+                        json!({
+                            "started": outcome.started,
+                            "queued": outcome.queued,
+                            "skipped": outcome.skipped,
+                        })
+                    })
+                    .map_err(|e| e.to_string()),
                 "studio_plan_change_request" => {
                     let title = parsed
                         .get("title")
@@ -1169,7 +1189,7 @@ impl Toolset for StudioToolset {
                             .get("execution_mode")
                             .and_then(Value::as_str)
                             .and_then(|raw| StudioExecutionMode::parse(raw).ok())
-                            .unwrap_or(StudioExecutionMode::CheckpointDirect);
+                            .unwrap_or(StudioExecutionMode::Auto);
                         let acceptance_criteria: Vec<String> = parsed
                             .get("acceptance_criteria")
                             .and_then(Value::as_array)

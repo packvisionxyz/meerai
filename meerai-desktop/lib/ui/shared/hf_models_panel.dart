@@ -119,7 +119,7 @@ class HfDownloadProgressBar extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
-              10.5,
+              11.5,
               color: colors.mutedForeground,
             ),
           ),

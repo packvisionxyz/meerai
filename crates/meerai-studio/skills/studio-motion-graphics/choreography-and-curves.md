@@ -1,4 +1,4 @@
-# Choreography, Easing Curves & Spring Presets
+# Choreography, Easing Curves, and Spring Presets
 
 ## 1. Curated Cubic-Bezier Curves
 

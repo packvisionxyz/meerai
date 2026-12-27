@@ -14,6 +14,7 @@ import 'package:meerai_desktop/daemon/daemon_client.dart';
 import 'package:meerai_desktop/daemon/daemon_controller.dart';
 import 'package:meerai_desktop/daemon/daemon_lock.dart';
 import 'package:meerai_desktop/features/studio/drawer/studio_review_tab.dart';
+import 'package:meerai_desktop/features/studio/drawer/studio_runs_tab.dart';
 import 'package:meerai_desktop/features/studio/idea_onboarding_view.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/studio_drawer_panel.dart';
@@ -315,10 +316,163 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.text('Generation & Render Jobs'), findsOneWidget);
+    expect(find.text('Worker Runs'), findsOneWidget);
     expect(find.byKey(const Key('studio-job-sjob_1')), findsOneWidget);
     expect(find.text('hero turnaround'), findsOneWidget);
   });
+
+  testWidgets(
+    'WorkerJobsView hides jobs list when showJobs is false',
+    (tester) async {
+      const project = StudioProjectInfo(
+        id: 'stu_1',
+        rootPath: '/tmp/nebula',
+        name: 'Nebula',
+        studioKind: 'game',
+        modules: ['game'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      const workers = [
+        StudioWorkerInfo(
+          projectId: 'stu_1',
+          roleId: 'dev',
+          label: 'Dev',
+          disciplineGroup: 'dev',
+          mcpServers: [],
+          toolProfile: 'full',
+          approvalMode: 'ask',
+          spentUsd: 0.0,
+        ),
+      ];
+      const jobs = [
+        StudioJobInfo(
+          id: 'sjob_hidden',
+          projectId: 'stu_1',
+          jobKind: 'generate',
+          workerRole: 'dev',
+          status: 'completed',
+          promptText: 'should stay hidden',
+          paramsJson: '{}',
+          createdAtMs: 1,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: const Scaffold(
+            body: WorkerJobsView(
+              client: null,
+              project: project,
+              showLaunchpad: false,
+              showJobs: false,
+              initialWorkers: workers,
+              initialJobs: jobs,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Specialist Workers'), findsOneWidget);
+      expect(find.text('Generation & Render Jobs'), findsNothing);
+      expect(find.text('Worker Runs'), findsNothing);
+      expect(find.byKey(const Key('studio-job-sjob_hidden')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'StudioRunsDrawerTab resolves CR titles, expands cards, and opens detail dialog',
+    (tester) async {
+      const project = StudioProjectInfo(
+        id: 'stu_runs',
+        rootPath: '/tmp/nebula',
+        name: 'Nebula',
+        studioKind: 'dev',
+        modules: ['dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      const crs = [
+        StudioChangeRequestInfo(
+          id: 'scr_db1dd8a4fec331d9',
+          projectId: 'stu_runs',
+          issueKey: 'STU-14',
+          title: 'Wire MCP config loader',
+          subtasks: [
+            StudioCrSubtaskInfo(
+              id: 'sst_2aecc9911',
+              changeRequestId: 'scr_db1dd8a4fec331d9',
+              projectId: 'stu_runs',
+              roleId: 'mcp-engineer',
+              title: 'Implement schema validation',
+              kind: 'implementation',
+            ),
+          ],
+        ),
+      ];
+      const jobs = [
+        StudioJobInfo(
+          id: 'sjob_cr_1',
+          projectId: 'stu_runs',
+          jobKind: 'generate',
+          workerRole: 'mcp-engineer',
+          status: 'completed',
+          promptText:
+              '[Change Request: scr_db1dd8a4fec331d9 | Subtask: sst_2aecc9911]\n\nValidate incoming MCP config files.\n\nKeep deliverables in visible project directories (`src/`, `assets/`, `studio/`, `docs/`), verify your output, and summarize created or modified files.',
+          paramsJson:
+              '{"changeRequestId":"scr_db1dd8a4fec331d9","subtaskId":"sst_2aecc9911","assistantOutput":"Validation checks added for all MCP servers."}',
+          costUsd: 0.08,
+          createdAtMs: 1000,
+          completedAtMs: 13000,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: const Scaffold(
+            body: SizedBox(
+              width: 360,
+              height: 680,
+              child: StudioRunsDrawerTab(
+                client: null,
+                project: project,
+                initialJobs: jobs,
+                initialChangeRequests: crs,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Implement schema validation'), findsOneWidget);
+      expect(find.textContaining('scr_db1dd8a4fec331d9'), findsNothing);
+      expect(find.textContaining('sst_2aecc9911'), findsNothing);
+      expect(find.textContaining('STU-14'), findsOneWidget);
+      expect(find.textContaining('MCP Engineer'), findsOneWidget);
+      expect(find.text('OUTPUT'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-run-toggle-sjob_cr_1')));
+      await tester.pumpAndSettle();
+      expect(find.text('OUTPUT'), findsOneWidget);
+      expect(
+        find.textContaining('Validation checks added for all MCP servers.'),
+        findsWidgets,
+      );
+
+      await tester.tap(find.byKey(const Key('studio-run-dialog-sjob_cr_1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-run-detail-dialog')), findsOneWidget);
+      expect(find.text('Close'), findsOneWidget);
+
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-run-detail-dialog')), findsNothing);
+    },
+  );
 
   testWidgets('WorkerJobsView rows fill narrow and wide widths without overflow', (
     tester,
@@ -3247,6 +3401,12 @@ void registerStudioUpgradeTests() {
 
       await tester.tap(find.byKey(const Key('studio-new-cr-btn')));
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-cr-auto-mode-caption')),
+        findsOneWidget,
+      );
+      expect(find.text('Checkpoint'), findsNothing);
+      expect(find.text('Git Worktree'), findsNothing);
       await tester.enterText(
         find.byKey(const Key('studio-cr-title-input')),
         'Add boss AI',
@@ -3254,6 +3414,7 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-cr-submit-btn')));
       await tester.pumpAndSettle();
       expect(client.createdCrTitle, 'Add boss AI');
+      expect(client.createdExecutionMode, isNull);
     },
   );
 
@@ -3349,14 +3510,24 @@ void registerStudioUpgradeTests() {
         findsOneWidget,
       );
       expect(find.text('Queued'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-todo-orchestrate-btn')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const Key('studio-todo-orchestrate-btn')));
+      await tester.pumpAndSettle();
+      expect(client.orchestrateTodoCalled, isTrue);
 
       await tester.tap(find.byKey(const Key('studio-cr-menu-scr_1')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-logs-scr_1')));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('studio-cr-detail-logs')), findsOneWidget);
+      expect(find.byKey(const Key('studio-cr-open-logs-scr_1')), findsOneWidget);
       expect(find.text('Subtasks (1)'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-cr-open-logs-scr_1')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-cr-detail-logs')), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const Key('studio-cr-detail-logs')),
@@ -3364,6 +3535,8 @@ void registerStudioUpgradeTests() {
         ),
         findsOneWidget,
       );
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
     },
@@ -3800,8 +3973,10 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
 
       await tester.ensureVisible(
-        find.byKey(const Key('studio-cr-log-tab-subtask-st_1')),
+        find.byKey(const Key('studio-cr-open-logs-cr_live')),
       );
+      await tester.tap(find.byKey(const Key('studio-cr-open-logs-cr_live')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-log-tab-subtask-st_1')));
       await tester.pumpAndSettle();
       expect(find.text('Running step 1 work'), findsOneWidget);
@@ -3924,6 +4099,9 @@ void registerStudioUpgradeTests() {
           ),
         ],
       );
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+
       refreshNotifier.value++;
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
@@ -3931,7 +4109,7 @@ void registerStudioUpgradeTests() {
       expect(changedCalls, 2);
       expect(find.text('In Review'), findsWidgets);
       expect(find.text('AI review running'), findsOneWidget);
-      expect(find.text('Inspecting diff'), findsOneWidget);
+      expect(find.textContaining('Inspecting diff'), findsOneWidget);
     },
   );
 
@@ -4275,6 +4453,7 @@ void registerStudioUpgradeTests() {
 
       final installBtn = find.byKey(const Key('studio-binary-install-bun'));
       await tester.ensureVisible(installBtn);
+      await tester.pumpAndSettle();
       await tester.tap(installBtn);
       await tester.pumpAndSettle();
 
@@ -4776,6 +4955,10 @@ void registerStudioUpgradeTests() {
       expect(find.byKey(const Key('studio-drawer-tab-review')), findsOneWidget);
       expect(
         find.byKey(const Key('studio-drawer-tab-workers')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('studio-drawer-tab-runs')),
         findsOneWidget,
       );
       expect(
@@ -5775,10 +5958,28 @@ void registerStudioUpgradeTests() {
       expect(find.text('Agents'), findsOneWidget);
       expect(find.text('Isolation'), findsOneWidget);
       expect(
-        find.byKey(const Key('studio-cr-detail-history')),
+        find.byKey(const Key('studio-cr-open-history-cr_1')),
         findsOneWidget,
       );
       expect(find.text('Created ticket KAN-1'), findsOneWidget);
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-open-history-cr_1')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-open-history-cr_1')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-cr-detail-history')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('studio-cr-detail-history')),
+          matching: find.text('Created ticket KAN-1'),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
       expect(
         find.byKey(const Key('studio-detail-status-select-cr_1')),
         findsOneWidget,
@@ -5880,6 +6081,11 @@ void registerStudioUpgradeTests() {
         findsOneWidget,
       );
 
+      expect(find.text('Apply & Commit'), findsOneWidget);
+      expect(find.text('Request Changes'), findsOneWidget);
+      expect(find.text('Apply (No Commit)'), findsNothing);
+      expect(find.text('Re-run AI Review'), findsNothing);
+
       await tester.tap(
         find.byKey(const Key('studio-needs-review-cr-diff-cr_ar')),
       );
@@ -5887,6 +6093,12 @@ void registerStudioUpgradeTests() {
       expect(client.diffCalls, 1);
       expect(find.textContaining('src/hero.wgsl'), findsOneWidget);
 
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-more-cr_ar')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Apply (No Commit)'), findsOneWidget);
+      expect(find.text('Re-run AI Review'), findsOneWidget);
       await tester.tap(
         find.byKey(const Key('studio-needs-review-cr-review-cr_ar')),
       );
@@ -6255,10 +6467,48 @@ void registerStudioUpgradeTests() {
       );
       await tester.pumpAndSettle();
 
-      final viewportSize = tester.getSize(
+      expect(find.text('Commits (2)'), findsOneWidget);
+      expect(find.textContaining('abcdef1'), findsOneWidget);
+      expect(find.textContaining('1122334'), findsOneWidget);
+
+      expect(
         find.byKey(const Key('studio-cr-detail-logs-viewport')),
+        findsNothing,
       );
-      expect(viewportSize.height, lessThanOrEqualTo(281.0));
+      expect(find.byKey(const Key('studio-cr-detail-history')), findsNothing);
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-open-history-cr_split')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-open-history-cr_split')));
+      await tester.pumpAndSettle();
+      final historyDialogRect = tester.getRect(
+        find.byKey(const Key('studio-cr-history-dialog')),
+      );
+      final historyBodyRect = tester.getRect(
+        find.byKey(const Key('studio-cr-detail-history')),
+      );
+      expect(
+        historyBodyRect.left - historyDialogRect.left,
+        greaterThanOrEqualTo(16.0),
+      );
+      expect(
+        historyDialogRect.right - historyBodyRect.right,
+        greaterThanOrEqualTo(16.0),
+      );
+      expect(
+        historyDialogRect.bottom - historyBodyRect.bottom,
+        greaterThanOrEqualTo(16.0),
+      );
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-open-logs-cr_split')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-open-logs-cr_split')));
+      await tester.pumpAndSettle();
+
       expect(
         find.descendant(
           of: find.byKey(const Key('studio-cr-detail-logs-viewport')),
@@ -6266,14 +6516,6 @@ void registerStudioUpgradeTests() {
         ),
         findsOneWidget,
       );
-
-      final historySize = tester.getSize(
-        find.byKey(const Key('studio-cr-detail-history')),
-      );
-      expect(historySize.height, lessThanOrEqualTo(205.0));
-      expect(find.text('Commits (2)'), findsOneWidget);
-      expect(find.textContaining('abcdef1'), findsOneWidget);
-      expect(find.textContaining('1122334'), findsOneWidget);
 
       expect(find.byKey(const Key('studio-cr-log-tab-all')), findsOneWidget);
       expect(find.byKey(const Key('studio-cr-log-tab-ticket')), findsOneWidget);
@@ -6308,10 +6550,6 @@ void registerStudioUpgradeTests() {
         findsNothing,
       );
 
-      await tester.ensureVisible(
-        find.byKey(const Key('studio-cr-log-tab-ticket')),
-      );
-      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('studio-cr-log-tab-ticket')));
       await tester.pumpAndSettle();
       final logsFinder = find.byKey(const Key('studio-cr-detail-logs-viewport'));
@@ -6324,9 +6562,6 @@ void registerStudioUpgradeTests() {
         findsNothing,
       );
 
-      await tester.ensureVisible(
-        find.byKey(const Key('studio-cr-log-tab-subtask-st_1')),
-      );
       await tester.tap(find.byKey(const Key('studio-cr-log-tab-subtask-st_1')));
       await tester.pumpAndSettle();
       expect(
@@ -6338,15 +6573,15 @@ void registerStudioUpgradeTests() {
         findsNothing,
       );
 
-      await tester.ensureVisible(
-        find.byKey(const Key('studio-cr-log-tab-job-job_rev')),
-      );
       await tester.tap(find.byKey(const Key('studio-cr-log-tab-job-job_rev')));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: logsFinder, matching: find.textContaining('Review verdict ready')),
         findsOneWidget,
       );
+
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
 
       await tester.ensureVisible(
         find.byKey(const Key('studio-detail-subtask-logs-st_2')),
@@ -6362,9 +6597,6 @@ void registerStudioUpgradeTests() {
         findsOneWidget,
       );
 
-      await tester.ensureVisible(
-        find.byKey(const Key('studio-cr-log-level-error')),
-      );
       await tester.tap(find.byKey(const Key('studio-cr-log-level-error')));
       await tester.pumpAndSettle();
       expect(
@@ -6379,6 +6611,530 @@ void registerStudioUpgradeTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'CrDetailDialog keeps completed subtask details compact and opens subtask popup modal with summary and logs',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const stDep = StudioCrSubtaskInfo(
+        id: 'st_dep',
+        changeRequestId: 'cr_sub',
+        projectId: 'proj_sub',
+        roleId: 'coder',
+        title: 'Scaffold schema',
+        status: 'completed',
+        sortOrder: 0,
+      );
+      const stDone = StudioCrSubtaskInfo(
+        id: 'st_done',
+        changeRequestId: 'cr_sub',
+        projectId: 'proj_sub',
+        roleId: 'mcp-engineer',
+        title: 'MCP-2 scaffold + check_msdf_glyphs',
+        promptText: 'Implement the MSDF glyph validator server.',
+        dependsOn: ['st_dep'],
+        status: 'completed',
+        sortOrder: 1,
+        outputPaths: ['src/mcp/glyphs.ts', 'src/mcp/glyphs.test.ts'],
+        handoffNote:
+            'Completed full glyph check implementation.\n\n## Result\nAll 24 unit tests pass.',
+        costUsd: 0.42,
+      );
+      const cr = StudioChangeRequestInfo(
+        id: 'cr_sub',
+        projectId: 'proj_sub',
+        issueKey: 'KAN-77',
+        title: 'Glyph validation tooling',
+        brief: 'Compact subtask modal test.',
+        status: 'in_progress',
+        subtasks: [stDep, stDone],
+      );
+      final client = _MutableCrDetailMockClient(
+        const StudioChangeRequestDetailInfo(
+          changeRequest: cr,
+          subtasks: [stDep, stDone],
+          logs: [
+            StudioCrLogEntryInfo(
+              timestampMs: 1000,
+              level: 'info',
+              source: 'mcp-engineer',
+              message: 'Glyph parser verified',
+              subtaskId: 'st_done',
+            ),
+            StudioCrLogEntryInfo(
+              timestampMs: 1100,
+              level: 'error',
+              source: 'mcp-engineer',
+              message: 'Transient font probe error',
+              subtaskId: 'st_done',
+            ),
+          ],
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CrDetailDialog(
+              client: client,
+              projectId: 'proj_sub',
+              initialCr: cr,
+              columns: StudioBoardColumnInfo.defaultColumns,
+              availableAgents: const [(id: 'mcp-engineer', label: 'MCP')],
+              fallbackIssueKey: 'KAN-77',
+              onShowDiff: (_) async {},
+              onApply: (_) async {},
+              onStop: (_) async {},
+              onContinue: (_, {prompt}) async {},
+              onRevert: (_) async => false,
+              onRetrySubtask: (_, _, {prompt, freshSession = false}) async =>
+                  true,
+              onRequestChanges: (_) async {},
+              onMoveToColumn: (_, _) async {},
+              onChanged: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining('Completed full glyph check implementation.'),
+        findsNothing,
+      );
+      expect(find.text('src/mcp/glyphs.ts'), findsNothing);
+      expect(find.text('Notes'), findsOneWidget);
+      expect(find.text('2 files'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-detail-subtask-open-st_done')));
+      await tester.pumpAndSettle();
+
+      final modal = find.byKey(const Key('studio-subtask-detail-dialog-st_done'));
+      expect(modal, findsOneWidget);
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining(
+            'Completed full glyph check implementation.',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: modal, matching: find.text('src/mcp/glyphs.ts')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.text('src/mcp/glyphs.test.ts'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: modal, matching: find.text('Scaffold schema')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining(
+            'Implement the MSDF glyph validator server.',
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('studio-subtask-modal-tab-logs')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining('Glyph parser verified'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining('Transient font probe error'),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('studio-cr-log-level-error')));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining('Transient font probe error'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: modal,
+          matching: find.textContaining('Glyph parser verified'),
+        ),
+        findsNothing,
+      );
+
+      await tester.tap(find.byTooltip('Close').last);
+      await tester.pumpAndSettle();
+      expect(modal, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'CrDetailDialog edits dependencies and file scope via popup modal',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final client = _JiraBoardMockClient(
+        target: ServerTarget.local(port: 28860),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioBoardView(client: client, projectId: 'stu_p3'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('studio-cr-menu-cr_1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-cr-logs-cr_1')));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-cr-open-scope-cr_1')),
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-open-scope-cr_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-cr-scope-dialog')), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-deps-cr_1')),
+        'PRO-1, PRO-2',
+      );
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-owned-paths-cr_1')),
+        'src/audio/**, assets/sfx/**',
+      );
+      await tester.tap(find.byKey(const Key('studio-cr-scope-save-cr_1')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('studio-cr-scope-dialog')), findsNothing);
+      expect(client.lastPatchedDependsOn, ['PRO-1', 'PRO-2']);
+      expect(client.lastPatchedOwnedPaths, ['src/audio/**', 'assets/sfx/**']);
+      expect(find.text('2 deps · 2 paths'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'CrDetailDialog shows readable escalated review preview, full report modal, and Back to In Progress',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 950);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const summary =
+          'Max automated review rounds reached (3/3): Worst defect: the scene-code scan still excludes strings.ts by bare filename.\n\nAlso fix collectKeyReferences and update docs.';
+      const cr = StudioChangeRequestInfo(
+        id: 'cr_esc',
+        projectId: 'proj_esc',
+        issueKey: 'MCP-2',
+        title: 'String table lint',
+        brief: 'Scan nested scene files cleanly.',
+        status: 'in_review',
+        executionMode: 'checkpoint_direct',
+        reviewRound: 3,
+        lastReviewVerdict: 'escalated',
+        lastReviewSummary: summary,
+      );
+      final client = _StaticCrDetailMockClient(cr);
+      final receivedPrompts = <String?>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: CrDetailDialog(
+              client: client,
+              projectId: 'proj_esc',
+              initialCr: cr,
+              columns: StudioBoardColumnInfo.defaultColumns,
+              availableAgents: const [(id: 'mcp-engineer', label: 'MCP')],
+              fallbackIssueKey: 'MCP-2',
+              onShowDiff: (_) async {},
+              onApply: (_) async {},
+              onStop: (_) async {},
+              onContinue: (_, {prompt}) async => receivedPrompts.add(prompt),
+              onRevert: (_) async => false,
+              onRetrySubtask: (_, _, {prompt, freshSession = false}) async =>
+                  true,
+              onRequestChanges: (_) async {},
+              onMoveToColumn: (_, _) async {},
+              onChanged: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Escalated for human review'), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-cr-detail-back-in-progress-cr_esc')),
+        findsOneWidget,
+      );
+      expect(find.text('Request Changes'), findsNothing);
+      expect(find.text('AI Review'), findsNothing);
+      expect(find.text('Apply'), findsNothing);
+      expect(find.text('Apply & Commit'), findsNothing);
+      await tester.tap(
+        find.byKey(const Key('studio-cr-detail-more-cr_esc')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Commit'), findsOneWidget);
+      expect(find.text('Mark Done (No Commit)'), findsOneWidget);
+      expect(find.text('Re-run AI Review'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-cr-open-review-report-cr_esc')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-continue-guidance')),
+        'Match relative paths only',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-cr-detail-back-in-progress-cr_esc')),
+      );
+      await tester.pumpAndSettle();
+      expect(receivedPrompts, ['Match relative paths only']);
+
+      await tester.tap(
+        find.byKey(const Key('studio-cr-open-review-report-cr_esc')),
+      );
+      await tester.pumpAndSettle();
+      final reportModal = find.byKey(
+        const Key('studio-cr-review-report-dialog'),
+      );
+      expect(reportModal, findsOneWidget);
+      expect(
+        find.descendant(
+          of: reportModal,
+          matching: find.textContaining('collectKeyReferences'),
+        ),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('studio-cr-review-report-guidance-cr_esc')),
+        'Add nested fixture test',
+      );
+      await tester.tap(
+        find.byKey(
+          const Key('studio-cr-review-report-back-in-progress-cr_esc'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reportModal, findsNothing);
+      expect(
+        receivedPrompts,
+        ['Match relative paths only', 'Add nested fixture test'],
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StudioReviewDrawerTab offers Back to In Progress for escalated change requests',
+    (tester) async {
+      final client = _EscalatedReviewTabMockClient();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioReviewDrawerTab(
+              client: client,
+              projectId: 'stu_esc',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final btn = find.byKey(
+        const Key('studio-needs-review-cr-back-in-progress-cr_esc'),
+      );
+      expect(btn, findsOneWidget);
+      expect(find.text('Inspect Diff'), findsOneWidget);
+      expect(find.text('Request Changes'), findsNothing);
+      expect(find.text('AI Review'), findsNothing);
+      expect(find.text('Apply'), findsNothing);
+      expect(find.text('Apply & Commit'), findsNothing);
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-more-cr_esc')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Commit'), findsOneWidget);
+      expect(find.text('Mark Done (No Commit)'), findsOneWidget);
+      expect(find.text('Re-run AI Review'), findsOneWidget);
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-apply-commit-cr_esc')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.appliedCalls, [(crId: 'cr_esc', commit: true)]);
+
+      await tester.tap(btn);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-back-in-progress-dialog')),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.byKey(const Key('studio-back-in-progress-input')),
+        'Use workspace-relative paths',
+      );
+      await tester.tap(
+        find.byKey(const Key('studio-back-in-progress-confirm-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.continuedCalls, [
+        (crId: 'cr_esc', prompt: 'Use workspace-relative paths'),
+      ]);
+
+      await tester.tap(btn);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-back-in-progress-confirm-btn')),
+      );
+      await tester.pumpAndSettle();
+      expect(client.continuedCalls, [
+        (crId: 'cr_esc', prompt: 'Use workspace-relative paths'),
+        (crId: 'cr_esc', prompt: null),
+      ]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'StudioReviewDrawerTab shows Commit and AI Review for pending checkpoint_direct CR',
+    (tester) async {
+      final client = _AutoReviewMockStudioApiClient(
+        target: ServerTarget.local(port: 28863),
+        executionMode: 'checkpoint_direct',
+        lastReviewVerdict: null,
+        lastReviewSummary: '',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: StudioReviewDrawerTab(
+              client: client,
+              projectId: 'stu_ar',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Commit'), findsOneWidget);
+      expect(find.text('AI Review'), findsOneWidget);
+      expect(find.text('Inspect Diff'), findsOneWidget);
+      expect(find.text('Apply'), findsNothing);
+      expect(find.text('Apply & Commit'), findsNothing);
+      expect(find.text('Mark Done (No Commit)'), findsNothing);
+      expect(find.text('Request Changes'), findsNothing);
+      await tester.tap(
+        find.byKey(const Key('studio-needs-review-cr-more-cr_ar')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mark Done (No Commit)'), findsOneWidget);
+      expect(find.text('Request Changes'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
+
+class _EscalatedReviewTabMockClient extends StudioApiClient {
+  _EscalatedReviewTabMockClient()
+    : super(target: ServerTarget.local(port: 28899));
+
+  final List<({String crId, String? prompt})> continuedCalls = [];
+  final List<({String crId, bool commit})> appliedCalls = [];
+
+  @override
+  Future<StudioNeedsReviewInfo> fetchNeedsReview(String projectId) async {
+    return const StudioNeedsReviewInfo(
+      changeRequests: [
+        StudioNeedsReviewChangeRequestInfo(
+          id: 'cr_esc',
+          issueKey: 'MCP-2',
+          title: 'String table lint',
+          status: 'in_review',
+          executionMode: 'checkpoint_direct',
+          reviewRound: 3,
+          maxReviewRounds: 3,
+          lastReviewVerdict: 'escalated',
+          lastReviewSummary:
+              'Max automated review rounds reached (3/3): Fix bare filename exclusion.',
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> applyChangeRequest(
+    String projectId,
+    String crId, {
+    bool commit = false,
+  }) async {
+    appliedCalls.add((crId: crId, commit: commit));
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      issueKey: 'MCP-2',
+      title: 'String table lint',
+      brief: '',
+      status: 'applied',
+      executionMode: 'checkpoint_direct',
+    );
+  }
+
+  @override
+  Future<StudioChangeRequestInfo> continueChangeRequest(
+    String projectId,
+    String crId, {
+    String? prompt,
+    String? schedule = 'auto',
+  }) async {
+    continuedCalls.add((crId: crId, prompt: prompt));
+    return StudioChangeRequestInfo(
+      id: crId,
+      projectId: projectId,
+      issueKey: 'MCP-2',
+      title: 'String table lint',
+      brief: '',
+      status: 'in_progress',
+    );
+  }
 }
 
 class _JiraBoardMockClient extends StudioApiClient {
@@ -6389,6 +7145,8 @@ class _JiraBoardMockClient extends StudioApiClient {
   String? lastMovedTargetCrId;
   String? lastPatchedPriority;
   String? lastPatchedAssignee;
+  List<String>? lastPatchedDependsOn;
+  List<String>? lastPatchedOwnedPaths;
   String? lastExecutedCrId;
   String? lastExecutedSchedule;
   final List<StudioBoardColumnInfo> _columns = [
@@ -6633,6 +7391,8 @@ class _JiraBoardMockClient extends StudioApiClient {
   }) async {
     if (priority != null) lastPatchedPriority = priority;
     if (assignee != null) lastPatchedAssignee = assignee;
+    if (dependsOn != null) lastPatchedDependsOn = dependsOn;
+    if (ownedPaths != null) lastPatchedOwnedPaths = ownedPaths;
     final idx = _crs.indexWhere((c) => c.id == crId);
     final updated = _crs[idx].copyWith(
       title: title,
@@ -7386,6 +8146,8 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
   List<String>? lastReorderedIds;
   bool includeSecondCr = false;
   String? createdCrTitle;
+  String? createdExecutionMode;
+  bool orchestrateTodoCalled = false;
   String? pinToCrReviewId;
   String? stagedPath;
   bool? stagedValue;
@@ -7645,6 +8407,7 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
     String? executionMode,
   }) async {
     createdCrTitle = title;
+    createdExecutionMode = executionMode;
     return StudioChangeRequestInfo(
       id: 'scr_2',
       projectId: projectId,
@@ -7653,8 +8416,15 @@ class _Phase3MockStudioApiClient extends StudioApiClient {
       dependsOn: dependsOn,
       ownedPaths: ownedPaths,
       status: 'planned',
-      executionMode: executionMode ?? 'checkpoint_direct',
+      executionMode: executionMode ?? 'auto',
     );
+  }
+
+  @override
+  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  orchestrateTodoChangeRequests(String projectId) async {
+    orchestrateTodoCalled = true;
+    return (started: const <StudioChangeRequestInfo>[], queued: const <StudioChangeRequestInfo>[], skipped: const <String>[]);
   }
 
   @override
@@ -8010,12 +8780,14 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
   _AutoReviewMockStudioApiClient({
     required super.target,
     this.reviewerRunning = false,
+    this.executionMode = 'git_worktree',
     this.lastReviewVerdict = 'approved',
     this.lastReviewSummary = 'Verified shader and tests pass.',
   });
 
   final bool reviewerRunning;
-  final String lastReviewVerdict;
+  final String executionMode;
+  final String? lastReviewVerdict;
   final String lastReviewSummary;
 
   static const _project = StudioProjectInfo(
@@ -8049,7 +8821,7 @@ class _AutoReviewMockStudioApiClient extends StudioApiClient {
           issueKey: 'GAM-1',
           title: 'Add hero shader',
           status: 'in_review',
-          executionMode: 'git_worktree',
+          executionMode: executionMode,
           reviewRound: 1,
           maxReviewRounds: 3,
           reviewerRunning: reviewerRunning,

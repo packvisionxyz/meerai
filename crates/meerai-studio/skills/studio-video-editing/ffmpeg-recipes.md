@@ -1,4 +1,4 @@
-# FFmpeg Filtergraph & Delivery Recipes
+# FFmpeg Filtergraph and Delivery Recipes
 
 Safe, compatible CLI patterns for opt-in user-installed `ffmpeg` (already on `PATH`).
 

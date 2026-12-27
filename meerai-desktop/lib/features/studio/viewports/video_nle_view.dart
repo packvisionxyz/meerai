@@ -340,7 +340,7 @@ class _TimelineStripPainter extends CustomPainter {
         _ => primary,
       };
       final tp = TextPainter(
-        text: TextSpan(text: name, style: TextStyle(fontSize: 10.5, color: textColor)),
+        text: TextSpan(text: name, style: TextStyle(fontSize: 11.5, color: textColor)),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',

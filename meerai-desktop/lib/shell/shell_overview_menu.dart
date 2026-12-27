@@ -298,6 +298,15 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
         _menuRow(
           menuContext,
           _OverviewItemSpec(
+            key: const Key('overview-menu-studio-runs'),
+            icon: Icons.play_circle_outline,
+            label: 'Worker Runs',
+            onSelect: () => chrome.onStudioOpenRuns?.call(),
+          ),
+        ),
+        _menuRow(
+          menuContext,
+          _OverviewItemSpec(
             key: const Key('overview-menu-studio-project'),
             icon: Icons.workspaces_outlined,
             label: 'Project',

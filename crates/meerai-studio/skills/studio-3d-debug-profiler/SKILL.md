@@ -1,26 +1,41 @@
-# Studio 3D Debug & Performance Profiler
+# Studio 3D Debug and Performance Profiler
 
-Diagnose rendering failures, input/resize defects, NaN shader blackouts, memory leaks, and frame-time bottlenecks in Three.js and WebGL/WebGPU apps.
+Diagnose rendering failures, input and resize defects, NaN shader blackouts, memory leaks, first-use hitches, and frame-time bottlenecks in Three.js and WebGL/WebGPU apps.
 
 ## 1. Triage Order (Fix Root Causes First)
 
-1. **Runtime & console errors:** Check uncaught exceptions, rejected asset fetches (`404`/`500`), WebGL/WebGPU validation errors, and shader compile logs via `studio_browser_probe`.
-2. **Blank canvas / black screen:** Verify canvas non-zero CSS/buffer size, camera `near`/`far` planes, look-at target, light intensity, and renderer tone-mapping/exposure.
-3. **HDR bloom NaN blackout:** Guard every shader `pow(max(x, 0.0), p)`, `normalize(v)` (non-zero length check), `sqrt(max(x, 0.0))`, and division by `max(denom, 1e-5)` so one `NaN` pixel never wipes out an entire bloom mip chain.
-4. **Resize & DPR drift:** Handle `ResizeObserver` / `resize` cleanly—update camera aspect, `updateProjectionMatrix()`, renderer size, and composer/post-processing render target dimensions at capped DPR (`<= 2.0`).
-5. **Input & mobile defects:** Verify pointer-lock cancellation recovery, key-up cleanup on window `blur`, `touch-action: none`, and passive-false wheel handlers.
-6. **Animation retargeting & skinning:** Confirm matching bone names/axes, `SkeletonUtils.clone` per character instance, and valid `frustumCulled` bounds on animated skinned meshes.
+1. **Runtime and console errors:** Check uncaught exceptions, rejected asset fetches (`404`/`500`), WebGL/WebGPU validation errors, and shader compile logs via `studio_browser_probe`.
+2. **Blank canvas / black screen:** Check non-zero CSS and buffer size, camera `near`/`far` planes, look-at target, light intensity, and tone-mapping exposure.
+3. **HDR bloom NaN blackout:** Guard every shader `pow(max(x, 0.0), p)`, `normalize(v)` (non-zero length check), `sqrt(max(x, 0.0))`, and division by `max(denom, 1e-5)` so one `NaN` pixel cannot wipe out a bloom mip chain.
+4. **Resize and DPR drift:** Handle `ResizeObserver` / `resize` cleanly—update camera aspect, `updateProjectionMatrix()`, renderer size, and composer render targets together.
+5. **Input and mobile defects:** Check pointer-lock recovery, key-up cleanup on window `blur`, `touch-action: none`, and passive-false wheel handlers.
+6. **Animation and skinning:** Check bone names/axes, `SkeletonUtils.clone` per character instance, and `frustumCulled` bounds on animated skinned meshes.
 
-## 2. Quantitative Profiling (`renderer.info`)
+## 2. Native Resolution and Real Optimization
 
-Measure before and after every optimization inside `window.__MEERAI_STUDIO__.getState()`:
+Draw the scene and UI at the display's native pixels. Treat resolution reduction as a diagnostic probe, not a default performance fix:
 
-- `renderer.info.render.calls` (draw calls) and `triangles`.
-- `renderer.info.memory.geometries` and `textures` across scene load -> play -> restart -> play cycles (must stabilize, never climb monotonically).
-- Frame-time pacing via `studio_browser_probe` (`measure_frame_times_ms`, `target_fps`): judge `p99_ms`, `1% low FPS`, and hitch count rather than average FPS alone.
-- Shader/post-processing pass count, shadow-map resolution, and pixel ratio.
-- Production bundle size (`bun run build` chunk audit for accidental large imports or un-tree-shaken libraries).
+- Use a brief temporary resolution drop only to separate pixel-bound bottlenecks (overdraw, heavy fragment shaders, post-processing) from CPU/geometry bottlenecks, then restore native pixels.
+- Optimize real causes first: instancing, LODs, shadow frustum tightening, fewer full-screen passes, zero per-frame allocations, and shader warm-up. Only bloom, blur, ambient occlusion, and volumetric fog should use smaller buffers when free of visible halos.
+- On static or idle screens, verify zero unnecessary frames are submitted so mobile devices stay cool and quiet.
 
-## 3. Verification
+## 3. Profiling, Warm-up, and Adaptive Quality
 
-Load `diagnostics-and-budgets.md` for symptom-to-fix tables, GPU/memory audit scripts, and optimization priorities. Capture before/after evidence into `studio/renders/` and log unresolved blockers with `studio_create_review`.
+Measure before and after every change with no other heavy GPU work running:
+
+- Record `renderer.info.render.calls`, `triangles`, and `renderer.info.memory.{geometries,textures}` across `load -> play -> restart -> play` (must stabilize, never climb).
+- Measure frame intervals via `studio_browser_probe` (`measure_frame_times_ms`, `target_fps`). Inspect median, `p95`, `p99`, worst frame, and consecutive missed frames—a single 1-in-100 spike escapes nearest-rank `p99`.
+- Warm up shader passes and draw a few meshes per frame to a scratch target behind the title screen. Compare the same action cold vs warm to catch first-use hitches.
+- Derive adaptive-quality thresholds from detected display refresh (`1000 / Hz`) with separate step-down and recovery margins and a settle cooldown so scenes do not oscillate.
+
+See [diagnostics-and-budgets.md](diagnostics-and-budgets.md) for symptom-to-fix matrices, draw-call audits, and bundle checks.
+
+## Verification
+
+1. Capture matched before/after renders into `studio/renders/` proving visual quality held at native resolution.
+2. Report hardware/GPU name, resolution rendered, before/after `p50`/`p95`/`p99`/worst frame times, hitch count, draw calls, triangles, and memory deltas across restarts.
+3. File unresolved blockers with `studio_create_review` and note untested target devices explicitly.
+
+## References
+
+- [diagnostics-and-budgets.md](diagnostics-and-budgets.md) — symptom-to-cause matrix, cold/warm hitch triage, draw-call/memory audit checklist, and production bundle hygiene.

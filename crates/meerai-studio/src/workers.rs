@@ -1190,6 +1190,20 @@ impl StudioEngine {
             .unwrap_or_else(|_| serde_json::json!({}));
         params["changeRequestId"] = serde_json::Value::String(cr_id.to_string());
         params["subtaskId"] = serde_json::Value::String(subtask_id.to_string());
+        if let Some((cr, sts)) = cr_detail.as_ref() {
+            if !cr.title.trim().is_empty() {
+                params["changeRequestTitle"] = serde_json::Value::String(cr.title.clone());
+            }
+            if !cr.issue_key.trim().is_empty() {
+                params["changeRequestIssueKey"] = serde_json::Value::String(cr.issue_key.clone());
+            }
+            if let Some(st) = sts.iter().find(|s| s.id == subtask_id) {
+                if !st.title.trim().is_empty() {
+                    params["subtaskTitle"] = serde_json::Value::String(st.title.clone());
+                }
+                params["subtaskKind"] = serde_json::Value::String(st.kind.as_str().to_string());
+            }
+        }
         if let Some(wt) = worktree_path {
             params["worktreePath"] = serde_json::Value::String(wt.to_string());
         }
@@ -3013,6 +3027,7 @@ mod tests {
                 "studio-3d-modeling",
                 "studio-character-animation",
                 "studio-cinematic-threejs",
+                "studio-game-design",
                 "studio-game-ui",
                 "studio-gameplay-systems",
                 "studio-path-tracing",

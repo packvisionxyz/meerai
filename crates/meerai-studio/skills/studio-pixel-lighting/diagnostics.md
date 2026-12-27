@@ -17,6 +17,7 @@ Capture four views into `studio/renders/` on each look-round:
 - **No orphan pixels:** Remove isolated single-pixel noise specks that break silhouette clarity.
 - **No sliver planes:** Avoid 1–2 px tall horizontal parallax layers that strobe during camera motion.
 - **No illegal black fills:** Reserve pure `#000000` for deep framing silhouettes or ink outlines; keep shadow fills tinted and legible.
+- **Camera-relative snapping:** Compare snapping the final camera-relative position against rounding camera and actor independently during slow pans.
 - **Loop seam check:** Compare frame `0` against frame `N` (exact diff or visual overlay) and confirm particles, clouds, waves, and lamps return smoothly to start state.
 
 ## Suggested Low-Res Canvas Resolutions

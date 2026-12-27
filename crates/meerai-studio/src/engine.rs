@@ -240,6 +240,7 @@ struct StudioEngineInner {
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
     cr_logs: Mutex<HashMap<String, Vec<StudioCrLogEntry>>>,
     active_jobs: Mutex<HashSet<String>>,
+    orchestrating_projects: Mutex<HashSet<String>>,
     subtask_rate_limit_retries: Mutex<HashMap<String, u32>>,
     board_io_lock: Mutex<()>,
 }
@@ -294,6 +295,7 @@ impl StudioEngine {
                 playtest_procs: Mutex::new(HashMap::new()),
                 cr_logs: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
+                orchestrating_projects: Mutex::new(HashSet::new()),
                 subtask_rate_limit_retries: Mutex::new(HashMap::new()),
                 board_io_lock: Mutex::new(()),
             }),
@@ -350,6 +352,22 @@ impl StudioEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(job_id);
+    }
+
+    pub(crate) fn try_mark_project_orchestrating(&self, project_id: &str) -> bool {
+        self.inner
+            .orchestrating_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(project_id.to_string())
+    }
+
+    pub(crate) fn unmark_project_orchestrating(&self, project_id: &str) {
+        self.inner
+            .orchestrating_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(project_id);
     }
 
     pub(crate) fn playtest_procs(&self) -> &Mutex<HashMap<String, ActivePlaytestProcess>> {

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -13,6 +12,7 @@ import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/settings_group.dart';
 import '../../../ui/widgets/shells.dart';
 import '../../../ui/widgets/status_badge.dart';
+import '../drawer/studio_runs_tab.dart';
 
 const List<SelectOption<String>> _kJobKindOptions = [
   SelectOption(value: 'generate', label: 'Generate'),
@@ -60,6 +60,7 @@ class WorkerJobsView extends StatefulWidget {
     this.onOpenProviders,
     this.onOpenMcpVault,
     this.showLaunchpad = true,
+    this.showJobs = true,
   });
 
   final StudioApiClient? client;
@@ -75,6 +76,7 @@ class WorkerJobsView extends StatefulWidget {
   final VoidCallback? onOpenProviders;
   final VoidCallback? onOpenMcpVault;
   final bool showLaunchpad;
+  final bool showJobs;
 
   @override
   State<WorkerJobsView> createState() => _WorkerJobsViewState();
@@ -84,6 +86,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
   final TextEditingController _quickPromptCtrl = TextEditingController();
   List<StudioWorkerInfo> _workers = const [];
   List<StudioJobInfo> _jobs = const [];
+  List<StudioChangeRequestInfo> _changeRequests = const [];
   ProvidersCatalog? _providersCatalog;
   List<StudioMcpPresetInfo> _mcpCatalog = const [];
   String? _quickRole;
@@ -124,6 +127,10 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
   }
 
   void _syncJobPolling() {
+    if (!widget.showJobs) {
+      _stopJobPolling();
+      return;
+    }
     final hasActive = _jobs.any(
       (j) => j.status == 'queued' || j.status == 'running',
     );
@@ -161,7 +168,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
 
   Future<void> _reloadJobsOnly() async {
     final client = widget.client;
-    if (client == null) return;
+    if (client == null || !widget.showJobs) return;
     try {
       final jobs = await client.listJobs(widget.project.id);
       if (!mounted) return;
@@ -177,7 +184,16 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     if (client == null) return;
     try {
       final workers = await client.listWorkers(widget.project.id);
-      final jobs = await client.listJobs(widget.project.id);
+      var jobs = _jobs;
+      var changeRequests = _changeRequests;
+      if (widget.showJobs) {
+        try {
+          jobs = await client.listJobs(widget.project.id);
+        } catch (_) {}
+        try {
+          changeRequests = await client.listChangeRequests(widget.project.id);
+        } catch (_) {}
+      }
       ProvidersCatalog? catalog = _providersCatalog;
       try {
         catalog = await client.fetchProvidersCatalog();
@@ -189,7 +205,10 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
       if (!mounted) return;
       setState(() {
         _workers = workers;
-        _jobs = jobs;
+        if (widget.showJobs) {
+          _jobs = jobs;
+          _changeRequests = changeRequests;
+        }
         _providersCatalog = catalog;
         _mcpCatalog = mcpCatalog;
         _syncDefaultQuickRole();
@@ -452,17 +471,6 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
       return 'Inherits: $prov${m.defaultModel}';
     }
     return 'Model: Studio default';
-  }
-
-  String? _assistantOutputFromParams(String paramsJson) {
-    try {
-      final decoded = jsonDecode(paramsJson);
-      if (decoded is Map) {
-        final out = decoded['assistantOutput']?.toString().trim();
-        if (out != null && out.isNotEmpty) return out;
-      }
-    } catch (_) {}
-    return null;
   }
 
   Widget _buildLaunchpad(BuildContext context) {
@@ -771,7 +779,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                         child: Text(
                           mcp,
                           style: TextStyle(
-                            fontSize: 10,
+                            fontSize: 11,
                             color: colors.foreground,
                           ),
                         ),
@@ -868,121 +876,41 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
           ),
           const SizedBox(height: 12),
         ],
-        const SizedBox(height: 4),
-        SettingsGroup(
-          title: 'Generation & Render Jobs',
-          children: [
-            if (_jobs.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
+        if (widget.showJobs) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(
                 child: Text(
-                  'No jobs recorded yet.',
-                  style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                  'Worker Runs',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colors.foregroundStrong,
+                  ),
                 ),
-              )
-            else
-              for (final job in _jobs)
-                Builder(
-                  builder: (context) {
-                    final output = _assistantOutputFromParams(job.paramsJson);
-                    return Container(
-                      key: Key('studio-job-${job.id}'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      job.promptText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w500,
-                                        color: colors.foregroundStrong,
-                                      ),
-                                    ),
-                                    Text(
-                                      '${job.workerRole} · ${job.jobKind}'
-                                      '${job.seed != null ? ' · seed ${job.seed}' : ''}'
-                                      '${job.costUsd != null ? ' · \$${job.costUsd!.toStringAsFixed(2)}' : ''}',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        color: colors.mutedForeground,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              StatusBadge(
-                                label: job.status,
-                                tone: job.status == 'failed'
-                                    ? AppTone.destructive
-                                    : job.status == 'completed'
-                                    ? AppTone.success
-                                    : job.status == 'running'
-                                    ? AppTone.info
-                                    : AppTone.neutral,
-                                pulse: job.status == 'running',
-                              ),
-                              if (job.status == 'queued' ||
-                                  job.status == 'running') ...[
-                                const SizedBox(width: 6),
-                                TextButton(
-                                  onPressed: widget.client == null
-                                      ? null
-                                      : () => unawaited(
-                                          widget.client!
-                                              .cancelJob(
-                                                widget.project.id,
-                                                job.id,
-                                              )
-                                              .then((_) => _reload()),
-                                        ),
-                                  child: const Text('Cancel'),
-                                ),
-                              ],
-                            ],
-                          ),
-                          if (job.errorMessage != null &&
-                              job.errorMessage!.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            Text(
-                              job.errorMessage!,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: colors.destructive,
-                              ),
-                            ),
-                          ],
-                          if (output != null) ...[
-                            const SizedBox(height: 6),
-                            SelectableText(
-                              output,
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: colors.foreground,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    );
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          StudioRunsList(
+            jobs: _jobs,
+            workersByRole: {for (final w in _workers) w.roleId: w},
+            crsById: {for (final cr in _changeRequests) cr.id: cr},
+            shrinkWrap: true,
+            onCancelJob: widget.client == null
+                ? null
+                : (job) async {
+                    await widget.client!.cancelJob(widget.project.id, job.id);
+                    await _reload();
                   },
-                ),
-          ],
-        ),
+            onOpenBoard: widget.onNavigateTab == null
+                ? null
+                : () => widget.onNavigateTab!('board'),
+          ),
+        ],
       ],
     );
   }

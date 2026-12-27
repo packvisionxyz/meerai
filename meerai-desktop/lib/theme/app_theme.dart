@@ -50,7 +50,7 @@ abstract final class AppSpacing {
 abstract final class AppControlSize {
   static const double field = 36.0;
   static const double toolbar = 34.0;
-  static const double compact = 28.0;
+  static const double compact = 30.0;
   static const double xs = 24.0;
   static const double mobileButton = 48.0;
   static const double mobileField = 44.0;
@@ -150,7 +150,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.compact),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _filledOverlay(colors));
   }
@@ -169,7 +169,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.compact),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(
       overlayColor: _outlinedOverlay(colors),
@@ -188,7 +188,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.compact),
       padding: const EdgeInsets.symmetric(horizontal: 8),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(
       foregroundColor: _textForeground(colors),
@@ -210,7 +210,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.compact),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _destructiveOverlay(colors));
   }
@@ -228,7 +228,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.field),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _filledOverlay(colors));
   }
@@ -247,7 +247,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.field),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(
       overlayColor: _outlinedOverlay(colors),
@@ -269,7 +269,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.field),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _destructiveOverlay(colors));
   }
@@ -288,7 +288,7 @@ abstract final class AppButtonStyles {
       maximumSize: const Size(double.infinity, AppControlSize.toolbar),
       padding: const EdgeInsets.symmetric(horizontal: 14),
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _destructiveOverlay(colors));
   }
@@ -337,9 +337,9 @@ abstract final class AppTypography {
   static TextStyle pageTitle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 18.0,
-      height: 1.25,
-      letterSpacing: -0.3,
+      fontSize: 20.0,
+      height: 1.28,
+      letterSpacing: -0.35,
       fontWeight: FontWeight.w600,
       color: color,
     );
@@ -348,7 +348,7 @@ abstract final class AppTypography {
   static TextStyle dialogTitle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 15.0,
+      fontSize: 16.0,
       height: 1.3,
       letterSpacing: -0.15,
       fontWeight: FontWeight.w600,
@@ -359,8 +359,8 @@ abstract final class AppTypography {
   static TextStyle rowTitle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 13.5,
-      height: 1.35,
+      fontSize: 14.0,
+      height: 1.38,
       fontWeight: FontWeight.w500,
       color: color,
     );
@@ -369,8 +369,8 @@ abstract final class AppTypography {
   static TextStyle fieldLabel(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 13.5,
-      height: 1.3,
+      fontSize: 14.0,
+      height: 1.35,
       fontWeight: FontWeight.w500,
       color: color,
     );
@@ -382,8 +382,8 @@ abstract final class AppTypography {
   }) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 13.0,
-      height: 1.25,
+      fontSize: 13.5,
+      height: 1.3,
       fontWeight: fontWeight,
       color: color,
     );
@@ -392,8 +392,8 @@ abstract final class AppTypography {
   static TextStyle bodySecondary(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 12.5,
-      height: 1.42,
+      fontSize: 13.0,
+      height: 1.45,
       fontWeight: FontWeight.w400,
       color: color,
     );
@@ -403,7 +403,7 @@ abstract final class AppTypography {
     return TextStyle(
       fontFamilyFallback: sansFallback,
       fontSize: 12.0,
-      height: 1.35,
+      height: 1.38,
       fontWeight: FontWeight.w400,
       color: color,
     );
@@ -412,8 +412,8 @@ abstract final class AppTypography {
   static TextStyle proseStyle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 13.5,
-      height: 1.58,
+      fontSize: 14.0,
+      height: 1.55,
       letterSpacing: -0.05,
       fontWeight: FontWeight.w400,
       color: color,
@@ -423,8 +423,8 @@ abstract final class AppTypography {
   static TextStyle settingsHeadingStyle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 13.5,
-      height: 1.3,
+      fontSize: 14.5,
+      height: 1.35,
       letterSpacing: -0.1,
       fontWeight: FontWeight.w600,
       color: color,
@@ -434,8 +434,8 @@ abstract final class AppTypography {
   static TextStyle sectionLabelStyle(Color color) {
     return TextStyle(
       fontFamilyFallback: sansFallback,
-      fontSize: 11.0,
-      height: 1.2,
+      fontSize: 11.5,
+      height: 1.25,
       letterSpacing: 0.6,
       fontWeight: FontWeight.w600,
       color: color,
@@ -449,10 +449,11 @@ abstract final class AppTypography {
     double height = 1.48,
     FontWeight? fontWeight,
   }) {
+    final size = fontSize < 11.0 ? 11.0 : fontSize;
     return TextStyle(
       fontFamily: monoFamily,
       fontFamilyFallback: monoFallback,
-      fontSize: fontSize,
+      fontSize: size,
       height: height,
       fontWeight: fontWeight,
       color: color,
@@ -1027,31 +1028,31 @@ ThemeData _buildThemeFromColors(AppColors colors) {
   final textTheme = TextTheme(
     displaySmall: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 22,
+      fontSize: 26,
       fontWeight: FontWeight.w600,
       height: 1.25,
-      letterSpacing: -0.4,
+      letterSpacing: -0.45,
       color: colors.foregroundStrong,
     ),
     headlineSmall: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 18,
+      fontSize: 22,
       fontWeight: FontWeight.w600,
-      height: 1.25,
-      letterSpacing: -0.3,
+      height: 1.27,
+      letterSpacing: -0.35,
       color: colors.foregroundStrong,
     ),
     titleLarge: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 17,
+      fontSize: 18,
       fontWeight: FontWeight.w600,
-      height: 1.28,
+      height: 1.3,
       letterSpacing: -0.25,
       color: colors.foregroundStrong,
     ),
     titleMedium: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 15,
+      fontSize: 16,
       fontWeight: FontWeight.w600,
       height: 1.32,
       letterSpacing: -0.15,
@@ -1059,7 +1060,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
     ),
     titleSmall: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 13.5,
+      fontSize: 14.0,
       fontWeight: FontWeight.w600,
       height: 1.35,
       letterSpacing: -0.1,
@@ -1067,7 +1068,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
     ),
     bodyLarge: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 13.0,
+      fontSize: 13.5,
       fontWeight: FontWeight.w400,
       height: 1.48,
       letterSpacing: -0.05,
@@ -1075,7 +1076,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
     ),
     bodyMedium: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 13.5,
+      fontSize: 14.0,
       fontWeight: FontWeight.w400,
       height: 1.48,
       letterSpacing: -0.05,
@@ -1090,25 +1091,25 @@ ThemeData _buildThemeFromColors(AppColors colors) {
     ),
     labelLarge: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 13.0,
+      fontSize: 14.0,
       fontWeight: FontWeight.w500,
-      height: 1.25,
+      height: 1.28,
       letterSpacing: -0.05,
       color: colors.foreground,
     ),
     labelMedium: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
-      fontSize: 12.5,
+      fontSize: 12.0,
       fontWeight: FontWeight.w500,
-      height: 1.25,
+      height: 1.28,
       color: colors.secondaryForeground,
     ),
     labelSmall: TextStyle(
       fontFamilyFallback: AppTypography.sansFallback,
       fontSize: 11.0,
       fontWeight: FontWeight.w600,
-      height: 1.2,
-      letterSpacing: 0.55,
+      height: 1.25,
+      letterSpacing: 0.5,
       color: colors.mutedForeground,
     ),
   );
@@ -1201,11 +1202,11 @@ ThemeData _buildThemeFromColors(AppColors colors) {
           width: AppBorderWidth.focus,
         ),
       ),
-      labelStyle: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
+      labelStyle: TextStyle(color: colors.mutedForeground, fontSize: 13.5),
       helperStyle: TextStyle(color: colors.mutedForeground, fontSize: 12.0),
       hintStyle: TextStyle(
         color: colors.mutedForeground.withValues(alpha: isDark ? 0.72 : 0.90),
-        fontSize: 13.0,
+        fontSize: 13.5,
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
@@ -1217,7 +1218,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
         minimumSize: const Size(0, AppControlSize.toolbar),
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
         shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+        textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
         animationDuration: AppButtonStyles._hoverDuration,
       ).copyWith(overlayColor: AppButtonStyles._filledOverlay(colors)),
     ),
@@ -1233,7 +1234,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
         minimumSize: const Size(0, AppControlSize.toolbar),
         padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
         shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+        textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
         animationDuration: AppButtonStyles._hoverDuration,
       ).copyWith(
         overlayColor: AppButtonStyles._outlinedOverlay(colors),
@@ -1249,7 +1250,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
         minimumSize: const Size(0, AppControlSize.toolbar),
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
         shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+        textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
         animationDuration: AppButtonStyles._hoverDuration,
       ).copyWith(
         foregroundColor: AppButtonStyles._textForeground(colors),
@@ -1304,7 +1305,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
           return Colors.transparent;
         }),
         textStyle: const WidgetStatePropertyAll<TextStyle>(
-          TextStyle(fontSize: 13.0, fontWeight: FontWeight.w500),
+          TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
         ),
       ),
     ),
@@ -1318,12 +1319,12 @@ ThemeData _buildThemeFromColors(AppColors colors) {
           IconThemeData(color: colors.mutedForeground, size: 20),
       selectedLabelTextStyle: TextStyle(
         color: colors.sidebarAccentForeground,
-        fontSize: 12.5,
+        fontSize: 13.0,
         fontWeight: FontWeight.w600,
       ),
       unselectedLabelTextStyle: TextStyle(
         color: colors.mutedForeground,
-        fontSize: 12.5,
+        fontSize: 13.0,
         fontWeight: FontWeight.w500,
       ),
     ),
@@ -1439,7 +1440,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
       ),
       textStyle: TextStyle(
         color: colors.foreground,
-        fontSize: 13.0,
+        fontSize: 13.5,
       ),
     ),
   );

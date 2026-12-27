@@ -1,26 +1,39 @@
 # Studio Character Animation
 
-Build expressive, clean-transitioning 3D skeletal and 2D Spine 4.2 character animation systems with deterministic playback and synchronized gameplay events.
+Build expressive, clean-transitioning 3D skeletal and 2D Spine 4.2 character animation systems with deterministic playback, grounded contacts, and synchronized gameplay events.
 
-## 1. 3D GLTF Skeletal Pipeline
+## 1. Isolate the Fault Layer First
 
-- **Instancing rigged characters:** Always clone skinned scenes with `SkeletonUtils.clone(gltf.scene)` instead of `.clone(true)` so each entity owns an independent bone matrix hierarchy.
-- **AnimationMixer lifecycle:** Create one `THREE.AnimationMixer(root)` per character; step `mixer.update(fixedDt)` on the simulation tick so animations match physics and offline captures.
-- **Smooth transitions:** Use `nextAction.reset().setEffectiveWeight(1).crossFadeFrom(prevAction, 0.15..0.25, true).play()` instead of snapping poses abruptly.
-- **Morph targets & blendshapes:** Drive facial visemes/expressions smoothly with damped interpolation (`0..1`), keeping active morph targets minimal for GPU skinning budgets.
-- **Root-motion sync:** For game characters, prefer capsule-driven locomotion with matched clip speed over raw root motion, or extract delta displacement each tick and feed it to the character controller.
+When a character looks wrong, inspect in order and fix only the lowest faulty layer on a copy:
 
-## 2. Clean-Room 2D Spine 4.2 Pipeline
+1. **Model:** Bad silhouette, pivot, or proportions in the rest pose.
+2. **Skinning:** Bones move cleanly while the mesh pinches, thins, or drags a neighbor.
+3. **Motion:** Bones jump, stall, or slide with the mesh hidden.
+4. **Runtime:** Correct in the source tool, wrong in engine (influence limits, compression overshoot, retargeting, blend order, import scale).
 
-- Store skeletons under `assets/sprites/*.spine.json` (contains zero Esoteric Software Spine Runtime code).
-- Validate FK bone hierarchies, animated `rotate`/`translate`/`scale` timelines, 2-bone IK targets, path offsets, physics sway, and lossless clipping blocks using Studio's `/spine/evaluate` endpoint and `SpineEditorView`.
+## 2. 3D GLTF Skeletal Pipeline
+
+- **Instancing rigged characters:** Clone skinned scenes with `SkeletonUtils.clone(gltf.scene)` instead of `.clone(true)` so each entity owns an independent bone matrix hierarchy.
+- **AnimationMixer and single timeline:** Create one `THREE.AnimationMixer(root)` per character and step `mixer.update(fixedDt)` on the rules clock. Give each action one duration and contact timestamp shared by rules, animation, sound, and telegraphs; warp clip time piecewise-linearly so contact hits match at any attack speed.
+- **Distance-driven gait:** Advance walk/run phase by `distance / stride` rather than raw time. Subtract moving-support velocity at the contact point, blend to a planted pose at low speed, and trigger footsteps from accepted contacts with a distance fallback.
+- **Transitions and secondary motion:** Crossfade (`0.15–0.25 s`) cleanly, solve secondary springs in closed form (frame-rate independent), map actions to fallback clip lists (never snap to bind pose), and cap skinning at 4 bones per vertex.
+- **Curve compression check:** Compare packed clips against source at every frame (`<= 2.5 deg` rotation error and `<= 0.5%` character height) to catch overshoot curves.
+
+See [rigging-and-blending.md](rigging-and-blending.md) for bone hierarchy, blend trees, swing-twist separation, and event markers.
+
+## 3. Clean-Room 2D Spine 4.2 Pipeline
+
+- Store skeletons under `assets/sprites/*.spine.json` (zero Esoteric Software Spine Runtime code).
+- Validate FK bone hierarchies, animated `rotate`/`translate`/`scale` timelines, 2-bone IK targets, path offsets, physics sway, and lossless clipping blocks with `/spine/evaluate` and `SpineEditorView`.
 - Pair gameplay state transitions and frame-locked SFX/hitbox triggers inside `.anim-sm.json` documents.
 
-## 3. Verification
+## Verification
 
-- Inspect clip counts and node hierarchies with `studio_inspect_3d`.
-- Preview rigged `.glb` animation clips and `.spine.json` timelines in Studio Preview (`?kind=model3d` / `?kind=model2d`) scrubbing start, mid-pose, peak action, and loop seam frames.
+1. Run `studio_inspect_3d` on rigged `.glb` assets to check clip counts, bone hierarchies, and skinning caps.
+2. Scrub start, mid-pose, peak action, and loop seam frames in Studio Preview (`?kind=model3d` / `?kind=model2d`) across idle, acceleration, turns, stops, reversals, slopes, and interrupted actions.
+3. Add deterministic tests for foot slide over a recorded loop, worst one-frame bone turn, and packed-vs-source clip error.
+4. Report the fault layer, motion owner (controller vs root motion), worst drift/timing offset, and states needing art review.
 
 ## References
 
-- `rigging-and-blending.md` — humanoid bone hierarchy, locomotion blend trees, animation event sync, and skinning caps.
+- [rigging-and-blending.md](rigging-and-blending.md) — humanoid bone hierarchy, swing-twist rigging, locomotion blend trees, IK, event markers, and regression checks.

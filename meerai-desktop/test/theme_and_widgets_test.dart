@@ -132,10 +132,10 @@ void main() {
       expect(colors, isNotNull);
       expect(colors!.brightness, brightness);
       expect(theme.cardTheme.elevation, 0);
-      expect(theme.textTheme.bodyMedium?.fontSize, 13.5);
-      expect(theme.textTheme.bodyLarge?.fontSize, 13.0);
-      expect(theme.inputDecorationTheme.hintStyle?.fontSize, 13.0);
-      expect(theme.inputDecorationTheme.labelStyle?.fontSize, 13.0);
+      expect(theme.textTheme.bodyMedium?.fontSize, 14.0);
+      expect(theme.textTheme.bodyLarge?.fontSize, 13.5);
+      expect(theme.inputDecorationTheme.hintStyle?.fontSize, 13.5);
+      expect(theme.inputDecorationTheme.labelStyle?.fontSize, 13.5);
       expect(
         theme.scaffoldBackgroundColor,
         brightness == Brightness.dark
@@ -600,10 +600,10 @@ void main() {
         .hintStyle!
         .fontSize!;
 
-    expect(labelSize, 13.5);
-    expect(titleSize, 13.5);
-    expect(inputSize, 13.0);
-    expect(hintSize, 13.0);
+    expect(labelSize, 14.0);
+    expect(titleSize, 14.0);
+    expect(inputSize, 13.5);
+    expect(hintSize, 13.5);
     expect(inputSize, lessThan(labelSize));
     expect(hintSize, lessThan(labelSize));
     expect(titleSize, labelSize);
@@ -806,12 +806,12 @@ void main() {
     expect(tapped, isTrue);
   });
 
-  test('buildAppTheme enforces 13.5px body scale and selection accent', () {
+  test('buildAppTheme enforces 14.0px body scale and selection accent', () {
     for (final brightness in [Brightness.light, Brightness.dark]) {
       final theme = buildAppTheme(brightness);
       final colors = theme.extension<AppColors>()!;
-      expect(theme.textTheme.bodyMedium?.fontSize, 13.5);
-      expect(theme.textTheme.bodyLarge?.fontSize, 13.0);
+      expect(theme.textTheme.bodyMedium?.fontSize, 14.0);
+      expect(theme.textTheme.bodyLarge?.fontSize, 13.5);
       expect(
         theme.textTheme.bodyLarge!.fontSize!,
         lessThanOrEqualTo(theme.textTheme.bodyMedium!.fontSize!),
@@ -852,7 +852,7 @@ void main() {
     );
     expect(find.text('status_check'), findsOneWidget);
     final codeText = tester.widget<Text>(find.text('status_check'));
-    expect(codeText.style?.fontSize, lessThan(13.5));
+    expect(codeText.style?.fontSize, lessThan(14.0));
     expect(chipFinder, findsWidgets);
     final chipBox = tester.widget<Container>(chipFinder.first);
     final decoration = chipBox.decoration;

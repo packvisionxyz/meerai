@@ -226,7 +226,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                               layout.threejsCanvasUiCode,
                               style: const TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 10.5,
+                                fontSize: 11.5,
                               ),
                             ),
                           ],

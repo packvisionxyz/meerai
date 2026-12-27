@@ -1,28 +1,44 @@
-# Studio QA & Release Verification
+# Studio QA and Release Verification
 
-Run reproducible visual, functional, responsive, and build-packaging gates before shipping a Three.js game, spatial experience, or web app.
+Run reproducible code audits, startup checks, visual/functional probes, and packaging gates before shipping a Three.js game, spatial experience, or web app.
 
-## 1. Release Verification Sequence
+## 1. Whole-Build Audit and Evidence Labels
 
-1. **Clean production build:** Run `bun run build` (`bun` is on `PATH`; request it with `studio_request_permission(kind: "binary", target: "bun")` if missing) with zero TypeScript or bundler errors. Verify relative asset paths (`base: './'` in Vite) so static sub-path hosting works without `404`s.
-2. **Bundle & asset check:** Confirm no missing textures, GLBs, WASM files, or oversized accidental dev dependencies inside `dist/`.
-3. **Browser smoke probe (`studio_browser_probe`):** Serve the **built** `dist/` output on loopback (`http://127.0.0.1:<port>`), capture screenshots at desktop (`1280x720`, `device_scale_factor: 1`) and mobile (`390x844`, `mobile: true`, `device_scale_factor: 2`), and assert zero console errors, zero uncaught exceptions, and zero failed network requests.
-4. **Temporal flicker & frame-time check:** Pass `burst_frames: 12` to detect pixel flicker reversals and tile pops (LOD swaps), and `measure_frame_times_ms: 1500` with `target_fps: 60` to grade `p99_ms`, `1% low FPS`, and hitches.
-5. **Canvas-pixel health check:** Verify rendered frames are not blank, solid-color, or washed out by measuring non-background variance, color entropy, and edge density (`release-gates-and-metrics.md`).
-6. **Deterministic bot playtest:** Drive `window.__MEERAI_STUDIO__.step(1/60)` with a fixed `?seed=<n>`, assert movement/collision/scoring/pause/restart transitions, and confirm identical state hashes across two identical runs.
-7. **Visual baseline review:** Store approved hero frames under `studio/renders/baseline/` and file anchored review pins via `studio_create_review` for any visual regression or blocker before release sign-off.
+For a release or milestone review, default to a read-only audit first and classify every claim explicitly:
 
-## 2. Evidence & Coverage Rules
+- **Observed:** Seen directly in a running build, capture, or test output.
+- **Traced:** Followed in source from trigger to consequence without running it.
+- **Inferred:** One step between evidence and conclusion remains assumed.
+- **Untested:** Not checked in this run (report as a coverage gap, never a pass).
 
-- Separate what was **measured** (from tool runs), **observed** (seen in renders), and **assumed**. Report any skipped or failed probe as a coverage gap instead of a pass.
-- For fixed enumerable QA sweeps (routes, screens, assets, or shaders), prove count-in equals count-out rather than sampling.
+Rank findings by player impact across one unified list: **Blocker** (crash, hard lock, unintended progress loss, broken promised experience), **Suspected blocker** (inferred critical step with a settling check), **High**, **Medium**, and **Polish**. Use [code-audit-checklist.md](code-audit-checklist.md) for the seven silent fault classes (reset, clocks, saves, ways out, rules/numbers, input/feedback, tests).
 
-## 3. Hard Fail Conditions (Block Release)
+## 2. Startup, Loading, and Release Verification Sequence
+
+1. **Clean production build:** Run `bun run build` (request `bun` with `studio_request_permission(kind: "binary", target: "bun")` if missing) with zero TypeScript or bundler errors and relative `base: './'` paths. Strip dev-only flags, menus, and unused records with an allowlist.
+2. **No placeholders and provenance:** Assert every data row (perks, items, levels, achievements) has live behavior and every referenced asset ships in `dist/` with a valid license/provenance record.
+3. **Startup milestones and budgets:** Measure cold and warm starts separately across three milestones: **first visible response** (zero-fetch entry screen), **first responsive control**, and **first playable state**. Track empty-cache bytes separately from CPU construction time; inject missing/delayed asset faults to verify truthful progress, stall recovery, and no duplicate scenes.
+4. **Loopback browser probe (`studio_browser_probe`):** Serve built `dist/` on `http://127.0.0.1:<port>`, capture desktop (`1280x720`, `device_scale_factor: 1`) and mobile (`390x844`, `mobile: true`, `device_scale_factor: 2`), and check zero console errors, exceptions, or failed requests.
+5. **Flicker, frame time, and pixel health:** Pass `burst_frames: 12` (pixel flicker reversals / LOD pops) and `measure_frame_times_ms: 1500` with `target_fps: 60` (`p99_ms`, `1% low FPS`, hitches). Score frames against [release-gates-and-metrics.md](release-gates-and-metrics.md).
+6. **Deterministic bot playtest:** Drive `window.__MEERAI_STUDIO__.step(1/60)` with a fixed `?seed=<n>`, exercise `title -> playing -> paused -> gameover -> title`, and assert matching state hashes across two identical runs.
+7. **Visual baseline and sign-off:** Compare against `studio/renders/baseline/` and file anchored pins (`studio_create_review`) for regressions or blockers. For enumerable sweeps (routes, screens, assets, shaders), prove count-in equals count-out.
+
+## 3. Hard Fail Conditions
 
 - Any uncaught JS exception, rejected promise, or WebGL/WebGPU validation error.
 - Blank canvas, solid-black bloom blackout, or near-zero color entropy on title/hero screen.
-- Missing asset (`404`) when loading from built `dist/` under a sub-path.
+- Missing asset (`404`) when loading built `dist/` under a sub-path.
 - Clipped HUD controls or horizontal scroll overflow on `390x844` mobile viewport.
 - Memory/geometry count climbing across repeated restart cycles.
+- Dev-only shortcut, URL flag, or placeholder row reachable in the release build.
 
-Load `release-gates-and-metrics.md` for canvas-pixel heuristics, static-hosting checks, and sign-off report format.
+## Verification
+
+1. Follow the sequence above and record real command outputs and screenshot paths.
+2. Confirm zero open Blocker review pins and zero unverified claims marked as passing.
+3. Write release notes in plain player outcomes ("The gate reopens after retry"), listing affected modes, required actions, and remaining untested platforms or coverage gaps.
+
+## References
+
+- [code-audit-checklist.md](code-audit-checklist.md) — 7-class code fault pass, evidence labels, severity tier rules, startup loading fault matrix, and ranked audit report format.
+- [release-gates-and-metrics.md](release-gates-and-metrics.md) — canvas-pixel health heuristics, static-hosting checks, visual-regression baselines, and sign-off report template.

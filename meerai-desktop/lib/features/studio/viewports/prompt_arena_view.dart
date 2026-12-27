@@ -289,7 +289,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                               Text(
                                 'TTFT ${out.ttftMs}ms • ${out.inputTokens}/${out.outputTokens} tok • \$${out.costUsd.toStringAsFixed(3)}',
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 11.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),

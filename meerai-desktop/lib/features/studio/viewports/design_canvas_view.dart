@@ -248,7 +248,7 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                           _exported!,
                           style: const TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                           ),
                         ),
                       ],

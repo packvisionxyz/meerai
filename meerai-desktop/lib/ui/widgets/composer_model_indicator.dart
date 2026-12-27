@@ -300,7 +300,7 @@ class ComposerModelLeading extends StatelessWidget {
               ? Text(
                   monogram,
                   style: TextStyle(
-                    fontSize: 9.5,
+                    fontSize: 11.0,
                     fontWeight: FontWeight.w700,
                     height: 1,
                     color: colors.activeAccent,
@@ -461,7 +461,7 @@ class ComposerModelStatusPill extends StatelessWidget {
       child: Text(
         label,
         style: AppTypography.monoStyle(
-          10,
+          11,
           color: fg,
           fontWeight: FontWeight.w500,
           height: 1.2,

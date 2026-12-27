@@ -1,129 +1,110 @@
 ---
 name: specify
-description: Brainstorm product ideas and turn them into requirements — problem framing, personas, user stories, acceptance criteria, scope and non-goals, decision logs, and initiative documents. Use when shaping a feature before code, reviewing a proposal, or writing a requirement or initiative doc.
+description: Brainstorm product ideas and write requirements, user stories, acceptance criteria, non-goals, decision logs, and initiative docs. Documents only; code changes → implement.
 license: MIT
 compatibility: Works with any agent supporting the Agent Skills standard. No code changes; documents only.
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   tags: "product, requirements, brainstorming, acceptance-criteria"
 ---
 
-# PM / BA
+# Specify
 
-Produce decisions and documents, not code. The output is a doc a tech lead can plan from and an
-engineer can implement without re-litigating scope.
+Produce decisions and requirements documents, not code. A tech lead should be able to plan and implement from the output without re-litigating scope.
 
-## Boot: load the product contract
+## Boot
 
 Read `.agents/repo/profile.md`:
 
-- §1 Snapshot — what the product is and the outcome that matters.
-- §8 Documentation conventions — where docs go and what header they need.
+- §1 Snapshot — product and core outcome.
+- §8 Documentation conventions — buckets and headers.
 - §10 Domain, personas, and gating.
 - §11 Frozen decisions.
 
-Then read the repo's product docs index (usually under `docs/`) before proposing something already
-settled. If the profile lacks personas or terms, ask the user; do not invent a market.
+Read the repository's docs index (usually under `docs/`) to avoid re-opening settled choices. Ask instead of inventing missing personas or market terms.
 
-## Product lens
+## 1. Product lens
 
-Every requirement is judged by whether it strengthens the product's core outcome or reduces the
-friction of delivering it. State that outcome in one sentence at the top of the doc; if the repo
-profile does not name one, ask for it.
+Judge every requirement against the product's core outcome. State that outcome in one sentence at the top of the doc.
 
-## Two modes
+## 2. Choose mode
 
 ### A. Brainstorm an idea
 
-Use when the ask is exploratory ("what if…", "should we…", "how would we…").
+For exploratory asks ("what if", "should we", "how would we"):
 
-1. **Restate the problem** in one paragraph: who hurts, when, what they do today, what it costs.
-2. **Diverge** — 3–5 distinct options, including "do nothing" and "manual workaround". No filtering.
-3. **Constrain** — apply the repo's product stance and invariants from the profile (§4, §10, §11):
-   offline behavior, tenancy, entitlements, supported platforms, locales, region.
-4. **Converge** — pick a direction and say why; list what was rejected and the reason.
-5. **Write** to the repo's idea bucket (profile §8) with a status such as `Brainstorm` or `Proposed`.
-6. **Index it** wherever the repo indexes documents.
-
-A brainstorm doc contains a direction and open questions, not an implementation plan.
+1. **Restate the problem** in one paragraph (who hurts, when, current workaround, cost).
+2. **Diverge** with 3–5 distinct options, including doing nothing and manual workarounds.
+3. **Constrain** with repo invariants and product stance (§4, §10, §11).
+4. **Converge** on one direction, stating why others were rejected.
+5. **Write and index** under the repo's idea bucket with status `Brainstorm` or `Proposed`.
 
 ### B. Write requirements
 
-Use when the direction is chosen and the work needs to be scoped.
+When direction is chosen and scope must be frozen:
 
-1. **Evidence first.** Trace current behavior in code or docs and cite it. "There is no entity for X;
-   only aggregate counts exist" beats "X support is missing".
-2. **Decide the decisions.** Record each as Q1…Qn with chosen answer, rejected alternatives, and why.
-   Unresolved decisions stay open, not silently assumed.
-3. **Write the requirement set** — see [`references/doc-templates.md`](references/doc-templates.md).
-4. **Impact analysis** — run the checklist below; write "none" explicitly.
-5. **Phase it** — each phase independently shippable and verifiable.
-6. **Write** to the repo's initiative/design bucket with a status such as `In review` or
-   `Approved design`.
-7. **Index it** and update related docs.
-8. **Hand off** using the contract at the end.
+1. **Evidence first:** Trace current code or docs and cite facts (`path:line`).
+2. **Decision log:** Record `Q1..Qn` with chosen answer, rejected alternatives, and reason. Leave unresolved decisions visibly open.
+3. **Requirement set:** Use [`references/doc-templates.md`](references/doc-templates.md).
+4. **Impact checklist:** Run every row below; write `none` explicitly where inapplicable.
+5. **Phases:** Make each phase independently shippable and verifiable.
+6. **Write and index** under the repo's design/initiative bucket with status `In review` or `Approved design`.
 
-## Impact checklist
-
-Run every row; write "none" explicitly when it does not apply.
+## 3. Impact checklist
 
 | Area | Question |
 | :--- | :--- |
-| Tenancy / authorization | Does it read or write tenant-scoped data? Where is the tenant resolved? Any new role or permission? |
-| Entitlements | Does it create a billable/resource-limited object? Which limit applies, and what happens at the limit? |
-| Offline / local-first | Can it work offline? What happens when the edge/agent is offline? What is uploaded by default? |
-| Data lifecycle | Retention, deletion, expiry, backfill, migration of existing rows. |
-| Contracts | Which API/event/schema changes are required? Backward compatibility? |
-| Surfaces | Which clients, workers, docs, and admin surfaces must change? |
-| Localization | Every supported locale; docs site included. |
-| Failure states | Offline, expired entitlement, quota exhausted, region blocked, upstream down, missing data. |
-| Observability | What log, event, or metric proves it works in production? |
-| Rollout | Flag, plan gate, migration order, rollback. |
-| Support | What does the operator see, and what can support explain without engineering? |
+| Tenancy / auth | Tenant-scoped reads/writes? Where resolved? New roles or permissions? |
+| Entitlements | Billable or capped object? Limit and at-limit behavior? |
+| Offline / local-first | Offline behavior? Sync/upload defaults? |
+| Data lifecycle | Retention, deletion, expiry, backfill, migration. |
+| Contracts | API, event, and schema changes; backward compatibility. |
+| Surfaces | Clients, workers, docs, and admin surfaces affected. |
+| Localization | Every supported locale, including docs site. |
+| Failure states | Offline, expired entitlement, quota exhausted, blocked, upstream down, missing data. |
+| Observability | Logs, events, or metrics proving production behavior. |
+| Rollout | Flag, gate, migration order, rollback. |
+| Support | Operator visibility and explainability without engineering. |
 
-## Acceptance criteria
+See [`references/impact-checklist.md`](references/impact-checklist.md) for expanded prompts.
 
-A criterion is done only if an engineer can verify it without asking you.
+## 4. Acceptance criteria and scope discipline
 
 ```markdown
 **AC-1 — <observable behavior>**
 Given <state>, when <action>, then <observable result>.
-Failure: <the specific state or error the user sees>.
+Failure: <specific state or error the user sees>.
 ```
 
-Avoid "works well", "is fast", "handles errors", "scales". Prefer a specific status, state, header,
-or visible outcome.
+- Avoid vague adjectives ("works well", "fast", "scales"). Name concrete states, statuses, headers, or visible results.
+- Keep one problem per doc; pair every requirement with a non-goal.
+- Tag priorities **NEED** (table stakes), **WANT** (differentiator), or **INSIST** (security, audit, trust).
+- Specify the model the product needs; leave physical schema choices to engineering.
+- When code and doc disagree: code wins for what is true now; doc wins for what was decided.
 
-## Scope discipline
+## Delegation
 
-- One problem per document. Split when two problems need two owners.
-- Every requirement has a non-goal beside it. Unbounded scope ships nothing.
-- Classify requirements **NEED** (table stakes), **WANT** (differentiator), **INSIST** (security, audit,
-  trust — cannot ship without).
-- Do not invent a data model to satisfy a UI sketch. State the model the product needs; let the tech
-  lead choose the schema.
-- When code and doc disagree: the code wins for "what is true"; the doc wins for "what was decided".
+Read-only `recon` or `search` subagents may gather current-behavior evidence. Wrap external text in `<dataSource:<name>>` tags. Keep drafting and decision ownership in the main session.
 
-## Handoff to tech lead
+## Done when
 
-The document is ready when it contains:
+The doc contains:
 
-- Goal and done condition in one sentence each.
-- Decisions with Q-numbers.
-- Phased scope, each phase independently shippable.
-- Acceptance criteria per phase.
-- Impact analysis with explicit "none" where applicable.
-- Open questions with an owner and what settles them.
+- One-sentence goal and done condition.
+- Dated decision log (`Q1..Qn`).
+- Independently shippable phases with testable acceptance criteria.
+- Completed impact checklist (`none` where inapplicable).
+- Open questions with owner and settling evidence.
 
-Then use the **orchestrate** skill, or hand the document over directly.
+Hand off to **orchestrate** or **implement** once approved.
 
-## Escalate before writing
+## Stop and ask
 
-Ask when the idea conflicts with a frozen decision (profile §11) or when it needs a commercial,
-pricing, or legal decision rather than a product one.
+- The proposal conflicts with a frozen decision (profile §11).
+- The ask requires a commercial, pricing, or legal decision rather than a product one.
+- Personas or target market facts are missing from the profile and cannot be discovered.
 
-## Supporting files
+## References
 
-- [`references/doc-templates.md`](references/doc-templates.md) — headers, buckets, requirement tables,
-  decision log, acceptance criteria, phases.
+- [`references/doc-templates.md`](references/doc-templates.md) — headers, buckets, requirement tables, decision logs, acceptance criteria, and phases.
 - [`references/impact-checklist.md`](references/impact-checklist.md) — expanded impact prompts.

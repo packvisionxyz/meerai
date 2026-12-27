@@ -413,6 +413,16 @@ void main() {
     );
     expect(drawerTabBar.color, Colors.transparent);
     expect(drawerTabBar.decoration, isNull);
+    expect(find.byKey(const Key('drawer-quick-actions-row')), findsOneWidget);
+    expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
+    final quickRect = tester.getRect(
+      find.byKey(const Key('drawer-quick-actions-row')),
+    );
+    final stripRect = tester.getRect(
+      find.byKey(const Key('drawer-tab-strip-row')),
+    );
+    expect(stripRect.top, greaterThanOrEqualTo(quickRect.bottom));
+    expect(stripRect.width, equals(quickRect.width));
     expect(find.byKey(const Key('diff-file-README.md')), findsOneWidget);
     await tester.tap(find.byKey(const Key('diff-file-src/main.rs')));
     await tester.pump();

@@ -86,7 +86,7 @@ case "${UNAME_S}" in
       "${HOME}/.local/share/applications" \
       "${HOME}/.local/share/icons/hicolor/256x256/apps"
     ln -sf "${DEST_DIR}/meerai_desktop" "${HOME}/.local/bin/meerai-desktop"
-    cp "${ROOT_DIR}/assets/tray/tray_running.png" \
+    cp "${ROOT_DIR}/assets/app_icon.png" \
       "${HOME}/.local/share/icons/hicolor/256x256/apps/meerai-desktop.png"
     sed "s|^Exec=.*|Exec=${DEST_DIR}/meerai_desktop|" \
       "${ROOT_DIR}/packaging/linux/meerai-desktop.desktop" \

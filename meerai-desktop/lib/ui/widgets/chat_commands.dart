@@ -606,7 +606,7 @@ Future<void> showChatHelpDialog(
                     child: Text(
                       entry.key.toUpperCase(),
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.6,
                         color: colors.mutedForeground,
@@ -662,7 +662,7 @@ Future<void> showChatHelpDialog(
                     child: Text(
                       'DISCOVERED SKILLS',
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.6,
                         color: colors.mutedForeground,

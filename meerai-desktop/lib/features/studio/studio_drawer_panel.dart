@@ -14,6 +14,7 @@ import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/tabbed_drawer_shell.dart';
 import 'drawer/studio_project_tab.dart';
 import 'drawer/studio_review_tab.dart';
+import 'drawer/studio_runs_tab.dart';
 import 'viewports/worker_jobs_view.dart';
 
 enum StudioDrawerTab {
@@ -21,6 +22,7 @@ enum StudioDrawerTab {
   review('Review', Icons.inbox_outlined),
   files('Files', Icons.folder_outlined),
   workers('Workers & Models', Icons.groups_outlined),
+  runs('Worker Runs', Icons.play_circle_outline),
   project('Project', Icons.workspaces_outlined),
   terminal('Terminal', Icons.terminal);
 
@@ -41,7 +43,7 @@ class StudioRightTabInstance {
   final String title;
 }
 
-enum _StudioMoreChoice { review, files, workers, project, newTerminal }
+enum _StudioMoreChoice { review, files, workers, runs, project, newTerminal }
 
 class StudioDrawerPanel extends StatefulWidget {
   const StudioDrawerPanel({
@@ -242,8 +244,15 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           tileKey: const Key('studio-launcher-open-workers'),
           icon: Icons.groups_outlined,
           title: 'Workers & Models',
-          subtitle: 'Configure roles, models, and monitor active jobs.',
+          subtitle: 'Configure specialist roles, models, and spend caps.',
           onTap: () => widget.onOpenKind(StudioDrawerTab.workers),
+        ),
+        DrawerLauncherAction(
+          tileKey: const Key('studio-launcher-open-runs'),
+          icon: Icons.play_circle_outline,
+          title: 'Worker Runs',
+          subtitle: 'Monitor background worker runs, task outputs, and logs.',
+          onTap: () => widget.onOpenKind(StudioDrawerTab.runs),
         ),
         DrawerLauncherAction(
           tileKey: const Key('studio-launcher-open-project'),
@@ -357,10 +366,18 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           project: widget.project,
           manifest: widget.manifest,
           showLaunchpad: false,
+          showJobs: false,
           onOpenStudioDefaults: widget.onOpenStudioDefaults,
           onOpenProviders: widget.onOpenProviders,
           onOpenMcpVault: widget.onOpenMcpVault,
         ),
+      ),
+      StudioDrawerTab.runs => StudioRunsDrawerTab(
+        client: widget.client,
+        project: widget.project,
+        refreshRevision: widget.refreshRevision,
+        onOpenBoard: widget.onOpenBoard,
+        onOpenWorkers: () => widget.onOpenKind(StudioDrawerTab.workers),
       ),
       StudioDrawerTab.project => StudioProjectDrawerTab(
         client: widget.client,
@@ -438,6 +455,14 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
             onPressed: () => widget.onOpenKind(StudioDrawerTab.workers),
           ),
           DrawerTabIconButton(
+            buttonKey: const Key('studio-drawer-tab-runs'),
+            tooltip: 'Worker Runs',
+            icon: Icons.play_circle_outline,
+            iconSize: 14.5,
+            active: active?.kind == StudioDrawerTab.runs,
+            onPressed: () => widget.onOpenKind(StudioDrawerTab.runs),
+          ),
+          DrawerTabIconButton(
             buttonKey: const Key('studio-drawer-tab-project'),
             tooltip: 'Project',
             icon: Icons.workspaces_outlined,
@@ -465,6 +490,8 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
                 widget.onOpenKind(StudioDrawerTab.files);
               case _StudioMoreChoice.workers:
                 widget.onOpenKind(StudioDrawerTab.workers);
+              case _StudioMoreChoice.runs:
+                widget.onOpenKind(StudioDrawerTab.runs);
               case _StudioMoreChoice.project:
                 widget.onOpenKind(StudioDrawerTab.project);
               case _StudioMoreChoice.newTerminal:
@@ -490,6 +517,11 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
               value: _StudioMoreChoice.workers,
               label: 'Workers & Models',
               selected: active?.kind == StudioDrawerTab.workers,
+            ),
+            MenuItem(
+              value: _StudioMoreChoice.runs,
+              label: 'Worker Runs',
+              selected: active?.kind == StudioDrawerTab.runs,
             ),
             MenuItem(
               value: _StudioMoreChoice.project,

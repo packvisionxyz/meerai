@@ -2094,6 +2094,30 @@ class StudioApiClient
     return (started: started, queued: queued, skipped: skipped);
   }
 
+  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  orchestrateTodoChangeRequests(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/orchestrate-todo',
+        body: const {},
+      ),
+      'orchestrateTodoChangeRequests',
+    );
+    final started = (json['started'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StudioChangeRequestInfo.fromJson)
+        .toList(growable: false);
+    final queued = (json['queued'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .map(StudioChangeRequestInfo.fromJson)
+        .toList(growable: false);
+    final skipped = (json['skipped'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString())
+        .toList(growable: false);
+    return (started: started, queued: queued, skipped: skipped);
+  }
+
   Future<StudioCrDiffInfo> diffChangeRequest(
     String projectId,
     String crId, {
@@ -4482,10 +4506,18 @@ class StudioJobInfo {
     return null;
   }
 
-  String? get subtaskId {
-    final value = _decodedParams?['subtaskId']?.toString().trim();
+  String? _trimmedParam(String key) {
+    final value = _decodedParams?[key]?.toString().trim();
     return (value == null || value.isEmpty) ? null : value;
   }
+
+  String? get changeRequestId => _trimmedParam('changeRequestId');
+  String? get changeRequestTitle => _trimmedParam('changeRequestTitle');
+  String? get changeRequestIssueKey => _trimmedParam('changeRequestIssueKey');
+  String? get subtaskId => _trimmedParam('subtaskId');
+  String? get subtaskTitle => _trimmedParam('subtaskTitle');
+  String? get subtaskKind => _trimmedParam('subtaskKind');
+  String? get assistantOutput => _trimmedParam('assistantOutput');
 
   List<StudioCrLogEntryInfo> get embeddedLogs {
     final raw = _decodedParams?['logs'];
@@ -5178,7 +5210,7 @@ class StudioNeedsReviewChangeRequestInfo {
       issueKey: json['issueKey']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
       status: json['status']?.toString() ?? 'in_review',
-      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      executionMode: json['executionMode']?.toString() ?? 'auto',
       reviewRound: (json['reviewRound'] as num?)?.toInt() ?? 0,
       maxReviewRounds: (json['maxReviewRounds'] as num?)?.toInt() ?? 3,
       reviewerRunning: json['reviewerRunning'] == true,
@@ -5791,7 +5823,7 @@ class StudioChangeRequestInfo {
       assignee: json['assignee']?.toString(),
       columnId: json['columnId']?.toString(),
       origin: json['origin']?.toString() ?? 'operator',
-      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      executionMode: json['executionMode']?.toString() ?? 'auto',
       worktreePath: json['worktreePath']?.toString(),
       baseCheckpointId: json['baseCheckpointId']?.toString(),
       headCheckpointId: json['headCheckpointId']?.toString(),
@@ -5959,7 +5991,7 @@ class StudioCrDiffInfo {
   factory StudioCrDiffInfo.fromJson(Map<String, dynamic> json) {
     return StudioCrDiffInfo(
       changeRequestId: json['changeRequestId']?.toString() ?? '',
-      executionMode: json['executionMode']?.toString() ?? 'checkpoint_direct',
+      executionMode: json['executionMode']?.toString() ?? 'auto',
       worktreePath: json['worktreePath']?.toString(),
       filesChanged: (json['filesChanged'] as num?)?.toInt() ?? 0,
       files: (json['files'] as List<dynamic>? ?? const [])

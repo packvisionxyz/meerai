@@ -243,7 +243,7 @@ class _PhysicsCanvasPainter extends CustomPainter {
         canvas.drawRect(rect, stroke);
       }
       final tp = TextPainter(
-        text: TextSpan(text: id, style: TextStyle(fontSize: 10, color: textColor)),
+        text: TextSpan(text: id, style: TextStyle(fontSize: 11, color: textColor)),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 6, sy - 6));

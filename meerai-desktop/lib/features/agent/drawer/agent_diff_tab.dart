@@ -740,7 +740,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                     Text(
                       '+${cached.additions}',
                       style: AppTypography.monoStyle(
-                        10.5,
+                        11.5,
                         color: colors.successText,
                       ),
                     ),
@@ -748,7 +748,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                     Text(
                       '-${cached.deletions}',
                       style: AppTypography.monoStyle(
-                        10.5,
+                        11.5,
                         color: colors.destructiveText,
                       ),
                     ),

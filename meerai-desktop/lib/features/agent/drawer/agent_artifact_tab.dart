@@ -855,7 +855,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                   child: Text(
                     '$unresolvedCount/${comments.length}',
                     style: AppTypography.monoStyle(
-                      10.5,
+                      11.5,
                       color: colors.mutedForeground,
                       height: 1.2,
                     ),
@@ -1119,7 +1119,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 Text(
                   _formatTimestamp(comment.createdAtMs),
                   style: AppTypography.monoStyle(
-                    10.5,
+                    11.5,
                     color: colors.mutedForeground,
                   ),
                 ),

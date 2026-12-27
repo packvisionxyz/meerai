@@ -229,7 +229,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                         child: Text(
                           label.toUpperCase(),
                           style: TextStyle(
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                             letterSpacing: 0.7,
                             color: colors.mutedForeground,
@@ -470,7 +470,7 @@ class _ModulePill extends StatelessWidget {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 10,
+          fontSize: 11,
           fontWeight: FontWeight.w500,
           color: muted ? colors.mutedForeground : colors.foreground,
         ),

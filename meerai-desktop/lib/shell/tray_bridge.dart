@@ -62,6 +62,7 @@ class TrayBridge {
     _trayIcon = TrayIcon.create();
     final tray = _trayIcon;
     if (tray != null) {
+      tray.isIconTemplate = true;
       tray.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
       _trayListenerId = tray.addListener(_onTrayEvent);
       tray.setVisible(true);
@@ -176,7 +177,7 @@ class TrayBridge {
     final status = controller.status;
     if (force || _lastIconStatus != status) {
       _lastIconStatus = status;
-      tray.icon = ImageAsset.fromAsset(_iconAssetFor(status));
+      tray.icon = ImageAsset.fromAsset(iconAssetForStatus(status));
     }
 
     final pluginActions = pluginManager?.buildEnabledTrayActions() ?? const [];
@@ -206,19 +207,19 @@ class TrayBridge {
     tray.setContextMenu(_buildMenu());
   }
 
-  String _iconAssetFor(DaemonStatus status) {
-    final ext = Platform.isWindows ? 'ico' : 'png';
+  @visibleForTesting
+  static String iconAssetForStatus(DaemonStatus status) {
     switch (status) {
       case DaemonStatus.stopped:
-        return 'assets/tray/tray_stopped.$ext';
+        return 'assets/tray/tray_stopped.png';
       case DaemonStatus.starting:
-        return 'assets/tray/tray_starting.$ext';
+        return 'assets/tray/tray_starting.png';
       case DaemonStatus.running:
-        return 'assets/tray/tray_running.$ext';
+        return 'assets/tray/tray_running.png';
       case DaemonStatus.runningNeedsAttention:
-        return 'assets/tray/tray_attention.$ext';
+        return 'assets/tray/tray_attention.png';
       case DaemonStatus.error:
-        return 'assets/tray/tray_error.$ext';
+        return 'assets/tray/tray_error.png';
     }
   }
 

@@ -1338,7 +1338,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                       child: Text(
                                         m.loadState!,
                                         style: AppTypography.monoStyle(
-                                          10.5,
+                                          11.5,
                                           color: m.loadState == 'loaded'
                                               ? colors.success
                                               : colors.mutedForeground,

@@ -1,4 +1,4 @@
-# `three-gpu-pathtracer` Setup & Convergence Guide
+# `three-gpu-pathtracer` Setup and Convergence Guide
 
 ## 1. Targeted Update Lifecycle
 

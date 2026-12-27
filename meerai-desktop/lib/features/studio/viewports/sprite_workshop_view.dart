@@ -298,7 +298,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                           _packed!.libgdxAtlas,
                           style: const TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                           ),
                         ),
                       ] else

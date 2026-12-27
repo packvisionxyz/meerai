@@ -1,132 +1,109 @@
 ---
 name: implement
-description: Implement or change code in any layer of a repository — transport, domain, persistence, background workers, client data, UI, or configuration. Use when writing a feature, fixing a bug, adding an endpoint, migration, command, route, query, or component.
+description: Implement features, bug fixes, endpoints, migrations, commands, routes, queries, or UI components in any layer. Codebase questions → investigate; CI/IaC → deliver; PR/diff review → review.
 license: MIT
 compatibility: Works with any agent supporting the Agent Skills standard. Subagent delegation is optional; run inline when the harness has no subagents.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   tags: "implementation, backend, frontend, testing"
 ---
 
-# Coding
+# Implement
 
-Implement the smallest correct change that satisfies the request, in the layer that owns it.
+Write the smallest correct change that satisfies the request in the layer that owns it.
 
-## Boot: load the repository contract
+## Boot
 
 Read `.agents/repo/profile.md` first:
 
 - §3 Commands — what to run.
 - §4 Invariants — what must not break.
-- §5 Patterns — the canonical implementation to mirror.
-- §6 Generated paths — what never to edit.
-- §7 Verification — the gate for each area.
+- §5 Patterns — canonical implementations to mirror.
+- §6 Generated paths — regenerate, never hand-edit.
+- §7 Verification — area gates.
 
-If the profile is missing, derive the same facts from the nearest agent rules, manifests, and CI
-before editing. Do not invent a command.
+If the profile is missing, derive those facts from the nearest rules file, manifests, and CI before editing.
 
-## Non-negotiables
+## 1. Non-negotiables
 
-1. Read the owning rules before editing, not after.
-2. Find the existing helper, pattern, or query first. Duplicate once before generalizing.
-3. Never touch generated or vendored output; regenerate it.
-4. Every changed line must be explainable by the task. No opportunistic refactors or reformatting.
-5. Prove Done with a command, not a claim.
+1. Read the owning rules before editing.
+2. Reuse existing helpers, patterns, and queries; duplicate once before generalizing.
+3. Regenerate generated or vendored output; never hand-edit it.
+4. Keep every changed line tied to the task. Skip opportunistic refactors and reformatting.
+5. Prove completion with real command output, not a claim.
 
-## Step 0 — frame the change
+## 2. Frame the change
 
-- What is the done condition? Which command or observable behavior proves it?
-- Which module owns it? Is a contract changing (schema, API, event, IPC, config)?
-- Is there an existing implementation to extend? Search before writing.
-- What is the blast radius? Other callers, generated mirrors, tests, config, docs.
-- If two interpretations are plausible, ask. A wrong assumption costs more than a question.
+- State the done condition and the command or observation that proves it.
+- Identify the owning module and whether a shared contract changes (schema, API, event, IPC, config).
+- Search for existing implementations and callers (blast radius: mirrors, tests, config, docs).
+- Ask only when two interpretations produce materially different work; otherwise state assumptions and proceed.
 
-## Step 1 — choose the recipe
+## 3. Choose the recipe
 
-| Change | Read |
+| Change | Reference |
 | :--- | :--- |
-| Transport endpoint, request validation, auth wiring | [`references/change-recipes.md`](references/change-recipes.md) § Transport |
-| Business rule, state machine, transaction boundary | § Domain |
+| Transport endpoint, validation, auth wiring | [`references/change-recipes.md`](references/change-recipes.md) § Transport |
+| Business rule, state machine, transaction | § Domain |
 | Schema, migration, query, generated data layer | § Persistence |
-| Background worker, queue consumer, child process | § Background |
+| Background worker, queue consumer, subprocess | § Background |
 | Client cache, route loader, local state | § Client data |
 | Component, form, styling, copy, accessibility | § UI |
-| Configuration, feature flag, environment variable | § Configuration |
+| Configuration, feature flag, env var | § Configuration |
 
-The profile's §5 tells you which existing implementation is canonical for each layer. Mirror it.
+Mirror the canonical sibling listed in profile §5.
 
-## Step 2 — contract first
+## 4. Contract first
 
-When a change crosses a boundary, land the contract before the implementations:
+When a change crosses a boundary, land the layers in order:
 
-1. Schema / proto / message / event / IPC shape.
-2. Regenerate the derived code.
+1. Schema, proto, message, event, or IPC shape.
+2. Regenerated derived code.
 3. Server or producer.
 4. Clients and consumers.
 5. Tests at each level.
 
-Never renumber or retype an existing contract field; mark removals deprecated/reserved. Never edit a
-committed migration. See the profile §4.
+Never renumber or retype an existing contract field; mark removals deprecated or reserved. Never edit a committed migration.
 
-## Step 3 — delegate when it helps
+## Delegation
 
-Small change: implement inline. Multi-area change: decompose by **disjoint file sets**, then delegate.
-
-Default behavior: if the change touches more than one layer, or more than roughly three files, split
-it into workstreams and use implementer subagents.
+Work inline for small changes. Split multi-area changes by **disjoint file sets**:
 
 | Situation | Pattern |
 | :--- | :--- |
 | One file or one layer | Inline |
-| Two disjoint areas | Two implementer subagents in parallel |
+| Two disjoint areas | Parallel `implementer` subagents |
 | Contract + server + client | Contract first, then sequential implementers |
-| Several writes finished | One verifier subagent after all writes stop |
+| Multiple writes finished | One `verifier` subagent after all writes stop |
 
-Briefs:
+Rules: one writer per file/contract/generated output; wrap external text in `<dataSource:<name>>` tags; run the gate yourself before reporting; never delegate commits, pushes, deploys, or destructive git commands.
 
-- [`implementer`](../../../.meerai/agents/implementer.md)
-- [`verifier`](../../../.meerai/agents/verifier.md)
+## 5. Verify and report
 
-Rules:
+Run the narrowest check first, then the area gate from profile §7. See [`references/verification.md`](references/verification.md). Report command, exit status, and failing text verbatim; never skip, weaken, or delete a check to pass.
 
-- Never run two writers on the same file, group, generated output, or shared contract file.
-- The contract is frozen before parallel work starts.
-- A subagent's "done" is a claim; run the gate yourself before reporting.
-- Do not delegate commits, pushes, deploys, or destructive git operations.
+## Done when
 
-## Step 4 — verify
-
-Run the narrowest check first, then the area gate from the profile §7. If the profile has no matrix,
-find the authoritative commands in the manifests and CI.
-
-Report real output: command, exit status, and failing text when it fails. Never skip, weaken, or delete
-a check to pass.
-
-See [`references/verification.md`](references/verification.md).
-
-## Step 5 — done checklist
-
-- [ ] Owning rules followed; no rule widened to make the change fit.
+- [ ] Owning rules followed without widening them.
 - [ ] Existing pattern reused; no speculative abstraction.
-- [ ] No generated file edited; codegen re-run if a contract changed.
-- [ ] Tests added at the level the layer requires.
-- [ ] Every user-facing string localized in every supported locale.
-- [ ] Accessibility and stable test hooks added for new UI.
-- [ ] Every new effect, loop, socket, process, or subscription has cleanup.
+- [ ] Generated files untouched except via regeneration.
+- [ ] Required tests added for changed behavior.
+- [ ] User-facing strings localized and new UI accessible with stable test hooks (where applicable).
+- [ ] Cleanup added for new effects, loops, sockets, processes, and subscriptions.
 - [ ] Errors mapped and wrapped; no raw internal cause on the wire.
-- [ ] The area gate passes; output reported.
-- [ ] No unrelated edits left in the diff.
+- [ ] Area gate passes with real output reported.
+- [ ] Diff contains only task-related edits.
 
-## Stop and ask when
+## Stop and ask
 
-- The change would alter a decision the profile §11 marks as frozen.
-- The change touches production infrastructure, secrets, or a deploy pipeline (hand to **deliver**).
-- Two packages need different shapes of the same contract and neither is canonical.
-- A failure exists before your change; report it rather than masking it.
+- The change alters a frozen decision (profile §11) or shared trust boundary.
+- The change touches production infra, secrets, or deploy pipelines (hand off to **deliver**).
+- Two packages disagree on a shared contract with no canonical owner.
+- A pre-existing failure blocks verification (report it instead of masking it).
 
-## Supporting files
+## References
 
-- [`references/change-recipes.md`](references/change-recipes.md) — what to check in each layer.
+- [`references/change-recipes.md`](references/change-recipes.md) — per-layer implementation checks.
 - [`references/verification.md`](references/verification.md) — finding and reporting the real gate.
-- [`implementer`](../../../.meerai/agents/implementer.md) — implementation subagent.
-- [`verifier`](../../../.meerai/agents/verifier.md) — verification subagent.
+- [`implementer`](../../../.meerai/agents/implementer.md) — bounded implementation subagent.
+- [`verifier`](../../../.meerai/agents/verifier.md) — post-change verification subagent.

@@ -6,99 +6,76 @@ from pathlib import Path
 import struct
 import zlib
 
-SIZE = 32
+SIZE = 72
+SAMPLES = 4
+
+_MARK_RECTS = (
+    (6.0, 12.0, 18.0, 60.0),
+    (54.0, 12.0, 66.0, 60.0),
+    (18.0, 24.0, 30.0, 36.0),
+    (42.0, 24.0, 54.0, 36.0),
+    (30.0, 36.0, 42.0, 48.0),
+)
 
 
-def blend(dst: tuple[int, int, int, int], src: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-    sr, sg, sb, sa = src
-    dr, dg, db, da = dst
-    if sa == 0:
-        return dst
-    if sa == 255:
-        return src
-    sa_f = sa / 255.0
-    da_f = da / 255.0
-    out_a = sa_f + da_f * (1.0 - sa_f)
-    if out_a <= 0:
-        return (0, 0, 0, 0)
-    r = (sr * sa_f + dr * da_f * (1.0 - sa_f)) / out_a
-    g = (sg * sa_f + dg * da_f * (1.0 - sa_f)) / out_a
-    b = (sb * sa_f + db * da_f * (1.0 - sa_f)) / out_a
-    return (int(round(r)), int(round(g)), int(round(b)), int(round(out_a * 255.0)))
+def _in_rect(x: float, y: float, r: tuple[float, float, float, float]) -> bool:
+    return r[0] <= x < r[2] and r[1] <= y < r[3]
 
 
-def draw_icon(dot_color: tuple[int, int, int], attention_ring: bool = False) -> bytes:
-    pixels = [[(0, 0, 0, 0) for _ in range(SIZE)] for _ in range(SIZE)]
+def _in_mark(x: float, y: float) -> bool:
+    return any(_in_rect(x, y, rect) for rect in _MARK_RECTS)
 
-    def put_aa(x: int, y: int, color: tuple[int, int, int], alpha_scale: float) -> None:
-        if 0 <= x < SIZE and 0 <= y < SIZE and alpha_scale > 0:
-            a = max(0, min(255, int(round(alpha_scale * 255.0))))
-            pixels[y][x] = blend(pixels[y][x], (color[0], color[1], color[2], a))
 
-    # Rounded square badge
-    bg = (31, 35, 40)
-    border = (86, 95, 107)
-    cx, cy = 15.5, 15.5
-    half = 12.0
-    radius = 5.0
-    for y in range(SIZE):
-        for x in range(SIZE):
-            dx = max(abs(x - cx) - (half - radius), 0.0)
-            dy = max(abs(y - cy) - (half - radius), 0.0)
-            dist = math.hypot(dx, dy) - radius
-            if dist <= 0.75:
-                alpha = max(0.0, min(1.0, 0.75 - dist))
-                color = border if dist > -1.1 else bg
-                put_aa(x, y, color, alpha)
+def _sample_alpha(x: float, y: float, variant: str) -> float:
+    base_alpha = {
+        "tray_running": 1.0,
+        "tray_stopped": 0.42,
+        "tray_starting": 0.70,
+        "tray_attention": 1.0,
+        "tray_error": 1.0,
+    }[variant]
 
-    # Stylized "M" glyph
-    glyph = (238, 241, 244)
-    strokes = [
-        ((9.5, 21.0), (9.5, 10.5)),
-        ((9.5, 10.5), (15.5, 17.0)),
-        ((15.5, 17.0), (21.5, 10.5)),
-        ((21.5, 10.5), (21.5, 21.0)),
-    ]
-    for y in range(SIZE):
-        for x in range(SIZE):
-            min_d = 99.0
-            for (x1, y1), (x2, y2) in strokes:
-                vx, vy = x2 - x1, y2 - y1
-                wx, wy = x - x1, y - y1
-                denom = vx * vx + vy * vy
-                t = max(0.0, min(1.0, (wx * vx + wy * vy) / denom)) if denom > 0 else 0.0
-                px, py = x1 + t * vx, y1 + t * vy
-                min_d = min(min_d, math.hypot(x - px, y - py))
-            if min_d <= 1.85:
-                alpha = max(0.0, min(1.0, 1.85 - min_d))
-                put_aa(x, y, glyph, alpha)
+    a = base_alpha if _in_mark(x, y) else 0.0
 
-    # Status dot at bottom-right
-    dot_x, dot_y = 24.5, 24.5
-    dot_r = 5.0
-    if attention_ring:
-        ring_r = 6.6
-        for y in range(SIZE):
-            for x in range(SIZE):
-                d = math.hypot(x - dot_x, y - dot_y)
-                if abs(d - ring_r) <= 1.2:
-                    put_aa(x, y, (245, 185, 66), max(0.0, min(1.0, 1.2 - abs(d - ring_r))))
+    if variant == "tray_starting":
+        d = math.hypot(x - 58.0, y - 58.0)
+        if d <= 12.5:
+            a = 0.0
+        if d <= 8.5:
+            a = 1.0
+    elif variant == "tray_attention":
+        d = math.hypot(x - 60.0, y - 12.0)
+        if d <= 13.0:
+            a = 0.0
+        if d <= 9.0:
+            a = 1.0
+    elif variant == "tray_error":
+        d = math.hypot(x - 57.0, y - 57.0)
+        if d <= 15.0:
+            a = 0.0
+        if d <= 11.5:
+            in_bar = _in_rect(x, y, (55.2, 50.0, 58.8, 58.2))
+            in_dot = _in_rect(x, y, (55.2, 60.6, 58.8, 64.0))
+            a = 0.0 if (in_bar or in_dot) else 1.0
 
-    for y in range(SIZE):
-        for x in range(SIZE):
-            d = math.hypot(x - dot_x, y - dot_y)
-            if d <= dot_r + 1.4:
-                if d > dot_r:
-                    alpha = max(0.0, min(1.0, dot_r + 1.4 - d))
-                    put_aa(x, y, (22, 24, 28), alpha)
-                else:
-                    put_aa(x, y, dot_color, 1.0)
+    return a
 
+
+def draw_icon(variant: str) -> bytes:
+    inv_s = 1.0 / SAMPLES
+    inv_n2 = 1.0 / (SAMPLES * SAMPLES)
     raw = bytearray()
-    for row in pixels:
+    for y in range(SIZE):
         raw.append(0)
-        for r, g, b, a in row:
-            raw.extend((r, g, b, a))
+        for x in range(SIZE):
+            acc_a = 0.0
+            for sy in range(SAMPLES):
+                py = y + (sy + 0.5) * inv_s
+                for sx in range(SAMPLES):
+                    px = x + (sx + 0.5) * inv_s
+                    acc_a += _sample_alpha(px, py, variant)
+            a_byte = max(0, min(255, int(round(acc_a * inv_n2 * 255.0))))
+            raw.extend((0, 0, 0, a_byte))
     return bytes(raw)
 
 
@@ -121,15 +98,15 @@ def encode_ico(png_bytes: bytes) -> bytes:
 def main() -> None:
     out_dir = Path(__file__).resolve().parents[1] / "assets" / "tray"
     out_dir.mkdir(parents=True, exist_ok=True)
-    variants = {
-        "tray_stopped": ((142, 150, 160), False),
-        "tray_starting": ((230, 168, 50), False),
-        "tray_running": ((87, 178, 114), False),
-        "tray_attention": ((87, 178, 114), True),
-        "tray_error": ((220, 82, 82), False),
-    }
-    for name, (color, attention) in variants.items():
-        png = encode_png(draw_icon(color, attention))
+    variants = (
+        "tray_stopped",
+        "tray_starting",
+        "tray_running",
+        "tray_attention",
+        "tray_error",
+    )
+    for name in variants:
+        png = encode_png(draw_icon(name))
         ico = encode_ico(png)
         (out_dir / f"{name}.png").write_bytes(png)
         (out_dir / f"{name}.ico").write_bytes(ico)

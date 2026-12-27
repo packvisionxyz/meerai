@@ -1,6 +1,6 @@
 # Rapier 3D/2D & `.physics.json` Patterns
 
-## 1. Collision Groups & Layer Masks
+## 1. Collision Groups and Layer Masks
 
 Encode membership and filter bitmasks consistently (`(membership << 16) | filter`):
 
@@ -20,7 +20,7 @@ Prefer a kinematic capsule body driven by `KinematicCharacterController` instead
 - Enable `enableSnapToGround(0.3)` so moving down slopes never hops into fall states.
 - Combine with `80–120 ms` jump buffering and coyote time.
 
-## 3. Joint Types & Stability
+## 3. Joint Types and Stability
 
 | Joint | `.physics.json` Kind | Use Case |
 | --- | --- | --- |
@@ -31,13 +31,13 @@ Prefer a kinematic capsule body driven by `KinematicCharacterController` instead
 
 Keep mass ratios between joined bodies under `10:1` and increase `substeps` (`4–8`) when stacking or chaining multiple joints.
 
-## 4. Raycast & Shape Queries
+## 4. Raycast and Shape Queries
 
 - Filter out the shooter's own collider and sensor layers during weapon/camera raycasts.
 - Use capsule/sphere casts for third-person camera collision avoidance so the lens never clips inside thin walls.
 - Reuse raycast hit objects or simple structs in hot loops to avoid GC churn.
 
-## 5. Sleeping & Rest Hygiene
+## 5. Sleeping and Rest Hygiene
 
 - Tune `linear_damping` (`0.02–0.1`) and `angular_damping` (`0.05–0.15`) so crates settle cleanly without perpetual micro-jitter.
 - Treat bodies resting below velocity epsilon as settled in `.physics.json` validation tests.

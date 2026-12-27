@@ -251,9 +251,16 @@ fn push_history(
 }
 
 board_enum!(StudioExecutionMode {
+    Auto => "auto",
     CheckpointDirect => "checkpoint_direct",
     GitWorktree => "git_worktree",
 });
+
+impl StudioExecutionMode {
+    pub fn is_auto(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
 
 board_enum!(StudioSubtaskStatus {
     Pending => "pending",
@@ -627,7 +634,7 @@ fn default_cr_status() -> StudioChangeRequestStatus {
 }
 
 fn default_exec_mode() -> StudioExecutionMode {
-    StudioExecutionMode::CheckpointDirect
+    StudioExecutionMode::Auto
 }
 
 fn default_issue_priority() -> StudioIssuePriority {

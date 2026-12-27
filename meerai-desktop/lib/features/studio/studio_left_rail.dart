@@ -829,7 +829,7 @@ class _AssetTreeSection extends StatelessWidget {
                             Text(
                               asset.kind,
                               style: TextStyle(
-                                fontSize: 10,
+                                fontSize: 11,
                                 color: colors.mutedForeground,
                               ),
                             ),

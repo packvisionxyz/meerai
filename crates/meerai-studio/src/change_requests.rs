@@ -8,8 +8,8 @@ use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioBoardColumn,
     StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioSubtaskKind, StudioSubtaskStatus,
-    StudioTicketOrigin,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioReviewVerdict, StudioSubtaskKind,
+    StudioSubtaskStatus, StudioTicketOrigin,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -199,7 +199,21 @@ pub struct StudioCrScheduleOutcome {
     pub reason: String,
 }
 
-fn parse_schedule_decision(raw: &str) -> Option<(bool, String)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DirectorScheduleAction {
+    Start,
+    Queue,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DirectorTicketDecision {
+    id: String,
+    action: DirectorScheduleAction,
+    mode: Option<StudioExecutionMode>,
+    reason: String,
+}
+
+fn strip_json_fence(raw: &str) -> &str {
     let trimmed = raw.trim();
     let stripped = trimmed
         .strip_prefix("```json")
@@ -207,28 +221,315 @@ fn parse_schedule_decision(raw: &str) -> Option<(bool, String)> {
         .map(str::trim)
         .and_then(|s| s.strip_suffix("```").map(str::trim))
         .unwrap_or(trimmed);
-    let json_slice = if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}')) {
+    if let (Some(start), Some(end)) = (stripped.find('{'), stripped.rfind('}')) {
         &stripped[start..=end]
     } else {
         stripped
+    }
+}
+
+fn parse_director_mode(raw: Option<&str>) -> Option<StudioExecutionMode> {
+    let mode = raw?.trim().to_ascii_lowercase();
+    match mode.as_str() {
+        "git_worktree" | "worktree" => Some(StudioExecutionMode::GitWorktree),
+        "checkpoint_direct" | "checkpoint" | "direct" => {
+            Some(StudioExecutionMode::CheckpointDirect)
+        }
+        _ => None,
+    }
+}
+
+fn parse_director_action(raw: &str) -> Option<DirectorScheduleAction> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "start" | "parallel" | "now" => Some(DirectorScheduleAction::Start),
+        "queue" | "wait" => Some(DirectorScheduleAction::Queue),
+        _ => None,
+    }
+}
+
+fn parse_orchestration_decisions(
+    raw: &str,
+    default_id: Option<&str>,
+) -> Vec<DirectorTicketDecision> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(strip_json_fence(raw)) else {
+        return Vec::new();
     };
-    let val = serde_json::from_str::<serde_json::Value>(json_slice).ok()?;
-    let action = val
+    if let Some(arr) = val.get("decisions").and_then(|v| v.as_array()) {
+        let mut out = Vec::new();
+        for item in arr {
+            let Some(action) = item
+                .get("action")
+                .and_then(|v| v.as_str())
+                .and_then(parse_director_action)
+            else {
+                continue;
+            };
+            let id = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(default_id)
+                .unwrap_or("")
+                .to_string();
+            if id.is_empty() {
+                continue;
+            }
+            let mode = parse_director_mode(item.get("mode").and_then(|v| v.as_str()));
+            let reason = item
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            out.push(DirectorTicketDecision {
+                id,
+                action,
+                mode,
+                reason,
+            });
+        }
+        return out;
+    }
+    let Some(action) = val
         .get("action")
-        .and_then(|v| v.as_str())?
-        .trim()
-        .to_ascii_lowercase();
+        .and_then(|v| v.as_str())
+        .and_then(parse_director_action)
+    else {
+        return Vec::new();
+    };
+    let id = val
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(default_id)
+        .unwrap_or("")
+        .to_string();
+    let mode = parse_director_mode(val.get("mode").and_then(|v| v.as_str()));
     let reason = val
         .get("reason")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    match action.as_str() {
-        "parallel" => Some((true, reason)),
-        "queue" => Some((false, reason)),
-        _ => None,
+    vec![DirectorTicketDecision {
+        id,
+        action,
+        mode,
+        reason,
+    }]
+}
+
+#[cfg(test)]
+fn parse_schedule_decision(raw: &str) -> Option<(bool, String)> {
+    let first = parse_orchestration_decisions(raw, None).into_iter().next()?;
+    Some((first.action == DirectorScheduleAction::Start, first.reason))
+}
+
+fn format_scope(paths: &[String]) -> String {
+    if paths.is_empty() {
+        "unspecified".to_string()
+    } else {
+        paths.join(", ")
     }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
+fn match_decision_for_cr<'a>(
+    decisions: &'a [DirectorTicketDecision],
+    cr: &StudioChangeRequest,
+) -> Option<&'a DirectorTicketDecision> {
+    decisions.iter().find(|d| {
+        d.id == cr.id
+            || (!cr.issue_key.is_empty() && d.id.eq_ignore_ascii_case(&cr.issue_key))
+    })
+}
+
+fn build_director_orchestration_prompt(
+    env: meerai_host::worktree::WorkspaceWorktreeEligibility,
+    all_crs: &[StudioChangeRequest],
+    candidates: &[StudioChangeRequest],
+) -> String {
+    let candidate_ids: std::collections::HashSet<&str> =
+        candidates.iter().map(|c| c.id.as_str()).collect();
+    let ongoing: Vec<&StudioChangeRequest> = all_crs
+        .iter()
+        .filter(|c| c.status == StudioChangeRequestStatus::InProgress)
+        .collect();
+    let other_todo: Vec<&StudioChangeRequest> = all_crs
+        .iter()
+        .filter(|c| {
+            c.status == StudioChangeRequestStatus::Queued && !candidate_ids.contains(c.id.as_str())
+        })
+        .collect();
+    let review_or_paused: Vec<&StudioChangeRequest> = all_crs
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.status,
+                StudioChangeRequestStatus::InReview
+                    | StudioChangeRequestStatus::ChangesRequested
+                    | StudioChangeRequestStatus::Paused
+            )
+        })
+        .collect();
+    let mut backlog: Vec<&StudioChangeRequest> = all_crs
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.status,
+                StudioChangeRequestStatus::Planned | StudioChangeRequestStatus::Draft
+            ) && !candidate_ids.contains(c.id.as_str())
+        })
+        .collect();
+    backlog.sort_by_key(|c| (c.sort_order, c.created_at_ms, c.id.as_str()));
+    backlog.truncate(12);
+    let mut done: Vec<&StudioChangeRequest> = all_crs
+        .iter()
+        .filter(|c| c.status == StudioChangeRequestStatus::Applied)
+        .collect();
+    done.sort_by_key(|c| std::cmp::Reverse(c.updated_at_ms));
+    done.truncate(8);
+
+    let mut sections = Vec::new();
+    sections.push(format!(
+        "Workspace:\n- git_repo: {}\n- has_head_commit: {}\n- workspace_dirty: {}\n- has_untracked_build_deps: {}\n- max_parallel: {}",
+        env.is_git_repo,
+        env.has_head_commit,
+        env.workspace_dirty,
+        env.has_untracked_build_deps,
+        MAX_PARALLEL_CRS
+    ));
+
+    let label = |c: &StudioChangeRequest| {
+        if c.issue_key.is_empty() {
+            c.id.clone()
+        } else {
+            format!("{} ({})", c.issue_key, c.id)
+        }
+    };
+
+    if ongoing.is_empty() {
+        sections.push("In Progress: none".to_string());
+    } else {
+        let lines: Vec<String> = ongoing
+            .iter()
+            .map(|c| {
+                format!(
+                    "- {} [mode: {}, priority: {}, owned_paths: {}] {}: {}",
+                    label(c),
+                    c.execution_mode.as_str(),
+                    c.priority.as_str(),
+                    format_scope(&c.owned_paths),
+                    c.title,
+                    truncate_chars(&c.brief, 160)
+                )
+            })
+            .collect();
+        sections.push(format!("In Progress:\n{}", lines.join("\n")));
+    }
+
+    let cand_lines: Vec<String> = candidates
+        .iter()
+        .map(|c| {
+            let deps = if c.depends_on.is_empty() {
+                "none".to_string()
+            } else {
+                c.depends_on.join(", ")
+            };
+            format!(
+                "- {} [requested_mode: {}, priority: {}, depends_on: {}, owned_paths: {}] {}: {}",
+                label(c),
+                c.execution_mode.as_str(),
+                c.priority.as_str(),
+                deps,
+                format_scope(&c.owned_paths),
+                c.title,
+                truncate_chars(&c.brief, 240)
+            )
+        })
+        .collect();
+    sections.push(format!(
+        "Candidates to decide now:\n{}",
+        cand_lines.join("\n")
+    ));
+
+    if !other_todo.is_empty() {
+        let lines: Vec<String> = other_todo
+            .iter()
+            .map(|c| {
+                let unmet = unmet_cr_dependencies(all_crs, c);
+                let unmet_str = if unmet.is_empty() {
+                    "ready".to_string()
+                } else {
+                    format!("blocked on {}", unmet.join(", "))
+                };
+                format!("- {} [{}] {}", label(c), unmet_str, c.title)
+            })
+            .collect();
+        sections.push(format!("To Do (other/blocked):\n{}", lines.join("\n")));
+    }
+
+    if !review_or_paused.is_empty() {
+        let lines: Vec<String> = review_or_paused
+            .iter()
+            .map(|c| {
+                let verdict = c
+                    .last_review_verdict
+                    .map(|v| v.as_str())
+                    .unwrap_or("none");
+                format!(
+                    "- {} [status: {}, mode: {}, verdict: {}, owned_paths: {}] {}",
+                    label(c),
+                    c.status.as_str(),
+                    c.execution_mode.as_str(),
+                    verdict,
+                    format_scope(&c.owned_paths),
+                    c.title
+                )
+            })
+            .collect();
+        sections.push(format!(
+            "In Review / Changes Requested / Paused:\n{}",
+            lines.join("\n")
+        ));
+    }
+
+    if !backlog.is_empty() {
+        let lines: Vec<String> = backlog
+            .iter()
+            .map(|c| {
+                let deps = if c.depends_on.is_empty() {
+                    "none".to_string()
+                } else {
+                    c.depends_on.join(", ")
+                };
+                format!(
+                    "- {} [priority: {}, depends_on: {}, owned_paths: {}] {}",
+                    label(c),
+                    c.priority.as_str(),
+                    deps,
+                    format_scope(&c.owned_paths),
+                    c.title
+                )
+            })
+            .collect();
+        sections.push(format!("Backlog:\n{}", lines.join("\n")));
+    }
+
+    if !done.is_empty() {
+        let lines: Vec<String> = done
+            .iter()
+            .map(|c| format!("- {} {}", label(c), c.title))
+            .collect();
+        sections.push(format!("Recently Done:\n{}", lines.join("\n")));
+    }
+
+    sections.join("\n\n")
 }
 
 fn new_prefixed_id(prefix: &str) -> Result<String, StudioError> {
@@ -474,7 +775,9 @@ impl StudioEngine {
             Some(StudioExecutionMode::GitWorktree) if is_git_repo(&root) => {
                 StudioExecutionMode::GitWorktree
             }
-            _ => StudioExecutionMode::CheckpointDirect,
+            Some(StudioExecutionMode::GitWorktree) => StudioExecutionMode::CheckpointDirect,
+            Some(StudioExecutionMode::CheckpointDirect) => StudioExecutionMode::CheckpointDirect,
+            Some(StudioExecutionMode::Auto) | None => StudioExecutionMode::Auto,
         };
         let cr = self.store_create_change_request(NewStudioChangeRequest {
             id: new_prefixed_id("scr")?,
@@ -729,6 +1032,31 @@ impl StudioEngine {
         Ok(matched)
     }
 
+    fn resolve_scheduler_llm(
+        &self,
+        project_id: &str,
+        advisor_role: Option<&str>,
+    ) -> Option<(String, String, String)> {
+        let preferred = advisor_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("director");
+        let fallback = if preferred == "director" {
+            "product-manager"
+        } else {
+            "director"
+        };
+        match self.resolve_effective_worker_llm(project_id, preferred) {
+            Ok((Some(provider), Some(model), _)) => Some((preferred.to_string(), provider, model)),
+            _ => match self.resolve_effective_worker_llm(project_id, fallback) {
+                Ok((Some(provider), Some(model), _)) => {
+                    Some((fallback.to_string(), provider, model))
+                }
+                _ => None,
+            },
+        }
+    }
+
     pub async fn schedule_change_request(
         &self,
         project_id: &str,
@@ -740,6 +1068,7 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
         let root = PathBuf::from(&project.root_path);
+        let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let all_crs = self.list_change_requests(project_id, None, None)?;
         let ongoing: Vec<StudioChangeRequest> = all_crs
             .iter()
@@ -776,10 +1105,27 @@ impl StudioEngine {
 
         match schedule {
             StudioCrScheduleMode::Parallel => {
-                let effective_req_mode = requested_mode.or_else(|| {
-                    (!ongoing.is_empty() && is_git_repo(&root))
-                        .then_some(StudioExecutionMode::GitWorktree)
-                });
+                let explicit = requested_mode
+                    .filter(|m| !m.is_auto())
+                    .or_else(|| (!cr.execution_mode.is_auto()).then_some(cr.execution_mode));
+                let effective_req_mode = match explicit {
+                    Some(StudioExecutionMode::GitWorktree) if env.can_use_worktree() => {
+                        Some(StudioExecutionMode::GitWorktree)
+                    }
+                    Some(StudioExecutionMode::GitWorktree) => {
+                        Some(StudioExecutionMode::CheckpointDirect)
+                    }
+                    Some(StudioExecutionMode::CheckpointDirect) => {
+                        Some(StudioExecutionMode::CheckpointDirect)
+                    }
+                    Some(StudioExecutionMode::Auto) | None => {
+                        if !ongoing.is_empty() && env.can_use_worktree() {
+                            Some(StudioExecutionMode::GitWorktree)
+                        } else {
+                            Some(StudioExecutionMode::CheckpointDirect)
+                        }
+                    }
+                };
                 let updated = self.execute_change_request(project_id, cr_id, effective_req_mode)?;
                 let reason = if ongoing.is_empty() {
                     "Started immediately".to_string()
@@ -816,13 +1162,102 @@ impl StudioEngine {
                 })
             }
             StudioCrScheduleMode::Auto => {
+                let explicit_mode = requested_mode
+                    .filter(|m| !m.is_auto())
+                    .or_else(|| (!cr.execution_mode.is_auto()).then_some(cr.execution_mode));
+
                 if ongoing.is_empty() {
-                    let updated = self.execute_change_request(project_id, cr_id, requested_mode)?;
-                    let reason = "No ongoing Change Requests; started immediately".to_string();
-                    self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                    if let Some(m) = explicit_mode {
+                        let clamped =
+                            if m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
+                                StudioExecutionMode::CheckpointDirect
+                            } else {
+                                m
+                            };
+                        let updated =
+                            self.execute_change_request(project_id, cr_id, Some(clamped))?;
+                        let reason = "No ongoing Change Requests; started immediately".to_string();
+                        self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                        return Ok(StudioCrScheduleOutcome {
+                            change_request: updated,
+                            decision: "started_now".to_string(),
+                            decided_by: "scheduler".to_string(),
+                            reason,
+                        });
+                    }
+
+                    let mut decided_by = "scheduler".to_string();
+                    let mut chosen_mode = StudioExecutionMode::CheckpointDirect;
+                    let mut reason = "No ongoing Change Requests; started immediately".to_string();
+
+                    if env.can_use_worktree()
+                        && let Some((role_used, provider, model)) =
+                            self.resolve_scheduler_llm(project_id, advisor_role)
+                    {
+                        let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
+                        let user_prompt = build_director_orchestration_prompt(
+                            env,
+                            &all_crs,
+                            std::slice::from_ref(&cr),
+                        );
+                        if let Ok(completion) = self
+                            .opener()
+                            .complete_prompt(&provider, &model, system, &user_prompt)
+                            .await
+                        {
+                            let decisions =
+                                parse_orchestration_decisions(&completion.text, Some(&cr.id));
+                            if let Some(dec) = match_decision_for_cr(&decisions, &cr)
+                                .or_else(|| decisions.first())
+                            {
+                                decided_by = role_used;
+                                if let Some(m) = dec.mode {
+                                    chosen_mode = m;
+                                }
+                                if !dec.reason.is_empty() {
+                                    reason = dec.reason.clone();
+                                }
+                            }
+                        }
+                    }
+
+                    let updated =
+                        self.execute_change_request(project_id, cr_id, Some(chosen_mode))?;
+                    self.append_cr_log(
+                        &updated.id,
+                        "decision",
+                        &decided_by,
+                        format!("Started ({}): {reason}", chosen_mode.as_str()),
+                    );
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
                         decision: "started_now".to_string(),
+                        decided_by,
+                        reason,
+                    });
+                }
+
+                if ongoing.len() >= MAX_PARALLEL_CRS {
+                    let reason = format!(
+                        "Max parallel limit reached ({MAX_PARALLEL_CRS}); queued in To Do"
+                    );
+                    let updated = self.update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::Queued),
+                            ..Default::default()
+                        },
+                    )?;
+                    self.append_cr_log(
+                        &updated.id,
+                        "decision",
+                        "scheduler",
+                        format!("Queued: {reason}"),
+                    );
+                    return Ok(StudioCrScheduleOutcome {
+                        change_request: updated,
+                        decision: "queued".to_string(),
                         decided_by: "scheduler".to_string(),
                         reason,
                     });
@@ -851,15 +1286,60 @@ impl StudioEngine {
                         reason,
                     });
                 }
-                if has_disjoint_owned_paths(&cr, &ongoing)
-                    && is_git_repo(&root)
-                    && ongoing.len() < MAX_PARALLEL_CRS
-                {
+
+                if !env.can_use_worktree() {
+                    let reason = "Cannot run in parallel without a committed Git repository"
+                        .to_string();
+                    let updated = self.update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::Queued),
+                            ..Default::default()
+                        },
+                    )?;
+                    self.append_cr_log(
+                        &updated.id,
+                        "decision",
+                        "scheduler",
+                        format!("Queued: {reason}"),
+                    );
+                    return Ok(StudioCrScheduleOutcome {
+                        change_request: updated,
+                        decision: "queued".to_string(),
+                        decided_by: "scheduler".to_string(),
+                        reason,
+                    });
+                }
+
+                if explicit_mode == Some(StudioExecutionMode::CheckpointDirect) {
+                    let reason =
+                        "Queued: checkpoint_direct cannot run in parallel with ongoing ticket(s)"
+                            .to_string();
+                    let updated = self.update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::Queued),
+                            ..Default::default()
+                        },
+                    )?;
+                    self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                    return Ok(StudioCrScheduleOutcome {
+                        change_request: updated,
+                        decision: "queued".to_string(),
+                        decided_by: "scheduler".to_string(),
+                        reason,
+                    });
+                }
+
+                if has_disjoint_owned_paths(&cr, &ongoing) {
                     let reason = "Disjoint owned_paths with ongoing ticket(s); started in parallel Git worktree".to_string();
-                    let effective_req_mode =
-                        requested_mode.or(Some(StudioExecutionMode::GitWorktree));
-                    let updated =
-                        self.execute_change_request(project_id, cr_id, effective_req_mode)?;
+                    let updated = self.execute_change_request(
+                        project_id,
+                        cr_id,
+                        Some(StudioExecutionMode::GitWorktree),
+                    )?;
                     self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
@@ -873,80 +1353,49 @@ impl StudioEngine {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("director");
-                let fallback = if preferred == "director" {
-                    "product-manager"
-                } else {
-                    "director"
-                };
                 let mut decided_by = preferred.to_string();
                 let mut run_parallel = false;
                 let mut reason = "Queued to avoid conflicts with ongoing work".to_string();
 
-                let llm_choice = match self.resolve_effective_worker_llm(project_id, preferred) {
-                    Ok((Some(provider), Some(model), _)) => Some((preferred, provider, model)),
-                    _ => match self.resolve_effective_worker_llm(project_id, fallback) {
-                        Ok((Some(provider), Some(model), _)) => Some((fallback, provider, model)),
-                        _ => None,
-                    },
-                };
-                if let Some((role_used, provider, model)) = llm_choice {
-                    decided_by = role_used.to_string();
-                    let ongoing_summary = ongoing
-                        .iter()
-                        .map(|o| {
-                            let scope = if o.owned_paths.is_empty() {
-                                "unspecified".to_string()
-                            } else {
-                                o.owned_paths.join(", ")
-                            };
-                            format!(
-                                "- {} ({}, owned_paths: {}): {}",
-                                o.title,
-                                o.execution_mode.as_str(),
-                                scope,
-                                o.brief.chars().take(180).collect::<String>()
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let candidate_scope = if cr.owned_paths.is_empty() {
-                        "unspecified".to_string()
-                    } else {
-                        cr.owned_paths.join(", ")
-                    };
+                if let Some((role_used, provider, model)) =
+                    self.resolve_scheduler_llm(project_id, advisor_role)
+                {
+                    decided_by = role_used;
                     let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
-                    let user_prompt = format!(
-                        "Ongoing Change Requests:\n{ongoing_summary}\n\nCandidate Change Request:\nTitle: {}\nMode: {}\nGit repo: {}\nOwned paths: {}\nBrief: {}",
-                        cr.title,
-                        cr.execution_mode.as_str(),
-                        is_git_repo(&root),
-                        candidate_scope,
-                        cr.brief.chars().take(400).collect::<String>()
+                    let user_prompt = build_director_orchestration_prompt(
+                        env,
+                        &all_crs,
+                        std::slice::from_ref(&cr),
                     );
                     if let Ok(completion) = self
                         .opener()
                         .complete_prompt(&provider, &model, system, &user_prompt)
                         .await
-                        && let Some((is_parallel, llm_reason)) =
-                            parse_schedule_decision(&completion.text)
                     {
-                        run_parallel = is_parallel;
-                        if !llm_reason.is_empty() {
-                            reason = llm_reason;
+                        let decisions =
+                            parse_orchestration_decisions(&completion.text, Some(&cr.id));
+                        if let Some(dec) = match_decision_for_cr(&decisions, &cr)
+                            .or_else(|| decisions.first())
+                        {
+                            run_parallel = dec.action == DirectorScheduleAction::Start;
+                            if !dec.reason.is_empty() {
+                                reason = dec.reason.clone();
+                            }
                         }
                     }
                 }
 
                 if run_parallel {
-                    let effective_req_mode = requested_mode
-                        .or_else(|| is_git_repo(&root).then_some(StudioExecutionMode::GitWorktree));
-                    let updated =
-                        self.execute_change_request(project_id, cr_id, effective_req_mode)?;
+                    let updated = self.execute_change_request(
+                        project_id,
+                        cr_id,
+                        Some(StudioExecutionMode::GitWorktree),
+                    )?;
                     self.append_cr_log(
                         &updated.id,
                         "decision",
                         &decided_by,
-                        format!("Run in parallel: {reason}"),
+                        format!("Run in parallel (git_worktree): {reason}"),
                     );
                     Ok(StudioCrScheduleOutcome {
                         change_request: updated,
@@ -1136,21 +1585,180 @@ impl StudioEngine {
         Ok(outcome)
     }
 
-    pub(crate) fn try_start_next_queued_cr(&self, project_id: &str) {
-        let Ok(project) = self.get_project(project_id) else {
-            return;
-        };
-        let policy = self
-            .get_project_automation_policy(project_id)
-            .unwrap_or_default();
-        if policy.mode == meerai_store::StudioReviewAutomationMode::Autonomous
-            && self.has_active_review_job(project_id)
-        {
-            return;
+    pub async fn orchestrate_todo_change_requests(
+        &self,
+        project_id: &str,
+        advisor_role: Option<&str>,
+    ) -> Result<StudioBulkScheduleOutcome, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+        let all_crs = self.list_change_requests(project_id, None, None)?;
+        let mut active: Vec<StudioChangeRequest> = all_crs
+            .iter()
+            .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
+            .cloned()
+            .collect();
+        let mut ready_queued: Vec<StudioChangeRequest> = all_crs
+            .iter()
+            .filter(|cr| {
+                cr.status == StudioChangeRequestStatus::Queued
+                    && unmet_cr_dependencies(&all_crs, cr).is_empty()
+            })
+            .cloned()
+            .collect();
+        ready_queued.sort_by_key(|c| (c.sort_order, c.created_at_ms, c.id.clone()));
+
+        if ready_queued.is_empty() || active.len() >= MAX_PARALLEL_CRS {
+            return Ok(StudioBulkScheduleOutcome {
+                started: Vec::new(),
+                queued: ready_queued,
+                skipped: Vec::new(),
+            });
         }
-        let Ok(all_crs) = self.list_change_requests(project_id, None, None) else {
-            return;
+
+        let mut decided_by = advisor_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("director")
+            .to_string();
+        let mut llm_decisions = Vec::new();
+        if let Some((role_used, provider, model)) =
+            self.resolve_scheduler_llm(project_id, advisor_role)
+        {
+            decided_by = role_used;
+            let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
+            let user_prompt = build_director_orchestration_prompt(env, &all_crs, &ready_queued);
+            if let Ok(completion) = self
+                .opener()
+                .complete_prompt(&provider, &model, system, &user_prompt)
+                .await
+            {
+                llm_decisions = parse_orchestration_decisions(&completion.text, None);
+            }
+        }
+
+        if llm_decisions.is_empty() {
+            return Ok(self.orchestrate_todo_deterministic_inner(project_id, env, all_crs));
+        }
+
+        let mut planned_starts: Vec<(usize, Option<StudioExecutionMode>, String)> = Vec::new();
+        let mut sim_active = active.clone();
+        for (idx, cand) in ready_queued.iter().enumerate() {
+            let Some(dec) = match_decision_for_cr(&llm_decisions, cand) else {
+                continue;
+            };
+            if dec.action != DirectorScheduleAction::Start {
+                continue;
+            }
+            if sim_active.len() >= MAX_PARALLEL_CRS {
+                continue;
+            }
+            if has_overlapping_owned_paths(cand, &sim_active) {
+                continue;
+            }
+            let explicit = (!cand.execution_mode.is_auto()).then_some(cand.execution_mode);
+            if !sim_active.is_empty()
+                && (!env.can_use_worktree() || explicit == Some(StudioExecutionMode::CheckpointDirect))
+            {
+                continue;
+            }
+            planned_starts.push((idx, dec.mode, dec.reason.clone()));
+            sim_active.push(cand.clone());
+        }
+        let multi_start_from_idle =
+            active.is_empty() && planned_starts.len() >= 2 && env.can_use_worktree();
+        let start_map: std::collections::HashMap<usize, (Option<StudioExecutionMode>, String)> =
+            planned_starts
+                .into_iter()
+                .map(|(idx, mode, reason)| (idx, (mode, reason)))
+                .collect();
+
+        let mut outcome = StudioBulkScheduleOutcome::default();
+        for (idx, cand) in ready_queued.into_iter().enumerate() {
+            if let Some((llm_mode, reason)) = start_map.get(&idx) {
+                if active.len() >= MAX_PARALLEL_CRS
+                    || has_overlapping_owned_paths(&cand, &active)
+                {
+                    outcome.queued.push(cand);
+                    continue;
+                }
+                let explicit = (!cand.execution_mode.is_auto()).then_some(cand.execution_mode);
+                let requires_worktree = !active.is_empty() || multi_start_from_idle;
+                let concrete_mode = if let Some(m) = explicit {
+                    if m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
+                        StudioExecutionMode::CheckpointDirect
+                    } else {
+                        m
+                    }
+                } else if requires_worktree && env.can_use_worktree() {
+                    StudioExecutionMode::GitWorktree
+                } else if let Some(m) = llm_mode {
+                    if *m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
+                        StudioExecutionMode::CheckpointDirect
+                    } else {
+                        *m
+                    }
+                } else {
+                    StudioExecutionMode::CheckpointDirect
+                };
+                if !active.is_empty() && concrete_mode != StudioExecutionMode::GitWorktree {
+                    outcome.queued.push(cand);
+                    continue;
+                }
+                let log_msg = if reason.is_empty() {
+                    format!("Orchestrated start ({})", concrete_mode.as_str())
+                } else {
+                    format!("Orchestrated start ({}): {reason}", concrete_mode.as_str())
+                };
+                self.append_cr_log(&cand.id, "decision", &decided_by, log_msg);
+                match self.execute_change_request(project_id, &cand.id, Some(concrete_mode)) {
+                    Ok(started) => {
+                        active.push(started.clone());
+                        outcome.started.push(started);
+                    }
+                    Err(_) => {
+                        outcome.skipped.push(cand.id);
+                    }
+                }
+            } else {
+                if let Some(dec) = match_decision_for_cr(&llm_decisions, &cand)
+                    && !dec.reason.is_empty()
+                {
+                    let msg = format!("Queued: {}", dec.reason);
+                    let already_logged = self
+                        .list_cr_logs(project_id, &cand.id)
+                        .ok()
+                        .and_then(|logs| logs.last().map(|l| l.message.clone()))
+                        .is_some_and(|last| last == msg);
+                    if !already_logged {
+                        self.append_cr_log(&cand.id, "decision", &decided_by, msg);
+                    }
+                }
+                outcome.queued.push(cand);
+            }
+        }
+        Ok(outcome)
+    }
+
+    fn orchestrate_todo_deterministic(&self, project_id: &str) -> StudioBulkScheduleOutcome {
+        let Ok(project) = self.get_project(project_id) else {
+            return StudioBulkScheduleOutcome::default();
         };
+        let Ok(all_crs) = self.list_change_requests(project_id, None, None) else {
+            return StudioBulkScheduleOutcome::default();
+        };
+        let env = meerai_host::worktree::probe_worktree_eligibility(Path::new(&project.root_path));
+        self.orchestrate_todo_deterministic_inner(project_id, env, all_crs)
+    }
+
+    fn orchestrate_todo_deterministic_inner(
+        &self,
+        project_id: &str,
+        env: meerai_host::worktree::WorkspaceWorktreeEligibility,
+        all_crs: Vec<StudioChangeRequest>,
+    ) -> StudioBulkScheduleOutcome {
+        let mut outcome = StudioBulkScheduleOutcome::default();
         let mut active: Vec<StudioChangeRequest> = all_crs
             .iter()
             .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
@@ -1175,34 +1783,109 @@ impl StudioEngine {
                 "scheduler",
                 "Auto-started next queued Change Request after previous CR completed",
             );
-            if let Ok(started) = self.execute_change_request(project_id, &first.id, None) {
-                active.push(started);
+            let mode = match first.execution_mode {
+                StudioExecutionMode::GitWorktree if env.can_use_worktree() => {
+                    StudioExecutionMode::GitWorktree
+                }
+                _ => StudioExecutionMode::CheckpointDirect,
+            };
+            if let Ok(started) = self.execute_change_request(project_id, &first.id, Some(mode)) {
+                active.push(started.clone());
+                outcome.started.push(started);
+            } else {
+                outcome.skipped.push(first.id);
             }
             ready_queued.remove(0);
         }
 
-        let root = PathBuf::from(&project.root_path);
-        if is_git_repo(&root) && active.len() < MAX_PARALLEL_CRS {
-            for cand in ready_queued {
-                if active.len() >= MAX_PARALLEL_CRS {
-                    break;
+        for cand in ready_queued {
+            if env.can_use_worktree()
+                && active.len() < MAX_PARALLEL_CRS
+                && has_disjoint_owned_paths(&cand, &active)
+                && cand.execution_mode != StudioExecutionMode::CheckpointDirect
+            {
+                self.append_cr_log(
+                    &cand.id,
+                    "decision",
+                    "scheduler",
+                    "Auto-started queued Change Request in parallel (disjoint owned_paths)",
+                );
+                if let Ok(started) = self.execute_change_request(
+                    project_id,
+                    &cand.id,
+                    Some(StudioExecutionMode::GitWorktree),
+                ) {
+                    active.push(started.clone());
+                    outcome.started.push(started);
+                } else {
+                    outcome.skipped.push(cand.id);
                 }
-                if has_disjoint_owned_paths(&cand, &active) {
-                    self.append_cr_log(
-                        &cand.id,
-                        "decision",
-                        "scheduler",
-                        "Auto-started queued Change Request in parallel (disjoint owned_paths)",
-                    );
-                    if let Ok(started) = self.execute_change_request(
-                        project_id,
-                        &cand.id,
-                        Some(StudioExecutionMode::GitWorktree),
-                    ) {
-                        active.push(started);
-                    }
+            } else {
+                outcome.queued.push(cand);
+            }
+        }
+        outcome
+    }
+
+    pub(crate) fn try_start_next_queued_cr(&self, project_id: &str) {
+        let Ok(_) = self.get_project(project_id) else {
+            return;
+        };
+        let policy = self
+            .get_project_automation_policy(project_id)
+            .unwrap_or_default();
+        if policy.mode == meerai_store::StudioReviewAutomationMode::Autonomous
+            && self.has_active_review_job(project_id)
+        {
+            return;
+        }
+        let Ok(all_crs) = self.list_change_requests(project_id, None, None) else {
+            return;
+        };
+        let active_count = all_crs
+            .iter()
+            .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
+            .count();
+        if active_count >= MAX_PARALLEL_CRS {
+            return;
+        }
+        let has_ready = all_crs.iter().any(|cr| {
+            cr.status == StudioChangeRequestStatus::Queued
+                && unmet_cr_dependencies(&all_crs, cr).is_empty()
+        });
+        if !has_ready {
+            return;
+        }
+        if self
+            .resolve_scheduler_llm(project_id, Some("director"))
+            .is_some()
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
+            if !self.try_mark_project_orchestrating(project_id) {
+                return;
+            }
+            struct OrchestrateGuard {
+                engine: StudioEngine,
+                project_id: String,
+            }
+            impl Drop for OrchestrateGuard {
+                fn drop(&mut self) {
+                    self.engine.unmark_project_orchestrating(&self.project_id);
                 }
             }
+            let engine = self.clone();
+            let pid = project_id.to_string();
+            tokio::spawn(async move {
+                let _guard = OrchestrateGuard {
+                    engine: engine.clone(),
+                    project_id: pid.clone(),
+                };
+                let _ = engine
+                    .orchestrate_todo_change_requests(&pid, Some("director"))
+                    .await;
+            });
+        } else {
+            let _ = self.orchestrate_todo_deterministic(project_id);
         }
     }
 
@@ -1389,7 +2072,19 @@ impl StudioEngine {
                     .to_string(),
             ));
         }
-        let only_review_remaining = !subtasks.is_empty()
+        let prior_verdict = cr.last_review_verdict;
+        let prior_review_summary = cr.last_review_summary.clone();
+        let resuming_from_review = cr.status == StudioChangeRequestStatus::InReview
+            || matches!(
+                prior_verdict,
+                Some(StudioReviewVerdict::Escalated | StudioReviewVerdict::ChangesRequested)
+            );
+        let has_review_verdict = matches!(
+            prior_verdict,
+            Some(StudioReviewVerdict::Escalated | StudioReviewVerdict::ChangesRequested)
+        );
+        let only_review_remaining = !has_review_verdict
+            && !subtasks.is_empty()
             && subtasks
                 .iter()
                 .filter(|s| s.kind != StudioSubtaskKind::Review)
@@ -1410,6 +2105,18 @@ impl StudioEngine {
                 reason: "Retried AI review from preserved session".to_string(),
             });
         }
+        if resuming_from_review {
+            let _ = self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    review_round: Some(0),
+                    last_review_verdict: Some(None),
+                    last_review_summary: Some(None),
+                    ..Default::default()
+                },
+            )?;
+        }
         let changed_files = self
             .diff_change_request(project_id, cr_id, false)
             .map(|d| {
@@ -1420,8 +2127,25 @@ impl StudioEngine {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let mut anchor_parts =
-            vec!["Continuing previously paused/stopped work on this Change Request.".to_string()];
+        let mut anchor_parts = if resuming_from_review {
+            vec![
+                "Returning Change Request from review to In Progress to resolve review feedback."
+                    .to_string(),
+            ]
+        } else {
+            vec!["Continuing previously paused/stopped work on this Change Request.".to_string()]
+        };
+        if resuming_from_review
+            && let Some(summary) = prior_review_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            anchor_parts.push(crate::workers::wrap_untrusted_data_source(
+                "review-feedback",
+                summary,
+            ));
+        }
         if !changed_files.is_empty() {
             anchor_parts.push(format!(
                 "Files already modified in workspace (do not redo completed work):\n- {}",
@@ -1457,21 +2181,45 @@ impl StudioEngine {
                 .any(|s| s.status == StudioSubtaskStatus::Pending)
         {
             let st_id = new_prefixed_id("sst")?;
+            let role_id = if resuming_from_review {
+                subtasks
+                    .iter()
+                    .rev()
+                    .find(|s| s.kind != StudioSubtaskKind::Review)
+                    .map(|s| s.role_id.clone())
+                    .or_else(|| cr.assignee.clone())
+                    .unwrap_or_else(|| "director".to_string())
+            } else {
+                cr.assignee
+                    .clone()
+                    .unwrap_or_else(|| "director".to_string())
+            };
+            let title = if resuming_from_review {
+                if prior_verdict == Some(StudioReviewVerdict::Escalated) {
+                    "Resolve Escalated Review Feedback".to_string()
+                } else {
+                    "Address Review Feedback".to_string()
+                }
+            } else {
+                format!("Continue: {}", cr.title)
+            };
+            let kind = if resuming_from_review {
+                StudioSubtaskKind::Fix
+            } else {
+                StudioSubtaskKind::Implementation
+            };
             let _ = self.create_cr_subtask(
                 project_id,
                 NewStudioCrSubtask {
                     id: st_id,
                     change_request_id: cr.id.clone(),
                     project_id: project_id.to_string(),
-                    role_id: cr
-                        .assignee
-                        .clone()
-                        .unwrap_or_else(|| "director".to_string()),
-                    title: format!("Continue: {}", cr.title),
+                    role_id,
+                    title,
                     prompt_text: format!("{}\n\n{continuation_suffix}", cr.brief),
                     depends_on: Vec::new(),
                     status: StudioSubtaskStatus::Pending,
-                    kind: StudioSubtaskKind::Implementation,
+                    kind,
                     sort_order: None,
                     job_id: None,
                     thread_id: None,
@@ -1484,9 +2232,21 @@ impl StudioEngine {
             cr_id,
             "decision",
             "operator",
-            match guidance.map(str::trim).filter(|s| !s.is_empty()) {
-                Some(note) => format!("Continuing ticket with guidance: {note}"),
-                None => "Continuing ticket from preserved baseline and session".to_string(),
+            if resuming_from_review {
+                match guidance.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(note) => {
+                        format!("Sent ticket back to In Progress (review rounds reset): {note}")
+                    }
+                    None => {
+                        "Sent ticket back to In Progress to resolve review feedback (review rounds reset)"
+                            .to_string()
+                    }
+                }
+            } else {
+                match guidance.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(note) => format!("Continuing ticket with guidance: {note}"),
+                    None => "Continuing ticket from preserved baseline and session".to_string(),
+                }
             },
         );
         let _ = self.store_append_cr_history(
@@ -1494,7 +2254,11 @@ impl StudioEngine {
             cr_id,
             "operator",
             "continued",
-            "Continued execution from preserved session",
+            if resuming_from_review {
+                "Sent ticket back to In Progress to resolve review feedback (review rounds reset)"
+            } else {
+                "Continued execution from preserved session"
+            },
         );
         self.schedule_change_request(project_id, cr_id, None, schedule, Some("director"))
             .await
@@ -1570,12 +2334,18 @@ impl StudioEngine {
         }
 
         let root = PathBuf::from(&project.root_path);
-        let effective_mode =
-            if cr.execution_mode == StudioExecutionMode::GitWorktree && !is_git_repo(&root) {
-                StudioExecutionMode::CheckpointDirect
-            } else {
-                cr.execution_mode
-            };
+        let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+        let effective_mode = match cr.execution_mode {
+            StudioExecutionMode::GitWorktree if env.can_use_worktree() => {
+                StudioExecutionMode::GitWorktree
+            }
+            StudioExecutionMode::Auto
+                if cr.worktree_path.is_some() && env.can_use_worktree() =>
+            {
+                StudioExecutionMode::GitWorktree
+            }
+            _ => StudioExecutionMode::CheckpointDirect,
+        };
         let base_cp_id = if let Some(existing_cp) = cr.base_checkpoint_id.clone() {
             existing_cp
         } else {
@@ -1859,18 +2629,14 @@ impl StudioEngine {
             "Resolve review pin {} ({})",
             review.id, review.title
         )];
-        let mode = if is_git_repo(Path::new(&project.root_path)) {
-            Some(StudioExecutionMode::GitWorktree)
-        } else {
-            Some(StudioExecutionMode::CheckpointDirect)
-        };
+        let _ = project;
         self.create_change_request_with_meta(
             project_id,
             milestone_id,
             &title,
             &brief,
             ac,
-            mode,
+            None,
             None,
             None,
             None,
@@ -1888,13 +2654,27 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         let (cr, mut subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         let root = PathBuf::from(&project.root_path);
-        let desired_mode = requested_mode.unwrap_or(cr.execution_mode);
-        let effective_mode =
-            if desired_mode == StudioExecutionMode::GitWorktree && !is_git_repo(&root) {
+        let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+        let desired_mode = requested_mode
+            .filter(|m| !m.is_auto())
+            .unwrap_or(cr.execution_mode);
+        let effective_mode = match desired_mode {
+            StudioExecutionMode::Auto => {
+                let has_other_active = self
+                    .list_change_requests(project_id, None, Some(StudioChangeRequestStatus::InProgress))
+                    .ok()
+                    .is_some_and(|list| list.iter().any(|c| c.id != cr_id));
+                if has_other_active && env.can_use_worktree() {
+                    StudioExecutionMode::GitWorktree
+                } else {
+                    StudioExecutionMode::CheckpointDirect
+                }
+            }
+            StudioExecutionMode::GitWorktree if !env.can_use_worktree() => {
                 StudioExecutionMode::CheckpointDirect
-            } else {
-                desired_mode
-            };
+            }
+            other => other,
+        };
 
         let needs_default_subtask = subtasks.is_empty()
             || (cr.status == StudioChangeRequestStatus::ChangesRequested
@@ -5362,6 +6142,13 @@ mod tests {
             )
             .unwrap();
         assert!(job.prompt_text.contains("Do not run mutating git commands"));
+        let job_params: serde_json::Value = serde_json::from_str(&job.params_json).unwrap();
+        assert_eq!(job_params["changeRequestId"], cr.id);
+        assert_eq!(job_params["subtaskId"], impl_st.id);
+        assert_eq!(job_params["changeRequestTitle"], cr.title);
+        assert_eq!(job_params["changeRequestIssueKey"], cr.issue_key);
+        assert_eq!(job_params["subtaskTitle"], "Build HUD");
+        assert_eq!(job_params["subtaskKind"], "implementation");
 
         let _ = engine.update_cr_subtask(
             &proj.id,
@@ -5469,5 +6256,458 @@ mod tests {
                 .as_deref()
                 .is_some_and(|s| s.contains("stalled"))
         );
+    }
+
+    #[tokio::test]
+    async fn continue_change_request_resets_escalated_review_and_creates_fix_subtask() {
+        let proj_dir = tempfile::tempdir().unwrap();
+        init_git_repo(proj_dir.path());
+        let data_dir = tempfile::tempdir().unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir.path().to_path_buf()),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "EscalationResume".to_string(),
+                root_path: proj_dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "String table lint",
+                "Scan nested scene files",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let (_, impl_st) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Implement linter",
+                Some("mcp-engineer"),
+                Some("Write stringTableLint.ts"),
+                Some(StudioSubtaskStatus::Completed),
+            )
+            .unwrap();
+        let _ = impl_st;
+        let _ = engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    review_round: Some(3),
+                    last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
+                    last_review_summary: Some(Some("Fix bare filename exclusion".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let outcome = engine
+            .continue_change_request(
+                &proj.id,
+                &cr.id,
+                Some("Match workspace-relative paths only"),
+                StudioCrScheduleMode::Auto,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome.change_request.status,
+            StudioChangeRequestStatus::InProgress | StudioChangeRequestStatus::Queued
+        ));
+        let (updated, subtasks) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert_eq!(updated.review_round, 0);
+        assert!(updated.last_review_verdict.is_none());
+        assert!(updated.last_review_summary.is_none());
+        let fix_st = subtasks
+            .iter()
+            .find(|s| s.kind == StudioSubtaskKind::Fix)
+            .expect("expected Fix subtask");
+        assert_eq!(fix_st.role_id, "mcp-engineer");
+        assert_eq!(fix_st.title, "Resolve Escalated Review Feedback");
+        assert!(fix_st.prompt_text.contains("Fix bare filename exclusion"));
+        assert!(
+            fix_st
+                .prompt_text
+                .contains("Match workspace-relative paths only")
+        );
+    }
+
+    struct StubDirectorOpener {
+        response: String,
+    }
+
+    #[async_trait]
+    impl SessionOpener for StubDirectorOpener {
+        async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+        async fn open_session(&self, _id: &SessionId) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn create_session(&self) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> Result<OpenedSession> {
+            Err(anyhow::anyhow!("not implemented"))
+        }
+        async fn delete_session(&self, _id: &SessionId) -> Result<bool> {
+            Ok(false)
+        }
+        async fn complete_prompt(
+            &self,
+            _provider: &str,
+            _model: &str,
+            _system: &str,
+            _user: &str,
+        ) -> Result<meerai_host::HostPromptCompletion> {
+            Ok(meerai_host::HostPromptCompletion {
+                text: self.response.clone(),
+                ttft_ms: 10,
+                latency_ms: 20,
+                input_tokens: 50,
+                output_tokens: 20,
+                cache_read_tokens: 0,
+                cost_usd: 0.001,
+            })
+        }
+    }
+
+    fn new_test_engine_with_opener(dir: &Path, opener: Arc<dyn SessionOpener>) -> StudioEngine {
+        let store = Store::open(":memory:").unwrap();
+        StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(dir.join("data")),
+            },
+            store,
+            opener,
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn create_change_request_defaults_to_auto_mode() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("auto-default-ws");
+        fs::create_dir_all(&proj_dir).unwrap();
+        init_git_repo(&proj_dir);
+        let engine = new_test_engine(dir.path());
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Auto Default".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "New ticket", "Brief", vec![], None)
+            .unwrap();
+        assert_eq!(cr.execution_mode, StudioExecutionMode::Auto);
+    }
+
+    #[test]
+    fn parse_orchestration_decisions_handles_batch_and_legacy() {
+        let batch = "```json\n{\"decisions\":[{\"id\":\"cr_1\",\"action\":\"start\",\"mode\":\"git_worktree\",\"reason\":\"isolated\"},{\"id\":\"cr_2\",\"action\":\"queue\",\"reason\":\"overlap\"}]}\n```";
+        let parsed = parse_orchestration_decisions(batch, None);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "cr_1");
+        assert_eq!(parsed[0].action, DirectorScheduleAction::Start);
+        assert_eq!(parsed[0].mode, Some(StudioExecutionMode::GitWorktree));
+        assert_eq!(parsed[1].id, "cr_2");
+        assert_eq!(parsed[1].action, DirectorScheduleAction::Queue);
+        assert_eq!(parsed[1].mode, None);
+
+        let legacy = "{\"action\":\"parallel\",\"mode\":\"checkpoint_direct\",\"reason\":\"small\"}";
+        let parsed_legacy = parse_orchestration_decisions(legacy, Some("cr_9"));
+        assert_eq!(parsed_legacy.len(), 1);
+        assert_eq!(parsed_legacy[0].id, "cr_9");
+        assert_eq!(parsed_legacy[0].action, DirectorScheduleAction::Start);
+        assert_eq!(
+            parsed_legacy[0].mode,
+            Some(StudioExecutionMode::CheckpointDirect)
+        );
+    }
+
+    #[tokio::test]
+    async fn schedule_auto_idle_uses_director_mode_choice() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("director-idle-wt");
+        fs::create_dir_all(&proj_dir).unwrap();
+        init_git_repo(&proj_dir);
+        let opener = Arc::new(StubDirectorOpener {
+            response: "{\"decisions\":[{\"id\":\"placeholder\",\"action\":\"start\",\"mode\":\"git_worktree\",\"reason\":\"large risky refactor\"}]}".to_string(),
+        });
+        let engine = new_test_engine_with_opener(dir.path(), opener);
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Director Idle WT".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        engine
+            .update_project_defaults(
+                &proj.id,
+                Some("openai".to_string()),
+                Some("gpt-5".to_string()),
+                None,
+            )
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "Refactor core", "Big change", vec![], None)
+            .unwrap();
+        assert_eq!(cr.execution_mode, StudioExecutionMode::Auto);
+
+        let out = engine
+            .schedule_change_request(&proj.id, &cr.id, None, StudioCrScheduleMode::Auto, None)
+            .await
+            .unwrap();
+        assert_eq!(out.decision, "started_now");
+        assert_eq!(out.decided_by, "director");
+        assert_eq!(
+            out.change_request.execution_mode,
+            StudioExecutionMode::GitWorktree
+        );
+        assert!(out.change_request.worktree_path.is_some());
+        let logs = engine.list_cr_logs(&proj.id, &cr.id).unwrap();
+        assert!(logs.iter().any(|l| l.message.contains("large risky refactor")));
+
+        let dir2 = tempfile::TempDir::new().unwrap();
+        let proj_dir2 = dir2.path().join("director-idle-cp");
+        fs::create_dir_all(&proj_dir2).unwrap();
+        init_git_repo(&proj_dir2);
+        let opener2 = Arc::new(StubDirectorOpener {
+            response: "{\"decisions\":[{\"id\":\"placeholder\",\"action\":\"start\",\"mode\":\"checkpoint_direct\",\"reason\":\"small solo tweak\"}]}".to_string(),
+        });
+        let engine2 = new_test_engine_with_opener(dir2.path(), opener2);
+        let proj2 = engine2
+            .create_project(CreateStudioProjectInput {
+                name: "Director Idle CP".to_string(),
+                root_path: proj_dir2,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        engine2
+            .update_project_defaults(
+                &proj2.id,
+                Some("openai".to_string()),
+                Some("gpt-5".to_string()),
+                None,
+            )
+            .unwrap();
+        let cr2 = engine2
+            .create_change_request(&proj2.id, None, "Fix typo", "Small edit", vec![], None)
+            .unwrap();
+        let out2 = engine2
+            .schedule_change_request(&proj2.id, &cr2.id, None, StudioCrScheduleMode::Auto, None)
+            .await
+            .unwrap();
+        assert_eq!(out2.decision, "started_now");
+        assert_eq!(
+            out2.change_request.execution_mode,
+            StudioExecutionMode::CheckpointDirect
+        );
+    }
+
+    #[tokio::test]
+    async fn orchestrate_todo_runs_director_batch_and_enforces_guardrails() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let proj_dir = dir.path().join("director-batch-git");
+        fs::create_dir_all(&proj_dir).unwrap();
+        init_git_repo(&proj_dir);
+        let store = Store::open(":memory:").unwrap();
+        let engine_ref = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(dir.path().join("data")),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj_tmp = engine_ref
+            .create_project(CreateStudioProjectInput {
+                name: "Batch Git".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr1 = engine_ref
+            .create_change_request(&proj_tmp.id, None, "UI", "UI work", vec![], None)
+            .unwrap();
+        let cr2 = engine_ref
+            .create_change_request(&proj_tmp.id, None, "Audio", "Audio work", vec![], None)
+            .unwrap();
+        let cr3 = engine_ref
+            .create_change_request(&proj_tmp.id, None, "UI 2", "More UI", vec![], None)
+            .unwrap();
+        let cr4 = engine_ref
+            .create_change_request(&proj_tmp.id, None, "Later", "Wait", vec![], None)
+            .unwrap();
+        drop(engine_ref);
+
+        let opener = Arc::new(StubDirectorOpener {
+            response: serde_json::json!({
+                "decisions": [
+                    {"id": cr1.issue_key, "action": "start", "mode": "checkpoint_direct", "reason": "independent UI"},
+                    {"id": cr2.id, "action": "start", "mode": "git_worktree", "reason": "independent audio"},
+                    {"id": cr3.id, "action": "start", "mode": "git_worktree", "reason": "director missed overlap"},
+                    {"id": cr4.id, "action": "queue", "reason": "defer until others finish"}
+                ]
+            })
+            .to_string(),
+        });
+        let engine = new_test_engine_with_opener(dir.path(), opener);
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Batch Git".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+            })
+            .unwrap();
+        engine
+            .update_project_defaults(
+                &proj.id,
+                Some("openai".to_string()),
+                Some("gpt-5".to_string()),
+                None,
+            )
+            .unwrap();
+        for (id, paths) in [
+            (&cr1.id, vec!["src/ui/**"]),
+            (&cr2.id, vec!["src/audio/**"]),
+            (&cr3.id, vec!["src/ui/button.ts"]),
+            (&cr4.id, vec!["src/other/**"]),
+        ] {
+            engine
+                .update_change_request(
+                    &proj.id,
+                    id,
+                    StudioChangeRequestPatch {
+                        status: Some(StudioChangeRequestStatus::Queued),
+                        owned_paths: Some(paths.into_iter().map(String::from).collect()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+
+        let res = engine
+            .orchestrate_todo_change_requests(&proj.id, None)
+            .await
+            .unwrap();
+        let started_ids: Vec<&str> = res.started.iter().map(|c| c.id.as_str()).collect();
+        let queued_ids: Vec<&str> = res.queued.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(started_ids, vec![cr1.id.as_str(), cr2.id.as_str()]);
+        assert!(
+            res.started
+                .iter()
+                .all(|c| c.execution_mode == StudioExecutionMode::GitWorktree)
+        );
+        assert_eq!(queued_ids, vec![cr3.id.as_str(), cr4.id.as_str()]);
+
+        let ng_dir = tempfile::TempDir::new().unwrap();
+        let ng_proj_dir = ng_dir.path().join("non-git-batch");
+        fs::create_dir_all(&ng_proj_dir).unwrap();
+        let ng_opener = Arc::new(StubDirectorOpener {
+            response: "{\"decisions\":[{\"id\":\"a\",\"action\":\"start\",\"mode\":\"git_worktree\",\"reason\":\"try wt\"},{\"id\":\"b\",\"action\":\"start\",\"mode\":\"git_worktree\",\"reason\":\"try wt 2\"}]}".to_string(),
+        });
+        let ng_engine = new_test_engine_with_opener(ng_dir.path(), ng_opener);
+        let ng_proj = ng_engine
+            .create_project(CreateStudioProjectInput {
+                name: "Non-Git".to_string(),
+                root_path: ng_proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        ng_engine
+            .update_project_defaults(
+                &ng_proj.id,
+                Some("openai".to_string()),
+                Some("gpt-5".to_string()),
+                None,
+            )
+            .unwrap();
+        let ng1 = ng_engine
+            .create_change_request(&ng_proj.id, None, "A", "First", vec![], None)
+            .unwrap();
+        let ng2 = ng_engine
+            .create_change_request(&ng_proj.id, None, "B", "Second", vec![], None)
+            .unwrap();
+        ng_engine
+            .update_change_request(
+                &ng_proj.id,
+                &ng1.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Queued),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        ng_engine
+            .update_change_request(
+                &ng_proj.id,
+                &ng2.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Queued),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ng_res = ng_engine
+            .orchestrate_todo_change_requests(&ng_proj.id, None)
+            .await
+            .unwrap();
+        assert!(ng_res.started.len() <= 1);
+        for started in &ng_res.started {
+            assert_eq!(started.execution_mode, StudioExecutionMode::CheckpointDirect);
+        }
     }
 }

@@ -15,6 +15,8 @@ const WORLD_DIRECTION_SKILL: &str = include_str!("../skills/studio-world-directi
 const WORLD_DIRECTION_PRESETS: &str = include_str!("../skills/studio-world-direction/presets.md");
 const WORLD_DIRECTION_SCORECARD: &str =
     include_str!("../skills/studio-world-direction/visual-scorecard.md");
+const WORLD_DIRECTION_VOCABULARY: &str =
+    include_str!("../skills/studio-world-direction/visual-vocabulary.md");
 
 const SHADER_CRAFT_SKILL: &str = include_str!("../skills/studio-shader-craft/SKILL.md");
 const SHADER_CRAFT_TERMINOLOGY: &str = include_str!("../skills/studio-shader-craft/terminology.md");
@@ -35,7 +37,15 @@ const EXPLAINER_VIDEO_SKILL: &str = include_str!("../skills/studio-explainer-vid
 const EXPLAINER_VIDEO_TEMPLATES: &str =
     include_str!("../skills/studio-explainer-video/templates-and-qa.md");
 
+const GAME_DESIGN_SKILL: &str = include_str!("../skills/studio-game-design/SKILL.md");
+const GAME_DESIGN_BIBLE: &str =
+    include_str!("../skills/studio-game-design/design-bible-and-slice.md");
+const GAME_DESIGN_ENCOUNTERS: &str =
+    include_str!("../skills/studio-game-design/encounters-loot-onboarding.md");
+
 const GAMEPLAY_SYSTEMS_SKILL: &str = include_str!("../skills/studio-gameplay-systems/SKILL.md");
+const GAMEPLAY_SYSTEMS_CONTROLS: &str =
+    include_str!("../skills/studio-gameplay-systems/systems-and-controls.md");
 const GAMEPLAY_SYSTEMS_RUBRIC: &str =
     include_str!("../skills/studio-gameplay-systems/playtest-rubric.md");
 
@@ -73,6 +83,7 @@ const DEBUG_PROFILER_DIAG: &str =
     include_str!("../skills/studio-3d-debug-profiler/diagnostics-and-budgets.md");
 
 const QA_RELEASE_SKILL: &str = include_str!("../skills/studio-qa-release/SKILL.md");
+const QA_RELEASE_AUDIT: &str = include_str!("../skills/studio-qa-release/code-audit-checklist.md");
 const QA_RELEASE_METRICS: &str =
     include_str!("../skills/studio-qa-release/release-gates-and-metrics.md");
 
@@ -93,6 +104,7 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         files: &[
             ("presets.md", WORLD_DIRECTION_PRESETS),
             ("visual-scorecard.md", WORLD_DIRECTION_SCORECARD),
+            ("visual-vocabulary.md", WORLD_DIRECTION_VOCABULARY),
         ],
     },
     BuiltinStudioSkillSpec {
@@ -145,11 +157,24 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         files: &[("templates-and-qa.md", EXPLAINER_VIDEO_TEMPLATES)],
     },
     BuiltinStudioSkillSpec {
+        id: "studio-game-design",
+        description: "Game concepts, design bibles, vertical slices, readable levels, encounters, loot, and onboarding.",
+        modules: &[StudioModuleId::Game],
+        body: GAME_DESIGN_SKILL,
+        files: &[
+            ("design-bible-and-slice.md", GAME_DESIGN_BIBLE),
+            ("encounters-loot-onboarding.md", GAME_DESIGN_ENCOUNTERS),
+        ],
+    },
+    BuiltinStudioSkillSpec {
         id: "studio-gameplay-systems",
-        description: "Fixed-step Three.js/2D game loops, PBR hygiene, game feel, Rapier parity, and browser playtest QA.",
+        description: "Fixed-step loops, clocks, controls, movement, game feel, saves, co-op, and playtest hooks.",
         modules: &[StudioModuleId::Game],
         body: GAMEPLAY_SYSTEMS_SKILL,
-        files: &[("playtest-rubric.md", GAMEPLAY_SYSTEMS_RUBRIC)],
+        files: &[
+            ("systems-and-controls.md", GAMEPLAY_SYSTEMS_CONTROLS),
+            ("playtest-rubric.md", GAMEPLAY_SYSTEMS_RUBRIC),
+        ],
     },
     BuiltinStudioSkillSpec {
         id: "studio-3d-modeling",
@@ -243,14 +268,17 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
     },
     BuiltinStudioSkillSpec {
         id: "studio-qa-release",
-        description: "Release gates, canvas-pixel entropy checks, bot playtests, base paths, and regression baselines.",
+        description: "Code audits, startup budgets, pixel entropy checks, bot playtests, and release verification gates.",
         modules: &[
             StudioModuleId::Game,
             StudioModuleId::Spatial3d,
             StudioModuleId::Dev,
         ],
         body: QA_RELEASE_SKILL,
-        files: &[("release-gates-and-metrics.md", QA_RELEASE_METRICS)],
+        files: &[
+            ("code-audit-checklist.md", QA_RELEASE_AUDIT),
+            ("release-gates-and-metrics.md", QA_RELEASE_METRICS),
+        ],
     },
 ];
 
@@ -412,6 +440,18 @@ mod tests {
             "ultrathink",
             "think harder",
             "<scratchpad>",
+            "in order to",
+            "due to the fact that",
+            "for the purpose of",
+            "with respect to",
+            "with regard to",
+            "prior to",
+            "subsequent to",
+            "utilize",
+            "methodology",
+            "confirm before",
+            "offer to",
+            "ask the user which",
         ]
         .into_iter()
         .find(|&phrase| lower.contains(phrase))
@@ -420,7 +460,7 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 16);
+        assert_eq!(skills.len(), 17);
         let mut index_bytes = 0usize;
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
@@ -434,6 +474,26 @@ mod tests {
             );
             index_bytes += format!("- {}: {desc}\n", skill.id).len();
             assert!(skill.body.len() <= MAX_EMBEDDED_BYTES);
+            assert!(
+                skill.body.starts_with("# Studio "),
+                "{} must start with '# Studio '",
+                skill.id
+            );
+            assert!(
+                skill.body.ends_with('\n'),
+                "{} SKILL.md must end with a trailing newline",
+                skill.id
+            );
+            assert!(
+                skill.body.contains("## Verification"),
+                "{} missing '## Verification' section",
+                skill.id
+            );
+            assert!(
+                skill.body.contains("## References"),
+                "{} missing '## References' section",
+                skill.id
+            );
             assert!(
                 skill.body.lines().count() <= MAX_BODY_LINES,
                 "{} body exceeds {MAX_BODY_LINES} lines",
@@ -472,6 +532,11 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing embedded file {name} in {}", skill.id));
                 assert!(!text.trim().is_empty());
                 assert!(text.len() <= MAX_EMBEDDED_BYTES);
+                assert!(
+                    text.ends_with('\n'),
+                    "{}/{name} must end with a trailing newline",
+                    skill.id
+                );
                 assert!(
                     find_prompt_antipattern(text).is_none(),
                     "{}/{name} contains prompt anti-pattern {:?}",
@@ -534,6 +599,7 @@ mod tests {
                 "studio-shader-craft",
                 "studio-cinematic-threejs",
                 "studio-pixel-lighting",
+                "studio-game-design",
                 "studio-gameplay-systems",
                 "studio-3d-modeling",
                 "studio-physics-sim",
@@ -628,7 +694,7 @@ mod tests {
         );
 
         let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 16);
+        assert_eq!(all_ids.len(), 17);
 
         let mut skills = vec![SkillDefinition {
             id: "studio-shader-craft".to_string(),
@@ -644,7 +710,7 @@ mod tests {
             embedded_files: BTreeMap::new(),
         }];
         merge_builtin_studio_skills(&mut skills, &[StudioModule::Game]);
-        assert_eq!(skills.len(), 13);
+        assert_eq!(skills.len(), 14);
         let overridden = skills
             .iter()
             .find(|s| s.id == "studio-shader-craft")

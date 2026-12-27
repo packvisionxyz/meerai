@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/rust_bridge.dart';
+import 'app_divider.dart';
 import 'drawer_tab_bar.dart';
 import 'drawer_tab_controller.dart';
 import 'drawer_terminal_pane.dart';
@@ -149,6 +150,7 @@ class _TabbedDrawerShellState<K extends Enum>
             onClosePane: widget.onClosePane,
             closePaneButtonKey: widget.closePaneButtonKey,
           ),
+          const AppDivider(),
           Expanded(
             child: IndexedStack(
               index: stackIndex,

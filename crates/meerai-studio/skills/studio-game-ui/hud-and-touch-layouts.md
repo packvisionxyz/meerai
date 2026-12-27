@@ -1,10 +1,10 @@
-# Genre HUD Templates, Touch Controls & Ergonomics
+# Genre HUD Templates, Touch Controls, and Foldables
 
 ## 1. Genre HUD Placement Reference
 
 | Genre | Top-Left | Top-Right | Bottom-Left | Bottom-Right |
 | --- | --- | --- | --- | --- |
-| Action / Third-Person | Health / Stamina bars | Score / Wave / Pause | Movement stick (touch) | Ability / Attack pads |
+| Action / Third-Person | Health / Stamina bars | Score / Wave / Pause | Movement (touch) | Ability / Attack pads |
 | First-Person / Shooter | Compass / Objective | Minimap / Pause | Armor / Health | Ammo / Reload |
 | Platformer / Arcade | Hearts / Lives | Score / Timer / Mute | Left / Right pad (touch) | Jump / Dash pads |
 | Racing / Flight | Position / Lap | Speed / Time / Pause | Steer pad (touch) | Boost / Brake |
@@ -12,21 +12,33 @@
 
 ## 2. Mobile Touch Control Ergonomics
 
-- **Virtual thumbstick:** Floating origin under thumb down prevents awkward fixed-circle misses; clamp visual knob travel to `40–56 px`.
-- **Action cluster:** Place primary action (`Jump` / `Fire`) largest (`64–72 px`) near the right thumb arc; keep secondary actions (`Dash` / `Reload`) `48–56 px` spaced at least `12 px` apart.
+- **Preferred schemes:** Try tap/drag-to-move, swipe/flick, pull-back aim, auto-move with timed actions, one-thumb play, or contextual interact before adopting a virtual joystick.
+- **Fallback virtual thumbstick:** Floating origin under thumb down, `40–56 px` visual travel, primary action `64–72 px`, secondary actions `48–56 px`, spaced `>= 12 px` apart, 2–3 action buttons max. Hide touch controls when a controller connects.
 - **Prevent browser hijacks:** Apply `touch-action: none`, `user-select: none`, and `-webkit-touch-callout: none` on the game container.
-- **Hide when idle on desktop:** Show touch controls only when a coarse pointer or touch event is detected (`(pointer: coarse)`).
+- **Desktop visibility:** Show touch controls only when `(pointer: coarse)` or touch input is active.
 
-## 3. Micro-Feedback & Motion Hygiene
+## 3. Foldable Pose Matrix
+
+| State | Layout Behavior |
+| --- | --- |
+| Closed (compact outer display) | Full playable game in compact layout; no cropped HUD |
+| Book (fold upright) | Nothing vital on the fold; play on one half, map/inventory on the other |
+| Tabletop (fold across) | Scene on upper half, touch controls on lower half |
+| Fully open (either orientation) | Reveal more world or secondary panel instead of stretching phone UI |
+| Transition between poses | Pause live play, cancel active touches, resize native render target, resume on clear tap |
+
+Drive layout from size classes and OS fold regions rather than raw hinge angles. Keep gameplay playable without a hinge sensor.
+
+## 4. Micro-Feedback and Motion Hygiene
 
 - Pulse score/currency counters subtly (`scale 1.12 -> 1.0` over `120 ms`) on gains.
 - Flash damage vignettes (`< 220 ms`, soft outer gradient) instead of blinding full-screen fills.
 - Use `font-variant-numeric: tabular-nums` on every live timer, speedometer, and score readout.
-- Keep overlay enter/exit transitions snappy (`120–200 ms`) so Pause and Restart feel instantaneous.
+- Keep overlay enter/exit transitions snappy (`120–200 ms`) and interruptible so Pause and Restart respond immediately.
 
-## 4. Zero-HTML MSDF Canvas UI Checklist
+## 5. Zero-HTML MSDF Canvas UI Checklist
 
-- Render text from a single crisp MSDF font atlas for sharp scaling across any DPI.
+- Render text from one MSDF font atlas at native resolution for crisp scaling across any DPI.
 - Batch rounded panels and borders with SDF shaders or single-pass 9-slice quads.
-- Support explicit pointer hit-testing rectangles updated on resize, never hard-coded pixel positions.
-- Keep UI layout specs in `.screen.json` so Studio validates safe-area clipping across viewports.
+- Keep UI out of scene post-processing (bloom/grain/vignette) unless the UI lives diegetically in 3D space.
+- Update pointer hit-testing rectangles on resize and keep layout specs in `.screen.json`.

@@ -1061,7 +1061,7 @@ class _ComposerState extends State<Composer> {
                                             child: Text(
                                               item.badge!,
                                               style: TextStyle(
-                                                fontSize: 10.5,
+                                                fontSize: 11.5,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),

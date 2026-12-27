@@ -36,6 +36,76 @@ pub struct WorktreeDiff {
     pub patch_truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceWorktreeEligibility {
+    pub is_git_repo: bool,
+    pub has_head_commit: bool,
+    pub workspace_dirty: bool,
+    pub has_untracked_build_deps: bool,
+}
+
+impl WorkspaceWorktreeEligibility {
+    pub fn can_use_worktree(self) -> bool {
+        self.is_git_repo && self.has_head_commit
+    }
+}
+
+pub fn probe_worktree_eligibility(root: &Path) -> WorkspaceWorktreeEligibility {
+    let has_untracked_build_deps = [
+        "node_modules",
+        "target",
+        ".venv",
+        "venv",
+        "vendor",
+        ".gradle",
+    ]
+    .iter()
+    .any(|dir| root.join(dir).is_dir());
+
+    let Ok(repo) = Repository::discover(root) else {
+        return WorkspaceWorktreeEligibility {
+            is_git_repo: false,
+            has_head_commit: false,
+            workspace_dirty: false,
+            has_untracked_build_deps,
+        };
+    };
+    if repo.is_bare() {
+        return WorkspaceWorktreeEligibility {
+            is_git_repo: false,
+            has_head_commit: false,
+            workspace_dirty: false,
+            has_untracked_build_deps,
+        };
+    }
+
+    let has_head_commit = repo.head().and_then(|h| h.peel_to_commit()).is_ok();
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(false)
+        .exclude_submodules(true);
+    let workspace_dirty = repo
+        .statuses(Some(&mut opts))
+        .ok()
+        .is_some_and(|statuses| {
+            statuses.iter().any(|entry| {
+                let status = entry.status();
+                if status.is_empty() || status == Status::IGNORED || status == Status::CURRENT {
+                    return false;
+                }
+                let path = entry.path().unwrap_or("");
+                !path.starts_with(".meerai/") && path != ".meerai"
+            })
+        });
+
+    WorkspaceWorktreeEligibility {
+        is_git_repo: true,
+        has_head_commit,
+        workspace_dirty,
+        has_untracked_build_deps,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorktreeApplyReport {
     pub id: String,
@@ -990,5 +1060,46 @@ mod tests {
             fs::read_to_string(ws.join("remove_me.txt")).unwrap(),
             "kept and edited\n"
         );
+    }
+
+    #[test]
+    fn probe_worktree_eligibility_classifies_workspace_states() {
+        let dir = TempDir::new().unwrap();
+        let non_git = dir.path().join("non-git");
+        fs::create_dir_all(non_git.join("node_modules")).unwrap();
+        let non_git_probe = probe_worktree_eligibility(&non_git);
+        assert!(!non_git_probe.is_git_repo);
+        assert!(!non_git_probe.has_head_commit);
+        assert!(!non_git_probe.workspace_dirty);
+        assert!(non_git_probe.has_untracked_build_deps);
+        assert!(!non_git_probe.can_use_worktree());
+
+        let unborn = dir.path().join("unborn");
+        fs::create_dir_all(&unborn).unwrap();
+        Repository::init(&unborn).unwrap();
+        let unborn_probe = probe_worktree_eligibility(&unborn);
+        assert!(unborn_probe.is_git_repo);
+        assert!(!unborn_probe.has_head_commit);
+        assert!(!unborn_probe.can_use_worktree());
+
+        let clean = dir.path().join("clean");
+        fs::create_dir_all(&clean).unwrap();
+        init_git_repo(&clean);
+        let clean_probe = probe_worktree_eligibility(&clean);
+        assert!(clean_probe.is_git_repo);
+        assert!(clean_probe.has_head_commit);
+        assert!(!clean_probe.workspace_dirty);
+        assert!(!clean_probe.has_untracked_build_deps);
+        assert!(clean_probe.can_use_worktree());
+
+        fs::create_dir_all(clean.join(".meerai")).unwrap();
+        fs::write(clean.join(".meerai/plan.json"), "{}\n").unwrap();
+        let meerai_only_probe = probe_worktree_eligibility(&clean);
+        assert!(!meerai_only_probe.workspace_dirty);
+
+        fs::write(clean.join("dirty.txt"), "changed\n").unwrap();
+        let dirty_probe = probe_worktree_eligibility(&clean);
+        assert!(dirty_probe.workspace_dirty);
+        assert!(dirty_probe.can_use_worktree());
     }
 }

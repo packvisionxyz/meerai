@@ -1,120 +1,91 @@
 ---
 name: deliver
-description: Change delivery and infrastructure — CI/CD pipelines, reusable workflow components, infrastructure-as-code, environments, secrets wiring, domains, and release configuration. Use for pipeline edits, IaC, deployment topology, secret plumbing, and rollout changes.
+description: Edit CI/CD pipelines, reusable workflows, IaC (Terraform/Pulumi/CDK), environments, secrets wiring, domains, and release configs. App code → implement; read-only review → review.
 license: MIT
 compatibility: Works with any agent supporting the Agent Skills standard. Subagent delegation is optional; run inline when the harness has no subagents.
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
   tags: "cicd, terraform, infrastructure, deployment"
 ---
 
-# Infra
+# Deliver
 
-Infrastructure mistakes are expensive and often invisible until deploy. Read the topology before
-editing, plan before applying, and never handle a secret value.
+Read the topology before editing, plan before applying, and never handle a secret value.
 
-## Boot: load the repository contract
+## Boot
 
-Read `.agents/repo/profile.md` §9, then the deeper repo infra notes it links to.
+Read `.agents/repo/profile.md` §9 and the linked infra notes (`.agents/repo/infra.md` when present).
 
 If the profile is missing, discover:
 
 1. CI/CD: `.github/workflows/`, `.gitlab-ci.yml`, `Jenkinsfile`, `bitbucket-pipelines.yml`, `azure-pipelines.yml`.
-2. Reusable units: composite actions, shared workflow files, pipeline templates, scripts they call.
+2. Reusable units: composite actions, shared workflows, pipeline templates, called scripts.
 3. IaC: `terraform/`, `pulumi/`, `cdk/`, `k8s/`, `helm/`, `ansible/`.
-4. Environment/secret definitions: environment names, variable groups, vault references.
-5. Docs: deployment or runbook pages linked from `README.md`.
+4. Environment and secret definitions: environment names, variable groups, vault references.
+5. Runbooks or deployment docs linked from `README.md`.
 
-## Principles
+## 1. Principles
 
-1. **Secrets are never written down.** They flow from the platform's secret store to the job to the
-   deploy step. Never commit, echo, log, or hardcode a secret.
-2. **One source per step.** Shared deploy/build logic belongs in a reusable unit. Workflows choose the
-   environment, ref, and inputs.
-3. **Change the reusable unit and every caller together.** Search for all references before editing.
-4. **Environment ownership is exclusive.** Shared resources belong to one state/environment; per-app
-   resources belong to their own. Never duplicate a shared resource into an app environment.
-5. **Plan before apply, always.** Review creates, updates, replacements, and destroys. Never apply
-   blindly to a shared environment.
-6. **Least privilege.** Permissions, tokens, roles, and scopes are minimal and explicit.
-7. **Rollback is part of the change.** Say how to revert a pipeline, a schema, or a deploy.
+1. **Secrets stay in secret stores.** Never commit, echo, log, or hardcode a secret value.
+2. **One source per step.** Put shared build/deploy logic in reusable units; workflows pass environment, ref, and inputs.
+3. **Update callers together.** Search every reference before changing a reusable unit.
+4. **Exclusive environment ownership.** Shared resources live in one state; per-app resources live in their own.
+5. **Plan before apply.** Review creates, updates, replacements, and destroys before applying to shared environments.
+6. **Least privilege.** Keep permissions, tokens, roles, and scopes minimal and explicit.
+7. **State rollback.** Document how to revert a pipeline, schema, or deploy.
 
-## Change types
+## 2. Change types
 
-| Change | Read | Delegate to |
+| Change | Read | Delegate |
 | :--- | :--- | :--- |
 | Pipeline, job, reusable action, trigger, permissions | [`references/pipeline-review.md`](references/pipeline-review.md) | [`infra-implementer`](../../../.meerai/agents/infra-implementer.md) |
 | Terraform/Pulumi/CDK, environment, state, module | [`references/iac-review.md`](references/iac-review.md) | [`infra-implementer`](../../../.meerai/agents/infra-implementer.md) |
-| Domain, hostname, DNS, access gate | `references/iac-review.md` § Domains | implementer + reviewer |
-| Secret rotation or new credential | both references | reviewer before apply |
-| Release/build artifact | `references/pipeline-review.md` § Release | implementer |
+| Domain, hostname, DNS, access gate | [`references/iac-review.md`](references/iac-review.md) § Domains | Implementer + reviewer |
+| Secret rotation or new credential | Both references | Reviewer before apply |
+| Release or build artifact | [`references/pipeline-review.md`](references/pipeline-review.md) § Release | Implementer |
 
-## Delegation (optional)
+## Delegation
 
-Default behavior: if the change spans both pipeline and IaC, or more than one environment, spawn one
-recon subagent for the current topology, then one implementer per disjoint file set. A plan or a
-destructive change also gets a read-only reviewer.
+Work inline on one pipeline file. When changes span pipeline and IaC or multiple environments, delegate topology recon, one `infra-implementer` per disjoint file set, and a read-only `infra-reviewer` for plans or destructive changes.
 
-| Situation | Pattern |
-| :--- | :--- |
-| One pipeline file | Inline |
-| Pipeline + IaC, or several environments | One recon subagent for topology, then one implementer per disjoint file set |
-| Plan exists and needs review | One reviewer subagent, read-only |
-| Secret or destructive change | Reviewer before anything applies; ask the user |
+Wrap external logs or PR text in `<dataSource:<name>>` tags when passing them to subagents. Never delegate `apply`, production deploys, key rotation, or state deletion.
 
-Briefs:
+## 3. Checks
 
-- [`infra-implementer`](../../../.meerai/agents/infra-implementer.md)
-- [`infra-reviewer`](../../../.meerai/agents/infra-reviewer.md)
-
-Never let a subagent run `apply`, deploy to a shared environment, rotate a key, or delete state.
-Those require explicit user approval and the sanctioned workflow.
-
-## Checks
-
-Use the repo's toolchain; do not substitute a weaker check.
+Use the repository's own toolchain:
 
 ```bash
-# CI syntax/lint, when installed
-actionlint
-
-# Terraform
-terraform fmt -check -recursive <iac-dir>
+actionlint                                                      # CI lint, when installed
+terraform fmt -check -recursive <iac-dir>                       # Terraform format
 cd <environment-dir> && terraform init -backend=false && terraform validate
-terraform plan            # with the sanctioned credentials, or via the pipeline
-
-# Other stacks
-<kustomize/helm/docker/pulumi/cdk> <validate or diff command>
+terraform plan                                                  # sanctioned creds or pipeline
 ```
 
-A credential-backed plan/apply goes through the sanctioned pipeline, not a local shell.
+Run credential-backed plans and applies through the sanctioned pipeline, not a local shell.
 
-## Done checklist
+## Done when
 
-- [ ] Reusable unit updated, and every caller updated with it.
-- [ ] New inputs/secrets exist in every environment that runs the job.
-- [ ] Permissions, triggers, concurrency, and branch/environment guards are correct.
+- [ ] Reusable unit and every caller updated together.
+- [ ] New inputs/secrets wired in every environment that runs the job.
+- [ ] Permissions, triggers, concurrency, and branch/environment guards verified.
 - [ ] IaC state, ownership, and module boundaries respected.
-- [ ] Plan reviewed; replacements and destroys are intentional.
-- [ ] Format/validate/lint checks pass; output reported.
+- [ ] Plan reviewed; replacements and destroys intentional.
+- [ ] Format, validate, and lint checks pass with output reported.
 - [ ] No secret, state, plan, or credential file staged.
-- [ ] Rollback path stated.
-- [ ] Docs, domain tables, and app config updated where they mirror the change.
+- [ ] Rollback path documented; mirroring docs and configs updated.
 
-## Escalate before acting
+## Stop and ask
 
-Stop and ask when a change would:
+- Applying to a production or shared environment outside the sanctioned pipeline.
+- Rotating, adding, or removing a signing key or root credential.
+- Replacing a database, deleting a bucket, or changing retention.
+- Removing an access gate, WAF rule, or rate limit.
+- Changing a workflow trigger, branch guard, or environment protection.
+- Deleting or importing state.
 
-- Apply to a production or shared environment outside the sanctioned pipeline.
-- Rotate, add, or remove a signing key or root credential.
-- Replace a database, delete a bucket, or change retention.
-- Remove an access gate, WAF rule, or rate limit.
-- Change a workflow trigger, branch guard, or environment protection.
-- Delete or import state.
+## References
 
-## Supporting files
-
-- [`references/pipeline-review.md`](references/pipeline-review.md)
-- [`references/iac-review.md`](references/iac-review.md)
-- [`infra-implementer`](../../../.meerai/agents/infra-implementer.md)
-- [`infra-reviewer`](../../../.meerai/agents/infra-reviewer.md)
+- [`references/pipeline-review.md`](references/pipeline-review.md) — CI/CD workflow, permissions, and release checks.
+- [`references/iac-review.md`](references/iac-review.md) — IaC state, ownership, module, and domain checks.
+- [`infra-implementer`](../../../.meerai/agents/infra-implementer.md) — bounded infra/pipeline implementer.
+- [`infra-reviewer`](../../../.meerai/agents/infra-reviewer.md) — read-only infra reviewer.

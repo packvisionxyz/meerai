@@ -1,4 +1,4 @@
-# Rigging, Blend Trees & Event Synchronization
+# Rigging, Blend Trees, and Event Synchronization
 
 ## 1. Standard Humanoid Bone Hierarchy
 
@@ -14,6 +14,9 @@ root (y=0 ground anchor)
    └─ right_upper_leg -> right_lower_leg -> right_foot -> right_toe
 ```
 
+- Place joint pivots inside the real limb volume. Many bad deformations come from misplaced pivots.
+- Separate swing from twist and distribute twist along the limb with helper bones.
+- Set explicit weight ownership before smoothing; blind smoothing and nearest-surface transfer leak across limbs and shells.
 - Cap vertex skinning influences to **4 bones per vertex** (standard glTF/WebGPU limit).
 - Keep non-uniform scale strictly at `1.0` on animated bones to prevent skewed normals and broken IK.
 
@@ -29,18 +32,19 @@ root (y=0 ground anchor)
 | `land` | `just_grounded` | `0.08 s` | No |
 | `attack` | `trigger_attack` | `0.08 s` | No (upper-body mask when moving) |
 
-Match playback rate of `walk`/`run` proportionally to ground speed (`clipRefSpeed`) so feet never slide across the floor.
+Match playback rate and stride phase to ground speed so feet stay planted. Ease speed into the blend so sudden stops do not snap the hips. Never apply both root motion and controller displacement on the same step.
 
-## 3. Procedural 2-Bone IK & Look-At
+## 3. Procedural 2-Bone IK and Look-At
 
-- Use analytic 2-bone IK (law of cosines, bend-positive sign flag) for foot grounding on slopes and hand placement on props.
-- Blend IK weight smoothly (`mix in [0, 1]`) during enter/exit transitions to eliminate knee/elbow popping.
-- Clamp head/neck look-at yaw to `+/- 65 deg` and pitch to `+/- 35 deg`.
+- Use analytic 2-bone IK (law of cosines, continuous pole vector) for foot grounding on slopes and hand placement on props. Soften IK near full extension to prevent knee snap.
+- Blend IK weight smoothly (`mix in [0, 1]`) during enter/exit transitions.
+- Clamp head/neck look-at yaw to `+/- 65 deg` and pitch to `+/- 35 deg`. Lead motion with eyes, then head, then body.
 
-## 4. Animation Event Markers
+## 4. Animation Event Markers and Regression Checks
 
 Record frame-accurate markers in `.anim-sm.json`:
 
-- Footsteps (`sfx:footstep_stone`) at exact heel-strike frames.
-- Weapon active frames (`hitbox:on` / `hitbox:off`) aligned with anticipation/peak/recovery phases.
-- VFX bursts (`vfx:slash_arc`) timed 1 frame ahead of impact peak for punchy readability.
+- Footsteps (`sfx:footstep_stone`) at exact heel-strike frames; deduplicate blended clips and suppress footsteps while airborne or sliding.
+- Weapon active frames (`hitbox:on` / `hitbox:off`) aligned with anticipation, peak, and recovery phases.
+- VFX bursts (`vfx:slash_arc`) timed 1 frame ahead of impact peak.
+- **Automated checks:** assert max foot slide over a recorded loop, worst single-frame bone rotation (catches hitches/overshoot), and compressed-vs-source error (`<= 2.5 deg`, `<= 0.5%` height).

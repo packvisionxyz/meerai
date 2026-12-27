@@ -1,4 +1,4 @@
-# Weathered Hero Materials, Atmosphere & WebGL Bug Catalogue
+# Weathered Hero Materials, Atmosphere, and WebGL Bug Catalogue
 
 Reference for avoiding flat tech-demo shading and diagnosing common Three.js / WebGL / WebGPU glitches during visual QA.
 
@@ -43,3 +43,4 @@ Never leave hero surfaces at uniform constant roughness or albedo:
 | Meshes suddenly vanish at screen edge | Vertex shader displacement exceeds CPU bounding sphere | Expand `geometry.boundingSphere` or set `mesh.frustumCulled = false` on hero displaced meshes. |
 | Growing GPU memory on scene reload | Geometries, materials, or render targets left undisposed | Traverse disposed groups and call `.dispose()` on geometries, materials, textures, and PMREM targets. |
 | Banding in dark skies or fog gradients | 8-bit quantization across smooth luminance ramps | Add subtle screen-space blue-noise/triangular dither (`+/- 0.5 / 255.0`) before sRGB output. |
+| Deprecated Three.js timing or shadow API warnings | Legacy `THREE.Clock` or `PCFSoftShadowMap`, or missing WebGPU init | Use `THREE.Timer`, `PCFShadowMap`, and call `await renderer.init()` before first WebGPU render. |

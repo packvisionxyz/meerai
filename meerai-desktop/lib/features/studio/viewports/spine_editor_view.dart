@@ -275,7 +275,7 @@ class _SpineBonePainter extends CustomPainter {
       );
       canvas.drawCircle(Offset(sx, sy), 3.5, Paint()..color = const Color(0xFFFBBF24));
       final tp = TextPainter(
-        text: TextSpan(text: entry.key, style: TextStyle(fontSize: 10, color: textColor)),
+        text: TextSpan(text: entry.key, style: TextStyle(fontSize: 11, color: textColor)),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 5, sy - 12));

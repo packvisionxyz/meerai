@@ -8,11 +8,13 @@ import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/approval_card.dart';
 import '../../../ui/widgets/empty_state.dart';
 import '../../../ui/widgets/inline_diff_box.dart';
+import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/question_prompt_card.dart';
 import '../../../ui/widgets/review_card.dart';
 import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/status_badge.dart';
-import '../viewports/studio_board_widgets.dart' show RequestChangesDialog;
+import '../viewports/studio_board_widgets.dart'
+    show BackToInProgressDialog, RequestChangesDialog;
 
 enum _StudioReviewFilter { all, changes, approvals, access, questions }
 
@@ -206,6 +208,22 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     );
   }
 
+  Future<void> _backToInProgress(String crId) async {
+    final note = await showDialog<String>(
+      context: context,
+      builder: (_) => const BackToInProgressDialog(),
+    );
+    if (note == null || !mounted) return;
+    await _runCrAction(
+      crId,
+      (client) => client.continueChangeRequest(
+        widget.projectId,
+        crId,
+        prompt: note.isEmpty ? null : note,
+      ),
+    );
+  }
+
   (String, AppTone) _verdictBadge(StudioNeedsReviewChangeRequestInfo cr) {
     if (cr.reviewerRunning) {
       return ('AI Reviewing', AppTone.info);
@@ -267,6 +285,33 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     );
   }
 
+  Widget _buildMoreTrigger(AppColors colors, bool enabled) {
+    final fg = enabled ? colors.foreground : colors.mutedForeground;
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'More',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: fg,
+            ),
+          ),
+          const SizedBox(width: 2),
+          Icon(Icons.expand_more, size: 15, color: fg),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCrCard(
     AppColors colors,
     StudioNeedsReviewChangeRequestInfo cr,
@@ -281,7 +326,211 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     final summary = cr.reviewerRunning
         ? ''
         : (cr.lastReviewSummary?.trim() ?? '');
+    final isWorktree = cr.executionMode == 'git_worktree';
+    final modeLabel = switch (cr.executionMode) {
+      'git_worktree' => 'Git Worktree',
+      'checkpoint_direct' => 'Checkpoint',
+      _ => 'Auto',
+    };
+    final commitLabel = isWorktree ? 'Apply & Commit' : 'Commit';
+    final doneNoCommitLabel = isWorktree
+        ? 'Apply (No Commit)'
+        : 'Mark Done (No Commit)';
+    final needsFixes =
+        cr.lastReviewVerdict == 'escalated' ||
+        cr.lastReviewVerdict == 'changes_requested';
+    final isApproved = cr.lastReviewVerdict == 'approved';
     final hasBody = summary.isNotEmpty || expanded;
+
+    final actions = <ReviewCardAction>[];
+    final moreItems = <MenuItem<String>>[];
+
+    final diffAction = ReviewCardAction(
+      key: Key('studio-needs-review-cr-diff-${cr.id}'),
+      label: expanded ? 'Hide Diff' : 'Inspect Diff',
+      style: ReviewCardActionStyle.secondary,
+      allowWhileBusy: true,
+      onPressed: () => unawaited(_toggleDiff(cr.id)),
+    );
+
+    if (needsFixes) {
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-back-in-progress-${cr.id}'),
+          label: 'Back to In Progress',
+          style: ReviewCardActionStyle.primary,
+          onPressed: () => unawaited(_backToInProgress(cr.id)),
+        ),
+      );
+      actions.add(diffAction);
+      moreItems.addAll([
+        MenuItem(
+          value: 'commit',
+          label: commitLabel,
+          icon: Icons.commit,
+          itemKey: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'apply_only',
+          label: doneNoCommitLabel,
+          icon: Icons.check,
+          itemKey: Key('studio-needs-review-cr-apply-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'ai_review',
+          label: 'Re-run AI Review',
+          icon: Icons.auto_awesome_outlined,
+          itemKey: Key('studio-needs-review-cr-review-${cr.id}'),
+        ),
+      ]);
+    } else if (isApproved) {
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+          label: commitLabel,
+          style: ReviewCardActionStyle.primary,
+          onPressed: () => unawaited(
+            _runCrAction(
+              cr.id,
+              (c) => c.applyChangeRequest(
+                widget.projectId,
+                cr.id,
+                commit: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      actions.add(diffAction);
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-changes-${cr.id}'),
+          label: 'Request Changes',
+          style: ReviewCardActionStyle.secondary,
+          onPressed: () => unawaited(_requestChanges(cr.id)),
+        ),
+      );
+      moreItems.addAll([
+        MenuItem(
+          value: 'apply_only',
+          label: doneNoCommitLabel,
+          icon: Icons.check,
+          itemKey: Key('studio-needs-review-cr-apply-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'ai_review',
+          label: 'Re-run AI Review',
+          icon: Icons.auto_awesome_outlined,
+          itemKey: Key('studio-needs-review-cr-review-${cr.id}'),
+        ),
+      ]);
+    } else {
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+          label: commitLabel,
+          style: ReviewCardActionStyle.primary,
+          onPressed: () => unawaited(
+            _runCrAction(
+              cr.id,
+              (c) => c.applyChangeRequest(
+                widget.projectId,
+                cr.id,
+                commit: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-review-${cr.id}'),
+          label: 'AI Review',
+          style: ReviewCardActionStyle.secondary,
+          onPressed: () => unawaited(
+            _runCrAction(
+              cr.id,
+              (c) => c.triggerChangeRequestReview(
+                widget.projectId,
+                cr.id,
+              ),
+            ),
+          ),
+        ),
+      );
+      actions.add(diffAction);
+      moreItems.addAll([
+        MenuItem(
+          value: 'apply_only',
+          label: doneNoCommitLabel,
+          icon: Icons.check,
+          itemKey: Key('studio-needs-review-cr-apply-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'request_changes',
+          label: 'Request Changes',
+          icon: Icons.rate_review_outlined,
+          itemKey: Key('studio-needs-review-cr-changes-${cr.id}'),
+        ),
+      ]);
+    }
+
+    final trailingActions = <Widget>[
+      if (moreItems.isNotEmpty)
+        PopupMenu<String>(
+          key: Key('studio-needs-review-cr-more-${cr.id}'),
+          enabled: !busy,
+          tooltip: 'More actions',
+          borderRadius: AppRadii.radiusMd,
+          items: moreItems,
+          onSelected: (choice) {
+            switch (choice) {
+              case 'commit':
+                unawaited(
+                  _runCrAction(
+                    cr.id,
+                    (c) => c.applyChangeRequest(
+                      widget.projectId,
+                      cr.id,
+                      commit: true,
+                    ),
+                  ),
+                );
+              case 'apply_only':
+                unawaited(
+                  _runCrAction(
+                    cr.id,
+                    (c) => c.applyChangeRequest(
+                      widget.projectId,
+                      cr.id,
+                      commit: false,
+                    ),
+                  ),
+                );
+              case 'ai_review':
+                unawaited(
+                  _runCrAction(
+                    cr.id,
+                    (c) => c.triggerChangeRequestReview(
+                      widget.projectId,
+                      cr.id,
+                    ),
+                  ),
+                );
+              case 'request_changes':
+                unawaited(_requestChanges(cr.id));
+            }
+          },
+          child: _buildMoreTrigger(colors, !busy),
+        ),
+      if (widget.onOpenBoard != null)
+        TextButton(
+          key: Key('studio-needs-review-cr-board-${cr.id}'),
+          style: AppButtonStyles.compactText(context),
+          onPressed: widget.onOpenBoard,
+          child: const Text('Open on Board'),
+        ),
+    ];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
@@ -296,7 +545,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         subtitle:
             '${cr.filesChanged} file(s) · ${cr.subtasksCompleted}/${cr.subtasksTotal} subtasks'
             '${cr.reviewRound > 0 ? ' · Round ${cr.reviewRound}/${cr.maxReviewRounds}' : ''}'
-            ' · ${cr.executionMode}',
+            ' · $modeLabel',
         headerTrailing: StatusBadge(
           label: badgeLabel,
           tone: tone,
@@ -309,6 +558,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                   if (summary.isNotEmpty)
                     Text(
                       summary,
+                      maxLines: 4,
+                      overflow: TextOverflow.ellipsis,
                       style: AppTypography.bodySecondary(colors.foreground),
                     ),
                   if (expanded) ...[
@@ -318,73 +569,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                 ],
               )
             : null,
-        actions: [
-          ReviewCardAction(
-            key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
-            label: 'Apply & Commit',
-            style: ReviewCardActionStyle.primary,
-            onPressed: () => unawaited(
-              _runCrAction(
-                cr.id,
-                (c) => c.applyChangeRequest(
-                  widget.projectId,
-                  cr.id,
-                  commit: true,
-                ),
-              ),
-            ),
-          ),
-          ReviewCardAction(
-            key: Key('studio-needs-review-cr-apply-${cr.id}'),
-            label: 'Apply',
-            style: ReviewCardActionStyle.secondary,
-            onPressed: () => unawaited(
-              _runCrAction(
-                cr.id,
-                (c) => c.applyChangeRequest(
-                  widget.projectId,
-                  cr.id,
-                  commit: false,
-                ),
-              ),
-            ),
-          ),
-          ReviewCardAction(
-            key: Key('studio-needs-review-cr-diff-${cr.id}'),
-            label: expanded ? 'Hide Diff' : 'Inspect Diff',
-            style: ReviewCardActionStyle.secondary,
-            allowWhileBusy: true,
-            onPressed: () => unawaited(_toggleDiff(cr.id)),
-          ),
-          ReviewCardAction(
-            key: Key('studio-needs-review-cr-review-${cr.id}'),
-            label: 'AI Review',
-            style: ReviewCardActionStyle.secondary,
-            onPressed: () => unawaited(
-              _runCrAction(
-                cr.id,
-                (c) => c.triggerChangeRequestReview(
-                  widget.projectId,
-                  cr.id,
-                ),
-              ),
-            ),
-          ),
-          ReviewCardAction(
-            key: Key('studio-needs-review-cr-changes-${cr.id}'),
-            label: 'Request Changes',
-            style: ReviewCardActionStyle.secondary,
-            onPressed: () => unawaited(_requestChanges(cr.id)),
-          ),
-          if (widget.onOpenBoard != null)
-            ReviewCardAction(
-              key: Key('studio-needs-review-cr-board-${cr.id}'),
-              label: 'Open on Board',
-              style: ReviewCardActionStyle.text,
-              allowWhileBusy: true,
-              onPressed: widget.onOpenBoard,
-            ),
-        ],
+        actions: actions,
+        trailingActions: trailingActions,
       ),
     );
   }

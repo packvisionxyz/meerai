@@ -496,6 +496,8 @@ class _StudioModeViewState extends State<StudioModeView> {
         _openDrawerTab(StudioDrawerTab.files);
     widget.chrome.onStudioOpenWorkers = () =>
         _openDrawerTab(StudioDrawerTab.workers);
+    widget.chrome.onStudioOpenRuns = () =>
+        _openDrawerTab(StudioDrawerTab.runs);
     widget.chrome.onStudioOpenProjectTab = () =>
         _openDrawerTab(StudioDrawerTab.project);
     widget.chrome.onStudioNavigateTo = (projectId, {tab}) async {

@@ -848,6 +848,7 @@ class _StudioProjectSettingsModalState
                 project: widget.project,
                 manifest: widget.manifest,
                 showLaunchpad: false,
+                showJobs: false,
                 onOpenStudioDefaults: widget.onOpenStudioDefaults,
                 onOpenProviders: widget.onOpenProviders,
                 onOpenMcpVault: widget.onOpenMcpVault,
@@ -1134,9 +1135,10 @@ class _StudioProjectSettingsModalState
                 subtitle:
                     'Autonomous runs AI review, loops fixes, applies, and optionally commits.',
                 trailing: SizedBox(
-                  width: 220,
+                  width: 260,
                   child: DropdownButtonFormField<String>(
                     key: const Key('studio-automation-mode-dropdown'),
+                    isExpanded: true,
                     initialValue: _automationMode,
                     items: const [
                       DropdownMenuItem(
@@ -1188,9 +1190,10 @@ class _StudioProjectSettingsModalState
                 title: 'Reviewer Role',
                 subtitle: 'Read-only worker role that reviews completed tickets.',
                 trailing: SizedBox(
-                  width: 220,
+                  width: 260,
                   child: DropdownButtonFormField<String>(
                     key: const Key('studio-automation-reviewer-dropdown'),
+                    isExpanded: true,
                     initialValue: _workers.any((w) => w.roleId == _reviewerRole)
                         ? _reviewerRole
                         : 'critic-qa',

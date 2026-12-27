@@ -1,10 +1,11 @@
-# Topology, UVs, LODs & PBR Calibration
+# Topology, UVs, LODs, and PBR Calibration
 
-## 1. Hard-Surface & Organic Topology Rules
+## 1. Hard-Surface and Organic Topology Rules
 
 - **Silhouette first:** Spend triangles on curved outer outlines and bevels; collapse flat interior spans.
-- **Specular chamfers:** Add small 1–2 segment bevels (`0.005–0.02 m`) on hard edges so key lights produce crisp edge highlights instead of razor aliasing.
+- **Material-matched chamfers:** Match bevel radius to real material (`0.005–0.02 m` typical); cut stone, planed timber, and rolled steel do not share one radius.
 - **Clean manifold shells:** Avoid zero-area degenerate triangles, overlapping coplanar faces (z-fighting), and inverted winding.
+- **Architectural thickness:** Give window reveals, roof edges, arch undersides, and thin props real depth so parallax holds as the camera shifts.
 - **Deforming joints:** Keep 3 edge loops around elbows, knees, and shoulders so skeletal bends hold volume.
 
 ## 2. LOD Triangle Budgets
@@ -16,13 +17,13 @@
 | Character | `8k–30k` | `4k–12k` | `1k–3k` | `2048 px` |
 | Architecture module | `500–4k` | `200–1.5k` | `<= 500` | `1024 px` trim |
 
-## 3. UV Texel Density & Packing
+## 3. UV Texel Density and Packing
 
 - Maintain consistent texel density across sibling assets (for example `512 px/m` props, `1024 px/m` hero closeups).
 - Leave `4–8 px` gutter padding between UV islands at `1024–2048 px` to prevent mipmap bleed.
 - Align hard UV seams along physical material boundaries or occluded underside edges.
 
-## 4. Physically Based Roughness & Metallic Ranges
+## 4. Physically Based Roughness and Metallic Ranges
 
 | Material | `metalness` | `roughness` | Linear Albedo Range |
 | --- | --- | --- | --- |
@@ -34,3 +35,8 @@
 | Aged / oxidized iron | `0.6–0.9` | `0.52–0.78` | `0.22–0.42` |
 | Gold / brass | `1.0` | `0.14–0.32` | Warm specular |
 | Frosted glass (transmissive) | `0.0` | `0.18–0.35` | `transmission >= 0.8` |
+
+## 5. Ground Contact and Provenance Checks
+
+- Verify support height in code against the actual surface mesh or collider (bounding boxes alone only approximate tilted or curved parts).
+- Store a provenance record beside external or generated assets: source, tool/model, prompt/seed, license, parent, owner pick, and hash.

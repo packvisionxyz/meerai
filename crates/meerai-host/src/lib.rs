@@ -79,7 +79,7 @@ pub use workspace::{
     open_local_directory, reveal_in_file_manager,
 };
 pub use worktree::{
-    WorktreeApplyReport, WorktreeDiff, WorktreeStatus, apply_worktree_to_workspace, diff_worktree,
-    ensure_agent_worktree, inspect_worktree, is_worktree_dirty, remove_agent_worktree,
-    worktree_path,
+    WorkspaceWorktreeEligibility, WorktreeApplyReport, WorktreeDiff, WorktreeStatus,
+    apply_worktree_to_workspace, diff_worktree, ensure_agent_worktree, inspect_worktree,
+    is_worktree_dirty, probe_worktree_eligibility, remove_agent_worktree, worktree_path,
 };

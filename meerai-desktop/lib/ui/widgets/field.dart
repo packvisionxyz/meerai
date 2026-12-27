@@ -27,7 +27,7 @@ class Field extends StatelessWidget {
         Text(
           label,
           style: TextStyle(
-            fontSize: 13.5,
+            fontSize: 14.0,
             fontWeight: FontWeight.w500,
             color: colors.mutedForeground,
           ),

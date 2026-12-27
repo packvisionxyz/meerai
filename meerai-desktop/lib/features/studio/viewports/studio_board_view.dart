@@ -695,14 +695,19 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       final updated = await client.executeChangeRequest(
         widget.projectId,
         cr.id,
-        executionMode: cr.executionMode,
+        executionMode: cr.executionMode == 'auto' ? null : cr.executionMode,
         schedule: schedule,
       );
       if (!mounted) return;
+      final modeLabel = switch (updated.executionMode) {
+        'git_worktree' => 'worktree',
+        'checkpoint_direct' => 'checkpoint',
+        _ => 'auto',
+      };
       setState(() {
         _notice = updated.status == 'queued'
             ? 'Queued "${updated.title}" in To Do — will start after ongoing ticket completes'
-            : 'Started "${updated.title}" (${updated.executionMode == 'git_worktree' ? 'worktree' : 'checkpoint'})';
+            : 'Started "${updated.title}" ($modeLabel)';
       });
       await _load(silent: true);
     } catch (err) {
@@ -728,6 +733,28 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       setState(() {
         _notice =
             'Scheduled Backlog: ${res.started.length} started, ${res.queued.length} queued$skippedNote';
+      });
+      await _load(silent: true);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _orchestrateTodo() async {
+    final client = widget.client;
+    if (client == null) return;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await client.orchestrateTodoChangeRequests(widget.projectId);
+      if (!mounted) return;
+      final skippedNote =
+          res.skipped.isNotEmpty ? ', ${res.skipped.length} skipped' : '';
+      setState(() {
+        _notice =
+            'Director orchestrated To Do: ${res.started.length} started, ${res.queued.length} queued$skippedNote';
       });
       await _load(silent: true);
     } catch (err) {
@@ -781,6 +808,15 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
+  }
+
+  Future<void> _backToInProgressCr(StudioChangeRequestInfo cr) async {
+    final note = await showDialog<String>(
+      context: context,
+      builder: (_) => const BackToInProgressDialog(),
+    );
+    if (note == null || !mounted) return;
+    await _continueCr(cr, prompt: note.isEmpty ? null : note);
   }
 
   Future<bool> _confirmAndRevertCr(StudioChangeRequestInfo cr) async {
@@ -1375,7 +1411,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                             controller: _editSubtaskCtrl,
                             autofocus: true,
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12,
                               color: colors.foreground,
                             ),
                             onSubmitted: (v) {
@@ -1419,7 +1455,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       color: st.status == 'failed'
                           ? colors.toneTextColor(AppTone.destructive)
                           : (st.status == 'completed'
@@ -1462,7 +1498,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   child: Text(
                     subtaskMiniStatusLabel(miniStatusValue),
                     style: TextStyle(
-                      fontSize: 9.2,
+                      fontSize: 11.0,
                       color: colors.mutedForeground,
                       fontWeight: FontWeight.w500,
                     ),
@@ -1488,7 +1524,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 9.2,
+                        fontSize: 11.0,
                         color: colors.mutedForeground,
                         fontWeight: FontWeight.w500,
                       ),
@@ -1581,7 +1617,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foregroundStrong,
                   ),
@@ -1707,7 +1743,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           ),
           MenuItem(
             value: 'apply',
-            label: 'Apply Changes',
+            label: cr.executionMode == 'git_worktree'
+                ? 'Apply Changes'
+                : 'Mark Done (No Commit)',
             icon: Icons.check,
             itemKey: Key('studio-cr-apply-${cr.id}'),
           ),
@@ -1719,22 +1757,42 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           ),
         ]);
       } else if (isInReview) {
+        final isWorktree = cr.executionMode == 'git_worktree';
+        final commitLabel = isWorktree ? 'Apply & Commit' : 'Commit';
+        final doneNoCommitLabel = isWorktree
+            ? 'Apply (No Commit)'
+            : 'Mark Done (No Commit)';
+        final needsFixes =
+            cr.lastReviewVerdict == 'escalated' ||
+            cr.lastReviewVerdict == 'changes_requested';
+        if (needsFixes) {
+          menuItems.add(
+            MenuItem(
+              value: 'back_in_progress',
+              label: 'Back to In Progress',
+              icon: Icons.replay,
+              itemKey: Key('studio-cr-back-in-progress-${cr.id}'),
+            ),
+          );
+        }
         menuItems.addAll([
           MenuItem(
             value: 'apply_commit',
-            label: 'Apply & Commit',
+            label: commitLabel,
             icon: Icons.commit,
             itemKey: Key('studio-cr-apply-commit-${cr.id}'),
           ),
           MenuItem(
             value: 'apply',
-            label: 'Apply Changes',
+            label: doneNoCommitLabel,
             icon: Icons.check,
             itemKey: Key('studio-cr-apply-${cr.id}'),
           ),
           MenuItem(
             value: 'ai_review',
-            label: 'Run AI Review',
+            label: (needsFixes || cr.lastReviewVerdict == 'approved')
+                ? 'Re-run AI Review'
+                : 'Run AI Review',
             icon: Icons.auto_awesome_outlined,
             itemKey: Key('studio-cr-ai-review-${cr.id}'),
           ),
@@ -1744,12 +1802,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             icon: Icons.difference_outlined,
             itemKey: Key('studio-cr-diff-${cr.id}'),
           ),
-          MenuItem(
-            value: 'request_changes',
-            label: 'Request Changes',
-            icon: Icons.rate_review_outlined,
-            itemKey: Key('studio-cr-changes-${cr.id}'),
-          ),
+          if (!needsFixes)
+            MenuItem(
+              value: 'request_changes',
+              label: 'Request Changes',
+              icon: Icons.rate_review_outlined,
+              itemKey: Key('studio-cr-changes-${cr.id}'),
+            ),
           MenuItem(
             value: 'revert',
             label: 'Revert',
@@ -1827,7 +1886,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         issueKey,
                         key: Key('studio-cr-key-${cr.id}'),
                         style: AppTypography.monoStyle(
-                          10.5,
+                          11.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -1897,9 +1956,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     onSelected: (choice) {
                       switch (choice) {
                         case 'execute':
-                          unawaited(_executeCr(cr));
+                          unawaited(_executeCr(cr, schedule: 'auto'));
                         case 'continue':
                           unawaited(_continueCr(cr));
+                        case 'back_in_progress':
+                          unawaited(_backToInProgressCr(cr));
                         case 'stop':
                           unawaited(_stopCr(cr));
                         case 'retry_failed':
@@ -1939,7 +2000,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.8,
+                fontSize: 13.0,
                 fontWeight: FontWeight.w600,
                 height: 1.3,
                 color: colors.foregroundStrong,
@@ -1957,7 +2018,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     Text(
                       'AI Review R${cr.reviewRound > 0 ? cr.reviewRound : 1}',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: colors.info,
                       ),
@@ -1971,7 +2032,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         _ => 'AI Review R${cr.reviewRound}',
                       },
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 11,
                         fontWeight: FontWeight.w600,
                         color: switch (cr.lastReviewVerdict) {
                           'approved' => colors.success,
@@ -1985,7 +2046,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     Text(
                       cr.commitSha!.substring(0, 7),
                       style: AppTypography.monoStyle(
-                        10,
+                        11,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -1998,7 +2059,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 child: Text(
                   'Drop to move subtask here',
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w600,
                     color: colors.info,
                   ),
@@ -2024,7 +2085,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     '$doneCount/${subtasks.length}',
                     key: Key('studio-cr-progress-${cr.id}'),
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w600,
                       color: hasFailedSubtask
                           ? colors.toneTextColor(AppTone.destructive)
@@ -2101,7 +2162,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                           controller: _addSubtaskCtrl,
                                           autofocus: true,
                                           style: TextStyle(
-                                            fontSize: 11,
+                                            fontSize: 12,
                                             color: colors.foreground,
                                           ),
                                           onSubmitted: (_) => unawaited(
@@ -2188,7 +2249,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           Text(
                             'Add subtask',
                             style: TextStyle(
-                              fontSize: 10.5,
+                              fontSize: 11.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -2333,7 +2394,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.2,
                           color: colors.foregroundStrong,
@@ -2353,13 +2414,30 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       child: Text(
                         '${items.length}',
                         style: TextStyle(
-                          fontSize: 10.5,
+                          fontSize: 11.5,
                           color: colors.mutedForeground,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
                     if (widget.client != null) ...[
+                      if (col.id == 'todo' && items.isNotEmpty) ...[
+                        const SizedBox(width: 2),
+                        TapSurface(
+                          key: const Key('studio-todo-orchestrate-btn'),
+                          tooltip: 'Orchestrate To Do (Director)',
+                          borderRadius: AppRadii.radiusXs,
+                          onTap: () => unawaited(_orchestrateTodo()),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              Icons.auto_awesome,
+                              size: 15,
+                              color: colors.info,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (col.id == 'backlog' && items.isNotEmpty) ...[
                         const SizedBox(width: 2),
                         PopupMenu<String>(
@@ -2431,7 +2509,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       _emptyHintForColumn(col.id),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         color: isHovered
                             ? colors.info
                             : colors.mutedForeground.withValues(alpha: 0.8),
@@ -2470,7 +2548,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                             controller: _quickAddCtrl,
                             autofocus: true,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 12.5,
                               color: colors.foreground,
                             ),
                             onSubmitted: (_) => unawaited(_submitQuickAdd(col)),
@@ -2487,7 +2565,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           ),
                         ),
                         const SizedBox(height: 6),
-                        Row(
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 6,
+                          runSpacing: 6,
                           children: [
                             PopupMenu<String>(
                               tooltip: 'Priority',
@@ -2506,30 +2588,28 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                 priority: _quickAddPriority,
                               ),
                             ),
-                            const Spacer(),
-                            TextButton(
-                              onPressed: () {
-                                _quickAddCtrl.clear();
-                                setState(() => _quickAddColumnId = null);
-                              },
-                              child: const Text(
-                                'Cancel',
-                                style: TextStyle(fontSize: 11.5),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            FilledButton(
-                              key: Key(
-                                'studio-board-quick-add-submit-${col.id}',
-                              ),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              onPressed: () => unawaited(_submitQuickAdd(col)),
-                              child: const Text(
-                                'Add',
-                                style: TextStyle(fontSize: 11.5),
-                              ),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton(
+                                  style: AppButtonStyles.compactText(context),
+                                  onPressed: () {
+                                    _quickAddCtrl.clear();
+                                    setState(() => _quickAddColumnId = null);
+                                  },
+                                  child: const Text('Cancel'),
+                                ),
+                                const SizedBox(width: 4),
+                                FilledButton(
+                                  key: Key(
+                                    'studio-board-quick-add-submit-${col.id}',
+                                  ),
+                                  style: AppButtonStyles.compactFilled(context),
+                                  onPressed: () =>
+                                      unawaited(_submitQuickAdd(col)),
+                                  child: const Text('Add'),
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -2559,7 +2639,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     icon: const Icon(Icons.add, size: 15),
                     label: const Text(
                       'Add a task',
-                      style: TextStyle(fontSize: 12),
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
               ],
@@ -2706,7 +2786,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
                 ),
                 SizedBox(
-                  width: 140,
+                  width: 164,
                   child: Select<String>(
                     dropdownKey: const Key('studio-board-filter-priority'),
                     dense: true,
@@ -2734,7 +2814,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
                 ),
                 SizedBox(
-                  width: 156,
+                  width: 172,
                   child: Select<String>(
                     dropdownKey: const Key('studio-board-filter-assignee'),
                     dense: true,
@@ -2773,7 +2853,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     },
                     child: const Text(
                       'Clear filters',
-                      style: TextStyle(fontSize: 11.5),
+                      style: TextStyle(fontSize: 12.5),
                     ),
                   ),
                 ChoiceChip(
@@ -2932,7 +3012,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               child: Text(
                                 '${(_zoom * 100).round()}%',
                                 style: AppTypography.monoStyle(
-                                  11,
+                                  12,
                                   color: colors.foregroundStrong,
                                 ),
                               ),
@@ -2986,14 +3066,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           const SizedBox(height: 8),
           Text(
             _notice!,
-            style: TextStyle(fontSize: 12, color: colors.success),
+            style: TextStyle(fontSize: 12.5, color: colors.success),
           ),
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
           Text(
             _error!,
-            style: TextStyle(fontSize: 12, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),

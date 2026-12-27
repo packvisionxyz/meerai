@@ -127,7 +127,7 @@ Verdict: <ready | ready with fixes | blocked>
 Blockers:  <n>   Should fix: <n>   Notes: <n>
 ```
 
-Then the lists from `SKILL.md` §6. Keep each entry to one or two lines: location, failure, smallest
+Then the lists from `SKILL.md` (`## Output`). Keep each entry to one or two lines: location, failure, smallest
 fix. Put the categories you checked and found clean in one line, so the reader knows the coverage.
 
 ## 6. Stop conditions

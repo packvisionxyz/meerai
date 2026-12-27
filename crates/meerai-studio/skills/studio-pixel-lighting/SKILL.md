@@ -1,6 +1,6 @@
 # Studio Procedural Lit Pixel Art
 
-Build crisp, lit, layered 2D pixel art scenes, loops, UI screens, and game views procedurally without requiring hand-painted sprite sheets.
+Build crisp, lit, layered 2D pixel art scenes, loops, UI screens, and game views procedurally without hand-painted sprite sheets.
 
 ## 1. Medium Laws
 
@@ -10,7 +10,7 @@ Build crisp, lit, layered 2D pixel art scenes, loops, UI screens, and game views
 
 ## 2. Procedural Surface Model
 
-Instead of painting flat pixels directly, represent every surface with separable buffers:
+Represent every surface with separable buffers instead of painting flat pixels directly:
 
 - **Shape / coverage:** Crisp integer silhouettes and bevelled edges.
 - **Albedo:** Base unlit material color with subtle micro-texture breakup.
@@ -27,8 +27,18 @@ Compute final pixels in a deferred 2D lighting pass (WebGL2 or offscreen Canvas)
 4. Atmospheric haze interpolation based on plane depth.
 5. Specular glints on water/metal, subtle emissive bloom, and final palette snap.
 
-## 4. Motion and Loop Verification
+## 4. Motion and Loop Alignment
 
 - Use cyclical integer-aligned motion operators (sway, bob, flicker, drift, parallax wrap).
 - Align every cycle period to an exact divisor of total loop duration so frame `N` wraps seamlessly into frame `0`.
-- Load `diagnostics.md` for look-round buffer checks and pixel defect rules.
+- Snap final camera-relative actor positions rather than rounding camera and actor independently, so moving cameras do not cause 1 px jitter.
+
+## Verification
+
+1. Capture the four diagnostic passes (albedo, normals, light mask, final lit) into `studio/renders/` following [diagnostics.md](diagnostics.md).
+2. Check frame `0` against frame `N` for seamless looping, zero orphan pixels, zero sub-pixel mixing, and zero camera-relative actor shimmer.
+3. Report internal resolution, upscale factor, palette ramp count, and any remaining pixel defects.
+
+## References
+
+- [diagnostics.md](diagnostics.md) — diagnostic buffer passes, structural pixel defect rules, camera-relative snapping check, and recommended internal resolutions.

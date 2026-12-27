@@ -14,7 +14,7 @@ Distill the reference frame into measurable parameters before building:
 
 ## 2. Film-Lens Post-Processing Chain
 
-Avoid raw "game engine" output by applying subtle, physically ordered film cues:
+Apply subtle, physically ordered film cues instead of raw engine defaults:
 
 1. Linear HDR lighting with ACES Filmic (or AgX) tone mapping.
 2. Atmospheric depth haze and selective volumetric light shafts.
@@ -24,8 +24,7 @@ Avoid raw "game engine" output by applying subtle, physically ordered film cues:
 6. Shallow depth of field calibrated to subject distance.
 7. Fine luminance-weighted film grain and gentle vignette.
 
-Load `post-chain-and-shots.md` for focal-length guidance, pass order, shot-schedule JSON, and audio mastering targets.
-Load `bug-catalogue-and-materials.md` for weathered hero PBR rules, volumetric clouds, iterative visual QA loops, offline 4K capture, and the Three.js/WebGL Bug Catalogue.
+Load [post-chain-and-shots.md](post-chain-and-shots.md) for focal-length guidance, pass order, shot-schedule JSON, and audio mastering targets.
 
 ## 3. Multi-Shot Choreography and Sync
 
@@ -36,7 +35,18 @@ Load `bug-catalogue-and-materials.md` for weathered hero PBR rules, volumetric c
 
 ## 4. Visual Audit and Export
 
-- Capture one hero frame per shot into `studio/renders/` via `studio_browser_probe` and compare silhouette, mood, exposure, and color grade against the brief.
-- Check transitions for camera snaps, fog pops, missing LODs, shadow acne, or double-gamma textures against `bug-catalogue-and-materials.md`.
+- Capture one hero frame per shot into `studio/renders/` via `studio_browser_probe`. Compare before/after edits from identical fixed cameras using a blind A/B critique (unlabeled frames plus look brief, top 5 defects worst first) on major passes.
+- Check transitions for camera snaps, fog pops, missing LODs, shadow acne, deprecated APIs (`THREE.Clock`, `PCFSoftShadowMap`), or double-gamma textures against [bug-catalogue-and-materials.md](bug-catalogue-and-materials.md).
 - Raise anchored pins via `studio_create_review` for remaining defects before sign-off.
-- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) when exporting high-bitrate 1080p/4K video via opt-in `ffmpeg` (on `PATH` once installed).
+- Render frame sequences offline at fixed timestep (`1/24` or `1/30` s) into `.meerai/tmp/frames/` when exporting 1080p/4K video via opt-in `ffmpeg`.
+
+## Verification
+
+1. Verify one captured frame per shot against the look brief and zero WebGL/WebGPU console errors.
+2. Check shot boundaries for snaps, fog pops, shadow acne, and banding in dark gradients.
+3. Report shot capture paths, audio sync offset, blind A/B outcome (if run), and any unverified export settings.
+
+## References
+
+- [post-chain-and-shots.md](post-chain-and-shots.md) — focal-length framing guide, pass order, shot schedule schema, and trailer mix targets.
+- [bug-catalogue-and-materials.md](bug-catalogue-and-materials.md) — weathered hero PBR rules, volumetric clouds, visual QA loop, offline 4K capture, and Three.js/WebGL bug catalogue.

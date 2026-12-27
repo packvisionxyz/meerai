@@ -340,6 +340,7 @@ class StudioChromeActions {
   VoidCallback? onOpenReview;
   VoidCallback? onOpenFiles;
   VoidCallback? onOpenWorkers;
+  VoidCallback? onOpenRuns;
   VoidCallback? onOpenProjectTab;
   VoidCallback? onRefresh;
   Future<void> Function(String projectId, {String? tab})? onNavigateTo;
@@ -353,6 +354,7 @@ class StudioChromeActions {
     onOpenReview = null;
     onOpenFiles = null;
     onOpenWorkers = null;
+    onOpenRuns = null;
     onOpenProjectTab = null;
     onRefresh = null;
     onNavigateTo = null;
@@ -613,6 +615,8 @@ class ShellChromeState extends ChangeNotifier {
   set onStudioOpenFiles(VoidCallback? v) => studioActions.onOpenFiles = v;
   VoidCallback? get onStudioOpenWorkers => studioActions.onOpenWorkers;
   set onStudioOpenWorkers(VoidCallback? v) => studioActions.onOpenWorkers = v;
+  VoidCallback? get onStudioOpenRuns => studioActions.onOpenRuns;
+  set onStudioOpenRuns(VoidCallback? v) => studioActions.onOpenRuns = v;
   VoidCallback? get onStudioOpenProjectTab => studioActions.onOpenProjectTab;
   set onStudioOpenProjectTab(VoidCallback? v) =>
       studioActions.onOpenProjectTab = v;

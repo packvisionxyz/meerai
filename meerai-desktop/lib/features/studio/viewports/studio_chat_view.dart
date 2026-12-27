@@ -1541,7 +1541,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 10.5,
+                                      fontSize: 11.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
