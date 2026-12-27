@@ -19,6 +19,8 @@ impl AppState {
             | ActiveModal::CustomProviderDeleteConfirm { .. }
             | ActiveModal::LlamaServerStopConfirm
             | ActiveModal::LlamaServerLogs { .. }
+            | ActiveModal::MlxServerStopConfirm
+            | ActiveModal::MlxServerLogs { .. }
             | ActiveModal::LlamaServerCacheInput { .. }
             | ActiveModal::LlamaServerCacheCleanConfirm
             | ActiveModal::LlamaPresetDeleteConfirm { .. }
@@ -606,6 +608,10 @@ impl AppState {
         if provider == "llama-cpp" {
             self.pending_session_actions
                 .push(PendingSessionAction::LoadLlamaServerStatus);
+        }
+        if provider == "mlx" {
+            self.pending_session_actions
+                .push(PendingSessionAction::LoadMlxServerStatus);
         }
         if is_ollama {
             self.pending_session_actions

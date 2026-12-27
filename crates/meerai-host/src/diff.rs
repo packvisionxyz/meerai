@@ -1153,7 +1153,6 @@ pub fn current_branch(root: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use git2::Signature;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
@@ -1168,27 +1167,6 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
-    }
-
-    fn init_repo_with_commit(root: &Path, files: &[(&str, &str)]) -> Repository {
-        let repo = Repository::init(root).unwrap();
-        let sig = Signature::now("Test", "test@example.com").unwrap();
-        let mut index = repo.index().unwrap();
-        for (rel, body) in files {
-            let full = root.join(rel);
-            if let Some(parent) = full.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            fs::write(full, body).unwrap();
-            index.add_path(Path::new(rel)).unwrap();
-        }
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-        drop(tree);
-        repo
     }
 
     #[test]

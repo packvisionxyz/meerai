@@ -141,6 +141,18 @@ impl SessionHost {
             .unwrap_or_else(|| meerai_common::llama_cpp::DEFAULT_LLAMA_CPP_BASE_URL.to_string())
     }
 
+    fn mlx_base_url(&self) -> String {
+        self.runtime
+            .read()
+            .ok()
+            .and_then(|rt| {
+                rt.catalog
+                    .provider("mlx")
+                    .and_then(|provider| rt.effective_base_url(provider))
+            })
+            .unwrap_or_else(|| meerai_common::mlx::DEFAULT_MLX_BASE_URL.to_string())
+    }
+
     fn llama_cpp_cache_dir_override(&self) -> Option<String> {
         self.user_settings_snapshot()
             .provider_cache_dir("llama-cpp")
@@ -335,6 +347,9 @@ impl SessionHost {
                     }
                     composed.push_str("## Workspace Runtime & Tools\n");
                     composed.push_str(&runtime_body);
+                    composed.push_str(
+                        "\n- Blocked or inaccessible URL? Call `hub-request_permission(kind: \"network\", target: \"<host-or-url>\", level: \"allow\", reason: \"...\")` to escalate whitelisting.",
+                    );
                 }
                 composed
             } else {
@@ -1551,13 +1566,31 @@ impl SessionOpener for SessionHost {
             }
         }
 
+        if canonical == "mlx" {
+            let base_url = self.mlx_base_url();
+            let hf_home = self
+                .hf_download_dir_override()
+                .map(std::path::PathBuf::from);
+            let status = self.mlx_server.status(&base_url, hf_home.as_deref()).await;
+            if status.state.is_running()
+                && let Some(ref model_id) = status.model
+                && !models.iter().any(|model| model.id == *model_id)
+            {
+                models.push(meerai_common::providers::ProbedModelInfo {
+                    id: model_id.clone(),
+                    load_state: meerai_common::providers::ModelLoadState::Loaded,
+                    ..meerai_common::providers::ProbedModelInfo::default()
+                });
+            }
+        }
+
         let user_settings = self.user_settings_snapshot();
         {
             let mut rt = self
                 .runtime
                 .write()
                 .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
-            if canonical == "llama-cpp" {
+            if matches!(canonical.as_str(), "llama-cpp" | "mlx") {
                 rt.catalog
                     .sync_provider_models(&canonical, &models, &user_settings);
             } else {
@@ -1740,6 +1773,49 @@ impl SessionOpener for SessionHost {
             bail!("could not resolve llama-server cache directory");
         };
         run_blocking(move || meerai_providers::llama_server::clean_llama_cache_dir(&dir)).await
+    }
+
+    async fn mlx_server_status(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
+        let base_url = self.mlx_base_url();
+        let hf_home = self
+            .hf_download_dir_override()
+            .map(std::path::PathBuf::from);
+        Ok(self.mlx_server.status(&base_url, hf_home.as_deref()).await)
+    }
+
+    async fn start_mlx_server(
+        &self,
+        model: Option<String>,
+    ) -> Result<meerai_common::mlx::MlxServerStatus> {
+        let base_url = self.mlx_base_url();
+        let hf_home = self
+            .hf_download_dir_override()
+            .map(std::path::PathBuf::from);
+        let effective_model = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .or_else(|| {
+                self.user_settings_snapshot()
+                    .providers
+                    .get("mlx")
+                    .and_then(|p| p.model.clone())
+            });
+        let status = self
+            .mlx_server
+            .start(&base_url, effective_model.as_deref(), hf_home.as_deref())
+            .await?;
+        if status.state.is_running() {
+            let _ = self.probe_provider_models("mlx").await;
+        }
+        Ok(status)
+    }
+
+    async fn stop_mlx_server(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
+        let base_url = self.mlx_base_url();
+        let hf_home = self
+            .hf_download_dir_override()
+            .map(std::path::PathBuf::from);
+        self.mlx_server.stop(&base_url, hf_home.as_deref()).await
     }
 
     async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {

@@ -3,14 +3,13 @@ use std::sync::Arc;
 
 use meerai_core::{ToolOutput, Toolset};
 use meerai_hub::{
-    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubError, HubManagerToolset,
-    HubRuntimeConfig, HubWorkerToolset, UpdateAgentRequest,
+    DecidePermissionRequest, HubCreateWorkspaceRequest, HubEngine, HubManagerToolset,
+    HubRuntimeConfig, HubWorkerToolset,
 };
 use meerai_store::{
-    HubAgent, HubAgentCapabilities, HubAgentRole, HubDirAccess, HubDirGrant, HubEnvGrant,
-    HubEnvRequestStatus, HubMcpGrant, HubNotifyMode, HubPermissionLevel, HubPermissionRequest,
-    HubPermissionRequestStatus, HubSubagentGrant, HubToolGrant, HubToolProfile,
-    HubWorkspaceIsolation, Store,
+    HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubMcpGrant, HubPermissionLevel,
+    HubPermissionRequest, HubPermissionRequestStatus, HubSubagentGrant, HubToolGrant,
+    HubToolProfile, Store,
 };
 use tempfile::TempDir;
 
@@ -291,6 +290,7 @@ async fn worker_permission_lifecycle_clamps_to_orchestrator_and_escalates_above_
             DecidePermissionRequest {
                 approve: true,
                 granted_level: None,
+                target: None,
                 note: Some("Operator approved Linear MCP".into()),
                 resume_worker: false,
             },

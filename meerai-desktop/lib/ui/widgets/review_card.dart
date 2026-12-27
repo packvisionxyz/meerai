@@ -306,6 +306,10 @@ class PermissionReviewCard extends StatefulWidget {
     this.approveLabel = 'Allow',
     this.busyApproveLabel,
     this.denyLabel = 'Deny',
+    this.editableTarget,
+    this.editableTargetLabel,
+    this.editableTargetHint,
+    this.onApproveWithTarget,
     required this.onApprove,
     required this.onDeny,
   });
@@ -323,6 +327,10 @@ class PermissionReviewCard extends StatefulWidget {
   final String approveLabel;
   final String? busyApproveLabel;
   final String denyLabel;
+  final String? editableTarget;
+  final String? editableTargetLabel;
+  final String? editableTargetHint;
+  final Future<void> Function(String target)? onApproveWithTarget;
   final Future<void> Function() onApprove;
   final Future<void> Function() onDeny;
 
@@ -333,6 +341,40 @@ class PermissionReviewCard extends StatefulWidget {
 class _PermissionReviewCardState extends State<PermissionReviewCard> {
   bool _busy = false;
   bool _approving = false;
+  TextEditingController? _targetCtrl;
+
+  bool get _usesEditableTarget =>
+      widget.editableTarget != null && widget.onApproveWithTarget != null;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_usesEditableTarget) {
+      _targetCtrl = TextEditingController(text: widget.editableTarget);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PermissionReviewCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_usesEditableTarget) {
+      if (_targetCtrl == null) {
+        _targetCtrl = TextEditingController(text: widget.editableTarget);
+      } else if (oldWidget.editableTarget != widget.editableTarget &&
+          _targetCtrl!.text == (oldWidget.editableTarget ?? '')) {
+        _targetCtrl!.text = widget.editableTarget!;
+      }
+    } else if (_targetCtrl != null) {
+      _targetCtrl!.dispose();
+      _targetCtrl = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _targetCtrl?.dispose();
+    super.dispose();
+  }
 
   Future<void> _run(
     Future<void> Function() fn, {
@@ -357,6 +399,7 @@ class _PermissionReviewCardState extends State<PermissionReviewCard> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
     final icon = switch (widget.kind) {
       'binary' => Icons.download_outlined,
       'network' => Icons.public_outlined,
@@ -365,6 +408,8 @@ class _PermissionReviewCardState extends State<PermissionReviewCard> {
     final actorLabel = widget.actorLabel;
     final kindBadge = widget.kindBadge;
     final reason = widget.reason;
+    final targetText = _targetCtrl?.text.trim() ?? '';
+    final canApprove = !_usesEditableTarget || targetText.isNotEmpty;
 
     return ReviewCard(
       cardKey: widget.cardKey,
@@ -381,6 +426,26 @@ class _PermissionReviewCardState extends State<PermissionReviewCard> {
           StatusBadge(label: kindBadge, tone: widget.tone),
       ],
       detail: widget.detail,
+      body: _usesEditableTarget
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  widget.editableTargetLabel ?? 'URL pattern',
+                  style: AppTypography.caption(colors.mutedForeground),
+                ),
+                const SizedBox(height: 4),
+                TextField(
+                  controller: _targetCtrl,
+                  onChanged: (_) => setState(() {}),
+                  style: AppTypography.monoStyle(13.0),
+                  decoration: InputDecoration(
+                    hintText: widget.editableTargetHint ?? '*.example.com',
+                  ),
+                ),
+              ],
+            )
+          : null,
       actions: [
         ReviewCardAction(
           key: widget.approveKey,
@@ -388,7 +453,16 @@ class _PermissionReviewCardState extends State<PermissionReviewCard> {
               ? widget.busyApproveLabel!
               : widget.approveLabel,
           style: ReviewCardActionStyle.primary,
-          onPressed: () => unawaited(_run(widget.onApprove, approving: true)),
+          onPressed: canApprove
+              ? () => unawaited(
+                  _run(
+                    () => _usesEditableTarget
+                        ? widget.onApproveWithTarget!(targetText)
+                        : widget.onApprove(),
+                    approving: true,
+                  ),
+                )
+              : null,
         ),
         ReviewCardAction(
           key: widget.denyKey,

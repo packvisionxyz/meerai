@@ -219,16 +219,28 @@ pub fn generate_connector_token() -> Result<String> {
     Ok(out)
 }
 
-pub fn spawn_managed_server(
-    workspace: String,
-    manifest: ConnectorManifest,
-    config: BTreeMap<String, String>,
-    secrets: BTreeMap<String, String>,
-    venv_dir: Option<PathBuf>,
-    data_dir: Option<PathBuf>,
-    client: reqwest::Client,
-    on_status: ServerStatusCallback,
-) -> Arc<ManagedServerHandle> {
+pub struct ManagedServerConfig {
+    pub workspace: String,
+    pub manifest: ConnectorManifest,
+    pub config: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, String>,
+    pub venv_dir: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub client: reqwest::Client,
+    pub on_status: ServerStatusCallback,
+}
+
+pub fn spawn_managed_server(params: ManagedServerConfig) -> Arc<ManagedServerHandle> {
+    let ManagedServerConfig {
+        workspace,
+        manifest,
+        config,
+        secrets,
+        venv_dir,
+        data_dir,
+        client,
+        on_status,
+    } = params;
     let snapshot = Arc::new(Mutex::new(ManagedServerSnapshot {
         state: ConnectorServerState::Starting,
         endpoint: None,

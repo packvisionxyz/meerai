@@ -67,8 +67,3 @@ fn is_newer(candidate: &str, current: &str) -> bool {
     }
     false
 }
-
-#[cfg(all(test, feature = "update"))]
-mod tests {
-    use super::is_newer;
-}

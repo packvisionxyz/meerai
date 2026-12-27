@@ -140,19 +140,15 @@ impl CodeTools {
                 let run = complete(output, MAX_OUTPUT_BYTES, "command");
                 let sandboxed = self.execution_world().is_sandboxed();
                 let succeeded = run.observation.status == ObservationStatus::Success;
-                if !blocked_network_hosts.is_empty() {
-                    mark_blocked_network_hosts(run, &blocked_network_hosts)
-                } else if sandboxed
-                    && !unsandboxed
-                    && effective_network.is_denied()
-                    && looks_like_network_denial(
-                        &run.observation.stdout,
-                        &run.observation.stderr,
-                        succeeded,
-                    )
-                {
-                    mark_network_denied(run)
-                } else if sandboxed
+                let run = apply_network_hints(
+                    run,
+                    &effective_network,
+                    &blocked_network_hosts,
+                    sandboxed,
+                    unsandboxed,
+                );
+                if run.observation.hint.is_none()
+                    && sandboxed
                     && !unsandboxed
                     && !self.require_sandbox()
                     && looks_like_sandbox_denial(
@@ -199,6 +195,31 @@ fn mark_sandbox_denial(mut run: ToolRun) -> ToolRun {
     run
 }
 
+pub(crate) fn apply_network_hints(
+    run: ToolRun,
+    effective_network: &meerai_core::network::NetworkPolicy,
+    blocked_network_hosts: &[String],
+    sandboxed: bool,
+    unsandboxed: bool,
+) -> ToolRun {
+    let succeeded = run.observation.status == ObservationStatus::Success;
+    if !blocked_network_hosts.is_empty() {
+        mark_blocked_network_hosts(run, blocked_network_hosts)
+    } else if sandboxed
+        && !unsandboxed
+        && effective_network.is_denied()
+        && looks_like_network_denial(&run.observation.stdout, &run.observation.stderr, succeeded)
+    {
+        mark_network_denied(run)
+    } else if !succeeded
+        && looks_like_network_inaccessible(&run.observation.stdout, &run.observation.stderr)
+    {
+        mark_network_inaccessible(run)
+    } else {
+        run
+    }
+}
+
 fn looks_like_network_denial(stdout: &str, stderr: &str, succeeded: bool) -> bool {
     if succeeded {
         return false;
@@ -220,7 +241,31 @@ fn looks_like_network_denial(stdout: &str, stderr: &str, succeeded: bool) -> boo
     MARKERS.iter().any(|marker| lowered.contains(marker))
 }
 
-fn append_network_hint(mut run: ToolRun, hint: String) -> ToolRun {
+fn looks_like_network_inaccessible(stdout: &str, stderr: &str) -> bool {
+    const MARKERS: [&str; 17] = [
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "nodename nor servname provided",
+        "name or service not known",
+        "getaddrinfo failed",
+        "network is unreachable",
+        "connection refused",
+        "connection timed out",
+        "failed to connect",
+        "econnrefused",
+        "etimedout",
+        "enotfound",
+        "eai_noname",
+        "eai_again",
+        "failed to resolve",
+        "blocked by sandbox network allowlist",
+        "ssl certificate",
+    ];
+    let lowered = format!("{stdout}\n{stderr}").to_ascii_lowercase();
+    MARKERS.iter().any(|marker| lowered.contains(marker))
+}
+
+pub(crate) fn append_network_hint(mut run: ToolRun, hint: String) -> ToolRun {
     run.observation.hint = Some(hint.clone());
     match &mut run.output {
         ToolOutput::Text(text) | ToolOutput::Fail(text) => {
@@ -235,23 +280,27 @@ fn append_network_hint(mut run: ToolRun, hint: String) -> ToolRun {
 fn mark_blocked_network_hosts(run: ToolRun, hosts: &[String]) -> ToolRun {
     let list = hosts.join(", ");
     let first = hosts.first().map(String::as_str).unwrap_or("<host>");
+    let suggested = meerai_core::network::suggest_network_url_pattern(first)
+        .unwrap_or_else(|_| first.to_string());
     let hint = format!(
-        "Blocked outbound network egress to: {list}. In Studio, request whitelisting via studio_request_permission (kind=\"network\", target=\"{first}\") or ask the operator to update Project Settings -> Network & Binaries. In Hub, use hub-request_permission (kind=\"network\", target=\"{first}\", level=\"allow\") or hub-request_network."
+        "Blocked outbound network egress to: {list}. In Studio, request whitelisting via studio_request_permission (kind=\"network\", target=\"{suggested}\") or call studio_escalate if this blocks the task. In Hub, use hub-request_permission (kind=\"network\", target=\"{suggested}\", level=\"allow\") or hub-request_network."
     );
     append_network_hint(run, hint)
 }
 
 fn mark_network_denied(run: ToolRun) -> ToolRun {
-    let hint = "Outbound network egress is disabled by the sandbox network policy. In Studio, call studio_request_permission (kind=\"network\", target=\"<host>\") or ask the operator to update Project Settings -> Network & Binaries. In Hub, use hub-request_permission (kind=\"network\", target=\"<host>\", level=\"allow\") or hub-request_network.".to_string();
+    let hint = "Outbound network egress is disabled by the sandbox network policy. In Studio, call studio_request_permission (kind=\"network\", target=\"<host-or-url>\") or studio_escalate. In Hub, use hub-request_permission (kind=\"network\", target=\"<host-or-url>\", level=\"allow\") or hub-request_network.".to_string();
+    append_network_hint(run, hint)
+}
+
+fn mark_network_inaccessible(run: ToolRun) -> ToolRun {
+    let hint = "A URL or host appears inaccessible. If it is blocked or required to finish the task, escalate: in Studio call studio_request_permission (kind=\"network\", target=\"<host-or-url>\") or studio_escalate; in Hub call hub-request_permission (kind=\"network\", target=\"<host-or-url>\", level=\"allow\") or hub-request_network.".to_string();
     append_network_hint(run, hint)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::process::Output;
-
     use super::*;
-    use meerai_core::Toolset;
 
     #[test]
     fn sensitive_env_names_match_known_provider_keys() {

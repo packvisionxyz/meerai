@@ -112,6 +112,7 @@ enum LoopMsg {
     DefinitionsLoaded(Result<meerai_host::HostDefinitionsDiagnostics>),
     ProviderModelsProbed(Result<meerai_host::HostProviderProbe>),
     LlamaServerStatusLoaded(Result<meerai_common::llama_cpp::LlamaServerStatus>),
+    MlxServerStatusLoaded(Result<meerai_common::mlx::MlxServerStatus>),
     LlamaServerConfigSaved(Result<meerai_host::HostLlamaServerConfig>),
     LlamaServerCacheCleaned(Result<meerai_common::llama_cpp::LlamaCacheCleanupResult>),
     HfDownloadStatusLoaded(Result<meerai_common::hf::HfDownloadStatus>),
@@ -1087,6 +1088,48 @@ fn dispatch_pending_actions(app: &mut AppState, loop_tx: &mpsc::UnboundedSender<
                 });
                 changed = true;
             }
+            PendingSessionAction::LoadMlxServerStatus => {
+                let Some(opener) = opener.clone() else {
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::MlxServerStatusLoaded(
+                        opener.mlx_server_status().await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::StartMlxServer { model } => {
+                let Some(opener) = opener.clone() else {
+                    app.mlx_server_busy = false;
+                    app.status_notice =
+                        Some("Start mlx_lm.server needs a session host.".to_string());
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let res = opener.start_mlx_server(model).await;
+                    let _ = tx.send(LoopMsg::MlxServerStatusLoaded(res));
+                    let _ = tx.send(LoopMsg::ProviderModelsProbed(
+                        opener.probe_provider_models("mlx").await,
+                    ));
+                });
+                changed = true;
+            }
+            PendingSessionAction::StopMlxServer => {
+                let Some(opener) = opener.clone() else {
+                    app.mlx_server_busy = false;
+                    continue;
+                };
+                let tx = loop_tx.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(LoopMsg::MlxServerStatusLoaded(
+                        opener.stop_mlx_server().await,
+                    ));
+                });
+                changed = true;
+            }
             PendingSessionAction::UpsertLlamaServerModel { preset } => {
                 let Some(opener) = opener.clone() else {
                     app.status_notice = Some("Saving models.ini needs a session host.".to_string());
@@ -1661,6 +1704,22 @@ fn handle_loop_msg(
                 }
                 Err(err) => {
                     app.status_notice = Some(truncate_notice(&format!("llama-server: {err:#}")));
+                }
+            }
+            true
+        }
+        LoopMsg::MlxServerStatusLoaded(result) => {
+            app.mlx_server_busy = false;
+            match result {
+                Ok(status) => {
+                    app.status_notice = Some(format!(
+                        "mlx_lm.server: {}",
+                        status.state.as_str().replace('_', " ")
+                    ));
+                    app.mlx_server_status = Some(status);
+                }
+                Err(err) => {
+                    app.status_notice = Some(truncate_notice(&format!("mlx_lm.server: {err:#}")));
                 }
             }
             true

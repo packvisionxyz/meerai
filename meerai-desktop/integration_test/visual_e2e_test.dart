@@ -843,7 +843,10 @@ class _RichAgentApi extends AgentApiClient {
   );
 
   @override
-  Future<AgentSessionSummary> createSession({String? cwd}) async {
+  Future<AgentSessionSummary> createSession({
+    String? cwd,
+    String? acpPreset,
+  }) async {
     _activeId = 'ses-empty';
     return _emptySummary;
   }

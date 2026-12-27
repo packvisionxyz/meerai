@@ -181,23 +181,10 @@ mod tests {
         Candidate::new(PermissionAction::Read, resource, Path::new(root))
     }
 
-    fn shell_candidate(resource: &'static str) -> Candidate<'static> {
-        Candidate::new(PermissionAction::Shell, resource, Path::new("."))
-    }
-
     fn path_pattern(root: &str, pattern: &str) -> ResourcePattern {
         ResourcePattern::compile(
             ActionSelector::Action(PermissionAction::Read),
             Path::new(root),
-            pattern,
-        )
-        .unwrap()
-    }
-
-    fn shell_pattern(pattern: &str) -> ResourcePattern {
-        ResourcePattern::compile(
-            ActionSelector::Action(PermissionAction::Shell),
-            Path::new("."),
             pattern,
         )
         .unwrap()

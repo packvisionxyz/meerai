@@ -406,7 +406,7 @@ class StudioManifestDoc {
 
 class StudioApiClient
     with ModelCatalogApiMixin
-    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
+    implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   StudioApiClient({
     required ServerTarget target,
     HttpClient? httpClient,
@@ -1573,15 +1573,21 @@ class StudioApiClient
     String projectId,
     String requestId, {
     required bool approve,
+    String? target,
     String? note,
   }) async {
+    final trimmedTarget = target?.trim();
+    final trimmedNote = note?.trim();
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/permissions/${Uri.encodeComponent(requestId)}/decide',
         body: {
           'approve': approve,
-          if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+          if (trimmedTarget != null && trimmedTarget.isNotEmpty)
+            'target': trimmedTarget,
+          if (trimmedNote != null && trimmedNote.isNotEmpty)
+            'note': trimmedNote,
         },
         timeout: const Duration(seconds: 150),
       ),
@@ -2403,7 +2409,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/commit',
         body: {
           'message': message,
-          if (paths != null) 'paths': paths,
+          'paths': ?paths,
         },
       ),
       'commitProjectGitChanges',

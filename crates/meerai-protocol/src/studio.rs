@@ -2635,5 +2635,7 @@ pub struct StudioPermissionRequestsResponse {
 pub struct DecideStudioPermissionRequest {
     pub approve: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

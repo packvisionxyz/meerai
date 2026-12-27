@@ -1,5 +1,6 @@
 pub mod hf_download;
 pub mod llama_server;
+pub mod mlx_server;
 pub mod models;
 mod network;
 pub mod oauth;

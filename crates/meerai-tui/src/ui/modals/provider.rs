@@ -359,6 +359,113 @@ pub(super) fn render_provider_modal(
                 rows[2],
             );
         }
+        ActiveModal::MlxServerStopConfirm => {
+            let popup = cap_width(centered_rect_fixed(area, 64, 9), 64);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "Stop managed mlx_lm.server?", true);
+            let rows = Layout::vertical([
+                Constraint::Min(2),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            let pid_text = app
+                .mlx_server_status
+                .as_ref()
+                .and_then(|status| status.pid)
+                .map(|pid| format!(" (pid {pid})"))
+                .unwrap_or_default();
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "Stop the managed mlx_lm.server process{pid_text}? Active requests will fail."
+                ))
+                .wrap(Wrap { trim: false }),
+                rows[0],
+            );
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[("y/Enter", "stop"), ("n/Esc", "cancel")])),
+                rows[2],
+            );
+        }
+        ActiveModal::MlxServerLogs { scroll } => {
+            let popup = centered_rect(area, 82, 76, 56, 14);
+            dim_backdrop(frame, area, popup);
+            let inner = dialog_frame(frame, app, popup, "mlx_lm.server logs", true);
+            let status = app.mlx_server_status.as_ref();
+            let state_text = match status.map(|s| s.state) {
+                Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => {
+                    match status.and_then(|s| s.pid) {
+                        Some(pid) => format!("running (managed, pid {pid})"),
+                        None => "running (managed)".to_string(),
+                    }
+                }
+                Some(meerai_common::mlx::MlxServerRunState::RunningExternal) => {
+                    "running (external)".to_string()
+                }
+                Some(meerai_common::mlx::MlxServerRunState::Starting) => "starting...".to_string(),
+                Some(meerai_common::mlx::MlxServerRunState::Failed) => "failed".to_string(),
+                Some(meerai_common::mlx::MlxServerRunState::Stopped) => {
+                    if status.is_some_and(|s| s.binary_found) {
+                        "stopped".to_string()
+                    } else {
+                        format!(
+                            "stopped (not found — {})",
+                            meerai_common::mlx::MLX_INSTALL_HINT
+                        )
+                    }
+                }
+                None => "checking...".to_string(),
+            };
+            let rows = Layout::vertical([
+                Constraint::Length(2),
+                Constraint::Min(4),
+                Constraint::Length(1),
+            ])
+            .split(inner);
+            let model_text = status
+                .and_then(|s| s.model.as_deref())
+                .unwrap_or("(default)");
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        format!("State: {state_text}"),
+                        Style::default().fg(theme::p().text),
+                    )),
+                    Line::from(Span::styled(
+                        format!("Model: {model_text}"),
+                        Style::default().fg(theme::p().faint),
+                    )),
+                ]),
+                rows[0],
+            );
+            let logs = status.map(|s| s.recent_logs.as_slice()).unwrap_or(&[]);
+            let visible = rows[1].height as usize;
+            let max_scroll = logs.len().saturating_sub(visible);
+            let effective_scroll = scroll.min(max_scroll);
+            app.modal = Some(ActiveModal::MlxServerLogs {
+                scroll: effective_scroll,
+            });
+            let lines: Vec<Line<'_>> = logs
+                .iter()
+                .skip(effective_scroll)
+                .take(visible)
+                .map(|line| {
+                    Line::from(Span::styled(
+                        line.clone(),
+                        Style::default().fg(theme::p().muted),
+                    ))
+                })
+                .collect();
+            frame.render_widget(Paragraph::new(lines), rows[1]);
+            frame.render_widget(
+                Paragraph::new(key_hints_line(&[
+                    ("j/k", "scroll"),
+                    ("r", "refresh"),
+                    ("q/Esc", "close"),
+                ])),
+                rows[2],
+            );
+        }
         ActiveModal::LlamaServerLogs { scroll } => {
             let popup = centered_rect(area, 82, 76, 56, 14);
             dim_backdrop(frame, area, popup);
@@ -721,7 +828,7 @@ pub(super) fn render_provider_modal(
             let running = status.is_some_and(|s| s.state.is_running());
             let cli_text = match status {
                 Some(s) if s.binary_found => s.binary_name.as_deref().unwrap_or("hf").to_string(),
-                Some(_) => "not found".to_string(),
+                Some(_) => format!("not found ({})", meerai_common::hf::HF_INSTALL_HINT),
                 None => "checking...".to_string(),
             };
             let root_text = library
@@ -820,30 +927,39 @@ pub(super) fn render_provider_modal(
                         .iter()
                         .map(|m| {
                             let mut tags = vec![m.source.as_str().to_string()];
+                            if m.format == meerai_common::hf::HfModelFormat::Mlx {
+                                tags.push("mlx".to_string());
+                            }
                             if m.mmproj_path.is_some() {
                                 tags.push("vision".to_string());
+                            }
+                            if m.draft_path.is_some() {
+                                tags.push("draft".to_string());
                             }
                             if !m.shards.is_empty() {
                                 tags.push(format!("{} shard(s)", m.shards.len()));
                             }
-                            ListItem::new(vec![
-                                Line::from(vec![
-                                    Span::styled(
-                                        format!(" {} ", m.id),
-                                        Style::default()
-                                            .fg(theme::p().text)
-                                            .add_modifier(Modifier::BOLD),
-                                    ),
-                                    Span::styled(
-                                        format!("[{}]", tags.join(" · ")),
-                                        Style::default().fg(theme::p().muted),
-                                    ),
-                                ]),
-                                Line::from(Span::styled(
+                            let mut item_lines = vec![Line::from(vec![
+                                Span::styled(
+                                    format!(" {} ", m.id),
+                                    Style::default()
+                                        .fg(theme::p().text)
+                                        .add_modifier(Modifier::BOLD),
+                                ),
+                                Span::styled(
+                                    format!("[{}]", tags.join(" · ")),
+                                    Style::default().fg(theme::p().muted),
+                                ),
+                            ])];
+                            if m.format != meerai_common::hf::HfModelFormat::Mlx
+                                && !m.ollama_ref.is_empty()
+                            {
+                                item_lines.push(Line::from(Span::styled(
                                     format!("   ollama: {}", m.ollama_ref),
                                     Style::default().fg(theme::p().faint),
-                                )),
-                            ])
+                                )));
+                            }
+                            ListItem::new(item_lines)
                         })
                         .collect();
                     let mut state = ListState::default();
@@ -1011,6 +1127,9 @@ pub(super) fn render_provider_modal(
                 }
                 if let Some(ref mm) = detected.mmproj {
                     extras.push(format!("mmproj: {mm}"));
+                }
+                if let Some(ref draft) = detected.draft {
+                    extras.push(format!("draft: {draft}"));
                 }
                 if !extras.is_empty() {
                     lines.push(Line::from(Span::styled(
@@ -1575,7 +1694,9 @@ pub(super) fn render_provider_modal(
                 .ok()
                 .is_some_and(|rt| rt.can_probe_provider(&active_provider));
             let is_llama_cpp = active_provider == "llama-cpp";
+            let is_mlx = active_provider == "mlx";
             let llama_status = app.llama_server_status.clone();
+            let mlx_status = app.mlx_server_status.clone();
             let local_hint = app.local_server_hint(
                 input.trim(),
                 meerai_common::providers::parse_context_window_tokens(context_window.trim())
@@ -1937,10 +2058,72 @@ pub(super) fn render_provider_modal(
                     )));
                 }
                 frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[7]);
+            } else if is_mlx && let Some(status) = &mlx_status {
+                let state_text = match status.state {
+                    meerai_common::mlx::MlxServerRunState::RunningManaged => match status.pid {
+                        Some(pid) => format!("running (managed, pid {pid})"),
+                        None => "running (managed)".to_string(),
+                    },
+                    meerai_common::mlx::MlxServerRunState::RunningExternal => {
+                        "running (external)".to_string()
+                    }
+                    meerai_common::mlx::MlxServerRunState::Starting => "starting...".to_string(),
+                    meerai_common::mlx::MlxServerRunState::Failed => "failed".to_string(),
+                    meerai_common::mlx::MlxServerRunState::Stopped => {
+                        if status.binary_found {
+                            "stopped".to_string()
+                        } else {
+                            format!(
+                                "stopped (not found — {})",
+                                meerai_common::mlx::MLX_INSTALL_HINT
+                            )
+                        }
+                    }
+                };
+                let state_color = if status.state.is_running() {
+                    theme::p().success
+                } else if status.state == meerai_common::mlx::MlxServerRunState::Failed {
+                    theme::p().error
+                } else {
+                    theme::p().muted
+                };
+                let mut lines = vec![Line::from(vec![
+                    Span::styled(
+                        "mlx_lm.server: ",
+                        Style::default()
+                            .fg(theme::p().muted)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(state_text, Style::default().fg(state_color)),
+                ])];
+                if let Some(model) = status.model.as_deref() {
+                    lines.push(Line::from(Span::styled(
+                        format!("Model: {model}"),
+                        Style::default().fg(theme::p().faint),
+                    )));
+                }
+                if let Some(err) = &status.last_error {
+                    lines.push(Line::from(Span::styled(
+                        err.clone(),
+                        Style::default().fg(theme::p().error),
+                    )));
+                } else if !status.binary_found {
+                    lines.push(Line::from(Span::styled(
+                        meerai_common::mlx::MLX_INSTALL_HINT,
+                        Style::default().fg(theme::p().interactive),
+                    )));
+                } else if let Some(cmd) = local_hint.as_ref().and_then(|h| h.command.as_ref()) {
+                    lines.push(Line::from(Span::styled(
+                        cmd.clone(),
+                        Style::default().fg(theme::p().interactive),
+                    )));
+                }
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[7]);
             } else if let Some(hint) = &local_hint {
                 let label = match hint.kind {
                     LocalServerKind::LlamaCpp => "Start llama-server",
                     LocalServerKind::Ollama => "Start Ollama",
+                    LocalServerKind::Mlx => "Start mlx_lm.server",
                 };
                 let command = hint
                     .command
@@ -1977,6 +2160,20 @@ pub(super) fn render_provider_modal(
                     ("ctrl+a", "ini"),
                     ("ctrl+f", "hf"),
                     ("ctrl+d", "del"),
+                    ("Esc", "close"),
+                ]
+            } else if is_mlx && mlx_status.is_some() {
+                let label = match mlx_status.as_ref().map(|s| s.state) {
+                    Some(meerai_common::mlx::MlxServerRunState::RunningManaged) => "stop",
+                    _ => "start",
+                };
+                vec![
+                    ("Enter", "apply"),
+                    ("s+Tab", "ctx"),
+                    ("ctrl+r", "probe"),
+                    ("ctrl+s", label),
+                    ("ctrl+l", "logs"),
+                    ("ctrl+f", "hf"),
                     ("Esc", "close"),
                 ]
             } else {

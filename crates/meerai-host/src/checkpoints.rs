@@ -1227,32 +1227,8 @@ pub(crate) fn ensure_safe_rel_path(rel: &str) -> VcsResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
     use tempfile::TempDir;
-
-    fn run_real_git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {:?} failed: {}",
-            args,
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    }
-
-    fn init_real_git_repo(dir: &Path) {
-        run_real_git(dir, &["init", "-b", "main"]);
-        run_real_git(dir, &["config", "user.name", "Test"]);
-        run_real_git(dir, &["config", "user.email", "test@example.com"]);
-        run_real_git(dir, &["config", "commit.gpgsign", "false"]);
-    }
 
     #[test]
     fn checkpoints_plain_directory_lifecycle_diff_and_undo() {

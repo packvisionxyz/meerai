@@ -4,6 +4,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/network_policy_editor.dart'
+    show
+        extractSuggestedNetworkPatternsFromText,
+        mergeNetworkAllowlistPatterns,
+        showAddNetworkUrlDialog,
+        suggestNetworkUrlPattern;
 import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/approval_card.dart';
 import '../../../ui/widgets/empty_state.dart';
@@ -84,8 +90,9 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
 
   Future<void> _decidePermission(
     StudioPermissionRequestInfo item,
-    bool approve,
-  ) async {
+    bool approve, {
+    String? target,
+  }) async {
     final client = widget.client;
     if (client == null) return;
     try {
@@ -93,11 +100,70 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         widget.projectId,
         item.id,
         approve: approve,
+        target: target,
       );
       await _load();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
+  }
+
+  Future<void> _addUrlPatternForCr(
+    StudioNeedsReviewChangeRequestInfo cr,
+    String summary,
+  ) async {
+    final client = widget.client;
+    if (client == null || _busyCrIds.contains(cr.id)) return;
+    final pendingNet = _needsReview.permissionRequests
+        .where((p) => p.kind == 'network')
+        .toList(growable: false);
+    final suggested = <String>[];
+    for (final p in pendingNet) {
+      final pat = suggestNetworkUrlPattern(p.target);
+      if (pat.isNotEmpty && !suggested.contains(pat)) suggested.add(pat);
+    }
+    for (final pat in extractSuggestedNetworkPatternsFromText(summary)) {
+      if (!suggested.contains(pat)) suggested.add(pat);
+    }
+    final result = await showAddNetworkUrlDialog(
+      context,
+      initialPatterns: suggested.join('\n'),
+      showResumeOption: true,
+    );
+    if (result == null || result.patterns.isEmpty || !mounted) return;
+    await _runCrAction(cr.id, (c) async {
+      final policy = await c.getProjectNetworkPolicy(widget.projectId);
+      final nextMode = policy.mode == 'deny' ? 'allowlist' : policy.mode;
+      final merged = mergeNetworkAllowlistPatterns(
+        policy.allowlist,
+        result.patterns,
+      );
+      await c.updateProjectNetworkPolicy(
+        widget.projectId,
+        mode: nextMode,
+        allowlist: merged,
+      );
+      for (final p in pendingNet) {
+        final pat = suggestNetworkUrlPattern(p.target);
+        if (result.patterns.contains(pat) ||
+            result.patterns.contains(p.target)) {
+          await c.decidePermissionRequest(
+            widget.projectId,
+            p.id,
+            approve: true,
+            target: result.patterns.contains(pat) ? pat : p.target,
+          );
+        }
+      }
+      if (result.resumeAfterAdd) {
+        await c.continueChangeRequest(
+          widget.projectId,
+          cr.id,
+          prompt:
+              'Added URL pattern(s) to network allowlist: ${result.patterns.join(', ')}',
+        );
+      }
+    });
   }
 
   Future<void> _decideApproval(
@@ -362,6 +428,17 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           onPressed: () => unawaited(_backToInProgress(cr.id)),
         ),
       );
+      if (cr.lastReviewVerdict == 'escalated') {
+        actions.add(
+          ReviewCardAction(
+            key: Key('studio-needs-review-cr-add-url-${cr.id}'),
+            label: 'Add URL pattern',
+            icon: Icons.public_outlined,
+            style: ReviewCardActionStyle.secondary,
+            onPressed: () => unawaited(_addUrlPatternForCr(cr, summary)),
+          ),
+        );
+      }
       actions.add(diffAction);
       moreItems.addAll([
         MenuItem(
@@ -576,6 +653,10 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
   }
 
   Widget _buildPermissionCard(StudioPermissionRequestInfo req) {
+    final isNetwork = req.kind == 'network';
+    final suggestedPattern = isNetwork
+        ? suggestNetworkUrlPattern(req.target)
+        : '';
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: PermissionReviewCard(
@@ -584,12 +665,19 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         denyKey: Key('studio-needs-review-perm-deny-${req.id}'),
         tone: AppTone.info,
         kind: req.kind,
-        title: req.target.isNotEmpty ? req.target : '${req.kind} permission',
+        title: isNetwork
+            ? 'Allow URL pattern: $suggestedPattern'
+            : (req.target.isNotEmpty ? req.target : '${req.kind} permission'),
         kindBadge: req.kind.toUpperCase(),
         actorLabel: req.roleId,
         reason: req.reason,
-        approveLabel: 'Approve & Apply',
+        approveLabel: isNetwork ? 'Add URL pattern' : 'Approve & Apply',
         denyLabel: 'Deny',
+        editableTarget: isNetwork ? suggestedPattern : null,
+        editableTargetLabel: isNetwork ? 'URL pattern to whitelist' : null,
+        onApproveWithTarget: isNetwork
+            ? (pattern) => _decidePermission(req, true, target: pattern)
+            : null,
         onApprove: () => _decidePermission(req, true),
         onDeny: () => _decidePermission(req, false),
       ),

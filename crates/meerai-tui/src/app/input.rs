@@ -59,6 +59,7 @@ pub fn normalize_selection_in_bounds(
     }
 }
 
+#[cfg(not(test))]
 pub(super) fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

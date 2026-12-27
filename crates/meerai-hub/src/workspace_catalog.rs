@@ -347,7 +347,7 @@ impl HubRunner {
             hub_ws.as_ref(),
         ));
         let dispatch_held = hub_ws.as_ref().is_some_and(|ws| ws.dispatch_held);
-        let auto_commit = hub_ws.as_ref().map_or(true, |ws| ws.auto_commit);
+        let auto_commit = hub_ws.as_ref().is_none_or(|ws| ws.auto_commit);
         let connectors = self.workspace_connectors(&canonical);
         let connector_packs = self.workspace_connector_packs(&canonical);
         let env_vars = self.list_workspace_env_canonical(&canonical)?;

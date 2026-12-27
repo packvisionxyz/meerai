@@ -446,14 +446,6 @@ impl LoopbackWs<TcpStream> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> LoopbackWs<S> {
-    #[cfg(test)]
-    fn from_stream(stream: S) -> Self {
-        Self {
-            stream,
-            read_buf: Vec::new(),
-        }
-    }
-
     async fn read_exact_buf(&mut self, len: usize) -> Result<Vec<u8>, StudioError> {
         while self.read_buf.len() < len {
             let mut chunk = vec![0u8; (len - self.read_buf.len()).min(16384)];
@@ -1412,40 +1404,7 @@ impl StudioEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use meerai_common::secrets::MemorySecretStore;
-    use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
-    use meerai_session::{SessionId, SessionSummary, TurnId};
-    use meerai_store::{Store, StudioModule};
-
     use super::*;
-    use crate::{CreateStudioProjectInput, StudioEngineConfig};
-
-    struct DummyOpener;
-
-    #[meerai_core::async_trait]
-    impl SessionOpener for DummyOpener {
-        async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
-            Ok(Vec::new())
-        }
-        async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn create_session(&self) -> anyhow::Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn fork_session(
-            &self,
-            _id: &SessionId,
-            _turn: &TurnId,
-        ) -> anyhow::Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
-            Ok(false)
-        }
-    }
 
     #[test]
     fn validates_loopback_urls_and_rejects_remote_and_file_schemes() {

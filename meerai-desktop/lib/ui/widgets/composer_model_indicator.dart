@@ -94,6 +94,7 @@ ComposerModelVisual resolveComposerModelVisual({
   } else if (provider?.isCustom == true) {
     origin = ComposerModelOrigin.customProvider;
   } else if (effectiveProvider == 'llama-cpp' ||
+      effectiveProvider == 'mlx' ||
       effectiveProvider == 'ollama' ||
       provider?.adapter == 'ollama') {
     origin = ComposerModelOrigin.localServer;

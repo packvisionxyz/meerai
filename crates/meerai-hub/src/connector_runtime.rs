@@ -32,8 +32,8 @@ use crate::connector::{
     load_workspace_connectors,
 };
 use crate::connector_server::{
-    ConnectorServerState, MAX_MANAGED_SERVERS_PER_WORKSPACE, ManagedServerHandle,
-    spawn_managed_server,
+    ConnectorServerState, MAX_MANAGED_SERVERS_PER_WORKSPACE, ManagedServerConfig,
+    ManagedServerHandle, spawn_managed_server,
 };
 use crate::discovery::TrustState;
 use crate::dto::{
@@ -751,16 +751,16 @@ impl HubConnectorRuntime {
                 }
             });
             let _ = spec;
-            Some(spawn_managed_server(
-                workspace.to_string(),
-                manifest.clone(),
+            Some(spawn_managed_server(ManagedServerConfig {
+                workspace: workspace.to_string(),
+                manifest: manifest.clone(),
                 config,
                 secrets,
-                Some(connector_venv_dir(runner, workspace, &manifest.id)),
-                runner.data_dir().map(Path::to_path_buf),
-                self.client.clone(),
+                venv_dir: Some(connector_venv_dir(runner, workspace, &manifest.id)),
+                data_dir: runner.data_dir().map(Path::to_path_buf),
+                client: self.client.clone(),
                 on_status,
-            ))
+            }))
         } else {
             None
         };
@@ -1494,6 +1494,7 @@ impl HubConnectorRuntime {
                         crate::dto::DecidePermissionRequest {
                             approve,
                             granted_level: None,
+                            target: None,
                             note: Some(format_permission_decision_note(
                                 &manifest.title,
                                 answer_text,

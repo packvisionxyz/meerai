@@ -20,18 +20,3 @@ fn a_registry_orders_servers_by_name() {
     assert!(!registry.is_empty());
     assert_eq!(registry.workspace(), std::path::Path::new("/tmp/work"));
 }
-
-fn stalled_program() -> (String, Vec<String>) {
-    if cfg!(windows) {
-        (
-            "powershell".to_string(),
-            vec![
-                "-NoProfile".to_string(),
-                "-Command".to_string(),
-                "Start-Sleep -Seconds 30".to_string(),
-            ],
-        )
-    } else {
-        ("sleep".to_string(), vec!["30".to_string()])
-    }
-}

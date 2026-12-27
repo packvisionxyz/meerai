@@ -760,10 +760,6 @@ mod tests {
             .collect()
     }
 
-    fn rows(source: &str, width: usize) -> Vec<String> {
-        render(source, width).iter().map(row_text).collect()
-    }
-
     fn find_span<'a>(lines: &'a [MarkdownLine], text: &str) -> &'a Span<'static> {
         lines
             .iter()

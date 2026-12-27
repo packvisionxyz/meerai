@@ -277,6 +277,7 @@ pub async fn boot_profile_runtime(cfg: ProfileBootConfig) -> Result<ProfileRunti
         hub_network_resolver_factory: cfg.hub_network_resolver_factory,
         hub_secret_values_factory: cfg.hub_secret_values_factory,
         llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
         hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
         probed_load_states: Mutex::new(std::collections::HashMap::new()),
     });

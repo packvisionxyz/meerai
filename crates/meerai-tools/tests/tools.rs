@@ -1,10 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use meerai_core::{
-    EffectClass, FileChangeKind, ObservationStatus, ToolError, ToolOutput, ToolRun, Toolset,
-};
+use meerai_core::{EffectClass, ObservationStatus, ToolError, ToolOutput, ToolRun, Toolset};
 use meerai_tools::CodeTools;
-use serde_json::{Value, json};
+use serde_json::json;
 
 struct Workspace {
     directory: tempfile::TempDir,
@@ -24,38 +22,12 @@ impl Workspace {
     fn tools(&self) -> CodeTools {
         CodeTools::new(self.root())
     }
-
-    fn write(&self, relative: &str, content: &str) {
-        let path = self.root().join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(path, content).unwrap();
-    }
-
-    fn read(&self, relative: &str) -> String {
-        std::fs::read_to_string(self.root().join(relative)).unwrap()
-    }
-}
-
-async fn call(tools: &CodeTools, tool: &str, args: Value) -> ToolRun {
-    tools
-        .invoke_structured(&format!("code-{tool}"), &args.to_string())
-        .await
-        .unwrap()
 }
 
 fn failure_text(run: &ToolRun) -> String {
     match &run.output {
         ToolOutput::Fail(text) => text.clone(),
         other => panic!("expected failure output, got {other:?}"),
-    }
-}
-
-fn text(run: &ToolRun) -> String {
-    match &run.output {
-        ToolOutput::Text(text) => text.clone(),
-        other => panic!("expected text output, got {other:?}"),
     }
 }
 
@@ -147,4 +119,44 @@ async fn unknown_tools_and_malformed_arguments_are_typed_errors() {
         .await
         .unwrap_err();
     assert!(matches!(error, ToolError::WrongArguments(_)));
+}
+
+#[tokio::test]
+async fn web_tools_enforce_network_policy_and_emit_escalation_hint() {
+    use meerai_tools::{NetworkPolicy, SharedNetworkPolicyResolver, WebTools};
+
+    let denied = WebTools::new()
+        .with_network_policy_resolver(SharedNetworkPolicyResolver::new(|| NetworkPolicy::Deny));
+    let deny_run = denied
+        .invoke_structured("web-fetch", r#"{"url":"https://fonts.google.com"}"#)
+        .await
+        .unwrap();
+    assert_eq!(deny_run.observation.status, ObservationStatus::Error);
+    assert!(deny_run.observation.hint.as_deref().is_some_and(|h| {
+        h.contains("studio_request_permission") && h.contains("hub-request_permission")
+    }));
+    let deny_search = denied
+        .invoke_structured("web-search", r#"{"query":"google fonts"}"#)
+        .await
+        .unwrap();
+    assert_eq!(deny_search.observation.status, ObservationStatus::Error);
+    assert!(deny_search.observation.hint.is_some());
+
+    let allowlist =
+        WebTools::new().with_network_policy_resolver(SharedNetworkPolicyResolver::new(|| {
+            NetworkPolicy::allow_hosts(vec![r"^fonts\.google\.com$".to_string()])
+        }));
+    let blocked_run = allowlist
+        .invoke_structured("web-fetch", r#"{"url":"https://blocked.example.com"}"#)
+        .await
+        .unwrap();
+    assert_eq!(blocked_run.observation.status, ObservationStatus::Error);
+    assert!(failure_text(&blocked_run).contains("not in the network allowlist"));
+    assert!(
+        blocked_run
+            .observation
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("blocked.example.com"))
+    );
 }

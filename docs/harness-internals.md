@@ -210,10 +210,21 @@ selected direct production edges. The diagram and build surfaces are in
   preserved.
   Ollama probing (`probe_ollama_server`) queries `/v1/models` with an
   `/api/tags` fallback without requiring `/props`.
+  The bundled `mlx` provider targets `http://127.0.0.1:8080/v1/` with no API
+  key and manages a loopback-only `mlx_lm.server` process
+  (`crates/meerai-common/src/mlx.rs`,
+  `crates/meerai-providers/src/mlx_server.rs`) exposed under
+  `/api/providers/mlx/server*`, `/api/hub/providers/mlx/server*`, and
+  `/api/studio/providers/mlx/server*`. When `mlx_lm.server` is missing, both
+  clients suggest `uv tool install mlx-lm`; when `hf` / `huggingface-cli` is
+  missing, both clients suggest `uv tool install "huggingface_hub[cli]"`.
   Standalone Hugging Face downloads and library discovery
   (`meerai-common/src/hf.rs`, `meerai-providers/src/hf_download.rs`) are
   decoupled from `llama-cpp` and exposed under `/api/hf/*` and `/api/hub/hf/*`
   (legacy `/api/.../providers/llama-cpp/hf-download*` routes remain as aliases).
+  Library discovery also detects MLX `safetensors` directories (`config.json`
+  plus `*.safetensors`; Hub cache entries require `mlx` in the repo ID or
+  `"quantization"` in `config.json`) alongside GGUF models.
   Downloads invoke the local `hf` CLI (falling back to `huggingface-cli`) with
   validated repo ID, optional `--revision`, and `--include` glob patterns into
   `<download_root>/local-models/<owner>--<repo>`. Download root resolution

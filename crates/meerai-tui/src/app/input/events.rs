@@ -222,6 +222,8 @@ impl AppState {
                         | ActiveModal::UserMessageActions { .. }
                         | ActiveModal::LlamaServerStopConfirm
                         | ActiveModal::LlamaServerLogs { .. }
+                        | ActiveModal::MlxServerStopConfirm
+                        | ActiveModal::MlxServerLogs { .. }
                         | ActiveModal::LlamaServerCacheCleanConfirm => {}
                     }
                     return true;

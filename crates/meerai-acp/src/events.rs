@@ -295,10 +295,7 @@ fn plan_priority(priority: &PlanEntryPriority) -> String {
 mod tests {
     use super::*;
 
-    use agent_client_protocol::v1::schema::{
-        Content, ContentChunk, Plan, PlanEntry, TextContent, ToolCallContent, ToolCallId,
-        ToolCallUpdateFields, UsageUpdate,
-    };
+    use agent_client_protocol::v1::schema::{ContentChunk, TextContent};
 
     fn text_chunk(text: &str) -> ContentChunk {
         ContentChunk::new(ContentBlock::Text(TextContent::new(text)))

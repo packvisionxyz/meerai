@@ -148,13 +148,6 @@ pub fn find_binary_in_path(name: &str, path_env: Option<&std::ffi::OsStr>) -> Op
 mod tests {
     use super::*;
 
-    fn header_value<'a>(headers: &'a genai::Headers, key: &str) -> Option<&'a str> {
-        headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(key))
-            .map(|(_, value)| value.as_str())
-    }
-
     #[test]
     fn is_opencode_provider_matches_opencode_and_opencode_go_only() {
         assert!(is_opencode_provider(

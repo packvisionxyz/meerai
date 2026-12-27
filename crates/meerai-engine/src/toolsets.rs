@@ -75,6 +75,26 @@ pub fn build_workspace_toolsets_for_profile(
     read_only: bool,
     tool_profile: Option<HubToolProfile>,
 ) -> Vec<Box<dyn Toolset>> {
+    build_workspace_toolsets_for_profile_with_network(
+        code_tools,
+        repo_map,
+        lsp,
+        sac,
+        read_only,
+        tool_profile,
+        None,
+    )
+}
+
+pub fn build_workspace_toolsets_for_profile_with_network(
+    code_tools: &CodeTools,
+    repo_map: &RepoMapToolset,
+    lsp: &LspToolset,
+    sac: &SearchAsCodeToolset,
+    read_only: bool,
+    tool_profile: Option<HubToolProfile>,
+    network_policy_resolver: Option<meerai_tools::SharedNetworkPolicyResolver>,
+) -> Vec<Box<dyn Toolset>> {
     let script_runtime = sac.runtime();
     let effective_read_only = read_only
         || matches!(
@@ -114,7 +134,11 @@ pub fn build_workspace_toolsets_for_profile(
             Some(HubToolProfile::Support | HubToolProfile::Readonly)
         );
     if allow_web {
-        toolsets.push(Box::new(WebTools::new()));
+        let mut web = WebTools::new();
+        if let Some(resolver) = network_policy_resolver {
+            web = web.with_network_policy_resolver(resolver);
+        }
+        toolsets.push(Box::new(web));
     }
     toolsets
 }

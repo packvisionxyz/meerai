@@ -100,6 +100,8 @@ pub struct LlamaCppModelPreset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
@@ -136,6 +138,7 @@ impl LlamaCppPresetFile {
         LlamaCppModelPreset {
             id: preset.id.clone(),
             model: preset.model.clone(),
+            model_draft: preset.model_draft.clone(),
             shard: preset.shard.clone(),
             mmproj: preset.mmproj.clone(),
             hf_repo: preset.hf_repo.clone(),
@@ -283,6 +286,9 @@ fn parse_ini_bool(value: &str) -> Option<bool> {
 fn apply_preset_kv(preset: &mut LlamaCppModelPreset, key: &str, value: &str) {
     match key.to_ascii_lowercase().as_str() {
         "model" | "m" => preset.model = (!value.is_empty()).then(|| value.to_string()),
+        "model-draft" | "md" | "spec-draft-model" => {
+            preset.model_draft = (!value.is_empty()).then(|| value.to_string());
+        }
         "shard" | "ple" => preset.shard = (!value.is_empty()).then(|| value.to_string()),
         "mmproj" | "mm" => preset.mmproj = (!value.is_empty()).then(|| value.to_string()),
         "hf-repo" | "hf" | "hfr" => preset.hf_repo = (!value.is_empty()).then(|| value.to_string()),
@@ -373,6 +379,14 @@ fn preset_entries(preset: &LlamaCppModelPreset) -> Vec<(&'static str, String)> {
     {
         entries.push(("model", model.to_string()));
     }
+    if let Some(model_draft) = preset
+        .model_draft
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        entries.push(("model-draft", model_draft.to_string()));
+    }
     if let Some(shard) = preset
         .shard
         .as_deref()
@@ -444,6 +458,7 @@ pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Res
     validate_preset_id(id)?;
     for (key, value) in [
         ("model", preset.model.as_deref()),
+        ("model-draft", preset.model_draft.as_deref()),
         ("shard", preset.shard.as_deref()),
         ("mmproj", preset.mmproj.as_deref()),
         ("hf-repo", preset.hf_repo.as_deref()),
@@ -516,6 +531,7 @@ pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Res
             let lower = key.to_ascii_lowercase();
             let canonical_key = match lower.as_str() {
                 "m" => "model",
+                "md" | "spec-draft-model" => "model-draft",
                 "ple" => "shard",
                 "mm" => "mmproj",
                 "hf" | "hfr" => "hf-repo",

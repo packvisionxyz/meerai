@@ -2,8 +2,8 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use meerai_core::network::{
-    NetworkAccessMode, host_target_to_allowlist_pattern, network_allowlist_covers_target,
-    normalize_network_host_target, validate_network_allowlist,
+    NetworkAccessMode, network_allowlist_covers_target, normalize_network_host_target,
+    validate_network_allowlist,
 };
 use meerai_store::{
     HubAgent, HubAgentCapabilities, HubDirAccess, HubDirGrant, HubDirPermission, HubEnvGrant,
@@ -532,7 +532,7 @@ pub fn widen_network_policy_with_target(
     existing: Option<&HubNetworkPolicy>,
     target: &str,
 ) -> Result<HubNetworkPolicy, String> {
-    let pattern = host_target_to_allowlist_pattern(target)?;
+    let pattern = meerai_core::network::normalize_network_allowlist_entry(target)?;
     Ok(match existing {
         None => HubNetworkPolicy::allowlist(vec![pattern]),
         Some(policy) => match policy.mode {

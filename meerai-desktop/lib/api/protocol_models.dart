@@ -2737,6 +2737,75 @@ class LlamaServerStatus {
   }
 }
 
+class MlxServerStatus {
+  const MlxServerStatus({
+    this.state = 'stopped',
+    this.baseUrl = 'http://127.0.0.1:8080/v1/',
+    this.binaryFound = false,
+    this.model,
+    this.pid,
+    this.lastError,
+    this.recentLogs = const [],
+    this.hfHome,
+  });
+
+  final String state;
+  final String baseUrl;
+  final bool binaryFound;
+  final String? model;
+  final int? pid;
+  final String? lastError;
+  final List<String> recentLogs;
+  final String? hfHome;
+
+  bool get isRunning =>
+      state == 'running_managed' || state == 'running_external';
+  bool get isManaged => state == 'running_managed';
+  bool get isExternal => state == 'running_external';
+
+  factory MlxServerStatus.fromJson(Map<String, dynamic> json) {
+    final rawLogs = json['recentLogs'] ?? json['recent_logs'];
+    return MlxServerStatus(
+      state: json['state']?.toString() ?? 'stopped',
+      baseUrl: json['baseUrl']?.toString() ??
+          json['base_url']?.toString() ??
+          'http://127.0.0.1:8080/v1/',
+      binaryFound: json['binaryFound'] == true || json['binary_found'] == true,
+      model: json['model']?.toString(),
+      pid: (json['pid'] as num?)?.toInt(),
+      lastError:
+          json['lastError']?.toString() ?? json['last_error']?.toString(),
+      recentLogs: rawLogs is List
+          ? rawLogs.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      hfHome: json['hfHome']?.toString() ?? json['hf_home']?.toString(),
+    );
+  }
+}
+
+class MlxServerActionResult {
+  const MlxServerActionResult({
+    required this.status,
+    this.providers,
+  });
+
+  final MlxServerStatus status;
+  final ProvidersCatalog? providers;
+
+  factory MlxServerActionResult.fromJson(Map<String, dynamic> json) {
+    final statusRaw = json['status'];
+    final providersRaw = json['providers'];
+    return MlxServerActionResult(
+      status: statusRaw is Map
+          ? MlxServerStatus.fromJson(Map<String, dynamic>.from(statusRaw))
+          : const MlxServerStatus(),
+      providers: providersRaw is Map
+          ? ProvidersCatalog.fromJson(Map<String, dynamic>.from(providersRaw))
+          : null,
+    );
+  }
+}
+
 class LlamaCacheCleanupResult {
   const LlamaCacheCleanupResult({
     this.path = '',
@@ -2765,6 +2834,7 @@ class LlamaServerPresetModel {
   const LlamaServerPresetModel({
     required this.id,
     this.model,
+    this.modelDraft,
     this.shard,
     this.mmproj,
     this.hfRepo,
@@ -2779,6 +2849,7 @@ class LlamaServerPresetModel {
 
   final String id;
   final String? model;
+  final String? modelDraft;
   final String? shard;
   final String? mmproj;
   final String? hfRepo;
@@ -2795,6 +2866,7 @@ class LlamaServerPresetModel {
     return LlamaServerPresetModel(
       id: json['id']?.toString() ?? '',
       model: json['model']?.toString(),
+      modelDraft: (json['modelDraft'] ?? json['model_draft'])?.toString(),
       shard: json['shard']?.toString(),
       mmproj: json['mmproj']?.toString(),
       hfRepo: (json['hfRepo'] ?? json['hf_repo'])?.toString(),
@@ -2816,12 +2888,14 @@ class HfDownloadDetectedFiles {
     this.presetId,
     this.model,
     this.shards = const [],
+    this.draft,
     this.mmproj,
   });
 
   final String? presetId;
   final String? model;
   final List<String> shards;
+  final String? draft;
   final String? mmproj;
 
   factory HfDownloadDetectedFiles.fromJson(Map<String, dynamic> json) {
@@ -2832,6 +2906,7 @@ class HfDownloadDetectedFiles {
       shards: rawShards is List
           ? rawShards.map((e) => e.toString()).toList(growable: false)
           : const [],
+      draft: json['draft']?.toString(),
       mmproj: json['mmproj']?.toString(),
     );
   }
@@ -2892,9 +2967,11 @@ class HfLocalModel {
     this.quant,
     this.ollamaRef = '',
     this.source = 'local_dir',
+    this.format = 'gguf',
     this.localDir = '',
     this.modelPath = '',
     this.shards = const [],
+    this.draftPath,
     this.mmprojPath,
     this.sizeBytes = 0,
   });
@@ -2904,13 +2981,16 @@ class HfLocalModel {
   final String? quant;
   final String ollamaRef;
   final String source;
+  final String format;
   final String localDir;
   final String modelPath;
   final List<String> shards;
+  final String? draftPath;
   final String? mmprojPath;
   final int sizeBytes;
 
   bool get isLocalDir => source == 'local_dir';
+  bool get isMlx => format == 'mlx';
 
   factory HfLocalModel.fromJson(Map<String, dynamic> json) {
     final rawShards = json['shards'];
@@ -2920,11 +3000,13 @@ class HfLocalModel {
       quant: json['quant']?.toString(),
       ollamaRef: (json['ollamaRef'] ?? json['ollama_ref'])?.toString() ?? '',
       source: json['source']?.toString() ?? 'local_dir',
+      format: json['format']?.toString() ?? 'gguf',
       localDir: (json['localDir'] ?? json['local_dir'])?.toString() ?? '',
       modelPath: (json['modelPath'] ?? json['model_path'])?.toString() ?? '',
       shards: rawShards is List
           ? rawShards.map((e) => e.toString()).toList(growable: false)
           : const [],
+      draftPath: (json['draftPath'] ?? json['draft_path'])?.toString(),
       mmprojPath: (json['mmprojPath'] ?? json['mmproj_path'])?.toString(),
       sizeBytes: ((json['sizeBytes'] ?? json['size_bytes']) as num?)?.toInt() ?? 0,
     );

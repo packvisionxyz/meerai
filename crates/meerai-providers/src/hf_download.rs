@@ -519,6 +519,14 @@ impl HfDownloadManager {
 
                         if let Some(ref model) = detected.model {
                             push_log_line(&logs, format!("[meerai] detected model: {model}"));
+                        } else if let Some(mlx) = discovered_models
+                            .iter()
+                            .find(|m| m.format == meerai_common::hf::HfModelFormat::Mlx)
+                        {
+                            push_log_line(
+                                &logs,
+                                format!("[meerai] detected MLX model: {}", mlx.model_path),
+                            );
                         } else {
                             push_log_line(
                                 &logs,
@@ -534,6 +542,9 @@ impl HfDownloadManager {
                         }
                         if let Some(ref mmproj) = detected.mmproj {
                             push_log_line(&logs, format!("[meerai] detected mmproj: {mmproj}"));
+                        }
+                        if let Some(ref draft) = detected.draft {
+                            push_log_line(&logs, format!("[meerai] detected model-draft: {draft}"));
                         }
                         if !discovered_models.is_empty() {
                             push_log_line(

@@ -667,6 +667,21 @@ pub trait SessionOpener: Send + Sync {
         anyhow::bail!("cleaning llama-server cache is not supported by this client")
     }
 
+    async fn mlx_server_status(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
+        anyhow::bail!("mlx_lm.server status is not supported by this client")
+    }
+
+    async fn start_mlx_server(
+        &self,
+        _model: Option<String>,
+    ) -> Result<meerai_common::mlx::MlxServerStatus> {
+        anyhow::bail!("starting mlx_lm.server is not supported by this client")
+    }
+
+    async fn stop_mlx_server(&self) -> Result<meerai_common::mlx::MlxServerStatus> {
+        anyhow::bail!("stopping mlx_lm.server is not supported by this client")
+    }
+
     async fn hf_download_status(&self) -> Result<meerai_common::hf::HfDownloadStatus> {
         anyhow::bail!("Hugging Face downloads are not supported by this client")
     }

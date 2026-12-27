@@ -574,8 +574,6 @@ pub(crate) use meerai_host::search::{MatchRank, score_candidate};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn every_tui_command_is_listed_once_and_dispatched() {
@@ -627,82 +625,6 @@ mod tests {
                     spec.name
                 );
             }
-        }
-    }
-
-    struct TempWorkspace {
-        root: PathBuf,
-    }
-
-    impl TempWorkspace {
-        fn new(name: &str) -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "meerai_tui_test_{name}_{}_{}",
-                std::process::id(),
-                unique
-            ));
-            fs::create_dir_all(&root).unwrap();
-            Self { root }
-        }
-
-        fn write(&self, rel: &str, content: &str) {
-            let path = self.root.join(rel);
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).unwrap();
-            }
-            fs::write(path, content).unwrap();
-        }
-    }
-
-    impl Drop for TempWorkspace {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.root);
-        }
-    }
-
-    fn agent_definition(
-        id: &str,
-        source: DefinitionSource,
-        description: Option<&str>,
-    ) -> AgentDefinition {
-        AgentDefinition {
-            id: id.to_string(),
-            source,
-            description: description.map(str::to_string),
-            model: None,
-            steps: None,
-            mode: meerai_common::definitions::AgentMode::All,
-            enabled: true,
-            permissions: Vec::new(),
-            prompt: String::new(),
-            path: PathBuf::from(format!(".agents/agents/{id}.md")),
-            token_estimate: 0,
-            warnings: Vec::new(),
-            supporting_files: Vec::new(),
-        }
-    }
-
-    fn skill_definition(
-        id: &str,
-        source: DefinitionSource,
-        description: Option<&str>,
-    ) -> SkillDefinition {
-        SkillDefinition {
-            id: id.to_string(),
-            source,
-            description: description.map(str::to_string),
-            model_invocable: description.is_some(),
-            body: String::new(),
-            path: PathBuf::from(format!(".agents/skills/{id}/SKILL.md")),
-            directory: PathBuf::from(format!(".agents/skills/{id}")),
-            token_estimate: 0,
-            warnings: Vec::new(),
-            supporting_files: Vec::new(),
-            embedded_files: std::collections::BTreeMap::new(),
         }
     }
 }

@@ -866,87 +866,72 @@ fn perspective_layout(
     }
 }
 
-fn put_px(buf: &mut [u8], buf_w: u32, buf_h: u32, x: i32, y: i32, rgba: [u8; 4]) {
-    if x < 0 || y < 0 || x >= buf_w as i32 || y >= buf_h as i32 {
-        return;
-    }
-    let off = ((y as u32 * buf_w + x as u32) * 4) as usize;
-    buf[off..off + 4].copy_from_slice(&rgba);
+struct PixelCanvas<'a> {
+    buf: &'a mut [u8],
+    width: u32,
+    height: u32,
 }
 
-fn fill_rect_px(
-    buf: &mut [u8],
-    buf_w: u32,
-    buf_h: u32,
-    x0: i32,
-    y0: i32,
-    w: i32,
-    h: i32,
-    rgba: [u8; 4],
-) {
-    for dy in 0..h.max(0) {
-        for dx in 0..w.max(0) {
-            put_px(buf, buf_w, buf_h, x0 + dx, y0 + dy, rgba);
+impl<'a> PixelCanvas<'a> {
+    fn new(buf: &'a mut [u8], width: u32, height: u32) -> Self {
+        Self { buf, width, height }
+    }
+
+    fn put(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
         }
+        let off = ((y as u32 * self.width + x as u32) * 4) as usize;
+        self.buf[off..off + 4].copy_from_slice(&rgba);
     }
-}
 
-fn fill_ellipse_px(
-    buf: &mut [u8],
-    buf_w: u32,
-    buf_h: u32,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    rgba: [u8; 4],
-) {
-    if rx <= 0.0 || ry <= 0.0 {
-        return;
-    }
-    let x_min = (cx - rx).floor() as i32;
-    let x_max = (cx + rx).ceil() as i32;
-    let y_min = (cy - ry).floor() as i32;
-    let y_max = (cy + ry).ceil() as i32;
-    for y in y_min..=y_max {
-        for x in x_min..=x_max {
-            let nx = (x as f32 + 0.5 - cx) / rx;
-            let ny = (y as f32 + 0.5 - cy) / ry;
-            if nx * nx + ny * ny <= 1.0 {
-                put_px(buf, buf_w, buf_h, x, y, rgba);
+    fn fill_rect(&mut self, x0: i32, y0: i32, w: i32, h: i32, rgba: [u8; 4]) {
+        for dy in 0..h.max(0) {
+            for dx in 0..w.max(0) {
+                self.put(x0 + dx, y0 + dy, rgba);
             }
         }
     }
-}
 
-fn draw_line_px(
-    buf: &mut [u8],
-    buf_w: u32,
-    buf_h: u32,
-    mut x0: i32,
-    mut y0: i32,
-    x1: i32,
-    y1: i32,
-    rgba: [u8; 4],
-) {
-    let dx = (x1 - x0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let dy = -(y1 - y0).abs();
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut err = dx + dy;
-    loop {
-        put_px(buf, buf_w, buf_h, x0, y0, rgba);
-        if x0 == x1 && y0 == y1 {
-            break;
+    fn fill_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, rgba: [u8; 4]) {
+        if rx <= 0.0 || ry <= 0.0 {
+            return;
         }
-        let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
-            x0 += sx;
+        let x_min = (cx - rx).floor() as i32;
+        let x_max = (cx + rx).ceil() as i32;
+        let y_min = (cy - ry).floor() as i32;
+        let y_max = (cy + ry).ceil() as i32;
+        for y in y_min..=y_max {
+            for x in x_min..=x_max {
+                let nx = (x as f32 + 0.5 - cx) / rx;
+                let ny = (y as f32 + 0.5 - cy) / ry;
+                if nx * nx + ny * ny <= 1.0 {
+                    self.put(x, y, rgba);
+                }
+            }
         }
-        if e2 <= dx {
-            err += dx;
-            y0 += sy;
+    }
+
+    fn draw_line(&mut self, mut x0: i32, mut y0: i32, x1: i32, y1: i32, rgba: [u8; 4]) {
+        let dx = (x1 - x0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let dy = -(y1 - y0).abs();
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        loop {
+            self.put(x0, y0, rgba);
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x0 += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y0 += sy;
+            }
         }
     }
 }
@@ -1006,19 +991,36 @@ fn blit_cell(sheet: &mut [u8], sheet_w: u32, col: u32, row: u32, cell: &[u8], cw
     }
 }
 
-fn build_sprite_metadata(
-    name: &str,
+struct SpriteMetadataInput<'a> {
+    name: &'a str,
+    action: &'a str,
+    art_source: &'a str,
     sheet_w: u32,
     sheet_h: u32,
     cell_w: u32,
     cell_h: u32,
     cols: u32,
-    dirs: &[String],
-    action: &str,
+    dirs: &'a [String],
     duration_ms: u32,
-    art_source: &str,
     extra_meta: Option<serde_json::Value>,
+}
+
+fn build_sprite_metadata(
+    input: SpriteMetadataInput<'_>,
 ) -> Result<(Vec<String>, String, String), KernelError> {
+    let SpriteMetadataInput {
+        name,
+        action,
+        art_source,
+        sheet_w,
+        sheet_h,
+        cell_w,
+        cell_h,
+        cols,
+        dirs,
+        duration_ms,
+        extra_meta,
+    } = input;
     let mut frame_names = Vec::with_capacity(dirs.len() * cols as usize);
     let mut frames_map = BTreeMap::new();
     let mut tags = Vec::with_capacity(dirs.len());
@@ -1195,84 +1197,62 @@ pub fn render_pixel_spec(spec: &PixelSpec) -> Result<PixelSpecRenderResult, Kern
                     px.copy_from_slice(&bg_rgba);
                 }
             }
-            for shape in &frame.shapes {
-                match shape {
-                    PixelSpecShape::Rect { x, y, w, h, color } => {
-                        let rgba = resolve_spec_color(&spec.palette, color)?;
-                        fill_rect_px(&mut cell, spec.cell_w, spec.cell_h, *x, *y, *w, *h, rgba);
-                    }
-                    PixelSpecShape::Ellipse {
-                        cx,
-                        cy,
-                        rx,
-                        ry,
-                        color,
-                    } => {
-                        let rgba = resolve_spec_color(&spec.palette, color)?;
-                        fill_ellipse_px(
-                            &mut cell,
-                            spec.cell_w,
-                            spec.cell_h,
-                            *cx,
-                            *cy,
-                            *rx,
-                            *ry,
-                            rgba,
-                        );
-                    }
-                    PixelSpecShape::Line {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        color,
-                    } => {
-                        let rgba = resolve_spec_color(&spec.palette, color)?;
-                        draw_line_px(
-                            &mut cell,
-                            spec.cell_w,
-                            spec.cell_h,
-                            *x0,
-                            *y0,
-                            *x1,
-                            *y1,
-                            rgba,
-                        );
-                    }
-                    PixelSpecShape::Pixel { x, y, color } => {
-                        let rgba = resolve_spec_color(&spec.palette, color)?;
-                        put_px(&mut cell, spec.cell_w, spec.cell_h, *x, *y, rgba);
+            {
+                let mut canvas = PixelCanvas::new(&mut cell, spec.cell_w, spec.cell_h);
+                for shape in &frame.shapes {
+                    match shape {
+                        PixelSpecShape::Rect { x, y, w, h, color } => {
+                            let rgba = resolve_spec_color(&spec.palette, color)?;
+                            canvas.fill_rect(*x, *y, *w, *h, rgba);
+                        }
+                        PixelSpecShape::Ellipse {
+                            cx,
+                            cy,
+                            rx,
+                            ry,
+                            color,
+                        } => {
+                            let rgba = resolve_spec_color(&spec.palette, color)?;
+                            canvas.fill_ellipse(*cx, *cy, *rx, *ry, rgba);
+                        }
+                        PixelSpecShape::Line {
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            color,
+                        } => {
+                            let rgba = resolve_spec_color(&spec.palette, color)?;
+                            canvas.draw_line(*x0, *y0, *x1, *y1, rgba);
+                        }
+                        PixelSpecShape::Pixel { x, y, color } => {
+                            let rgba = resolve_spec_color(&spec.palette, color)?;
+                            canvas.put(*x, *y, rgba);
+                        }
                     }
                 }
-            }
-            for (py, row_str) in frame.pixels.iter().enumerate() {
-                if py as u32 >= spec.cell_h {
-                    break;
-                }
-                for (px, ch) in row_str.chars().enumerate() {
-                    if px as u32 >= spec.cell_w {
+                for (py, row_str) in frame.pixels.iter().enumerate() {
+                    if py as u32 >= spec.cell_h {
                         break;
                     }
-                    if ch == '.' || ch == ' ' {
-                        continue;
+                    for (px, ch) in row_str.chars().enumerate() {
+                        if px as u32 >= spec.cell_w {
+                            break;
+                        }
+                        if ch == '.' || ch == ' ' {
+                            continue;
+                        }
+                        let mut buf = [0u8; 4];
+                        let key = ch.encode_utf8(&mut buf);
+                        let hex = spec.palette.get(key).ok_or_else(|| {
+                            KernelError::Validation(format!(
+                                "unknown pixel palette key '{key}' in animation '{}'",
+                                anim.name
+                            ))
+                        })?;
+                        let rgba = parse_hex_rgba(hex)?;
+                        canvas.put(px as i32, py as i32, rgba);
                     }
-                    let mut buf = [0u8; 4];
-                    let key = ch.encode_utf8(&mut buf);
-                    let hex = spec.palette.get(key).ok_or_else(|| {
-                        KernelError::Validation(format!(
-                            "unknown pixel palette key '{key}' in animation '{}'",
-                            anim.name
-                        ))
-                    })?;
-                    let rgba = parse_hex_rgba(hex)?;
-                    put_px(
-                        &mut cell,
-                        spec.cell_w,
-                        spec.cell_h,
-                        px as i32,
-                        py as i32,
-                        rgba,
-                    );
                 }
             }
             if let Some(ol) = outline
@@ -1459,16 +1439,16 @@ fn detect_border_key_rgb(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
     [median_u8(&mut rs), median_u8(&mut gs), median_u8(&mut bs)]
 }
 
-fn sample_virtual_cell(
-    src: &[u8],
-    src_w: usize,
+struct CellRect {
     x0: usize,
     y0: usize,
     x1: usize,
     y1: usize,
-    dst_w: usize,
-    dst_h: usize,
-) -> Vec<u8> {
+}
+
+fn sample_virtual_cell(src: &[u8], src_w: usize, rect: CellRect, dst: (usize, usize)) -> Vec<u8> {
+    let CellRect { x0, y0, x1, y1 } = rect;
+    let (dst_w, dst_h) = dst;
     let mut out = vec![0u8; dst_w * dst_h * 4];
     let cell_w = (x1 - x0).max(1);
     let cell_h = (y1 - y0).max(1);
@@ -1766,12 +1746,8 @@ pub fn extract_sprite_sheet(
             let mut cell = sample_virtual_cell(
                 src_rgba,
                 src_w as usize,
-                x0,
-                y0,
-                x1,
-                y1,
-                cw as usize,
-                ch as usize,
+                CellRect { x0, y0, x1, y1 },
+                (cw as usize, ch as usize),
             );
             let cell_key = opts
                 .key_rgb
@@ -1830,19 +1806,19 @@ pub fn extract_sprite_sheet(
         partial_alpha_px,
         keyed_px,
     };
-    let (frame_names, sprite_json, libgdx_atlas) = build_sprite_metadata(
-        clean,
+    let (frame_names, sprite_json, libgdx_atlas) = build_sprite_metadata(SpriteMetadataInput {
+        name: clean,
+        action: "extracted",
+        art_source: "extracted",
         sheet_w,
         sheet_h,
-        cw,
-        ch,
-        opts.cols,
-        &dirs,
-        "extracted",
-        120,
-        "extracted",
-        Some(serde_json::json!({ "metrics": metrics })),
-    )?;
+        cell_w: cw,
+        cell_h: ch,
+        cols: opts.cols,
+        dirs: &dirs,
+        duration_ms: 120,
+        extra_meta: Some(serde_json::json!({ "metrics": metrics })),
+    })?;
     Ok(SpriteExtractResult {
         width: sheet_w,
         height: sheet_h,

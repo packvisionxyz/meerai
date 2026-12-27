@@ -590,6 +590,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       final cfg = await widget.onUpsertModel({
         'id': model.id,
         'model': model.modelPath,
+        if (model.draftPath != null) 'modelDraft': model.draftPath,
         if (model.shards.isNotEmpty) 'shard': model.shards.join(','),
         if (model.mmprojPath != null) 'mmproj': model.mmprojPath,
       });
@@ -1282,6 +1283,16 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                               const SizedBox(width: 4),
                                               const StatusBadge(
                                                 label: 'vision',
+                                                tone: AppTone.neutral,
+                                              ),
+                                            ],
+                                            if (preset.modelDraft != null &&
+                                                preset
+                                                    .modelDraft!
+                                                    .isNotEmpty) ...[
+                                              const SizedBox(width: 4),
+                                              const StatusBadge(
+                                                label: 'draft',
                                                 tone: AppTone.neutral,
                                               ),
                                             ],

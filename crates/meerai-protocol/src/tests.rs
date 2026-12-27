@@ -1,26 +1,5 @@
 use crate::*;
 
-fn sample_summary() -> SessionSummaryDto {
-    SessionSummaryDto {
-        id: "sess-1".to_owned(),
-        title: Some("Fix protocol".to_owned()),
-        backend: BackendKind::Native,
-        provider: "anthropic".to_owned(),
-        model: "claude-sonnet".to_owned(),
-        approval_mode: ApprovalModeDto::Ask,
-        status: SessionStatus::Running,
-        active_turn_id: Some("turn-1".to_owned()),
-        active_tool: None,
-        turn_started_at_ms: None,
-        user_shell_running: false,
-        effort: Some(EffortDto::High),
-        temperature: Some(0.5),
-        transient: false,
-        shell_runs: Vec::new(),
-        cwd: None,
-    }
-}
-
 #[test]
 fn api_error_round_trip() {
     let codes = [

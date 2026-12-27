@@ -1046,19 +1046,4 @@ providers:
             Some("sk-direct")
         );
     }
-
-    fn settings_from_yaml(raw: &str) -> AppSettings {
-        serde_yaml::from_str(raw).unwrap()
-    }
-
-    fn rule_field<'a>(
-        permissions: &'a serde_yaml::Value,
-        index: usize,
-        field: &str,
-    ) -> Option<&'a str> {
-        let map = permissions.as_sequence()?.get(index)?.as_mapping()?;
-        map.iter()
-            .find(|(name, _)| name.as_str() == Some(field))
-            .and_then(|(_, value)| value.as_str())
-    }
 }

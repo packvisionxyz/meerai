@@ -227,7 +227,7 @@ To override any built-in skill for a project, add `.meerai/skills/<skill_id>/SKI
 
 ### H. Per-Project Network Policy, Standalone Binaries & Permission Requests
 
-Studio projects run offline (`deny`) by default. Operator-owned outbound network grants live only in Studio SQLite (`studio_projects.network_policy_json`) and can never be widened by repo files.
+Studio projects default to the trusted-host `allowlist` (all curated presets, including Google Fonts, enabled and uncheckable by the operator, plus custom URLs entered one per line). Operator-owned outbound network grants live only in Studio SQLite (`studio_projects.network_policy_json`) and can never be widened by repo files.
 
 Studio prefers standalone binaries stored under `.meerai/bin/` (gitignored), with a shared Studio cache (`<studio_data_dir>/bin/`) and system `PATH` fallback:
 

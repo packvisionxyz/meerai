@@ -722,7 +722,7 @@ class StudioStage extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           header,
-          if (topBanner != null) topBanner!,
+          ?topBanner,
           Expanded(child: chatPane ?? const SizedBox.shrink()),
         ],
       );
@@ -741,7 +741,7 @@ class StudioStage extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         header,
-        if (topBanner != null) topBanner!,
+        ?topBanner,
         Expanded(child: stageViewport),
       ],
     );

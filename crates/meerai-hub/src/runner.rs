@@ -2745,7 +2745,7 @@ impl HubRunner {
         }
         let target = match kind {
             HubPermissionRequestKind::Network => {
-                meerai_core::network::normalize_network_host_target(&target)
+                meerai_core::network::suggest_network_url_pattern(&target)
                     .map_err(HubError::BadRequest)?
             }
             HubPermissionRequestKind::Binary => {
@@ -3074,6 +3074,16 @@ impl HubRunner {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&req.requested_level);
+            let effective_target = if req.kind == HubPermissionRequestKind::Network {
+                req_body
+                    .target
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&req.target)
+            } else {
+                &req.target
+            };
             let worker = hub
                 .get_agent(&req.worker_id)?
                 .ok_or_else(|| HubError::NotFound(format!("worker {} not found", req.worker_id)))?;
@@ -3085,7 +3095,7 @@ impl HubRunner {
                 let existing_ws = hub.get_workspace_by_path(&req.workspace)?;
                 let base_ws_net = effective_workspace_network_policy(existing_ws.as_ref());
                 let widened_ws_net =
-                    widen_network_policy_with_target(Some(&base_ws_net), &req.target)
+                    widen_network_policy_with_target(Some(&base_ws_net), effective_target)
                         .map_err(HubError::BadRequest)?;
                 if let Some(ws) = existing_ws {
                     hub.update_workspace(
@@ -3132,7 +3142,7 @@ impl HubRunner {
                         &ws_dirs,
                         ws_net,
                         req.kind,
-                        &req.target,
+                        effective_target,
                         effective_level,
                     )
                     .is_err()
@@ -3150,7 +3160,7 @@ impl HubRunner {
                         apply_grant_to_capabilities(
                             &mut orch_caps,
                             req.kind,
-                            &req.target,
+                            effective_target,
                             effective_level,
                         )
                         .map_err(HubError::BadRequest)?;
@@ -3186,7 +3196,7 @@ impl HubRunner {
                     apply_grant_to_capabilities(
                         &mut worker_caps,
                         req.kind,
-                        &req.target,
+                        effective_target,
                         effective_level,
                     )
                     .map_err(HubError::BadRequest)?;

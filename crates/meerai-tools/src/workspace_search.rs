@@ -130,20 +130,6 @@ pub fn list_workspace_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
-    fn tempdir() -> tempfile::TempDir {
-        tempfile::TempDir::new().expect("tempdir")
-    }
-
-    fn write(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("parent");
-        }
-        fs::write(&path, body).expect("write");
-        path
-    }
 
     #[test]
     fn smart_matcher_accepts_a_valid_pattern() {

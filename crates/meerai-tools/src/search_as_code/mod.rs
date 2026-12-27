@@ -352,13 +352,14 @@ impl SearchAsCodeToolset {
                 .map(crate::world::SharedEnvResolver::resolve)
                 .unwrap_or_default(),
         };
+        let effective_network = self
+            .network_policy_resolver
+            .as_ref()
+            .map(crate::world::SharedNetworkPolicyResolver::resolve)
+            .unwrap_or_else(|| self.network_policy.clone());
         let policy = SandboxPolicy::ReadOnly {
             workspace_root: cwd.clone(),
-            network: self
-                .network_policy_resolver
-                .as_ref()
-                .map(crate::world::SharedNetworkPolicyResolver::resolve)
-                .unwrap_or_else(|| self.network_policy.clone()),
+            network: effective_network.clone(),
         };
 
         match self
@@ -374,8 +375,18 @@ impl SearchAsCodeToolset {
                     Some("Narrow the script scope, or raise timeout_ms (up to 60000).".to_string());
                 run
             }
-            Ok(WorldExecOutcome::Output { output, .. }) => {
-                complete(output, MAX_OUTPUT_BYTES, "script")
+            Ok(WorldExecOutcome::Output {
+                output,
+                blocked_network_hosts,
+            }) => {
+                let run = complete(output, MAX_OUTPUT_BYTES, "script");
+                crate::code::shell::apply_network_hints(
+                    run,
+                    &effective_network,
+                    &blocked_network_hosts,
+                    self.execution_world.is_sandboxed(),
+                    false,
+                )
             }
             Err(error) => failure_run(format!("cannot start {program}: {error}")),
         }

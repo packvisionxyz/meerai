@@ -29,5 +29,11 @@ abstract interface class ModelCatalogApi {
 
   Future<LlamaCacheCleanupResult> cleanLlamaServerCache();
 
+  Future<MlxServerStatus> fetchMlxServerStatus();
+
+  Future<MlxServerActionResult> startMlxServer({String? model});
+
+  Future<MlxServerActionResult> stopMlxServer();
+
   Future<HfLibrarySnapshot> fetchHfModels();
 }

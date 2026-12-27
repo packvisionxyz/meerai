@@ -52,7 +52,7 @@ impl Toolset for HubWorkerToolset {
                         },
                         "target": {
                             "type": "string",
-                            "description": "Server name, directory path, subagent type, tool name, egress hostname/domain (e.g. graph.facebook.com or *.facebook.com), or curated binary ID (bun, uv, rg, just)"
+                            "description": "Server name, directory path, subagent type, tool name, egress hostname/domain/URL (e.g. graph.facebook.com, *.facebook.com, or https://api.example.com), or curated binary ID (bun, uv, rg, just)"
                         },
                         "level": {
                             "type": "string",

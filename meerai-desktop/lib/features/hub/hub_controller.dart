@@ -2319,12 +2319,14 @@ class HubController extends ChangeNotifier {
   Future<void> decidePermission(
     HubPermissionRequest req, {
     required bool approve,
+    String? target,
     String? note,
   }) async {
     try {
       await client.decidePermissionRequest(
         req.id,
         approve: approve,
+        target: target,
         note: note,
       );
       await _refreshAttention();

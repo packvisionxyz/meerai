@@ -82,6 +82,9 @@ impl WebTools {
                     pairs.append_pair("kl", "us-en");
                 }
             }
+            if let Some(blocked) = self.check_network_policy(&url, true) {
+                return blocked;
+            }
             let addresses = match self.resolve_target(&url).await {
                 Ok(addresses) => addresses,
                 Err(reason) => {

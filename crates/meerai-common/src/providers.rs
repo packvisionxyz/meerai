@@ -65,6 +65,7 @@ impl ProviderInfo {
 pub enum LocalServerKind {
     LlamaCpp,
     Ollama,
+    Mlx,
 }
 
 impl LocalServerKind {
@@ -76,6 +77,7 @@ impl LocalServerKind {
         match canonical_provider_id(provider_id).as_str() {
             "llama-cpp" => Some(Self::LlamaCpp),
             "ollama" => Some(Self::Ollama),
+            "mlx" => Some(Self::Mlx),
             _ => None,
         }
     }
@@ -115,6 +117,15 @@ impl LocalServerKind {
                     }
                 }
             }
+            Self::Mlx => {
+                let port = base_url
+                    .and_then(|url| url::Url::parse(url).ok())
+                    .and_then(|url| url.port())
+                    .unwrap_or(crate::mlx::DEFAULT_MLX_PORT);
+                Some(format!(
+                    "mlx_lm.server --model {model} --host 127.0.0.1 --port {port}"
+                ))
+            }
         }
     }
 
@@ -122,6 +133,7 @@ impl LocalServerKind {
         match self {
             Self::LlamaCpp => "ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M",
             Self::Ollama => "qwen3:8b",
+            Self::Mlx => "mlx-community/Qwen3-8B-4bit",
         }
     }
 }
@@ -309,6 +321,8 @@ pub fn canonical_provider_id(raw: &str) -> String {
         "ollama" => "ollama".to_string(),
         "llama-cpp" | "llamacpp" | "llama_cpp" | "llama.cpp" | "llama-server" | "llama_server"
         | "llamaserver" => "llama-cpp".to_string(),
+        "mlx" | "mlx-lm" | "mlx_lm" | "mlx-server" | "mlx_server" | "mlx-lm-server"
+        | "mlx_lm_server" => "mlx".to_string(),
         other => other.to_string(),
     }
 }
@@ -592,7 +606,7 @@ pub fn is_bundled_provider(provider_id: &str) -> bool {
 
 pub fn tracks_model_history(provider_id: &str) -> bool {
     let canonical = canonical_provider_id(provider_id);
-    canonical != "llama-cpp" && is_bundled_provider(&canonical)
+    !matches!(canonical.as_str(), "llama-cpp" | "mlx") && is_bundled_provider(&canonical)
 }
 
 fn bundled_context_window(provider_id: &str, model_id: &str) -> Option<u64> {
@@ -1285,7 +1299,7 @@ impl RuntimeProviderState {
         if self.effective_base_url(provider).is_none() {
             return false;
         }
-        canonical == "llama-cpp"
+        matches!(canonical.as_str(), "llama-cpp" | "mlx")
             || (!is_bundled_provider(&canonical)
                 && matches!(provider.adapter.as_str(), "openai" | "ollama"))
     }
@@ -1450,7 +1464,6 @@ fn format_auth_list_with_env(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::{Credential, MemorySecretStore, OAuthCredential};
 
     #[test]
     fn bundled_providers_yml_loads_opencode_and_direct_providers() {

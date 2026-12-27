@@ -4,6 +4,7 @@ pub mod hooks;
 pub mod jsonc;
 pub mod llama_cpp;
 pub mod llm_network;
+pub mod mlx;
 pub mod packs;
 pub mod profile;
 pub mod providers;

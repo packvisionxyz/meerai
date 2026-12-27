@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use meerai_core::{
-    EffectClass, PermissionAction, ToolObservation, ToolOutput, Toolset, async_trait,
-};
+use meerai_core::{ToolObservation, Toolset, async_trait};
 use meerai_mcp::budget::AdmissionMode;
 use meerai_mcp::tool::McpTool;
 use meerai_mcp::toolset::{AdmissionPolicy, McpToolset, ToolCaller, load_tool_name};
@@ -66,14 +64,6 @@ fn small() -> McpToolset {
 fn large(policy: AdmissionPolicy) -> McpToolset {
     let tools = (0..8).map(|i| tool(&format!("tool_{i}"), 4_000)).collect();
     McpToolset::with_policy(caller(), tools, 1_000, policy)
-}
-
-fn generous() -> AdmissionPolicy {
-    AdmissionPolicy {
-        full_budget_tokens: 1_000,
-        max_loaded_tools: 3,
-        max_loaded_tokens: 100_000,
-    }
 }
 
 #[test]

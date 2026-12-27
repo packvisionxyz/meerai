@@ -10,7 +10,7 @@ pub(crate) fn workspace_auto_commit_enabled(store: &Store, canonical_workspace: 
         .get_workspace_by_path(canonical_workspace)
         .ok()
         .flatten()
-        .map_or(true, |ws| ws.auto_commit)
+        .is_none_or(|ws| ws.auto_commit)
 }
 
 pub(crate) fn format_hub_commit_subject(scope: &str, description: &str) -> String {

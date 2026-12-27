@@ -1207,18 +1207,11 @@ fn normalize_title(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine;
-    use meerai_agents::{ApprovalRequest, CallId};
-    use meerai_core::EffectClass;
-    use meerai_session::{
-        AbortCause, ApprovalKind, ApprovalPreview, ContentBlock, InputSource, LoggedEvent, Seq,
-        SessionEvent,
-    };
+    use meerai_session::LoggedEvent;
     use std::path::PathBuf;
     struct TestWorker {
         session_id: SessionId,
         cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
-        event_tx: mpsc::UnboundedSender<AgentEvent>,
     }
     fn open_test_session(
         registry: &SessionRegistry,
@@ -1227,7 +1220,7 @@ mod tests {
         events: Vec<LoggedEvent>,
     ) -> TestWorker {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = mpsc::unbounded_channel();
         let session_id = SessionId::from_raw(id);
         registry.register_opened(OpenedSession {
             session_id: session_id.clone(),
@@ -1244,23 +1237,7 @@ mod tests {
             cmd_tx,
             event_rx,
         });
-        TestWorker {
-            session_id,
-            cmd_rx,
-            event_tx,
-        }
-    }
-    async fn wait_until<F>(mut predicate: F)
-    where
-        F: FnMut() -> bool,
-    {
-        for _ in 0..100 {
-            if predicate() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("condition not satisfied before timeout");
+        TestWorker { session_id, cmd_rx }
     }
     #[test]
     fn cumulative_metrics_carry_cache_read_and_write_tokens() {

@@ -21,6 +21,7 @@ import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
+import 'mlx_server_controls.dart';
 
 const List<(String id, String label)> customProviderAdapters = [
   ('openai', 'OpenAI Compatible'),
@@ -71,6 +72,9 @@ class ProviderVaultAdapter {
     this.removeLlamaServerModel,
     this.setLlamaServerCacheDir,
     this.cleanLlamaServerCache,
+    this.loadMlxServerStatus,
+    this.startMlxServer,
+    this.stopMlxServer,
     this.loadHfModels,
   });
 
@@ -107,6 +111,9 @@ class ProviderVaultAdapter {
       removeLlamaServerModel: client.removeLlamaServerModel,
       setLlamaServerCacheDir: client.setLlamaServerCacheDir,
       cleanLlamaServerCache: client.cleanLlamaServerCache,
+      loadMlxServerStatus: client.fetchMlxServerStatus,
+      startMlxServer: (model) => client.startMlxServer(model: model),
+      stopMlxServer: client.stopMlxServer,
       loadHfModels: client.fetchHfModels,
     );
   }
@@ -146,6 +153,9 @@ class ProviderVaultAdapter {
       removeLlamaServerModel: client.removeLlamaServerModel,
       setLlamaServerCacheDir: client.setLlamaServerCacheDir,
       cleanLlamaServerCache: client.cleanLlamaServerCache,
+      loadMlxServerStatus: client.fetchMlxServerStatus,
+      startMlxServer: (model) => client.startMlxServer(model: model),
+      stopMlxServer: client.stopMlxServer,
       loadHfModels: client.fetchHfModels,
     );
   }
@@ -195,6 +205,9 @@ class ProviderVaultAdapter {
       removeLlamaServerModel: client.removeLlamaServerModel,
       setLlamaServerCacheDir: client.setLlamaServerCacheDir,
       cleanLlamaServerCache: client.cleanLlamaServerCache,
+      loadMlxServerStatus: client.fetchMlxServerStatus,
+      startMlxServer: (model) => client.startMlxServer(model: model),
+      stopMlxServer: client.stopMlxServer,
       loadHfModels: client.fetchHfModels,
     );
   }
@@ -239,6 +252,9 @@ class ProviderVaultAdapter {
   final Future<LlamaServerStatus> Function(String? cacheDir)?
   setLlamaServerCacheDir;
   final Future<LlamaCacheCleanupResult> Function()? cleanLlamaServerCache;
+  final Future<MlxServerStatus> Function()? loadMlxServerStatus;
+  final Future<MlxServerActionResult> Function(String? model)? startMlxServer;
+  final Future<MlxServerActionResult> Function()? stopMlxServer;
   final Future<HfLibrarySnapshot> Function()? loadHfModels;
 }
 
@@ -311,8 +327,10 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
   bool _busy = false;
   bool _revealApiKey = false;
   LlamaServerStatus? _llamaStatus;
+  MlxServerStatus? _mlxStatus;
   HfLibrarySnapshot _hfLibrary = const HfLibrarySnapshot();
   bool _refreshingLlama = false;
+  bool _refreshingMlx = false;
   String? _error;
   String? _notice;
   ChatGptLoginAttempt? _oauthAttempt;
@@ -389,6 +407,9 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     if (provider?.id == 'llama-cpp') {
       unawaited(_refreshLlamaStatus());
     }
+    if (provider?.id == 'mlx') {
+      unawaited(_refreshMlxStatus());
+    }
     if (provider?.id == 'ollama' || provider?.adapter == 'ollama') {
       unawaited(_refreshHfModels());
     }
@@ -413,6 +434,9 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     await _load();
     if (widget.adapter.loadLlamaServerStatus != null) {
       unawaited(_refreshLlamaStatus());
+    }
+    if (widget.adapter.loadMlxServerStatus != null) {
+      unawaited(_refreshMlxStatus());
     }
   }
 
@@ -478,6 +502,73 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           widget.onCatalogUpdated?.call(res.providers!);
         }
         _notice = 'llama-server: ${res.status.state.replaceAll('_', ' ')}.';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshMlxStatus() async {
+    final cb = widget.adapter.loadMlxServerStatus;
+    if (cb == null || _refreshingMlx) return;
+    _refreshingMlx = true;
+    try {
+      final status = await cb();
+      if (!mounted) return;
+      setState(() => _mlxStatus = status);
+    } catch (_) {} finally {
+      _refreshingMlx = false;
+    }
+  }
+
+  Future<void> _startMlxServer(String? model) async {
+    final cb = widget.adapter.startMlxServer;
+    if (cb == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await cb(model);
+      if (!mounted) return;
+      setState(() {
+        _mlxStatus = res.status;
+        if (res.providers != null) {
+          _catalog = res.providers!;
+          widget.onCatalogUpdated?.call(res.providers!);
+        }
+        _notice = 'mlx_lm.server started.';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _stopMlxServer() async {
+    final cb = widget.adapter.stopMlxServer;
+    if (cb == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final res = await cb();
+      if (!mounted) return;
+      setState(() {
+        _mlxStatus = res.status;
+        if (res.providers != null) {
+          _catalog = res.providers!;
+          widget.onCatalogUpdated?.call(res.providers!);
+        }
+        _notice = 'mlx_lm.server stopped.';
       });
     } catch (err) {
       if (!mounted) return;
@@ -1299,6 +1390,34 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
               ),
           ],
         ),
+        if (selected.id == 'mlx' &&
+            widget.adapter.loadMlxServerStatus != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          MlxServerControlsCard(
+            status: _mlxStatus,
+            busy: _busy,
+            onRefresh: () => unawaited(_refreshMlxStatus()),
+            onStart: widget.adapter.startMlxServer != null
+                ? _startMlxServer
+                : null,
+            onStop: widget.adapter.stopMlxServer != null
+                ? () => unawaited(_stopMlxServer())
+                : null,
+            onOpenHfModels: widget.onOpenHfModels != null
+                ? () => unawaited(_openHfModels())
+                : null,
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: _busy ? null : () => unawaited(_probeProvider('mlx')),
+              icon: const Icon(Icons.radar, size: 14),
+              label: const Text('Probe live models'),
+            ),
+          ),
+        ],
         if (selected.id == 'llama-cpp' &&
             widget.adapter.loadLlamaServerStatus != null) ...[
           const SizedBox(height: AppSpacing.md),

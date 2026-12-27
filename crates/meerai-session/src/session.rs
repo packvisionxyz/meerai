@@ -459,16 +459,7 @@ fn write_lock<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compaction::has_open_compaction;
-    use crate::event::{
-        CompactionTrigger, ContentBlock, InputSource, StreamDigest, TurnTrigger, Usage,
-    };
-    use crate::ids::CompactionId;
-    use crate::replay::session_usage_from_events;
-    use meerai_core::ObservationStatus;
-    use std::time::Duration;
-
-    const GIT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    use crate::event::{ContentBlock, InputSource};
 
     fn temp_root(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!("meerai-session-{label}-{}", SessionId::new()))
@@ -481,29 +472,10 @@ mod tests {
         }
     }
 
-    fn persisted_meta(root: &Path, id: &SessionId) -> SessionMeta {
-        let store = storage::read_only(root).unwrap().unwrap();
-        store.read(|conn| storage::meta(conn, id)).unwrap().unwrap()
-    }
-
     fn user(text: &str) -> SessionEvent {
         SessionEvent::UserMessage {
             source: InputSource::User,
             content: vec![ContentBlock::Text(text.to_string())],
-        }
-    }
-
-    fn started(turn_id: &TurnId) -> SessionEvent {
-        SessionEvent::TurnStarted {
-            turn_id: turn_id.clone(),
-            trigger: TurnTrigger::UserPrompt,
-        }
-    }
-
-    fn ended(turn_id: &TurnId) -> SessionEvent {
-        SessionEvent::TurnEnded {
-            turn_id: turn_id.clone(),
-            reason: TurnEndReason::Completed,
         }
     }
 
@@ -631,64 +603,5 @@ mod tests {
         assert_eq!(hits[0].session_id, first_id);
 
         fs::remove_dir_all(&root).await.unwrap();
-    }
-
-    fn assistant_with_call(call_id: &str) -> SessionEvent {
-        SessionEvent::AssistantMessage {
-            provider: "gemini".to_string(),
-            model: "gemini-2.5-pro".to_string(),
-            content: Vec::new(),
-            tool_calls: vec![meerai_core::ToolCall {
-                id: call_id.to_string(),
-                name: "code-read_file".to_string(),
-                args: "{}".to_string(),
-            }],
-            call_signatures: vec![Some(vec!["sig-1".to_string()])],
-            usage: Usage::default(),
-            stream_digest: StreamDigest::default(),
-        }
-    }
-
-    const SHOT_BASE64: &str = "iVBORw0KGgo=";
-
-    async fn append_image_turn(session: &Session, turn: &TurnId) {
-        let blob_key = session
-            .put_image(SHOT_BASE64.to_string(), crate::event::ImageMime::Png)
-            .await
-            .unwrap();
-        session.append(started(turn)).await.unwrap();
-        session
-            .append(SessionEvent::UserMessage {
-                source: InputSource::User,
-                content: vec![
-                    ContentBlock::Text("look".to_string()),
-                    ContentBlock::Image(crate::event::ImageRef {
-                        blob_key,
-                        mime_type: crate::event::ImageMime::Png,
-                        name: Some("shot.png".to_string()),
-                    }),
-                ],
-            })
-            .await
-            .unwrap();
-        session.append(ended(turn)).await.unwrap();
-    }
-
-    fn sent_image(session: &Session) -> Option<String> {
-        session
-            .derive_messages(&ProjectionPolicy::default())
-            .iter()
-            .flat_map(|message| message.content.binaries())
-            .find_map(|binary| match &binary.source {
-                genai::chat::BinarySource::Base64(data) => Some(data.to_string()),
-                genai::chat::BinarySource::Url(_) => None,
-            })
-    }
-
-    #[cfg(unix)]
-    fn mode_of(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 }

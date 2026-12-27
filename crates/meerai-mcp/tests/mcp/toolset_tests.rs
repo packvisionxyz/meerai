@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use meerai_core::{
-    EffectClass, PermissionAction, ToolObservation, ToolOutput, Toolset, async_trait,
-};
+use meerai_core::{ToolObservation, Toolset, async_trait};
 use meerai_mcp::tool::{McpTool, screen_description};
 use meerai_mcp::toolset::{McpToolset, ToolCaller};
 

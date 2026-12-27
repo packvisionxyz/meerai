@@ -164,7 +164,9 @@ class _StudioProjectSettingsModalState
   final TextEditingController _projectNameCtrl = TextEditingController();
   final TextEditingController _budgetCapCtrl = TextEditingController();
   final TextEditingController _instructionsCtrl = TextEditingController();
-  final TextEditingController _networkAllowlistCtrl = TextEditingController();
+  final TextEditingController _networkAllowlistCtrl = TextEditingController(
+    text: defaultTrustedNetworkAllowlist.join('\n'),
+  );
   final TextEditingController _maxReviewRoundsCtrl = TextEditingController(text: '3');
   String _automationMode = 'autonomous';
   bool _autoCommit = true;
@@ -435,8 +437,10 @@ class _StudioProjectSettingsModalState
 
   Future<void> _decidePermission(
     StudioPermissionRequestInfo req,
-    bool approve,
-  ) async {
+    bool approve, {
+    String? target,
+    List<String> extraPatterns = const [],
+  }) async {
     final client = widget.client;
     if (client == null) return;
     setState(() {
@@ -448,12 +452,27 @@ class _StudioProjectSettingsModalState
         widget.project.id,
         req.id,
         approve: approve,
+        target: target,
       );
+      if (approve && extraPatterns.isNotEmpty) {
+        final policy = await client.getProjectNetworkPolicy(widget.project.id);
+        final nextMode = policy.mode == 'deny' ? 'allowlist' : policy.mode;
+        final merged = mergeNetworkAllowlistPatterns(
+          policy.allowlist,
+          extraPatterns,
+        );
+        await client.updateProjectNetworkPolicy(
+          widget.project.id,
+          mode: nextMode,
+          allowlist: merged,
+        );
+      }
       await _loadEnvironment();
       if (mounted) {
+        final label = target ?? req.target;
         setState(() {
           _status = approve
-              ? 'Approved ${req.kind}: ${req.target}.'
+              ? 'Approved ${req.kind}: $label.'
               : 'Denied ${req.kind}: ${req.target}.';
         });
       }
@@ -730,9 +749,34 @@ class _StudioProjectSettingsModalState
                       FilledButton(
                         key: Key('studio-settings-perm-approve-${req.id}'),
                         style: AppButtonStyles.compactFilled(context),
-                        onPressed: () =>
-                            unawaited(_decidePermission(req, true)),
-                        child: const Text('Approve'),
+                        onPressed: () {
+                          if (req.kind == 'network') {
+                            unawaited(() async {
+                              final result = await showAddNetworkUrlDialog(
+                                context,
+                                initialPatterns: suggestNetworkUrlPattern(
+                                  req.target,
+                                ),
+                              );
+                              if (result == null ||
+                                  result.patterns.isEmpty ||
+                                  !mounted) {
+                                return;
+                              }
+                              await _decidePermission(
+                                req,
+                                true,
+                                target: result.patterns.first,
+                                extraPatterns: result.patterns.skip(1).toList(),
+                              );
+                            }());
+                          } else {
+                            unawaited(_decidePermission(req, true));
+                          }
+                        },
+                        child: Text(
+                          req.kind == 'network' ? 'Add URL pattern' : 'Approve',
+                        ),
                       ),
                       const SizedBox(width: 6),
                       OutlinedButton(

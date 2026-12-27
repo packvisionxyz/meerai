@@ -1,6 +1,4 @@
-use std::path::Path;
-
-use anyhow::{Result, bail};
+use anyhow::Result;
 use meerai_store::Store;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -256,8 +254,4 @@ fn migrates_v3_to_head_with_sampling_and_workspace_tables() -> Result<()> {
         Ok(())
     })?;
     Ok(())
-}
-
-fn count(conn: &Connection, query: &str) -> Result<i64> {
-    Ok(conn.query_row(query, [], |row| row.get(0))?)
 }

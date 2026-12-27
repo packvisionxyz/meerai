@@ -273,6 +273,7 @@ class HfModelsAdapter {
     this.addToLlamaCpp,
     this.loadHubLlamaConfig,
     this.addToHubLlamaCpp,
+    this.startMlxServer,
     this.onOpenDirectory,
   });
 
@@ -289,6 +290,7 @@ class HfModelsAdapter {
       addToLlamaCpp: agent.upsertLlamaServerModel,
       loadHubLlamaConfig: hub?.fetchLlamaServerConfig,
       addToHubLlamaCpp: hub?.upsertLlamaServerModel,
+      startMlxServer: (model) => agent.startMlxServer(model: model),
     );
   }
 
@@ -303,6 +305,7 @@ class HfModelsAdapter {
       deleteModel: client.deleteHfModel,
       loadLlamaConfig: client.fetchLlamaServerConfig,
       addToLlamaCpp: client.upsertLlamaServerModel,
+      startMlxServer: (model) => client.startMlxServer(model: model),
     );
   }
 
@@ -317,6 +320,7 @@ class HfModelsAdapter {
       deleteModel: client.deleteHfModel,
       loadLlamaConfig: client.fetchLlamaServerConfig,
       addToLlamaCpp: client.upsertLlamaServerModel,
+      startMlxServer: (model) => client.startMlxServer(model: model),
     );
   }
 
@@ -331,6 +335,7 @@ class HfModelsAdapter {
       deleteModel: client.deleteHfModel,
       loadLlamaConfig: client.fetchLlamaServerConfig,
       addToLlamaCpp: client.upsertLlamaServerModel,
+      startMlxServer: (model) => client.startMlxServer(model: model),
     );
   }
 
@@ -348,6 +353,7 @@ class HfModelsAdapter {
   final Future<LlamaServerConfig> Function()? loadHubLlamaConfig;
   final Future<LlamaServerConfig> Function(Map<String, dynamic> body)?
   addToHubLlamaCpp;
+  final Future<MlxServerActionResult> Function(String? model)? startMlxServer;
   final Future<void> Function(String path)? onOpenDirectory;
 }
 
@@ -683,6 +689,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       final cfg = await cb({
         'id': model.id,
         'model': model.modelPath,
+        if (model.draftPath != null) 'modelDraft': model.draftPath,
         if (model.shards.isNotEmpty) 'shard': model.shards.join(','),
         if (model.mmprojPath != null) 'mmproj': model.mmprojPath,
       });
@@ -700,6 +707,26 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
           _notice = 'Added [${model.id}] to $targetLabel models.ini.';
         }
       });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _runInMlx(HfLocalModel model) async {
+    final cb = widget.adapter.startMlxServer;
+    if (cb == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await cb(model.modelPath);
+      if (!mounted) return;
+      setState(() => _notice = 'Started mlx_lm.server with ${model.id}.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -927,6 +954,40 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
+                                if (_status != null && !_status!.binaryFound) ...[
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          'Install Hugging Face CLI with: uv tool install "huggingface_hub[cli]"',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTypography.monoStyle(
+                                            12.0,
+                                            color: colors.mutedForeground,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      OutlinedButton(
+                                        key: const Key(
+                                          'hf-install-hint-copy-button',
+                                        ),
+                                        style: AppButtonStyles.compactOutlined(
+                                          context,
+                                        ),
+                                        onPressed: () => unawaited(
+                                          _copyText(
+                                            'uv tool install "huggingface_hub[cli]"',
+                                            'Copied uv tool install "huggingface_hub[cli]"',
+                                          ),
+                                        ),
+                                        child: const Text('Copy'),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                ],
                                 Row(
                                   children: [
                                     Expanded(
@@ -1145,10 +1206,24 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                                   : 'hub cache',
                                               tone: AppTone.neutral,
                                             ),
+                                            if (model.isMlx) ...[
+                                              const SizedBox(width: 4),
+                                              const StatusBadge(
+                                                label: 'mlx',
+                                                tone: AppTone.neutral,
+                                              ),
+                                            ],
                                             if (model.mmprojPath != null) ...[
                                               const SizedBox(width: 4),
                                               const StatusBadge(
                                                 label: 'vision',
+                                                tone: AppTone.neutral,
+                                              ),
+                                            ],
+                                            if (model.draftPath != null) ...[
+                                              const SizedBox(width: 4),
+                                              const StatusBadge(
+                                                label: 'draft',
                                                 tone: AppTone.neutral,
                                               ),
                                             ],
@@ -1187,8 +1262,27 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                           crossAxisAlignment:
                                               WrapCrossAlignment.center,
                                           children: [
-                                            if (widget.adapter.addToLlamaCpp !=
-                                                null)
+                                            if (model.isMlx &&
+                                                widget.adapter.startMlxServer !=
+                                                    null)
+                                              FilledButton(
+                                                key: Key(
+                                                  'hf-run-mlx-${model.id}',
+                                                ),
+                                                style:
+                                                    AppButtonStyles.compactFilled(
+                                                      context,
+                                                    ),
+                                                onPressed: _busy
+                                                    ? null
+                                                    : () => unawaited(
+                                                        _runInMlx(model),
+                                                      ),
+                                                child: const Text('Run in MLX'),
+                                              ),
+                                            if (!model.isMlx &&
+                                                widget.adapter.addToLlamaCpp !=
+                                                    null)
                                               _llamaPresetIds.contains(model.id)
                                                   ? StatusBadge(
                                                       label: hasBothTargets
@@ -1218,10 +1312,11 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                                             : 'Add to llama.cpp',
                                                       ),
                                                     ),
-                                            if (widget
-                                                    .adapter
-                                                    .addToHubLlamaCpp !=
-                                                null)
+                                            if (!model.isMlx &&
+                                                widget
+                                                        .adapter
+                                                        .addToHubLlamaCpp !=
+                                                    null)
                                               _hubLlamaPresetIds.contains(
                                                     model.id,
                                                   )
@@ -1250,24 +1345,25 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                                         'Add to Hub llama.cpp',
                                                       ),
                                                     ),
-                                            OutlinedButton(
-                                              key: Key(
-                                                'hf-copy-ollama-${model.id}',
-                                              ),
-                                              style:
-                                                  AppButtonStyles.compactOutlined(
-                                                    context,
+                                            if (!model.isMlx)
+                                              OutlinedButton(
+                                                key: Key(
+                                                  'hf-copy-ollama-${model.id}',
+                                                ),
+                                                style:
+                                                    AppButtonStyles.compactOutlined(
+                                                      context,
+                                                    ),
+                                                onPressed: () => unawaited(
+                                                  _copyText(
+                                                    model.ollamaRef,
+                                                    'Copied ${model.ollamaRef} (run: ollama run ${model.ollamaRef})',
                                                   ),
-                                              onPressed: () => unawaited(
-                                                _copyText(
-                                                  model.ollamaRef,
-                                                  'Copied ${model.ollamaRef} (run: ollama run ${model.ollamaRef})',
+                                                ),
+                                                child: const Text(
+                                                  'Copy Ollama ref',
                                                 ),
                                               ),
-                                              child: const Text(
-                                                'Copy Ollama ref',
-                                              ),
-                                            ),
                                             OutlinedButton(
                                               key: Key(
                                                 'hf-copy-path-${model.id}',

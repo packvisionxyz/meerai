@@ -11,7 +11,7 @@ import 'sse_client.dart';
 
 class AgentApiClient
     with ModelCatalogApiMixin
-    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
+    implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   AgentApiClient({
     required ServerTarget target,
     HttpClient? httpClient,

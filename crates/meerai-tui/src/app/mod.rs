@@ -188,6 +188,10 @@ pub enum ActiveModal {
     LlamaServerLogs {
         scroll: usize,
     },
+    MlxServerStopConfirm,
+    MlxServerLogs {
+        scroll: usize,
+    },
     LlamaServerCacheInput {
         input: TextInput,
         error: Option<String>,
@@ -502,6 +506,11 @@ pub enum PendingSessionAction {
     LoadLlamaServerStatus,
     StartLlamaServer,
     StopLlamaServer,
+    LoadMlxServerStatus,
+    StartMlxServer {
+        model: Option<String>,
+    },
+    StopMlxServer,
     UpsertLlamaServerModel {
         preset: meerai_common::llama_cpp::LlamaCppModelPreset,
     },
@@ -1705,6 +1714,8 @@ pub struct AppState {
     pub probed_models: HashMap<String, Vec<meerai_common::providers::ProbedModelInfo>>,
     pub llama_server_status: Option<meerai_common::llama_cpp::LlamaServerStatus>,
     pub llama_server_busy: bool,
+    pub mlx_server_status: Option<meerai_common::mlx::MlxServerStatus>,
+    pub mlx_server_busy: bool,
     pub hf_download_status: Option<meerai_common::hf::HfDownloadStatus>,
     pub hf_library: Option<meerai_common::hf::HfLibrarySnapshot>,
     closed_empty_session: Option<SessionId>,
@@ -1928,6 +1939,8 @@ impl AppState {
             probed_models: HashMap::new(),
             llama_server_status: None,
             llama_server_busy: false,
+            mlx_server_status: None,
+            mlx_server_busy: false,
             hf_download_status: None,
             hf_library: None,
             closed_empty_session: None,

@@ -8,13 +8,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use meerai_core::env::MEERAI_USER_AGENT;
+use meerai_core::network::{CompiledNetworkAllowlist, NetworkPolicy};
 use meerai_core::{
     EffectClass, PermissionAction, ToolDefinition, ToolError, ToolOutput, ToolPermissionSpec,
     ToolRun, Toolset, async_trait,
 };
-use reqwest::Client;
+use reqwest::{Client, Url};
 
-use crate::code::parse_args;
+use crate::code::{failure_run, parse_args};
 
 use self::fetch::FetchArgs;
 use self::search::SearchArgs;
@@ -37,6 +38,7 @@ pub struct WebTools {
     client: Option<Client>,
     allow_private_networks: bool,
     search_endpoints: Vec<String>,
+    network_policy_resolver: Option<crate::world::SharedNetworkPolicyResolver>,
 }
 
 impl Default for WebTools {
@@ -54,6 +56,7 @@ impl WebTools {
                 .iter()
                 .map(|endpoint| endpoint.to_string())
                 .collect(),
+            network_policy_resolver: None,
         }
     }
 
@@ -72,6 +75,67 @@ impl WebTools {
             self.search_endpoints = endpoints;
         }
         self
+    }
+
+    pub fn with_network_policy_resolver(
+        mut self,
+        resolver: crate::world::SharedNetworkPolicyResolver,
+    ) -> Self {
+        self.network_policy_resolver = Some(resolver);
+        self
+    }
+
+    pub(super) fn has_network_policy(&self) -> bool {
+        self.network_policy_resolver.is_some()
+    }
+
+    pub(super) fn network_escalation_hint(target: &str) -> String {
+        let suggested = meerai_core::network::suggest_network_url_pattern(target)
+            .unwrap_or_else(|_| target.to_string());
+        format!(
+            "URL host '{target}' is blocked or inaccessible. If needed to finish the task, escalate: in Studio call studio_request_permission (kind=\"network\", target=\"{suggested}\") or studio_escalate; in Hub call hub-request_permission (kind=\"network\", target=\"{suggested}\", level=\"allow\") or hub-request_network."
+        )
+    }
+
+    pub(super) fn with_escalation_hint(&self, run: ToolRun, url: &Url) -> ToolRun {
+        if !self.has_network_policy() {
+            return run;
+        }
+        let target = url.host_str().unwrap_or(url.as_str());
+        crate::code::shell::append_network_hint(run, Self::network_escalation_hint(target))
+    }
+
+    pub(super) fn check_network_policy(&self, url: &Url, deny_only: bool) -> Option<ToolRun> {
+        let resolver = self.network_policy_resolver.as_ref()?;
+        let host = url.host_str().unwrap_or("");
+        let target = if host.is_empty() { url.as_str() } else { host };
+        let port = url.port_or_known_default().unwrap_or(443);
+        match resolver.resolve() {
+            NetworkPolicy::AllowAll => None,
+            NetworkPolicy::Deny => Some(crate::code::shell::append_network_hint(
+                failure_run(format!(
+                    "Blocked outbound network request to {url}: outbound network egress is disabled by the network policy."
+                )),
+                Self::network_escalation_hint(target),
+            )),
+            NetworkPolicy::AllowHosts { allow_groups } => {
+                if deny_only {
+                    return None;
+                }
+                let allowed = CompiledNetworkAllowlist::compile(&allow_groups)
+                    .is_ok_and(|compiled| compiled.is_allowed(host, port));
+                if allowed {
+                    None
+                } else {
+                    Some(crate::code::shell::append_network_hint(
+                        failure_run(format!(
+                            "Blocked outbound network request to {url}: host '{target}' is not in the network allowlist."
+                        )),
+                        Self::network_escalation_hint(target),
+                    ))
+                }
+            }
+        }
     }
 
     fn client(&self) -> Option<&Client> {

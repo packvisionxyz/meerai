@@ -849,18 +849,4 @@ mod tests {
         let err = ensure_agent_worktree(&data_dir, &ws, "worker-2").unwrap_err();
         assert!(matches!(err, WorkspaceVcsError::BadRequest(_)));
     }
-
-    fn commit_ws_file(ws: &Path, rel: &str, content: &str, msg: &str) {
-        fs::write(ws.join(rel), content).unwrap();
-        let repo = Repository::open(ws).unwrap();
-        let mut index = repo.index().unwrap();
-        index.add_path(Path::new(rel)).unwrap();
-        index.write().unwrap();
-        let tree_id = index.write_tree().unwrap();
-        let tree = repo.find_tree(tree_id).unwrap();
-        let parent = repo.head().unwrap().peel_to_commit().unwrap();
-        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
-        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &[&parent])
-            .unwrap();
-    }
 }

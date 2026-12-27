@@ -12,9 +12,13 @@
 - Default to **no comments** (including doc comments). Only add a comment when it is truly crucial:
   changing that code without knowing the invariant would break the application.
 - Always run `make fmt` (and verify with `make fmt-check`) before finishing any Rust change.
-- Keep tests minimal and high-signal: add tests only for security or trust boundaries, protocol
-  contracts, or critical end-to-end regressions (at most one focused test per feature or fix). Do
-  not write repetitive unit or widget test permutations.
+- Always run `make clippy` (and verify 0 warnings) before finishing any Rust change.
+- Always run `flutter analyze` in `meerai-desktop/` (and verify 0 issues) before finishing any
+  Flutter/Dart change.
+- Think before adding tests: first decide whether a new test is genuinely needed or if existing
+  coverage already verifies the behavior. Keep tests minimal and high-signal: add tests only for
+  security or trust boundaries, protocol contracts, or critical end-to-end regressions (at most
+  one focused test per feature or fix). Do not write repetitive unit or widget test permutations.
 - Treat every struct you touch as a design review. Choose the narrowest correct type for each field:
   an enum over a `bool` or a stringly-typed flag, a newtype over a bare primitive when the value has
   invariants, and `Option<T>` only when absence is a real state. Group related fields, order them by

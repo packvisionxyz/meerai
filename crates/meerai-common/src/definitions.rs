@@ -861,27 +861,6 @@ mod tests {
         fs::write(path, content).unwrap();
     }
 
-    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-        let mut files = Vec::new();
-        let mut stack = vec![root.to_path_buf()];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let meta = fs::symlink_metadata(&path).unwrap();
-                if meta.is_dir() {
-                    stack.push(path);
-                } else {
-                    files.push((path.clone(), fs::read(&path).unwrap()));
-                }
-            }
-        }
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        files
-    }
-
     #[test]
     fn parses_agent_frontmatter_and_preserves_body() {
         let dir = temp_dir("agent_frontmatter");

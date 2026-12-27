@@ -274,11 +274,6 @@ pub fn redact_text_with_secrets(input: &str, secrets: &[String]) -> String {
     redact_assignments(text).into_owned()
 }
 
-#[cfg(test)]
-pub(crate) fn redact_run(run: &mut ToolRun) {
-    redact_run_with_secrets(run, &[]);
-}
-
 pub(crate) fn redact_run_with_secrets(run: &mut ToolRun, secrets: &[String]) {
     redact_observation(&mut run.observation, secrets);
     match &mut run.output {

@@ -109,7 +109,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_request_permission",
-                "Request a network host, binary (curated install or host-installed), or MCP server; auto-escalates an active Change Request when blocking.",
+                "Request a network host/URL (hostname, wildcard, or full URL), binary (curated install or host-installed), or MCP server; auto-escalates an active Change Request when blocking.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -3772,10 +3772,12 @@ fn infer_image_mime(rel_path: &str) -> &'static str {
     }
 }
 
+type MediaReferenceImage = (String, &'static str, Vec<u8>);
+
 fn load_media_reference_images(
     root: &str,
     args: &Value,
-) -> Result<Vec<(String, &'static str, Vec<u8>)>, String> {
+) -> Result<Vec<MediaReferenceImage>, String> {
     let mut paths = Vec::new();
     if let Some(src) = args
         .get("source_rel_path")
@@ -4163,16 +4165,12 @@ fn new_tool_id(prefix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
     use std::sync::Arc;
 
     use meerai_common::secrets::MemorySecretStore;
     use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
     use meerai_session::{SessionId, SessionSummary, TurnId};
     use meerai_store::{Store, StudioKind};
-
-    use crate::board_store::{StudioAuthorKind, StudioReviewStatus};
-    use meerai_studio_core::kernel::sha256_hex;
 
     use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};
 

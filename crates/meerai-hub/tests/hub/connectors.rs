@@ -1,42 +1,19 @@
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
 
-use meerai_agents::{
-    AgentCommand, AgentEvent, ApprovalRequest, QuestionRequest, TurnEndReason, TurnId,
-};
-use meerai_core::{ApprovalPreview, EffectClass, Toolset};
+use meerai_core::Toolset;
 use meerai_hub::connector::{
-    ConnectorActionDecision, ConnectorActionEndpoint, ConnectorActionSpec, ConnectorConfigSpec,
-    ConnectorCursorAdvance, ConnectorCursorSource, ConnectorCursorSpec, ConnectorInboundSpec,
-    ConnectorManifest, ConnectorNotifyKind, ConnectorOutboundSpec, ConnectorPanelKind,
-    ConnectorPanelRow, ConnectorPanelTone, ConnectorPollSpec, ConnectorProtocol,
-    ConnectorReplyMode, ConnectorRestartPolicy, ConnectorSecretSpec, ConnectorSelectOption,
-    ConnectorSenderPolicy, ConnectorServerSpec, ConnectorTransport, ConnectorUiSpec,
+    ConnectorConfigSpec, ConnectorInboundSpec, ConnectorManifest, ConnectorNotifyKind,
+    ConnectorOutboundSpec, ConnectorProtocol, ConnectorSecretSpec, ConnectorTransport,
+    ConnectorUiSpec,
 };
-use meerai_hub::connector_server::ConnectorServerState;
 use meerai_hub::{
-    ConnectorActionRequest, ConnectorActionResponse, CreateAgentRequest,
-    DeleteWorkspaceConnectorRequest, HubManagerToolset, InstallWorkspaceConnectorPackRequest,
-    ProvideHubEnvRequest, SaveWorkspaceConnectorRequest, TestWorkspaceConnectorRequest,
+    DeleteWorkspaceConnectorRequest, HubManagerToolset, SaveWorkspaceConnectorRequest,
     TrustWorkspaceConnectorRequest,
 };
-use meerai_session::{
-    ApprovalKind, ContentBlock, QuestionOption, QuestionPrompt, RequestId, SessionEvent,
-    StreamDigest, Usage,
-};
-use meerai_store::{
-    HubAgentRole, HubAuditActorKind, HubAuditQuery, HubConnectorItemStatus, HubNotifyMode,
-    HubParkedReason, HubRunState, HubToolProfile, HubWorkspaceIsolation, Store,
-};
+use meerai_store::{HubAuditActorKind, HubAuditQuery, Store};
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
-use super::common::{
-    FakeOpener, default_runtime, next_cmd, register_ws, start_engine, tool_json,
-    wait_for_run_state, wait_for_worker,
-};
+use super::common::{FakeOpener, default_runtime, register_ws, start_engine, tool_json};
 
 fn setup() -> (
     TempDir,
@@ -62,132 +39,6 @@ fn setup() -> (
         .orchestrator
         .expect("orchestrator created");
     (dir, ws, engine, orch, opener, store)
-}
-
-#[derive(Clone, Debug)]
-struct RecordedHttpRequest {
-    method: String,
-    target: String,
-    headers: BTreeMap<String, String>,
-    body: String,
-}
-
-type MockResponder =
-    Arc<dyn Fn(&RecordedHttpRequest) -> (u16, String, Vec<(String, String)>) + Send + Sync>;
-
-async fn start_mock_http_server(
-    responder: MockResponder,
-) -> (String, Arc<Mutex<Vec<RecordedHttpRequest>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let recorded_clone = Arc::clone(&recorded);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let responder = Arc::clone(&responder);
-            let recorded = Arc::clone(&recorded_clone);
-            tokio::spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                recorded.lock().unwrap().push(req.clone());
-                let (status, body, extra_headers) = responder(&req);
-                let reason = match status {
-                    200 => "OK",
-                    202 => "Accepted",
-                    204 => "No Content",
-                    401 => "Unauthorized",
-                    404 => "Not Found",
-                    _ => "OK",
-                };
-                let mut resp = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                    body.len()
-                );
-                for (k, v) in extra_headers {
-                    resp.push_str(&format!("{k}: {v}\r\n"));
-                }
-                resp.push_str("\r\n");
-                resp.push_str(&body);
-                let _ = stream.write_all(resp.as_bytes()).await;
-            });
-        }
-    });
-    (format!("http://127.0.0.1:{}", addr.port()), recorded)
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<RecordedHttpRequest> {
-    let mut buf = Vec::with_capacity(4096);
-    let mut chunk = [0u8; 2048];
-    let header_end;
-    loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            header_end = pos + 4;
-            break;
-        }
-    }
-    let header_text = String::from_utf8_lossy(&buf[..header_end - 4]);
-    let mut lines = header_text.split("\r\n");
-    let req_line = lines.next()?;
-    let mut req_parts = req_line.split_whitespace();
-    let method = req_parts.next()?.to_string();
-    let target = req_parts.next()?.to_string();
-    let mut headers = BTreeMap::new();
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((name, value)) = line.split_once(':') {
-            let key = name.trim().to_ascii_lowercase();
-            let val = value.trim().to_string();
-            if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            }
-            headers.insert(key, val);
-        }
-    }
-    while buf.len() < header_end + content_length {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body_end = (header_end + content_length).min(buf.len());
-    let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
-    Some(RecordedHttpRequest {
-        method,
-        target,
-        headers,
-        body,
-    })
-}
-
-async fn wait_until<F>(mut cond: F)
-where
-    F: FnMut() -> bool,
-{
-    for _ in 0..120 {
-        if cond() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("condition timed out");
-}
-
-async fn shutdown_engine(engine: &meerai_hub::HubEngine) {
-    assert!(
-        tokio::time::timeout(Duration::from_secs(15), engine.shutdown_wait())
-            .await
-            .expect("hub engine shutdown timed out")
-    );
 }
 
 #[tokio::test]
@@ -372,96 +223,4 @@ async fn per_connector_trust_isolation_on_save_and_delete() {
         meerai_hub::TrustState::NeedsTrust
     );
     engine.shutdown();
-}
-
-fn write_health_server_script(
-    path: &std::path::Path,
-    state_file: &std::path::Path,
-    history_file: Option<&std::path::Path>,
-) {
-    let history_block = match history_file {
-        Some(h) => format!(
-            r#"
-HISTORY_FILE = {h:?}
-if os.path.exists(HISTORY_FILE):
-    with open(HISTORY_FILE, "r") as hf:
-        lines = [line.strip() for line in hf.readlines() if line.strip()]
-    if lines:
-        prev_pid = int(lines[-1])
-        try:
-            os.kill(prev_pid, 0)
-            sys.stderr.write(f"previous pid {{prev_pid}} still alive\n")
-            sys.exit(2)
-        except ProcessLookupError:
-            pass
-with open(HISTORY_FILE, "a") as hf:
-    hf.write(f"{{os.getpid()}}\n")
-"#,
-            h = h.to_string_lossy().to_string()
-        ),
-        None => String::new(),
-    };
-    let script = format!(
-        r#"import json, os, signal, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-
-TOKEN = os.environ["MEERAI_CONNECTOR_TOKEN"]
-{history_block}
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):
-        pass
-    def do_GET(self):
-        if self.headers.get("Authorization") != f"Bearer {{TOKEN}}":
-            self.send_response(401)
-            self.end_headers()
-            return
-        if self.path == "/health":
-            payload = json.dumps({{"ok": True, "protocol": "hub_v1", "ready": True}}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-            return
-        self.send_response(404)
-        self.end_headers()
-
-host = os.environ["MEERAI_CONNECTOR_HOST"]
-port = int(os.environ["MEERAI_CONNECTOR_PORT"])
-srv = HTTPServer((host, port), Handler)
-
-def handle_term(_signum, _frame):
-    sys.exit(0)
-
-signal.signal(signal.SIGTERM, handle_term)
-with open({state:?}, "w") as f:
-    f.write(f"{{os.getpid()}}\n{{port}}\n")
-srv.serve_forever()
-"#,
-        state = state_file.to_string_lossy().to_string()
-    );
-    std::fs::write(path, script).unwrap();
-}
-
-#[cfg(unix)]
-fn pid_is_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-#[cfg(not(unix))]
-fn pid_is_alive(_pid: u32) -> bool {
-    false
-}
-
-fn read_pid_and_port(path: &std::path::Path) -> Option<(u32, u16)> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let mut lines = raw.lines();
-    let pid: u32 = lines.next()?.trim().parse().ok()?;
-    let port: u16 = lines.next()?.trim().parse().ok()?;
-    Some((pid, port))
 }

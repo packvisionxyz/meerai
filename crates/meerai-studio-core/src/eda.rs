@@ -1090,39 +1090,6 @@ mod tests {
       (global_label "USB_D_P")
     )"##;
 
-    const SAMPLE_PCB: &str = r#"(kicad_pcb (version 20240108)
-      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
-      (net 0 "")
-      (net 1 "GND")
-      (net 2 "VCC")
-      (gr_rect (start 0 0) (end 50 30) (layer "Edge.Cuts"))
-      (footprint "Resistor_SMD:R_0603" (at 10 15) (fp_text reference "R1"))
-      (footprint "Capacitor_SMD:C_0603" (at 20 15) (fp_text reference "C1"))
-      (segment (start 10 15) (end 20 15) (width 0.25) (layer "F.Cu"))
-      (segment (start 20 15) (end 30 20) (width 0.2) (layer "B.Cu"))
-      (via (at 20 15) (size 0.6) (drill 0.3))
-    )"#;
-
-    const SAMPLE_GERBER: &str = "\
-%FSLAX46Y46*%
-%MOMM*%
-%ADD10C,0.2500*%
-X0Y0D02*
-X250000Y0D01*
-X250000Y150000D01*
-X125000Y75000D03*
-M02*
-";
-
-    const SAMPLE_SPICE: &str = "\
-* RC low-pass filter
-V1 in 0 AC 1
-R1 in out 1k
-C1 out 0 1u
-.ac dec 10 10 100k
-.end
-";
-
     #[test]
     fn inspects_kicad_schematic_and_flags_issues() {
         let ok = inspect_kicad_sch(SAMPLE_SCH).unwrap();

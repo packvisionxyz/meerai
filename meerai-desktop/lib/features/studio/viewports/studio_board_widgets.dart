@@ -6,6 +6,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/network_policy_editor.dart'
+    show
+        extractSuggestedNetworkPatternsFromText,
+        mergeNetworkAllowlistPatterns,
+        showAddNetworkUrlDialog,
+        suggestNetworkUrlPattern;
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/select.dart';
@@ -4847,6 +4853,83 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         }
 
         if (needsFixes) {
+          Future<void> addUrlPattern() async {
+            List<StudioPermissionRequestInfo> pendingNet = const [];
+            try {
+              final all = await widget.client.listPermissionRequests(
+                widget.projectId,
+                pendingOnly: true,
+              );
+              pendingNet = all
+                  .where((p) => p.kind == 'network')
+                  .toList(growable: false);
+            } catch (_) {}
+            if (!mounted) return;
+            final suggested = <String>[];
+            for (final p in pendingNet) {
+              final pat = suggestNetworkUrlPattern(p.target);
+              if (pat.isNotEmpty && !suggested.contains(pat)) {
+                suggested.add(pat);
+              }
+            }
+            for (final pat in extractSuggestedNetworkPatternsFromText(
+              reviewSummaryPreview,
+            )) {
+              if (!suggested.contains(pat)) suggested.add(pat);
+            }
+            final result = await showAddNetworkUrlDialog(
+              context,
+              initialPatterns: suggested.join('\n'),
+              showResumeOption: true,
+            );
+            if (result == null || result.patterns.isEmpty || !mounted) return;
+            setState(() => _busy = true);
+            _syncDetailNotifier();
+            try {
+              final policy = await widget.client.getProjectNetworkPolicy(
+                widget.projectId,
+              );
+              final nextMode = policy.mode == 'deny'
+                  ? 'allowlist'
+                  : policy.mode;
+              final merged = mergeNetworkAllowlistPatterns(
+                policy.allowlist,
+                result.patterns,
+              );
+              await widget.client.updateProjectNetworkPolicy(
+                widget.projectId,
+                mode: nextMode,
+                allowlist: merged,
+              );
+              for (final p in pendingNet) {
+                final pat = suggestNetworkUrlPattern(p.target);
+                if (result.patterns.contains(pat) ||
+                    result.patterns.contains(p.target)) {
+                  await widget.client.decidePermissionRequest(
+                    widget.projectId,
+                    p.id,
+                    approve: true,
+                    target: result.patterns.contains(pat) ? pat : p.target,
+                  );
+                }
+              }
+              if (result.resumeAfterAdd) {
+                await widget.onContinue(
+                  cr,
+                  prompt:
+                      'Added URL pattern(s) to network allowlist: ${result.patterns.join(', ')}',
+                );
+              }
+              await _loadDetail(silent: true);
+              widget.onChanged();
+            } finally {
+              if (mounted) {
+                setState(() => _busy = false);
+                _syncDetailNotifier();
+              }
+            }
+          }
+
           controls.add(
             FilledButton.icon(
               key: Key('studio-cr-detail-back-in-progress-${cr.id}'),
@@ -4866,6 +4949,17 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               label: const Text('Back to In Progress'),
             ),
           );
+          if (verdict == 'escalated') {
+            controls.add(
+              OutlinedButton.icon(
+                key: Key('studio-cr-detail-add-url-${cr.id}'),
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: _busy ? null : () => unawaited(addUrlPattern()),
+                icon: const Icon(Icons.public_outlined, size: 14),
+                label: const Text('Add URL pattern'),
+              ),
+            );
+          }
           controls.add(
             OutlinedButton.icon(
               style: AppButtonStyles.compactOutlined(context),

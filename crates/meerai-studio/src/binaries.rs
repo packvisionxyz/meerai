@@ -264,7 +264,6 @@ impl StudioEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
 
     #[test]
     fn archive_entry_validation_rejects_traversal() {

@@ -1,7 +1,4 @@
-use meerai_mcp::config::{
-    MCP_CONFIG_FILE, McpTransport, content_hash, expand_env, parse_config, parse_tool_name,
-    read_config_file, tool_name, validate_server_name,
-};
+use meerai_mcp::config::{parse_config, validate_server_name};
 use meerai_mcp::merge::merge_configs;
 
 const MIXED: &str = r#"{
@@ -138,10 +135,4 @@ fn trust_store_is_hash_bound() {
     assert!(settings.revoke_project(root));
     assert_eq!(settings.trusted_hash(root), None);
     assert!(!settings.revoke_project(root));
-}
-
-fn write(dir: &std::path::Path, contents: &str) -> std::path::PathBuf {
-    let path = dir.join(MCP_CONFIG_FILE);
-    std::fs::write(&path, contents).unwrap();
-    path
 }

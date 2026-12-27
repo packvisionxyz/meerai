@@ -14,6 +14,12 @@ abstract interface class LlamaServerApi {
   Future<LlamaCacheCleanupResult> cleanLlamaServerCache();
 }
 
+abstract interface class MlxServerApi {
+  Future<MlxServerStatus> fetchMlxServerStatus();
+  Future<MlxServerActionResult> startMlxServer({String? model});
+  Future<MlxServerActionResult> stopMlxServer();
+}
+
 abstract interface class HfModelsApi {
   Future<HfDownloadStatus> fetchHfDownloadStatus();
   Future<HfDownloadStatus> startHfDownload(Map<String, dynamic> body);
@@ -23,7 +29,8 @@ abstract interface class HfModelsApi {
   Future<HfLibrarySnapshot> deleteHfModel(String repoId);
 }
 
-mixin ModelCatalogApiMixin implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
+mixin ModelCatalogApiMixin
+    implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   JsonApiTransport get transport;
 
   String get modelApiPrefix;
@@ -178,6 +185,46 @@ mixin ModelCatalogApiMixin implements ModelCatalogApi, LlamaServerApi, HfModelsA
       return LlamaCacheCleanupResult.fromJson(Map<String, dynamic>.from(json));
     }
     return const LlamaCacheCleanupResult();
+  }
+
+  @override
+  Future<MlxServerStatus> fetchMlxServerStatus() async {
+    final json = await transport.request(
+      'GET',
+      '$modelApiPrefix/providers/mlx/server',
+    );
+    if (json is Map) {
+      return MlxServerStatus.fromJson(Map<String, dynamic>.from(json));
+    }
+    return const MlxServerStatus();
+  }
+
+  @override
+  Future<MlxServerActionResult> startMlxServer({String? model}) async {
+    final json = await transport.request(
+      'POST',
+      '$modelApiPrefix/providers/mlx/server/start',
+      body: {
+        if (model != null && model.trim().isNotEmpty) 'model': model.trim(),
+      },
+    );
+    if (json is Map) {
+      return MlxServerActionResult.fromJson(Map<String, dynamic>.from(json));
+    }
+    return const MlxServerActionResult(status: MlxServerStatus());
+  }
+
+  @override
+  Future<MlxServerActionResult> stopMlxServer() async {
+    final json = await transport.request(
+      'POST',
+      '$modelApiPrefix/providers/mlx/server/stop',
+      body: const <String, dynamic>{},
+    );
+    if (json is Map) {
+      return MlxServerActionResult.fromJson(Map<String, dynamic>.from(json));
+    }
+    return const MlxServerActionResult(status: MlxServerStatus());
   }
 
   @override

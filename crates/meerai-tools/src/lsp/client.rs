@@ -64,16 +64,6 @@ impl LspClient {
         .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn spawn_with_timeouts_override(
-        command: &str,
-        args: &[String],
-        workspace_root: &Path,
-        timeout: Duration,
-    ) -> Result<Arc<Self>, String> {
-        Self::spawn_with_timeouts(command, args, workspace_root, timeout, timeout).await
-    }
-
     async fn spawn_with_timeouts(
         command: &str,
         args: &[String],

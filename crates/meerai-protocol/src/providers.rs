@@ -241,6 +241,8 @@ pub struct LlamaServerPresetModelDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
@@ -281,6 +283,8 @@ pub struct UpsertLlamaServerModelRequest {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shard: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,10 +331,14 @@ pub struct HfLocalModelDto {
     pub quant: Option<String>,
     pub ollama_ref: String,
     pub source: String,
+    #[serde(default)]
+    pub format: String,
     pub local_dir: String,
     pub model_path: String,
     #[serde(default)]
     pub shards: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj_path: Option<String>,
     #[serde(default)]
@@ -368,6 +376,8 @@ pub struct HfDownloadDetectedFilesDto {
     pub model: Option<String>,
     #[serde(default)]
     pub shards: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
 }
@@ -425,6 +435,36 @@ pub struct HfDownloadStatusDto {
 #[serde(rename_all = "camelCase")]
 pub struct LlamaServerActionResponse {
     pub status: LlamaServerStatusDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub providers: Option<ProvidersResponse>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MlxServerStatusDto {
+    pub state: String,
+    pub base_url: String,
+    pub binary_found: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub recent_logs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_home: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartMlxServerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MlxServerActionResponse {
+    pub status: MlxServerStatusDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProvidersResponse>,
 }

@@ -724,50 +724,6 @@ fn turn_end_reason(stop_reason: &str) -> TurnEndReason {
 mod tests {
     use super::*;
 
-    fn tool_call() -> AcpToolCall {
-        AcpToolCall {
-            id: "call-1".to_string(),
-            title: "Edit src/lib.rs".to_string(),
-            kind: "edit".to_string(),
-            status: "pending".to_string(),
-            raw_input: Some("{\"path\":\"src/lib.rs\"}".to_string()),
-            locations: Vec::new(),
-        }
-    }
-
-    fn permission_options() -> Vec<AcpPermissionOption> {
-        vec![
-            AcpPermissionOption {
-                option_id: "allow-once".to_string(),
-                name: "Allow once".to_string(),
-                kind: AcpPermissionKind::AllowOnce,
-            },
-            AcpPermissionOption {
-                option_id: "allow-always".to_string(),
-                name: "Always allow".to_string(),
-                kind: AcpPermissionKind::AllowAlways,
-            },
-            AcpPermissionOption {
-                option_id: "reject-once".to_string(),
-                name: "Reject".to_string(),
-                kind: AcpPermissionKind::RejectOnce,
-            },
-            AcpPermissionOption {
-                option_id: "reject-always".to_string(),
-                name: "Always reject".to_string(),
-                kind: AcpPermissionKind::RejectAlways,
-            },
-        ]
-    }
-
-    fn permission_request() -> AcpPermissionRequest {
-        AcpPermissionRequest {
-            request_id: 3,
-            tool_call: tool_call(),
-            options: permission_options(),
-        }
-    }
-
     fn text_of(event: &AgentEvent) -> Option<&str> {
         match event {
             AgentEvent::ItemDelta {

@@ -568,6 +568,7 @@ pub(super) async fn handle_upsert_llama_server_model_with(
     let preset = meerai_common::llama_cpp::LlamaCppModelPreset {
         id: body.id,
         model: body.model,
+        model_draft: body.model_draft,
         shard: body.shard,
         mmproj: body.mmproj,
         hf_repo: body.hf_repo,
@@ -667,6 +668,82 @@ pub(super) async fn handle_stop_llama_server_with(
         StatusCode::OK,
         &LlamaServerActionResponse {
             status: mapper::map_llama_server_status(status),
+            providers,
+        },
+    )
+}
+
+pub(super) async fn handle_get_mlx_server_status_with(
+    opener: &Arc<dyn SessionOpener>,
+) -> Response<RespBody> {
+    match opener.mlx_server_status().await {
+        Ok(status) => json_response(StatusCode::OK, &mapper::map_mlx_server_status(status)),
+        Err(err) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorCode::Internal,
+            &format!("failed to read mlx_lm.server status: {err}"),
+        ),
+    }
+}
+
+pub(super) async fn handle_start_mlx_server_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: StartMlxServerRequest = match parse_optional_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let status = match opener.start_mlx_server(body.model).await {
+        Ok(status) => status,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                &err.to_string(),
+            );
+        }
+    };
+    registry.emit_providers_updated();
+    let providers = opener
+        .providers_snapshot()
+        .await
+        .ok()
+        .map(mapper::map_providers);
+    json_response(
+        StatusCode::OK,
+        &MlxServerActionResponse {
+            status: mapper::map_mlx_server_status(status),
+            providers,
+        },
+    )
+}
+
+pub(super) async fn handle_stop_mlx_server_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+) -> Response<RespBody> {
+    let status = match opener.stop_mlx_server().await {
+        Ok(status) => status,
+        Err(err) => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                ApiErrorCode::BadRequest,
+                &err.to_string(),
+            );
+        }
+    };
+    registry.emit_providers_updated();
+    let providers = opener
+        .providers_snapshot()
+        .await
+        .ok()
+        .map(mapper::map_providers);
+    json_response(
+        StatusCode::OK,
+        &MlxServerActionResponse {
+            status: mapper::map_mlx_server_status(status),
             providers,
         },
     )

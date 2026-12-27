@@ -415,7 +415,6 @@ fn join_text(blocks: &[ContentBlock], keep_reasoning: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use genai::chat::ChatRole;
     use meerai_core::{ToolCall, ToolObservation};
 
     use super::*;
@@ -456,20 +455,6 @@ mod tests {
         SessionEvent::UserMessage {
             source: InputSource::RuntimeContext,
             content: vec![ContentBlock::Text(text.to_string())],
-        }
-    }
-
-    fn user_with_image(text: &str) -> SessionEvent {
-        SessionEvent::UserMessage {
-            source: InputSource::User,
-            content: vec![
-                ContentBlock::Text(text.to_string()),
-                ContentBlock::Image(ImageRef {
-                    blob_key: "image-1.png".to_string(),
-                    mime_type: crate::event::ImageMime::Png,
-                    name: Some("shot.png".to_string()),
-                }),
-            ],
         }
     }
 
@@ -547,51 +532,6 @@ mod tests {
             ),
             turn_ended(7, &turn),
         ]
-    }
-
-    fn multi_turn_results(turns: usize) -> Vec<LoggedEvent> {
-        let mut events = Vec::new();
-        let mut seq = 1;
-        for index in 0..turns {
-            let turn = TurnId::from(format!("turn-{index}").as_str());
-            events.push(turn_started(seq, &turn));
-            seq += 1;
-            events.push(logged(seq, user(&format!("request {index}"))));
-            seq += 1;
-            events.push(logged(
-                seq,
-                assistant(
-                    Vec::new(),
-                    vec![tool_call(&format!("call-{index}"), "code-read_file", "{}")],
-                ),
-            ));
-            seq += 1;
-            events.push(logged(
-                seq,
-                tool_result(
-                    &format!("call-{index}"),
-                    ToolObservation::success(format!("output-{index}")),
-                ),
-            ));
-            seq += 1;
-            events.push(turn_ended(seq, &turn));
-            seq += 1;
-        }
-        events
-    }
-
-    fn tool_response_contents(messages: &[ChatMessage]) -> Vec<String> {
-        messages
-            .iter()
-            .flat_map(|message| {
-                message
-                    .content
-                    .tool_responses()
-                    .into_iter()
-                    .map(|response| response.content.clone())
-                    .collect::<Vec<_>>()
-            })
-            .collect()
     }
 
     #[test]

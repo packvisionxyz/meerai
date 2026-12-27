@@ -236,7 +236,7 @@ pub fn extract_glb_geometry(bytes: &[u8]) -> Result<MeshGeometry, RenderError> {
                     "mesh exceeds {MAX_MESH_TRIANGLES} triangle cap"
                 )));
             }
-            for tri in indices.chunks_exact(3) {
+            for tri in indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 if i0 >= positions.len() || i1 >= positions.len() || i2 >= positions.len() {
                     continue;

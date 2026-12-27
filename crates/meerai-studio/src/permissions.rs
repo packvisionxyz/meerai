@@ -1,9 +1,10 @@
 use meerai_core::network::{
-    NetworkAccessMode, NetworkPolicy, compile_network_allowlist_pattern, validate_network_allowlist,
+    NetworkAccessMode, NetworkPolicy, normalize_network_allowlist_entry,
+    suggest_network_url_pattern, validate_network_allowlist,
 };
 use meerai_store::{
-    NewStudioPermissionRequest, StudioNetworkPolicy, StudioPermissionKind, StudioPermissionRequest,
-    StudioPermissionStatus,
+    NewStudioPermissionRequest, StudioApprovalMode, StudioNetworkPolicy, StudioPermissionKind,
+    StudioPermissionRequest, StudioPermissionStatus, StudioToolProfile, UpsertStudioWorkerConfig,
 };
 
 use crate::binaries::find_binary_spec;
@@ -21,39 +22,22 @@ fn new_permission_request_id() -> Result<String, StudioError> {
 }
 
 fn normalize_network_pattern(raw: &str) -> Result<String, StudioError> {
+    normalize_network_allowlist_entry(raw).map_err(StudioError::InvalidInput)
+}
+
+fn normalize_requested_network_target(raw: &str) -> Result<String, StudioError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(StudioError::InvalidInput(
             "network target cannot be empty".to_string(),
         ));
     }
-    let looks_like_regex = trimmed.starts_with('^')
-        || trimmed.ends_with('$')
-        || trimmed.contains('\\')
-        || trimmed.contains('*')
-        || trimmed.contains('[')
-        || trimmed.contains('(');
-    let candidate = if looks_like_regex {
-        trimmed.to_string()
+    let looks_like_regex = trimmed.starts_with('^') || trimmed.contains(['\\', '[', '(', '|']);
+    if looks_like_regex {
+        normalize_network_pattern(trimmed)
     } else {
-        let host = trimmed
-            .strip_prefix("https://")
-            .or_else(|| trimmed.strip_prefix("http://"))
-            .unwrap_or(trimmed)
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches('.');
-        if host.is_empty() {
-            return Err(StudioError::InvalidInput(
-                "invalid network host target".to_string(),
-            ));
-        }
-        format!("^{}$", host.replace('.', r"\."))
-    };
-    let _ = compile_network_allowlist_pattern(&candidate).map_err(StudioError::InvalidInput)?;
-    Ok(candidate)
+        suggest_network_url_pattern(trimmed).map_err(StudioError::InvalidInput)
+    }
 }
 
 impl StudioEngine {
@@ -107,7 +91,7 @@ impl StudioEngine {
     ) -> Result<StudioPermissionRequest, StudioError> {
         let _ = self.get_project(project_id)?;
         let normalized_target = match kind {
-            StudioPermissionKind::Network => normalize_network_pattern(target)?,
+            StudioPermissionKind::Network => normalize_requested_network_target(target)?,
             StudioPermissionKind::Binary => {
                 let id = target.trim().to_ascii_lowercase();
                 if find_binary_spec(&id).is_none() {
@@ -175,6 +159,7 @@ impl StudioEngine {
         project_id: &str,
         request_id: &str,
         approve: bool,
+        target_override: Option<&str>,
         note: Option<&str>,
     ) -> Result<StudioPermissionRequest, StudioError> {
         let _ = self.get_project(project_id)?;
@@ -188,8 +173,12 @@ impl StudioEngine {
         if approve {
             match req.kind {
                 StudioPermissionKind::Network => {
+                    let effective = target_override
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&req.target);
                     let mut policy = self.get_project_network_policy(project_id)?;
-                    let pattern = normalize_network_pattern(&req.target)?;
+                    let pattern = normalize_network_pattern(effective)?;
                     policy.add_host_pattern(pattern);
                     let _ = self
                         .store()
@@ -216,6 +205,50 @@ impl StudioEngine {
                         }
                     }
                     let _ = self.trust_project_mcp(project_id).await;
+                    if let Ok(spec) = self.resolve_worker_role(project_id, &req.role_id) {
+                        let saved = self
+                            .store()
+                            .studio()
+                            .get_worker_config(project_id, &spec.role_id)?;
+                        let mut mcp_servers = saved
+                            .as_ref()
+                            .map(|c| c.mcp_servers.clone())
+                            .unwrap_or_else(|| spec.default_mcps.clone());
+                        if !mcp_servers.iter().any(|s| s == "*" || s == &req.target) {
+                            mcp_servers.push(req.target.clone());
+                            let tool_profile = saved
+                                .as_ref()
+                                .map(|c| c.tool_profile)
+                                .or_else(|| {
+                                    StudioToolProfile::parse(&spec.default_tool_profile).ok()
+                                })
+                                .unwrap_or(StudioToolProfile::Creative);
+                            let approval_mode = saved
+                                .as_ref()
+                                .map(|c| c.approval_mode)
+                                .or_else(|| {
+                                    StudioApprovalMode::parse(&spec.default_approval_mode).ok()
+                                })
+                                .unwrap_or(StudioApprovalMode::Auto);
+                            let _ = self.store().studio().upsert_worker_config(
+                                UpsertStudioWorkerConfig {
+                                    project_id: project_id.to_string(),
+                                    role_id: spec.role_id,
+                                    provider: saved.as_ref().and_then(|c| c.provider.clone()),
+                                    model: saved.as_ref().and_then(|c| c.model.clone()),
+                                    effort: saved.as_ref().and_then(|c| c.effort.clone()),
+                                    acp_preset: saved.as_ref().and_then(|c| c.acp_preset.clone()),
+                                    mcp_servers,
+                                    tool_profile,
+                                    approval_mode,
+                                    max_cost_usd: saved
+                                        .as_ref()
+                                        .and_then(|c| c.max_cost_usd)
+                                        .or(Some(spec.default_max_cost_usd)),
+                                },
+                            )?;
+                        }
+                    }
                 }
             }
         }

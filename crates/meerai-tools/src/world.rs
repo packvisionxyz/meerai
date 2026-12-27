@@ -1120,14 +1120,6 @@ mod tests {
             }
             Self { key, prev }
         }
-
-        fn unset(key: &'static str) -> Self {
-            let prev = std::env::var(key).ok();
-            unsafe {
-                std::env::remove_var(key);
-            }
-            Self { key, prev }
-        }
     }
 
     impl Drop for EnvGuard {

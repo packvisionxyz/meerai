@@ -1,15 +1,10 @@
 use std::sync::Arc;
 
 use meerai_hub::audit::{
-    ACTION_AGENT_CREATE, ACTION_AGENT_STATE, ACTION_APPROVAL_DECIDE, ACTION_MCP_TOOL_CALL,
-    ACTION_RUN_START, ACTION_TRIGGER_CREATE, ACTION_WORKSPACE_REGISTER,
+    ACTION_AGENT_CREATE, ACTION_AGENT_STATE, ACTION_RUN_START, ACTION_TRIGGER_CREATE,
+    ACTION_WORKSPACE_REGISTER,
 };
-use meerai_hub::mcp_server::{MCP_PROTOCOL_VERSION, McpHttpHeaders, McpHttpResponse, McpServer};
-use meerai_store::{
-    HubAuditActorKind, HubAuditOutcome, HubAuditQuery, HubRunOrigin, HubRunQuery, HubRunState,
-    Store,
-};
-use serde_json::{Value, json};
+use meerai_store::{HubAuditActorKind, HubAuditOutcome, HubAuditQuery, Store};
 
 use crate::common::*;
 
@@ -109,15 +104,4 @@ async fn audit_records_run_start_and_supports_filters() {
         })
         .unwrap();
     assert!(denied.is_empty());
-}
-
-fn mcp_call(server: &McpServer, method: &str, params: Value) -> Value {
-    let body = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": method,
-        "params": params,
-    }))
-    .unwrap();
-    futures::executor::block_on(server.handle(&body))
 }

@@ -30,8 +30,6 @@ use anyhow::{Result, bail};
 use meerai_acp::{AGY, AcpStart, AcpWorkerConfig, preset_for_harness, spawn_acp_worker};
 use meerai_agents::HookEngine;
 use meerai_agents::spawn_worker;
-#[cfg(test)]
-use meerai_agents::{AcpChild, AcpSpawner};
 use meerai_common::definitions::{AgentDefinition, SkillDefinition};
 use meerai_common::hooks::{add_trusted_project, load_hooks_for_run, project_is_trusted};
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};
@@ -50,11 +48,6 @@ use meerai_common::settings::{
 use meerai_engine::{
     FALLBACK_PROVIDER, ProviderStreamer, SessionHost, build_policy, load_definitions_for_paths,
     non_empty_env, pick_model, resolve_approval_mode,
-};
-#[cfg(test)]
-use meerai_engine::{
-    build_workspace_toolsets, build_workspace_toolsets_for_profile, resolve_session_model,
-    split_session_model,
 };
 #[cfg(any(feature = "tui", feature = "daemon"))]
 use meerai_host::{Backend, OpenedSession, SessionRegistry};
@@ -922,6 +915,7 @@ async fn main() -> Result<()> {
         hub_network_resolver_factory: None,
         hub_secret_values_factory: None,
         llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+        mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
         hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
         probed_load_states: std::sync::Mutex::new(std::collections::HashMap::new()),
     });
@@ -1180,20 +1174,4 @@ fn exit_summary(session_id: &str, title: Option<&str>) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!("\n{logo}\n\n  Session   {session}\n  Continue  meerai --resume {session_id}\n")
-}
-
-#[cfg(test)]
-struct CliAcpSpawner;
-
-#[cfg(test)]
-impl AcpSpawner for CliAcpSpawner {
-    fn spawn(&self, _agent: &str, session: Session, cwd: PathBuf) -> AcpChild {
-        let (cmd_tx, event_rx) = spawn_acp_worker(AcpWorkerConfig {
-            session,
-            preset: AGY,
-            cwd,
-            start: AcpStart::New,
-        });
-        AcpChild { cmd_tx, event_rx }
-    }
 }

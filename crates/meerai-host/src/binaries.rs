@@ -686,7 +686,7 @@ async fn extract_archive(
                     ])
                     .output()
                     .await
-                    .map_err(|e| BinaryError::Io(e))?;
+                    .map_err(BinaryError::Io)?;
                 if !out.status.success() {
                     return Err(BinaryError::External(format!(
                         "zip archive extract failed: {}",
@@ -699,7 +699,7 @@ async fn extract_archive(
                     .arg(archive_path)
                     .output()
                     .await
-                    .map_err(|e| BinaryError::Io(e))?;
+                    .map_err(BinaryError::Io)?;
                 if !list_out.status.success() {
                     return Err(BinaryError::External("invalid zip archive".to_string()));
                 }
@@ -713,7 +713,7 @@ async fn extract_archive(
                     .arg(dest_dir)
                     .output()
                     .await
-                    .map_err(|e| BinaryError::Io(e))?;
+                    .map_err(BinaryError::Io)?;
                 if !out.status.success() {
                     return Err(BinaryError::External(format!(
                         "unzip failed: {}",
@@ -738,7 +738,7 @@ async fn extract_archive(
                 .arg(archive_path)
                 .output()
                 .await
-                .map_err(|e| BinaryError::Io(e))?;
+                .map_err(BinaryError::Io)?;
             if !list_out.status.success() {
                 return Err(BinaryError::External("invalid tar archive".to_string()));
             }
@@ -752,7 +752,7 @@ async fn extract_archive(
                 .arg(dest_dir)
                 .output()
                 .await
-                .map_err(|e| BinaryError::Io(e))?;
+                .map_err(BinaryError::Io)?;
             if !out.status.success() {
                 return Err(BinaryError::External(format!(
                     "tar extract failed: {}",

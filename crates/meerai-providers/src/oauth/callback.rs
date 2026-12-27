@@ -262,25 +262,4 @@ mod tests {
         assert_eq!(parsed.state.as_deref(), Some("xyz"));
         assert_eq!(parsed.client_id.as_deref(), Some("oaiapp_9"));
     }
-
-    fn outcome(request: &str, state: &str) -> (String, Option<Result<CallbackQuery>>) {
-        match evaluate_request(request, state) {
-            CallbackOutcome::Continue(reply) => (reply, None),
-            CallbackOutcome::Finish { reply, result } => (reply, Some(result)),
-        }
-    }
-
-    async fn round_trip_duplex(
-        request: &[u8],
-        expected_state: &str,
-    ) -> (Option<Result<CallbackQuery>>, String) {
-        let (server, mut client) = tokio::io::duplex(4096);
-        let expected = expected_state.to_owned();
-        let server_task = tokio::spawn(async move { handle_connection(server, &expected).await });
-        client.write_all(request).await.unwrap();
-        let mut response = Vec::new();
-        client.read_to_end(&mut response).await.unwrap();
-        let outcome = server_task.await.unwrap();
-        (outcome, String::from_utf8_lossy(&response).to_string())
-    }
 }

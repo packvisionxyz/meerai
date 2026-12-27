@@ -29,15 +29,16 @@ use meerai_protocol::{
     HfDownloadStatusDto, HfLibraryResponse, HfLocalModelDto, HostInfoDto,
     LlamaServerConfigResponse, LlamaServerPresetModelDto, LlamaServerStatusDto, LoopDto,
     LoopItemDto, LoopItemStatusDto, LoopPhaseDto, McpAuthKindDto, McpAuthStateDto,
-    McpAuthStatusDto, McpServerInfoDto, MemoryDto, ModelItemDto, PackDto, ProbedModelDto,
-    PromptSourceKindDto, ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto,
-    QuestionPromptDto, QuestionRequestDto, RewindScopeDto, RouteDto, SandboxNetworkSettingsDto,
-    SandboxSettingsDto, SearchModeDto, ServiceTierDto, SessionDetailDto, SessionSettingsDto,
-    SessionStatus, SessionSummaryDto, SettingsSnapshotDto, ShadowedDefinitionDto, ShellRunDto,
-    SkillInfoDto, SnapshotResponse, StreamProbeDto, ThemeOverrideDto, ThemeTokensDto,
-    TranscriptEntryDto, TurnActivityDto, TurnMetricsDto, TurnPhaseDto, UnifiedLineDto,
-    UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto,
-    WorkspacePreviewResponse, WorkspaceSearchMatchDto, WorkspaceSearchResponse,
+    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerStatusDto, ModelItemDto, PackDto,
+    ProbedModelDto, PromptSourceKindDto, ProviderItemDto, ProvidersResponse, QuestionAnswerDto,
+    QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto, RouteDto,
+    SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto, SessionDetailDto,
+    SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
+    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, StreamProbeDto,
+    ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto, TurnActivityDto, TurnMetricsDto,
+    TurnPhaseDto, UnifiedLineDto, UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent,
+    WorkspacePreviewLineDto, WorkspacePreviewResponse, WorkspaceSearchMatchDto,
+    WorkspaceSearchResponse,
 };
 use meerai_session::replay::{
     ReplayEntry, ToolCallStatus, replay_from_events, session_timing_from_events,
@@ -1051,6 +1052,7 @@ pub fn map_llama_server_config(
             .map(|m| LlamaServerPresetModelDto {
                 id: m.id,
                 model: m.model,
+                model_draft: m.model_draft,
                 shard: m.shard,
                 mmproj: m.mmproj,
                 hf_repo: m.hf_repo,
@@ -1066,6 +1068,19 @@ pub fn map_llama_server_config(
     }
 }
 
+pub fn map_mlx_server_status(status: meerai_common::mlx::MlxServerStatus) -> MlxServerStatusDto {
+    MlxServerStatusDto {
+        state: status.state.as_str().to_string(),
+        base_url: status.base_url,
+        binary_found: status.binary_found,
+        model: status.model,
+        pid: status.pid,
+        last_error: status.last_error,
+        recent_logs: status.recent_logs,
+        hf_home: status.hf_home,
+    }
+}
+
 pub fn map_hf_local_model(model: meerai_common::hf::HfLocalModel) -> HfLocalModelDto {
     HfLocalModelDto {
         id: model.id,
@@ -1073,9 +1088,11 @@ pub fn map_hf_local_model(model: meerai_common::hf::HfLocalModel) -> HfLocalMode
         quant: model.quant,
         ollama_ref: model.ollama_ref,
         source: model.source.as_str().to_string(),
+        format: model.format.as_str().to_string(),
         local_dir: model.local_dir,
         model_path: model.model_path,
         shards: model.shards,
+        draft_path: model.draft_path,
         mmproj_path: model.mmproj_path,
         size_bytes: model.size_bytes,
     }
@@ -1113,6 +1130,7 @@ pub fn map_hf_download_status(status: meerai_common::hf::HfDownloadStatus) -> Hf
             preset_id: d.preset_id,
             model: d.model,
             shards: d.shards,
+            draft: d.draft,
             mmproj: d.mmproj,
         }),
         registered_preset: status.registered_preset,
@@ -1636,18 +1654,7 @@ fn format_error_code(code: impl Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use meerai_agents::TurnId;
-    use meerai_core::ApprovalPreview;
     use meerai_session::{RequestId, SessionId};
-
-    fn search_match(path: &str, line: Option<usize>) -> SearchMatch {
-        SearchMatch {
-            path: path.to_string(),
-            line,
-            column: Some(2),
-            snippet: "snippet".to_string(),
-        }
-    }
 
     #[test]
     fn every_host_error_maps_to_a_non_success_status() {

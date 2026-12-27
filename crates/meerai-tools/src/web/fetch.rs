@@ -49,9 +49,12 @@ impl WebTools {
         let authorized = url.clone();
 
         for _ in 0..=MAX_REDIRECTS {
+            if let Some(blocked) = self.check_network_policy(&url, false) {
+                return blocked;
+            }
             let addresses = match self.resolve_target(&url).await {
                 Ok(addresses) => addresses,
-                Err(reason) => return failure_run(reason),
+                Err(reason) => return self.with_escalation_hint(failure_run(reason), &url),
             };
             let Some(client) = self.client_for(&url, &addresses) else {
                 return failure_run(
@@ -65,7 +68,12 @@ impl WebTools {
                 .await
             {
                 Ok(response) => response,
-                Err(err) => return failure_run(format!("cannot fetch {url}: {err}")),
+                Err(err) => {
+                    return self.with_escalation_hint(
+                        failure_run(format!("cannot fetch {url}: {err}")),
+                        &url,
+                    );
+                }
             };
             let status = response.status();
             if status.is_redirection() {
@@ -95,7 +103,10 @@ impl WebTools {
                 continue;
             }
             if !status.is_success() {
-                return failure_run(format!("{url} returned HTTP {status}"));
+                return self.with_escalation_hint(
+                    failure_run(format!("{url} returned HTTP {status}")),
+                    &url,
+                );
             }
             return self.read_page(url, response, max_chars).await;
         }

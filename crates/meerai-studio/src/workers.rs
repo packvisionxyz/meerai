@@ -823,12 +823,12 @@ impl StudioEngine {
             .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
         if is_readonly {
             lines.push(
-                "- Blocked by missing tool, MCP, media provider, or asset? Call `studio_escalate` or submit `studio_submit_cr_review(verdict: \"escalate\")`."
+                "- Blocked by missing tool, MCP, media provider, asset, or inaccessible URL? Call `studio_escalate` or submit `studio_submit_cr_review(verdict: \"escalate\")`."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Missing network, binary, or MCP? Call `studio_request_permission` (auto-escalates active CR when blocking). Other blockers: call `studio_escalate`."
+                "- Missing network, binary, or MCP, or blocked/inaccessible URL? Call `studio_request_permission` (for `network`, pass a host, wildcard, or full URL; auto-escalates active CR when blocking). If an allowed URL is unreachable/unavailable and blocks the task, or for other blockers, call `studio_escalate`."
                     .to_string(),
             );
         }
@@ -3572,14 +3572,10 @@ fn parse_labeled_line<'a>(line: &'a str, labels: &[&str]) -> Option<&'a str> {
     let (head, rest) = cleaned.split_once(':')?;
     let head_norm = head
         .trim()
-        .trim_matches(|c: char| matches!(c, '*' | '_' | '`'))
+        .trim_matches(['*', '_', '`'])
         .to_ascii_lowercase();
     if labels.contains(&head_norm.as_str()) {
-        Some(
-            rest.trim()
-                .trim_start_matches(|c: char| matches!(c, '*' | '_' | '`'))
-                .trim(),
-        )
+        Some(rest.trim().trim_start_matches(['*', '_', '`']).trim())
     } else {
         None
     }
@@ -3767,7 +3763,7 @@ mod tests {
     use meerai_common::secrets::MemorySecretStore;
     use meerai_host::{OpenedSession, SessionOpener, SessionRegistry};
     use meerai_session::{SessionId, SessionSummary, TurnId};
-    use meerai_store::{Store, StudioKind, StudioModule};
+    use meerai_store::{Store, StudioModule};
 
     use super::*;
     use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};

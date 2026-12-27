@@ -680,6 +680,9 @@ async fn dispatch_hub_get(
         "/api/hub/providers/llama-cpp/server" => {
             return providers::handle_get_llama_server_status_with(&mount.opener).await;
         }
+        "/api/hub/providers/mlx/server" => {
+            return providers::handle_get_mlx_server_status_with(&mount.opener).await;
+        }
         "/api/hub/providers/llama-cpp/config" => {
             return providers::handle_get_llama_server_config_with(&mount.opener).await;
         }
@@ -1594,6 +1597,14 @@ async fn dispatch_hub_post(
         "/api/hub/providers/llama-cpp/server/stop" => {
             super::drain_body(req.into_body()).await;
             return providers::handle_stop_llama_server_with(&mount.opener, &mount.registry).await;
+        }
+        "/api/hub/providers/mlx/server/start" => {
+            return providers::handle_start_mlx_server_with(&mount.opener, &mount.registry, req)
+                .await;
+        }
+        "/api/hub/providers/mlx/server/stop" => {
+            super::drain_body(req.into_body()).await;
+            return providers::handle_stop_mlx_server_with(&mount.opener, &mount.registry).await;
         }
         "/api/hub/providers/llama-cpp/cache" => {
             return providers::handle_set_llama_server_cache_dir_with(

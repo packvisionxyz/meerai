@@ -175,7 +175,11 @@ pub const TRUSTED_NETWORK_PRESETS: &[TrustedNetworkPreset] = &[
     TrustedNetworkPreset {
         id: "google_fonts",
         label: "Google Fonts",
-        patterns: &[r"^fonts\.googleapis\.com$", r"^fonts\.gstatic\.com$"],
+        patterns: &[
+            r"^fonts\.google\.com$",
+            r"^fonts\.googleapis\.com$",
+            r"^fonts\.gstatic\.com$",
+        ],
     },
     TrustedNetworkPreset {
         id: "gitlab",
@@ -244,6 +248,25 @@ pub fn compile_network_allowlist_pattern(raw: &str) -> Result<Regex, String> {
         .map_err(|err| format!("invalid network allowlist regex '{trimmed}': {err}"))
 }
 
+pub fn normalize_network_allowlist_entry(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("network allowlist entry cannot be empty".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let is_url_or_wildcard =
+        lower.starts_with("https://") || lower.starts_with("http://") || trimmed.starts_with("*.");
+    let has_regex_meta = trimmed.contains([
+        '^', '$', '\\', '[', ']', '(', ')', '+', '?', '{', '}', '|', '*',
+    ]);
+    if is_url_or_wildcard || !has_regex_meta {
+        host_target_to_allowlist_pattern(trimmed)
+    } else {
+        let _ = compile_network_allowlist_pattern(trimmed)?;
+        Ok(trimmed.to_string())
+    }
+}
+
 pub fn validate_network_allowlist(patterns: &[String]) -> Result<Vec<String>, String> {
     let mut normalized = Vec::new();
     for raw in patterns {
@@ -251,9 +274,9 @@ pub fn validate_network_allowlist(patterns: &[String]) -> Result<Vec<String>, St
         if trimmed.is_empty() {
             continue;
         }
-        let _ = compile_network_allowlist_pattern(trimmed)?;
-        if !normalized.iter().any(|existing| existing == trimmed) {
-            normalized.push(trimmed.to_string());
+        let entry = normalize_network_allowlist_entry(trimmed)?;
+        if !normalized.iter().any(|existing| existing == &entry) {
+            normalized.push(entry);
         }
     }
     if normalized.len() > MAX_ALLOWLIST_PATTERNS {
@@ -321,10 +344,14 @@ pub fn normalize_network_host_target(raw: &str) -> Result<String, String> {
     if trimmed.chars().any(char::is_whitespace) {
         return Err("network target host cannot contain whitespace".to_string());
     }
-    let without_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))
-        .unwrap_or(trimmed);
+    let lower_trimmed = trimmed.to_ascii_lowercase();
+    let without_scheme = if lower_trimmed.starts_with("https://") {
+        &trimmed["https://".len()..]
+    } else if lower_trimmed.starts_with("http://") {
+        &trimmed["http://".len()..]
+    } else {
+        trimmed
+    };
     let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
     if authority.contains('@') {
         return Err("network target cannot contain userinfo".to_string());
@@ -368,6 +395,63 @@ pub fn normalize_network_host_target(raw: &str) -> Result<String, String> {
         Some(port) => format!("{normalized_host}:{port}"),
         None => normalized_host,
     })
+}
+
+const SHARED_PUBLIC_SUFFIXES: &[&str] = &[
+    "co.uk",
+    "org.uk",
+    "ac.uk",
+    "gov.uk",
+    "com.au",
+    "net.au",
+    "org.au",
+    "co.jp",
+    "ne.jp",
+    "or.jp",
+    "co.kr",
+    "com.br",
+    "com.cn",
+    "com.sg",
+    "com.tw",
+    "com.hk",
+    "co.nz",
+    "co.in",
+    "github.io",
+    "githubusercontent.com",
+    "googleapis.com",
+    "appspot.com",
+    "cloudfunctions.net",
+    "cloudfront.net",
+    "amazonaws.com",
+    "azurewebsites.net",
+    "vercel.app",
+    "netlify.app",
+    "pages.dev",
+    "workers.dev",
+    "herokuapp.com",
+    "fly.dev",
+    "onrender.com",
+    "firebaseapp.com",
+    "web.app",
+    "r2.dev",
+    "s3.amazonaws.com",
+];
+
+pub fn suggest_network_url_pattern(raw: &str) -> Result<String, String> {
+    let normalized = normalize_network_host_target(raw)?;
+    let (host, port) = split_target_port(&normalized)?;
+    if host.starts_with("*.") {
+        return Ok(normalized);
+    }
+    let port_suffix = port.map(|p| format!(":{p}")).unwrap_or_default();
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() >= 3 {
+        let parent = &host[labels[0].len() + 1..];
+        if !SHARED_PUBLIC_SUFFIXES.contains(&parent) {
+            return Ok(format!("*.{parent}{port_suffix}"));
+        }
+    }
+    Ok(format!("{host}{port_suffix}"))
 }
 
 pub fn host_target_to_allowlist_pattern(target: &str) -> Result<String, String> {
@@ -508,13 +592,28 @@ mod tests {
     #[test]
     fn validate_network_allowlist_rejects_invalid_regex_and_dedups() {
         assert!(validate_network_allowlist(&["[unclosed".to_string()]).is_err());
+        assert!(validate_network_allowlist(&["http://localhost:8080".to_string()]).is_err());
+        assert!(validate_network_allowlist(&["http://127.0.0.1".to_string()]).is_err());
         let valid = validate_network_allowlist(&[
             "  ^graph\\.facebook\\.com$ ".to_string(),
             "".to_string(),
             "^graph\\.facebook\\.com$".to_string(),
+            "https://fonts.google.com/specimen/Inter".to_string(),
+            "https://fonts.googleapis.com/css2?family=Inter:wght@400,700".to_string(),
+            "api.example.com".to_string(),
+            "*.example.org".to_string(),
         ])
         .unwrap();
-        assert_eq!(valid, vec![r"^graph\.facebook\.com$"]);
+        assert_eq!(
+            valid,
+            vec![
+                r"^graph\.facebook\.com$",
+                r"^fonts\.google\.com$",
+                r"^fonts\.googleapis\.com$",
+                r"^api\.example\.com$",
+                r"^(?:[^.]+\.)+example\.org$",
+            ]
+        );
     }
 
     #[test]
@@ -563,6 +662,37 @@ mod tests {
         assert!(compiled.is_allowed("github.com", 443));
         assert!(compiled.is_allowed("crates.io", 443));
         assert!(compiled.is_allowed("huggingface.co", 443));
+        assert!(compiled.is_allowed("fonts.google.com", 443));
+        assert!(compiled.is_allowed("fonts.googleapis.com", 443));
+        assert!(compiled.is_allowed("fonts.gstatic.com", 443));
         assert!(!compiled.is_allowed("evil.example.com", 443));
+    }
+
+    #[test]
+    fn suggest_network_url_pattern_prefers_wildcard_domain_over_full_url() {
+        assert_eq!(
+            suggest_network_url_pattern("https://cdn.example.com/v1/font.ttf").unwrap(),
+            "*.example.com"
+        );
+        assert_eq!(
+            suggest_network_url_pattern("https://fonts.gstatic.com/s/noto.ttf").unwrap(),
+            "*.gstatic.com"
+        );
+        assert_eq!(
+            suggest_network_url_pattern("https://fonts.googleapis.com/css2?family=Inter").unwrap(),
+            "fonts.googleapis.com"
+        );
+        assert_eq!(
+            suggest_network_url_pattern("https://my-app.vercel.app/api").unwrap(),
+            "my-app.vercel.app"
+        );
+        assert_eq!(
+            suggest_network_url_pattern("https://example.com/path?a=1").unwrap(),
+            "example.com"
+        );
+        assert_eq!(
+            suggest_network_url_pattern("*.example.org:8443").unwrap(),
+            "*.example.org:8443"
+        );
     }
 }

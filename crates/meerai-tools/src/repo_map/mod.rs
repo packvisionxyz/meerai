@@ -14,8 +14,6 @@ use crate::code::{CodeTools, failure_run, success_run};
 use extract::{FileTags, SourceLang, extract_tags};
 use rank::{normalize_rel, rank_files, render_repo_map};
 
-#[cfg(test)]
-const REPO_MAP_TOOL: &str = "retrieval-repo_map";
 const DEFAULT_MAX_TOKENS: usize = 1500;
 const MIN_TOKENS: usize = 200;
 const MAX_TOKENS: usize = 4000;

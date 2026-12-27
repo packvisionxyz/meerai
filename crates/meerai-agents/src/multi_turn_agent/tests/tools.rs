@@ -205,34 +205,3 @@ async fn stops_immediately_on_tool_output_stop() {
     );
     assert!(completed_turn);
 }
-
-struct WrongArgsToolset {
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl Toolset for WrongArgsToolset {
-    fn name(&self) -> String {
-        "wrong".to_string()
-    }
-
-    fn definition(&self) -> Vec<ToolDefinition> {
-        vec![ToolDefinition {
-            r#type: "function".to_string(),
-            name: "wrong-call".to_string(),
-            description: "always fails to parse".to_string(),
-            parameters: serde_json::json!({"type": "object", "properties": {}}),
-        }]
-    }
-
-    fn contain(&self, fn_name: &str) -> bool {
-        fn_name == "wrong-call"
-    }
-
-    async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
-        self.calls.fetch_add(1, Ordering::Relaxed);
-        Err(ToolError::WrongArguments(
-            serde_json::from_str::<u32>("not a number").unwrap_err(),
-        ))
-    }
-}

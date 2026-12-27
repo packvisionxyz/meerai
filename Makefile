@@ -52,7 +52,7 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 
 .PHONY: build build-debug \
 	build-desktop-linux build-desktop-macos build-desktop-windows \
-	check ci clean clean-desktop clean-dist desktop-bridge desktop-bridge-release desktop-sidecar desktop-test dev fmt fmt-check format help \
+	check ci clean clean-desktop clean-dist clippy desktop-bridge desktop-bridge-release desktop-sidecar desktop-test dev fmt fmt-check format help \
 	install install-cli install-desktop lint package prompt-lint prune-cache run run-desktop run-desktop-linux run-desktop-macos \
 	run-desktop-windows run-daemon test verify watch sync-models models-check crate-boundaries
 
@@ -102,8 +102,11 @@ fmt-check: ## Check workspace and desktop bridge formatting without modifying fi
 	cargo fmt --all -- --check
 	cargo fmt --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml -- --check
 
-lint: ## Run clippy across all workspace targets
-	cargo clippy --workspace --all-targets
+clippy: ## Run clippy across all workspace and desktop bridge targets
+	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml --all-targets -- -D warnings
+
+lint: clippy ## Alias for clippy
 
 test: ## Run all workspace tests
 	cargo test --workspace

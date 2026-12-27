@@ -57,11 +57,6 @@ impl AllowlistProxy {
         Self::start_inner(allow_groups, false).await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn start_for_test(allow_groups: &[Vec<String>]) -> io::Result<Self> {
-        Self::start_inner(allow_groups, true).await
-    }
-
     async fn start_inner(
         allow_groups: &[Vec<String>],
         allow_private_ips: bool,
@@ -130,11 +125,6 @@ impl AllowlistProxy {
             .lock()
             .map(|hosts| hosts.clone())
             .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn auth_header(&self) -> String {
-        expected_proxy_auth(&self.auth_token)
     }
 }
 

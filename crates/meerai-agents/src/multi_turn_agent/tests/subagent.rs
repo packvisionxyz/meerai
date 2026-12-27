@@ -1,4 +1,4 @@
-use super::fixtures::*;
+use tokio::time::{Duration, Instant};
 
 #[allow(unused_imports)]
 use crate::harness::HarnessConfig;
@@ -54,84 +54,4 @@ async fn subagent_turn_budget_reserves_a_parent_margin() {
     );
     assert_eq!(child_turn_secs(Some(now), now), 1);
     assert_eq!(child_turn_secs(Some(earlier), now), 1);
-}
-
-struct BarrierStreamer {
-    barrier: Arc<Barrier>,
-    concurrent_calls: AtomicUsize,
-    max_concurrent: AtomicUsize,
-    turns: Mutex<VecDeque<Vec<ChatStreamEvent>>>,
-}
-
-impl BarrierStreamer {
-    fn new(parties: usize, turns: Vec<Vec<ChatStreamEvent>>) -> Self {
-        Self {
-            barrier: Arc::new(Barrier::new(parties)),
-            concurrent_calls: AtomicUsize::new(0),
-            max_concurrent: AtomicUsize::new(0),
-            turns: Mutex::new(turns.into()),
-        }
-    }
-}
-
-#[async_trait]
-impl ChatStreamer for BarrierStreamer {
-    async fn stream_chat(
-        &self,
-        _provider: Option<&str>,
-        _model: &str,
-        _request: ChatRequest,
-        _options: &ChatOptions,
-    ) -> Result<BoxedChatStream> {
-        let active = self.concurrent_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        self.max_concurrent.fetch_max(active, Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(10), self.barrier.wait())
-            .await
-            .expect("barrier timed out");
-        self.concurrent_calls.fetch_sub(1, Ordering::SeqCst);
-        let events = self
-            .turns
-            .lock()
-            .unwrap()
-            .pop_front()
-            .expect("unexpected extra turn");
-        Ok(Box::pin(stream::iter(events.into_iter().map(Ok))))
-    }
-}
-
-fn subagent_call(call_id: &str, agent: &str, task: &str) -> ToolCall {
-    ToolCall {
-        call_id: call_id.to_string(),
-        fn_name: "subagent-run".to_string(),
-        fn_arguments: serde_json::json!({ "agent": agent, "task": task }),
-        thought_signatures: None,
-    }
-}
-
-fn mock_tool_factory() -> crate::subagent::SubagentToolFactory {
-    Arc::new(|read_only| {
-        if read_only {
-            vec![Box::new(StaticToolset::new(
-                "code",
-                "code-read_file",
-                "file content",
-                EffectClass::Read,
-            ))]
-        } else {
-            vec![
-                Box::new(StaticToolset::new(
-                    "code",
-                    "code-read_file",
-                    "file content",
-                    EffectClass::Read,
-                )),
-                Box::new(StaticToolset::new(
-                    "write",
-                    "code-write_file",
-                    "wrote file",
-                    EffectClass::Write,
-                )),
-            ]
-        }
-    })
 }

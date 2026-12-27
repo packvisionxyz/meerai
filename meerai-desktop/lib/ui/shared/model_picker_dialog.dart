@@ -15,6 +15,7 @@ import '../widgets/shells.dart';
 import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
+import 'mlx_server_controls.dart';
 
 Future<void> showModelPickerDialog(
   BuildContext context, {
@@ -74,6 +75,9 @@ Future<void> showModelPickerDialog(
       onRemoveLlamaServerModel: catalogApi.removeLlamaServerModel,
       onSetLlamaServerCacheDir: catalogApi.setLlamaServerCacheDir,
       onCleanLlamaServerCache: catalogApi.cleanLlamaServerCache,
+      loadMlxServerStatus: catalogApi.fetchMlxServerStatus,
+      onStartMlxServer: (model) => catalogApi.startMlxServer(model: model),
+      onStopMlxServer: catalogApi.stopMlxServer,
       loadHfModels: catalogApi.fetchHfModels,
       onOpenHfModels: onOpenHfModels,
       pickDirectory: pickDirectory,
@@ -108,6 +112,9 @@ class ModelPickerDialog extends StatefulWidget {
     this.onRemoveLlamaServerModel,
     this.onSetLlamaServerCacheDir,
     this.onCleanLlamaServerCache,
+    this.loadMlxServerStatus,
+    this.onStartMlxServer,
+    this.onStopMlxServer,
     this.loadHfModels,
     this.onOpenHfModels,
     this.pickDirectory,
@@ -145,6 +152,9 @@ class ModelPickerDialog extends StatefulWidget {
   final Future<LlamaServerStatus> Function(String? cacheDir)?
   onSetLlamaServerCacheDir;
   final Future<LlamaCacheCleanupResult> Function()? onCleanLlamaServerCache;
+  final Future<MlxServerStatus> Function()? loadMlxServerStatus;
+  final Future<MlxServerActionResult> Function(String? model)? onStartMlxServer;
+  final Future<MlxServerActionResult> Function()? onStopMlxServer;
   final Future<HfLibrarySnapshot> Function()? loadHfModels;
   final FutureOr<void> Function()? onOpenHfModels;
   final PickDirectoryCallback? pickDirectory;
@@ -170,8 +180,10 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
   bool _serverBusy = false;
   String? _probeMessage;
   LlamaServerStatus? _llamaStatus;
+  MlxServerStatus? _mlxStatus;
   HfLibrarySnapshot _hfLibrary = const HfLibrarySnapshot();
   bool _refreshingLlama = false;
+  bool _refreshingMlx = false;
   String? _error;
 
   @override
@@ -272,6 +284,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
           _selectedProvider.isEmpty &&
           initialTarget != null &&
           (initialTarget == 'llama-cpp' ||
+              initialTarget == 'mlx' ||
               catalog.providers.any((p) => p.id == initialTarget && p.isCustom));
       setState(() {
         _catalog = catalog;
@@ -287,6 +300,10 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
           catalog.providers.any((p) => p.id == 'llama-cpp')) {
         unawaited(_refreshLlamaStatus());
       }
+      if (initialTarget == 'mlx' ||
+          catalog.providers.any((p) => p.id == 'mlx')) {
+        unawaited(_refreshMlxStatus());
+      }
       if (widget.loadHfModels != null) {
         unawaited(_refreshHfModels());
       }
@@ -301,7 +318,11 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
   bool _canProbe(String providerId) {
     if (widget.onProbeProvider == null) return false;
-    if (providerId == 'llama-cpp' || providerId == 'ollama') return true;
+    if (providerId == 'llama-cpp' ||
+        providerId == 'mlx' ||
+        providerId == 'ollama') {
+      return true;
+    }
     for (final p in _catalog.providers) {
       if (p.id == providerId) {
         return p.isCustom &&
@@ -379,6 +400,63 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       if (!mounted) return;
       setState(() {
         _llamaStatus = res.status;
+        if (res.providers != null) _catalog = res.providers!;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _serverBusy = false);
+    }
+  }
+
+  Future<void> _refreshMlxStatus() async {
+    final cb = widget.loadMlxServerStatus;
+    if (cb == null || _refreshingMlx) return;
+    _refreshingMlx = true;
+    try {
+      final status = await cb();
+      if (!mounted) return;
+      setState(() => _mlxStatus = status);
+    } catch (_) {} finally {
+      _refreshingMlx = false;
+    }
+  }
+
+  Future<void> _startMlxServer(String? model) async {
+    final cb = widget.onStartMlxServer;
+    if (cb == null || _serverBusy) return;
+    setState(() {
+      _serverBusy = true;
+      _error = null;
+    });
+    try {
+      final res = await cb(model);
+      if (!mounted) return;
+      setState(() {
+        _mlxStatus = res.status;
+        if (res.providers != null) _catalog = res.providers!;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _serverBusy = false);
+    }
+  }
+
+  Future<void> _stopMlxServer() async {
+    final cb = widget.onStopMlxServer;
+    if (cb == null || _serverBusy) return;
+    setState(() {
+      _serverBusy = true;
+      _error = null;
+    });
+    try {
+      final res = await cb();
+      if (!mounted) return;
+      setState(() {
+        _mlxStatus = res.status;
         if (res.providers != null) _catalog = res.providers!;
       });
     } catch (err) {
@@ -588,6 +666,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
     final noHistoryIds = <String>{
       'llama-cpp',
+      'mlx',
       for (final p in _catalog.providers)
         if (p.isCustom) p.id,
     };
@@ -642,6 +721,10 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
         (effectiveProvider == 'llama-cpp' ||
             (effectiveProvider.isEmpty && widget.activeProvider == 'llama-cpp')) &&
         widget.loadLlamaServerStatus != null;
+    final showMlxControls =
+        (effectiveProvider == 'mlx' ||
+            (effectiveProvider.isEmpty && widget.activeProvider == 'mlx')) &&
+        widget.loadMlxServerStatus != null;
     final activeCatalogCtx =
         (widget.activeProvider != null && widget.activeModel != null)
         ? _catalog.models
@@ -925,6 +1008,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                   if (target == 'llama-cpp') {
                                     unawaited(_refreshLlamaStatus());
                                   }
+                                  if (target == 'mlx') {
+                                    unawaited(_refreshMlxStatus());
+                                  }
                                 },
                               ),
                             ),
@@ -980,6 +1066,26 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                 ? _openLlamaConfig
                                 : null,
                             onCleanCache: widget.onCleanLlamaServerCache,
+                            onOpenHfModels: widget.onOpenHfModels != null
+                                ? () async {
+                                    await widget.onOpenHfModels!();
+                                    if (mounted) await _load();
+                                  }
+                                : null,
+                          ),
+                        ],
+                        if (showMlxControls) ...[
+                          const SizedBox(height: AppSpacing.sm),
+                          MlxServerControlsCard(
+                            status: _mlxStatus,
+                            busy: _serverBusy,
+                            onRefresh: () => unawaited(_refreshMlxStatus()),
+                            onStart: widget.onStartMlxServer != null
+                                ? _startMlxServer
+                                : null,
+                            onStop: widget.onStopMlxServer != null
+                                ? () => unawaited(_stopMlxServer())
+                                : null,
                             onOpenHfModels: widget.onOpenHfModels != null
                                 ? () async {
                                     await widget.onOpenHfModels!();

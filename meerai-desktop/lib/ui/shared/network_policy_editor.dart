@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../theme/app_theme.dart';
 import '../widgets/field.dart';
+import '../widgets/form_dialog.dart';
 import '../widgets/select.dart';
+import '../widgets/tap_surface.dart';
 
 class TrustedNetworkPreset {
   const TrustedNetworkPreset({
@@ -105,8 +107,12 @@ const List<TrustedNetworkPreset> trustedNetworkPresets = [
   TrustedNetworkPreset(
     id: 'google_fonts',
     label: 'Google Fonts',
-    patterns: [r'^fonts\.googleapis\.com$', r'^fonts\.gstatic\.com$'],
-    description: 'Google Fonts stylesheets and files',
+    patterns: [
+      r'^fonts\.google\.com$',
+      r'^fonts\.googleapis\.com$',
+      r'^fonts\.gstatic\.com$',
+    ],
+    description: 'Google Fonts catalog, stylesheets, and files',
   ),
   TrustedNetworkPreset(
     id: 'gitlab',
@@ -166,13 +172,304 @@ final List<String> defaultTrustedNetworkAllowlist = (() {
 
 List<String> parseNetworkAllowlistText(String raw) {
   return raw
-      .split(RegExp(r'[\n,]+'))
+      .split(RegExp(r'[\r\n]+'))
       .map((line) => line.trim())
       .where((line) => line.isNotEmpty)
       .toList();
 }
 
-class NetworkPolicyEditor extends StatelessWidget {
+String formatNetworkAllowlistEntryForDisplay(String pattern) {
+  final trimmed = pattern.trim();
+  if (trimmed.isEmpty) return '';
+  final wildcard = RegExp(
+    r'^\^\(\?:\\?\[\^.\]\+\\\.\)\+([a-zA-Z0-9_\\.\-]+)(?::(\d+))?\$$',
+  ).firstMatch(trimmed);
+  if (wildcard != null) {
+    final domain = wildcard.group(1)!.replaceAll(r'\.', '.');
+    final port = wildcard.group(2);
+    return port != null ? '*.$domain:$port' : '*.$domain';
+  }
+  final exact = RegExp(
+    r'^\^([a-zA-Z0-9_\\.\-]+)(?::(\d+))?\$$',
+  ).firstMatch(trimmed);
+  if (exact != null) {
+    final candidate = exact.group(1)!;
+    if (!RegExp(r'\\[^.]').hasMatch(candidate)) {
+      final host = candidate.replaceAll(r'\.', '.');
+      final port = exact.group(2);
+      return port != null ? '$host:$port' : host;
+    }
+  }
+  return trimmed;
+}
+
+const Set<String> _sharedPublicSuffixes = {
+  'co.uk',
+  'org.uk',
+  'ac.uk',
+  'gov.uk',
+  'com.au',
+  'net.au',
+  'org.au',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'co.kr',
+  'com.br',
+  'com.cn',
+  'com.sg',
+  'com.tw',
+  'com.hk',
+  'co.nz',
+  'co.in',
+  'github.io',
+  'githubusercontent.com',
+  'googleapis.com',
+  'appspot.com',
+  'cloudfunctions.net',
+  'cloudfront.net',
+  'amazonaws.com',
+  'azurewebsites.net',
+  'vercel.app',
+  'netlify.app',
+  'pages.dev',
+  'workers.dev',
+  'herokuapp.com',
+  'fly.dev',
+  'onrender.com',
+  'firebaseapp.com',
+  'web.app',
+  'r2.dev',
+  's3.amazonaws.com',
+};
+
+String suggestNetworkUrlPattern(String raw) {
+  var value = formatNetworkAllowlistEntryForDisplay(raw).trim();
+  if (value.isEmpty) return '';
+  final lower = value.toLowerCase();
+  if (lower.startsWith('https://')) {
+    value = value.substring('https://'.length);
+  } else if (lower.startsWith('http://')) {
+    value = value.substring('http://'.length);
+  }
+  value = value.split(RegExp(r'[/?#]')).first.trim().toLowerCase();
+  if (value.contains('@')) {
+    value = value.split('@').last;
+  }
+  String host = value;
+  String portSuffix = '';
+  final colon = value.lastIndexOf(':');
+  if (colon > 0 && !value.substring(0, colon).contains(':')) {
+    final maybePort = value.substring(colon + 1);
+    if (RegExp(r'^\d+$').hasMatch(maybePort)) {
+      host = value.substring(0, colon);
+      portSuffix = ':$maybePort';
+    }
+  }
+  while (host.endsWith('.')) {
+    host = host.substring(0, host.length - 1);
+  }
+  if (host.isEmpty) return '';
+  if (host.startsWith('*.')) return '$host$portSuffix';
+  final labels = host.split('.');
+  if (labels.length >= 3) {
+    final parent = host.substring(labels.first.length + 1);
+    if (!_sharedPublicSuffixes.contains(parent)) {
+      return '*.$parent$portSuffix';
+    }
+  }
+  return '$host$portSuffix';
+}
+
+bool _isLocalOrIpHost(String pattern) {
+  var host = pattern.trim().toLowerCase();
+  if (host.startsWith('*.')) host = host.substring(2);
+  final colon = host.lastIndexOf(':');
+  if (colon > 0 && !host.substring(0, colon).contains(':')) {
+    host = host.substring(0, colon);
+  }
+  if (host.isEmpty ||
+      host == 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      !host.contains('.')) {
+    return true;
+  }
+  return RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host);
+}
+
+List<String> extractSuggestedNetworkPatternsFromText(String text) {
+  final out = <String>[];
+  void addCandidate(String raw) {
+    final suggested = suggestNetworkUrlPattern(raw);
+    if (suggested.isEmpty || _isLocalOrIpHost(suggested)) return;
+    if (!out.contains(suggested)) {
+      out.add(suggested);
+    }
+  }
+
+  for (final match in RegExp(r'''https?://[^\s"'<>)\]]+''').allMatches(text)) {
+    final raw = match.group(0)!;
+    addCandidate(raw.replaceAll(RegExp(r'[.,;:]+$'), ''));
+  }
+  for (final match in RegExp(
+    r"(?:blocked network host|host)\s+'([^']+)'",
+    caseSensitive: false,
+  ).allMatches(text)) {
+    addCandidate(match.group(1)!);
+  }
+  return out;
+}
+
+List<String> mergeNetworkAllowlistPatterns(
+  List<String> existing,
+  List<String> additions,
+) {
+  final out = List<String>.from(existing);
+  for (final item in additions) {
+    final trimmed = item.trim();
+    if (trimmed.isNotEmpty && !out.contains(trimmed)) {
+      out.add(trimmed);
+    }
+  }
+  return out;
+}
+
+class AddNetworkUrlResult {
+  const AddNetworkUrlResult({
+    required this.patterns,
+    required this.resumeAfterAdd,
+  });
+
+  final List<String> patterns;
+  final bool resumeAfterAdd;
+}
+
+Future<AddNetworkUrlResult?> showAddNetworkUrlDialog(
+  BuildContext context, {
+  String initialPatterns = '',
+  bool showResumeOption = false,
+}) {
+  return showDialog<AddNetworkUrlResult>(
+    context: context,
+    builder: (_) => _AddNetworkUrlDialog(
+      initialPatterns: initialPatterns,
+      showResumeOption: showResumeOption,
+    ),
+  );
+}
+
+class _AddNetworkUrlDialog extends StatefulWidget {
+  const _AddNetworkUrlDialog({
+    required this.initialPatterns,
+    required this.showResumeOption,
+  });
+
+  final String initialPatterns;
+  final bool showResumeOption;
+
+  @override
+  State<_AddNetworkUrlDialog> createState() => _AddNetworkUrlDialogState();
+}
+
+class _AddNetworkUrlDialogState extends State<_AddNetworkUrlDialog> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initialPatterns,
+  );
+  bool _resumeAfterAdd = true;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final patterns = parseNetworkAllowlistText(_ctrl.text);
+    if (patterns.isEmpty) return;
+    Navigator.of(context).pop(
+      AddNetworkUrlResult(
+        patterns: patterns,
+        resumeAfterAdd: widget.showResumeOption && _resumeAfterAdd,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final patterns = parseNetworkAllowlistText(_ctrl.text);
+    final primaryLabel = widget.showResumeOption && _resumeAfterAdd
+        ? 'Add & Resume'
+        : 'Add URL pattern';
+
+    return FormDialog(
+      title: 'Add URL pattern to allowlist',
+      icon: Icons.public_outlined,
+      iconTone: AppTone.info,
+      maxWidth: 460,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Field(
+            label: 'URL pattern(s) (one per line)',
+            child: TextField(
+              key: const Key('add-network-url-pattern-input'),
+              controller: _ctrl,
+              autofocus: true,
+              maxLines: 4,
+              onChanged: (_) => setState(() {}),
+              style: AppTypography.monoStyle(13.0),
+              decoration: const InputDecoration(
+                hintText: '*.example.com\nfonts.googleapis.com',
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Approve domain or wildcard patterns (e.g. *.example.com or api.example.com), not full URLs.',
+            style: AppTypography.caption(colors.mutedForeground),
+          ),
+          if (widget.showResumeOption) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Row(
+              children: [
+                Checkbox(
+                  value: _resumeAfterAdd,
+                  onChanged: (v) => setState(() => _resumeAfterAdd = v ?? true),
+                ),
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () =>
+                        setState(() => _resumeAfterAdd = !_resumeAfterAdd),
+                    child: Text(
+                      'Resume ticket after adding',
+                      style: AppTypography.bodySecondary(colors.foreground),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('add-network-url-pattern-submit'),
+          onPressed: patterns.isEmpty ? null : _submit,
+          child: Text(primaryLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class NetworkPolicyEditor extends StatefulWidget {
   const NetworkPolicyEditor({
     super.key,
     required this.mode,
@@ -198,50 +495,156 @@ class NetworkPolicyEditor extends StatelessWidget {
   final Key? allowlistFieldKey;
   final Key? saveButtonKey;
 
-  void _togglePreset(TrustedNetworkPreset preset, bool isActive) {
-    final current = parseNetworkAllowlistText(allowlistController.text);
-    if (isActive) {
-      current.removeWhere(preset.patterns.contains);
-    } else {
-      for (final pattern in preset.patterns) {
-        if (!current.contains(pattern)) {
-          current.add(pattern);
+  @override
+  State<NetworkPolicyEditor> createState() => _NetworkPolicyEditorState();
+}
+
+class _NetworkPolicyEditorState extends State<NetworkPolicyEditor> {
+  final TextEditingController _customUrlsCtrl = TextEditingController();
+  Set<String> _selectedPresetIds = <String>{};
+  bool _syncing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.allowlistController.addListener(_onParentChanged);
+    _syncFromParent();
+  }
+
+  @override
+  void didUpdateWidget(covariant NetworkPolicyEditor oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.allowlistController != widget.allowlistController) {
+      oldWidget.allowlistController.removeListener(_onParentChanged);
+      widget.allowlistController.addListener(_onParentChanged);
+      _syncFromParent();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.allowlistController.removeListener(_onParentChanged);
+    _customUrlsCtrl.dispose();
+    super.dispose();
+  }
+
+  void _onParentChanged() {
+    if (_syncing) return;
+    setState(_syncFromParent);
+  }
+
+  void _syncFromParent() {
+    final entries = parseNetworkAllowlistText(widget.allowlistController.text);
+    final entrySet = entries.toSet();
+    final selected = <String>{};
+    final covered = <String>{};
+    for (final preset in trustedNetworkPresets) {
+      if (preset.patterns.every(entrySet.contains)) {
+        selected.add(preset.id);
+        covered.addAll(preset.patterns);
+      }
+    }
+    final customLines = <String>[];
+    for (final entry in entries) {
+      if (!covered.contains(entry)) {
+        final display = formatNetworkAllowlistEntryForDisplay(entry);
+        if (display.isNotEmpty && !customLines.contains(display)) {
+          customLines.add(display);
         }
       }
-      if (mode == 'deny') {
-        onModeChanged('allowlist');
+    }
+    _selectedPresetIds = selected;
+    final nextText = customLines.join('\n');
+    if (_customUrlsCtrl.text != nextText) {
+      _syncing = true;
+      try {
+        _customUrlsCtrl.value = TextEditingValue(
+          text: nextText,
+          selection: TextSelection.collapsed(offset: nextText.length),
+        );
+      } finally {
+        _syncing = false;
       }
     }
-    allowlistController.text = current.join('\n');
-    onAllowlistChanged();
   }
 
-  void _enableAllPresets() {
-    final current = parseNetworkAllowlistText(allowlistController.text);
-    for (final pattern in defaultTrustedNetworkAllowlist) {
-      if (!current.contains(pattern)) {
-        current.add(pattern);
+  void _writeCombinedToParent({bool activateAllowlist = false}) {
+    final combined = <String>[];
+    final seen = <String>{};
+    for (final preset in trustedNetworkPresets) {
+      if (_selectedPresetIds.contains(preset.id)) {
+        for (final pattern in preset.patterns) {
+          if (seen.add(pattern)) {
+            combined.add(pattern);
+          }
+        }
       }
     }
-    if (mode == 'deny') {
-      onModeChanged('allowlist');
+    for (final line in parseNetworkAllowlistText(_customUrlsCtrl.text)) {
+      if (seen.add(line)) {
+        combined.add(line);
+      }
     }
-    allowlistController.text = current.join('\n');
-    onAllowlistChanged();
+    if (activateAllowlist && widget.mode == 'deny') {
+      widget.onModeChanged('allowlist');
+    }
+    _syncing = true;
+    try {
+      widget.allowlistController.text = combined.join('\n');
+    } finally {
+      _syncing = false;
+    }
+    widget.onAllowlistChanged();
   }
 
-  void _clearAllowlist() {
-    allowlistController.clear();
-    onAllowlistChanged();
+  void _togglePreset(TrustedNetworkPreset preset) {
+    final next = Set<String>.from(_selectedPresetIds);
+    final enabling = !next.contains(preset.id);
+    if (enabling) {
+      next.add(preset.id);
+    } else {
+      next.remove(preset.id);
+    }
+    setState(() => _selectedPresetIds = next);
+    _writeCombinedToParent(activateAllowlist: enabling);
+  }
+
+  void _selectAllPresets() {
+    setState(() {
+      _selectedPresetIds = {
+        for (final preset in trustedNetworkPresets) preset.id,
+      };
+    });
+    _writeCombinedToParent(activateAllowlist: true);
+  }
+
+  void _clearAll() {
+    setState(() => _selectedPresetIds = <String>{});
+    _syncing = true;
+    try {
+      _customUrlsCtrl.clear();
+    } finally {
+      _syncing = false;
+    }
+    _writeCombinedToParent();
+  }
+
+  void _onCustomUrlsChanged(String value) {
+    if (_syncing) return;
+    final hasCustom = parseNetworkAllowlistText(value).isNotEmpty;
+    _writeCombinedToParent(activateAllowlist: hasCustom);
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final normalizedMode =
-        const ['deny', 'allowlist', 'allow_all'].contains(mode)
-        ? mode
+        const ['deny', 'allowlist', 'allow_all'].contains(widget.mode)
+        ? widget.mode
         : 'allowlist';
+    final hasSelection =
+        _selectedPresetIds.isNotEmpty ||
+        parseNetworkAllowlistText(_customUrlsCtrl.text).isNotEmpty;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -249,10 +652,10 @@ class NetworkPolicyEditor extends StatelessWidget {
         Field(
           label: 'Mode',
           child: Select<String>(
-            dropdownKey: modeFieldKey,
+            dropdownKey: widget.modeFieldKey,
             value: normalizedMode,
             onChanged: (next) {
-              if (next != null) onModeChanged(next);
+              if (next != null) widget.onModeChanged(next);
             },
             options: const [
               SelectOption(value: 'deny', label: 'Deny (offline)'),
@@ -262,106 +665,112 @@ class NetworkPolicyEditor extends StatelessWidget {
           ),
         ),
         const SizedBox(height: AppSpacing.md),
-        ValueListenableBuilder<TextEditingValue>(
-          valueListenable: allowlistController,
-          builder: (context, value, _) {
-            final current = parseNetworkAllowlistText(value.text);
-            final currentSet = current.toSet();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      'Trusted URLs',
-                      style: TextStyle(
-                        fontSize: 13.0,
-                        fontWeight: FontWeight.w600,
-                        color: colors.foregroundStrong,
+        Row(
+          children: [
+            Text(
+              'Trusted URLs',
+              style: TextStyle(
+                fontSize: 13.0,
+                fontWeight: FontWeight.w600,
+                color: colors.foregroundStrong,
+              ),
+            ),
+            const Spacer(),
+            TextButton(
+              style: AppButtonStyles.compactText(context),
+              onPressed: _selectedPresetIds.length == trustedNetworkPresets.length
+                  ? null
+                  : _selectAllPresets,
+              child: const Text('Select all'),
+            ),
+            const SizedBox(width: 4),
+            TextButton(
+              style: AppButtonStyles.compactText(context),
+              onPressed: !hasSelection ? null : _clearAll,
+              child: const Text('Clear'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final preset in trustedNetworkPresets)
+              Builder(
+                builder: (context) {
+                  final isActive = _selectedPresetIds.contains(preset.id);
+                  final tooltip = isActive
+                      ? 'Uncheck to remove ${preset.label} (${preset.patterns.join(', ')})'
+                      : '${preset.description}: ${preset.patterns.join(', ')}';
+                  return TapSurface(
+                    key: Key('network-preset-${preset.id}'),
+                    tooltip: tooltip,
+                    borderRadius: AppRadii.radiusSm,
+                    selected: isActive,
+                    selectedColor: colors.tintFill(colors.info),
+                    semanticLabel: preset.label,
+                    onTap: () => _togglePreset(preset),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: AppRadii.radiusSm,
+                        border: Border.all(
+                          color: isActive
+                              ? colors.tintBorder(colors.info)
+                              : colors.border,
+                        ),
                       ),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      style: AppButtonStyles.compactText(context),
-                      onPressed: _enableAllPresets,
-                      child: const Text('Enable all'),
-                    ),
-                    const SizedBox(width: 4),
-                    TextButton(
-                      style: AppButtonStyles.compactText(context),
-                      onPressed: current.isEmpty ? null : _clearAllowlist,
-                      child: const Text('Clear'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final preset in trustedNetworkPresets)
-                      Builder(
-                        builder: (context) {
-                          final isActive = preset.patterns.every(
-                            currentSet.contains,
-                          );
-                          final tooltip = isActive
-                              ? 'Remove ${preset.label} (${preset.patterns.join(', ')})'
-                              : '${preset.description}: ${preset.patterns.join(', ')}';
-                          if (isActive) {
-                            return Tooltip(
-                              message: tooltip,
-                              child: OutlinedButton.icon(
-                                key: Key('network-preset-${preset.id}'),
-                                style: AppButtonStyles.compactOutlined(context)
-                                    .copyWith(
-                                      backgroundColor:
-                                          WidgetStatePropertyAll<Color>(
-                                            colors.tintFill(colors.info),
-                                          ),
-                                      foregroundColor:
-                                          WidgetStatePropertyAll<Color>(
-                                            colors.toneTextColor(AppTone.info),
-                                          ),
-                                      side: WidgetStatePropertyAll<BorderSide>(
-                                        BorderSide(
-                                          color: colors.tintBorder(colors.info),
-                                        ),
-                                      ),
-                                    ),
-                                onPressed: () => _togglePreset(preset, true),
-                                icon: const Icon(Icons.check, size: 13),
-                                label: Text(preset.label),
-                              ),
-                            );
-                          }
-                          return Tooltip(
-                            message: tooltip,
-                            child: OutlinedButton(
-                              key: Key('network-preset-${preset.id}'),
-                              style: AppButtonStyles.compactOutlined(context),
-                              onPressed: () => _togglePreset(preset, false),
-                              child: Text('+ ${preset.label}'),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 5,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              isActive
+                                  ? Icons.check_box
+                                  : Icons.check_box_outline_blank,
+                              size: 15,
+                              color: isActive
+                                  ? colors.toneTextColor(AppTone.info)
+                                  : colors.mutedForeground,
                             ),
-                          );
-                        },
+                            const SizedBox(width: 5),
+                            Text(
+                              preset.label,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: isActive
+                                    ? FontWeight.w500
+                                    : FontWeight.w400,
+                                color: isActive
+                                    ? colors.toneTextColor(AppTone.info)
+                                    : colors.foreground,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                  ],
-                ),
-              ],
-            );
-          },
+                    ),
+                  );
+                },
+              ),
+          ],
         ),
         const SizedBox(height: AppSpacing.md),
         Field(
-          label: 'Allowed host regexes (one per line)',
+          label: 'Custom URLs or hosts (one per line)',
           child: TextField(
-            key: allowlistFieldKey,
-            controller: allowlistController,
+            key: widget.allowlistFieldKey,
+            controller: _customUrlsCtrl,
+            onChanged: _onCustomUrlsChanged,
             maxLines: 5,
             style: AppTypography.monoStyle(13.0),
             decoration: const InputDecoration(
-              hintText: r'^registry\.npmjs\.org$',
+              hintText:
+                  'https://api.example.com\ncdn.example.com\n*.example.org',
             ),
           ),
         ),
@@ -369,10 +778,10 @@ class NetworkPolicyEditor extends StatelessWidget {
         Align(
           alignment: Alignment.centerRight,
           child: FilledButton(
-            key: saveButtonKey,
+            key: widget.saveButtonKey,
             style: AppButtonStyles.fieldFilled(context),
-            onPressed: saving ? null : onSave,
-            child: Text(saving ? 'Saving…' : saveLabel),
+            onPressed: widget.saving ? null : widget.onSave,
+            child: Text(widget.saving ? 'Saving…' : widget.saveLabel),
           ),
         ),
       ],

@@ -898,16 +898,6 @@ fn effect_class_label(effect: EffectClass) -> &'static str {
 mod tests {
     use super::*;
 
-    const SPEC_EXAMPLE: &str = r#"
-permissions:
-  - { action: read,  resource: "*",            effect: allow }
-  - { action: read,  resource: "*.env*",       effect: deny }
-  - { action: edit,  resource: "src/**",       effect: allow }
-  - { action: shell, resource: "cargo *",      effect: allow }
-  - { action: shell, resource: "git push *",   effect: ask }
-  - { action: shell, resource: "rm *",         effect: deny }
-"#;
-
     fn rule(action: ActionSelector, resource: &str, effect: Effect) -> PermissionRule {
         PermissionRule {
             action,
@@ -939,11 +929,6 @@ permissions:
         Decision::Deny {
             reason: PLAN_READ_ONLY_REASON.to_string(),
         }
-    }
-
-    fn spec_engine() -> PolicyEngine {
-        let config: serde_yaml::Value = serde_yaml::from_str(SPEC_EXAMPLE).unwrap();
-        PolicyEngine::from_yaml(ApprovalMode::Ask, &config["permissions"]).unwrap()
     }
 
     #[test]

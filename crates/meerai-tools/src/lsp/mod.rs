@@ -45,8 +45,6 @@ pub struct LspToolset {
     dynamic_roots: meerai_core::SharedPathRoots,
     overrides: HashMap<String, ServerSpec>,
     clients: Arc<AsyncMutex<HashMap<ClientKey, Arc<LspClient>>>>,
-    #[cfg(test)]
-    timeout_override: Option<std::time::Duration>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -102,15 +100,7 @@ impl LspToolset {
             dynamic_roots: meerai_core::SharedPathRoots::new(),
             overrides: HashMap::new(),
             clients: Arc::new(AsyncMutex::new(HashMap::new())),
-            #[cfg(test)]
-            timeout_override: None,
         }
-    }
-
-    #[cfg(test)]
-    fn with_timeout_override(mut self, timeout: std::time::Duration) -> Self {
-        self.timeout_override = Some(timeout);
-        self
     }
 
     pub fn with_readable_roots(mut self, roots: Vec<PathBuf>) -> Self {
@@ -243,20 +233,6 @@ impl LspToolset {
         }
         guard.remove(&key);
 
-        #[cfg(test)]
-        let spawned = match self.timeout_override {
-            Some(timeout) => {
-                LspClient::spawn_with_timeouts_override(
-                    &spec.command,
-                    &spec.args,
-                    workspace,
-                    timeout,
-                )
-                .await
-            }
-            None => LspClient::spawn_and_initialize(&spec.command, &spec.args, workspace).await,
-        };
-        #[cfg(not(test))]
         let spawned = LspClient::spawn_and_initialize(&spec.command, &spec.args, workspace).await;
         let client = spawned?;
         guard.insert(key, Arc::clone(&client));

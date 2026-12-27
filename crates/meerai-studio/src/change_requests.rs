@@ -321,14 +321,6 @@ fn parse_orchestration_decisions(
     }]
 }
 
-#[cfg(test)]
-fn parse_schedule_decision(raw: &str) -> Option<(bool, String)> {
-    let first = parse_orchestration_decisions(raw, None)
-        .into_iter()
-        .next()?;
-    Some((first.action == DirectorScheduleAction::Start, first.reason))
-}
-
 fn format_scope(paths: &[String]) -> String {
     if paths.is_empty() {
         "unspecified".to_string()
@@ -3649,8 +3641,6 @@ mod tests {
     use meerai_session::{SessionId, SessionSummary, TurnId};
     use meerai_store::Store;
 
-    use crate::board_store::{StudioAnchorKind, StudioReviewSeverity};
-
     use super::*;
     use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};
 
@@ -4097,75 +4087,5 @@ mod tests {
                 .iter()
                 .any(|s| s.kind == StudioSubtaskKind::Review)
         );
-    }
-
-    fn new_test_engine(dir: &Path) -> StudioEngine {
-        let store = Store::open(":memory:").unwrap();
-        StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(dir.join("data")),
-            },
-            store,
-            Arc::new(DummyOpener),
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap()
-    }
-
-    struct StubDirectorOpener {
-        response: String,
-    }
-
-    #[async_trait]
-    impl SessionOpener for StubDirectorOpener {
-        async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
-            Ok(Vec::new())
-        }
-        async fn open_session(&self, _id: &SessionId) -> Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn create_session(&self) -> Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn fork_session(&self, _id: &SessionId, _turn: &TurnId) -> Result<OpenedSession> {
-            Err(anyhow::anyhow!("not implemented"))
-        }
-        async fn delete_session(&self, _id: &SessionId) -> Result<bool> {
-            Ok(false)
-        }
-        async fn complete_prompt(
-            &self,
-            _provider: &str,
-            _model: &str,
-            _system: &str,
-            _user: &str,
-        ) -> Result<meerai_host::HostPromptCompletion> {
-            Ok(meerai_host::HostPromptCompletion {
-                text: self.response.clone(),
-                ttft_ms: 10,
-                latency_ms: 20,
-                input_tokens: 50,
-                output_tokens: 20,
-                cache_read_tokens: 0,
-                cost_usd: 0.001,
-            })
-        }
-    }
-
-    fn new_test_engine_with_opener(dir: &Path, opener: Arc<dyn SessionOpener>) -> StudioEngine {
-        let store = Store::open(":memory:").unwrap();
-        StudioEngine::new(
-            StudioEngineConfig {
-                config_dir: None,
-                data_dir: Some(dir.join("data")),
-            },
-            store,
-            opener,
-            SessionRegistry::new(),
-            Arc::new(MemorySecretStore::new()),
-        )
-        .unwrap()
     }
 }

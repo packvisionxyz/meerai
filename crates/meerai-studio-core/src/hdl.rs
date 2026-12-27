@@ -721,44 +721,6 @@ module alu8 #(
 endmodule
 "#;
 
-    const SAMPLE_SDC: &str = "\
-create_clock -name sys_clk -period 10.0 [get_ports clk]
-set_input_delay -clock sys_clk 2.0 [get_ports {a b}]
-set_output_delay -clock sys_clk 2.5 [get_ports y]
-set_false_path -from [get_ports rst_n]
-";
-
-    const SAMPLE_VCD: &str = "\
-$timescale 1ns $end
-$scope module tb $end
-$var wire 1 ! clk $end
-$var wire 8 \" data $end
-$upscope $end
-$enddefinitions $end
-#0
-0!
-b00000000 \"
-#5
-1!
-b00001010 \"
-#10
-0!
-b0000xxxx \"
-";
-
-    const SAMPLE_DEF: &str = "\
-VERSION 5.8 ;
-DESIGN alu8 ;
-UNITS DISTANCE MICRONS 1000 ;
-DIEAREA ( 0 0 ) ( 100000 50000 ) ;
-COMPONENTS 42 ;
-END COMPONENTS
-PINS 27 ;
-END PINS
-NETS 64 ;
-END NETS
-";
-
     #[test]
     fn inspects_systemverilog_rtl_and_flags_lint_issues() {
         let ok = inspect_rtl(SAMPLE_SV).unwrap();

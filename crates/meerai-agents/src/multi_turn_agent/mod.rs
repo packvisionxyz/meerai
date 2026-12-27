@@ -146,14 +146,6 @@ pub(super) fn turn_deadline_exceeded(started: Instant, max_turn_secs: u64, now: 
         && now.saturating_duration_since(started) >= Duration::from_secs(max_turn_secs)
 }
 
-#[cfg(test)]
-pub(super) fn remaining_turn_budget(started: Instant, max_turn_secs: u64) -> Option<Duration> {
-    if max_turn_secs == 0 {
-        return None;
-    }
-    Duration::from_secs(max_turn_secs).checked_sub(started.elapsed())
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct TurnClock {
     pub(super) started: Instant,

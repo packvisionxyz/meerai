@@ -40,16 +40,17 @@ use meerai_protocol::{
     FsEntryDto, FsEntryKindDto, FsListResponse, FsShortcutDto, HealthResponse, HostActionRequest,
     HostActionResponse, LlamaServerActionResponse, McpAuthActionResponse, McpAuthClearRequest,
     McpAuthStatusResponse, McpAuthStoreRequest, McpOAuthCompleteRequest, McpOAuthStartRequest,
-    McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, PacksResponse,
-    ProbeProviderModelsResponse, PromptAttachmentDto, PromptAttachmentKindDto,
+    McpOAuthStartResponse, McpServerInfoDto, MemoriesResponse, MlxServerActionResponse,
+    PacksResponse, ProbeProviderModelsResponse, PromptAttachmentDto, PromptAttachmentKindDto,
     QuestionAnswerRequest, ReloadResponse, RemoveLlamaServerModelRequest, RewindRequest,
     RewindResponse, RoutesResponse, RunShellRequest, RunShellResponse, SaveCustomProviderRequest,
     SaveCustomProviderResponse, SaveLlamaServerConfigRequest, SessionEventsResponse,
     SessionHistoryResponse, SetApiKeyRequest, SetHfDownloadDirRequest,
     SetLlamaServerCacheDirRequest, SetModeRequest, SetModelContextWindowRequest, SetModelRequest,
     SetModelResponse, SetProviderBaseUrlRequest, SetSamplingRequest, SetSamplingResponse,
-    StartHfDownloadRequest, StoredSessionDto, SubmitPromptRequest, SubmitPromptResponse,
-    UpdateSettingsRequest, UpsertLlamaServerModelRequest, ViewEvent, WorkspaceFilesResponse,
+    StartHfDownloadRequest, StartMlxServerRequest, StoredSessionDto, SubmitPromptRequest,
+    SubmitPromptResponse, UpdateSettingsRequest, UpsertLlamaServerModelRequest, ViewEvent,
+    WorkspaceFilesResponse,
 };
 use meerai_session::{RequestId, SessionEvent, SessionId};
 use serde::Serialize;
@@ -1240,6 +1241,9 @@ async fn dispatch_privileged_route(
                 "/api/providers/llama-cpp/server" => {
                     return handle_get_llama_server_status_with(&state.opener).await;
                 }
+                "/api/providers/mlx/server" => {
+                    return handle_get_mlx_server_status_with(&state.opener).await;
+                }
                 "/api/providers/llama-cpp/config" => {
                     return handle_get_llama_server_config_with(&state.opener).await;
                 }
@@ -1326,6 +1330,13 @@ async fn dispatch_privileged_route(
                 "/api/providers/llama-cpp/server/stop" => {
                     drain_body(req.into_body()).await;
                     return handle_stop_llama_server_with(&state.opener, &state.registry).await;
+                }
+                "/api/providers/mlx/server/start" => {
+                    return handle_start_mlx_server_with(&state.opener, &state.registry, req).await;
+                }
+                "/api/providers/mlx/server/stop" => {
+                    drain_body(req.into_body()).await;
+                    return handle_stop_mlx_server_with(&state.opener, &state.registry).await;
                 }
                 "/api/providers/llama-cpp/cache" => {
                     return handle_set_llama_server_cache_dir_with(

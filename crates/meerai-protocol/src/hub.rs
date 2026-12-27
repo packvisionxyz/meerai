@@ -427,6 +427,8 @@ pub struct DecidePermissionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     #[serde(default = "default_true")]
     pub resume_worker: bool,

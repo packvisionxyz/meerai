@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub const HF_METADATA_FILE_NAME: &str = ".meerai-hf.json";
+pub const HF_INSTALL_HINT: &str = "uv tool install \"huggingface_hub[cli]\"";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +86,23 @@ impl HfModelSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfModelFormat {
+    #[default]
+    Gguf,
+    Mlx,
+}
+
+impl HfModelFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Gguf => "gguf",
+            Self::Mlx => "mlx",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HfLocalModel {
     pub id: String,
@@ -94,10 +112,14 @@ pub struct HfLocalModel {
     pub ollama_ref: String,
     #[serde(default)]
     pub source: HfModelSource,
+    #[serde(default)]
+    pub format: HfModelFormat,
     pub local_dir: String,
     pub model_path: String,
     #[serde(default)]
     pub shards: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj_path: Option<String>,
     #[serde(default)]
@@ -142,6 +164,8 @@ pub struct HfDownloadDetectedFiles {
     pub model: Option<String>,
     #[serde(default)]
     pub shards: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<String>,
 }
@@ -519,6 +543,22 @@ fn is_shard_gguf(rel_slash_lower: &str, lower_name: &str) -> bool {
         || lower_name.contains("_mtp_")
 }
 
+fn has_path_token(lower_name: &str, token: &str) -> bool {
+    let stem = lower_name.strip_suffix(".gguf").unwrap_or(lower_name);
+    stem.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|part| part == token)
+}
+
+fn is_draft_gguf(rel_slash_lower: &str, lower_name: &str) -> bool {
+    rel_slash_lower.starts_with("dflash/")
+        || rel_slash_lower.contains("/dflash/")
+        || rel_slash_lower.starts_with("draft/")
+        || rel_slash_lower.contains("/draft/")
+        || has_path_token(lower_name, "dflash")
+        || has_path_token(lower_name, "dflash2")
+        || has_path_token(lower_name, "eagle3")
+}
+
 fn glob_match_ci(pattern: &str, text: &str) -> bool {
     let p: Vec<u8> = pattern.to_ascii_lowercase().bytes().collect();
     let t: Vec<u8> = text.to_ascii_lowercase().bytes().collect();
@@ -649,6 +689,7 @@ pub fn detect_downloaded_gguf_files(
     let mut primary = Vec::new();
     let mut mmproj = Vec::new();
     let mut shards = Vec::new();
+    let mut drafts = Vec::new();
 
     for item in all {
         let rel_lower = item.0.to_ascii_lowercase();
@@ -657,6 +698,8 @@ pub fn detect_downloaded_gguf_files(
             mmproj.push(item);
         } else if is_shard_gguf(&rel_lower, &name_lower) {
             shards.push(item);
+        } else if is_draft_gguf(&rel_lower, &name_lower) {
+            drafts.push(item);
         } else if is_split_continuation(&name_lower) {
             continue;
         } else {
@@ -667,8 +710,10 @@ pub fn detect_downloaded_gguf_files(
     let primary = filter_bucket(primary, include);
     let mmproj = filter_bucket(mmproj, include);
     let shards = filter_bucket(shards, include);
+    let drafts = filter_bucket(drafts, include);
 
     let model = primary.first().map(|(_, _, p, _)| p.display().to_string());
+    let draft_path = drafts.first().map(|(_, _, p, _)| p.display().to_string());
     let mmproj_path = mmproj.first().map(|(_, _, p, _)| p.display().to_string());
     let shard_paths: Vec<String> = shards
         .into_iter()
@@ -690,8 +735,66 @@ pub fn detect_downloaded_gguf_files(
         preset_id,
         model,
         shards: shard_paths,
+        draft: draft_path,
         mmproj: mmproj_path,
     }
+}
+
+fn discover_mlx_model_in_dir(
+    dir: &Path,
+    clean_repo: &str,
+    source: HfModelSource,
+) -> Option<HfLocalModel> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut has_config = false;
+    let mut has_safetensors = false;
+    let mut size_bytes = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == HF_METADATA_FILE_NAME || name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_file_like = meta.file_type().is_file()
+            || (meta.file_type().is_symlink()
+                && std::fs::metadata(&path).is_ok_and(|m| m.is_file()));
+        if !is_file_like {
+            continue;
+        }
+        if name == "config.json" {
+            has_config = true;
+        } else if name.to_ascii_lowercase().ends_with(".safetensors") {
+            has_safetensors = true;
+        }
+        size_bytes = size_bytes.saturating_add(file_size_bytes(&path));
+    }
+    if !has_config || !has_safetensors {
+        return None;
+    }
+    if source == HfModelSource::HubCache && !clean_repo.to_ascii_lowercase().contains("mlx") {
+        let cfg = std::fs::read_to_string(dir.join("config.json")).ok()?;
+        if !cfg.contains("\"quantization\"") {
+            return None;
+        }
+    }
+    let dir_str = dir.display().to_string();
+    Some(HfLocalModel {
+        id: clean_repo.to_string(),
+        repo_id: clean_repo.to_string(),
+        quant: None,
+        ollama_ref: String::new(),
+        source,
+        format: HfModelFormat::Mlx,
+        local_dir: dir_str.clone(),
+        model_path: dir_str,
+        shards: Vec::new(),
+        draft_path: None,
+        mmproj_path: None,
+        size_bytes,
+    })
 }
 
 pub fn discover_models_in_dir(
@@ -705,13 +808,16 @@ pub fn discover_models_in_dir(
     let mut all = Vec::new();
     collect_gguf_files(dir, dir, &mut all);
     if all.is_empty() {
-        return Vec::new();
+        return discover_mlx_model_in_dir(dir, &clean_repo, source)
+            .into_iter()
+            .collect();
     }
 
     let mut primary = Vec::new();
     let mut continuations = Vec::new();
     let mut mmproj = Vec::new();
     let mut shards = Vec::new();
+    let mut drafts = Vec::new();
 
     for item in all {
         let rel_lower = item.0.to_ascii_lowercase();
@@ -720,6 +826,8 @@ pub fn discover_models_in_dir(
             mmproj.push(item);
         } else if is_shard_gguf(&rel_lower, &name_lower) {
             shards.push(item);
+        } else if is_draft_gguf(&rel_lower, &name_lower) {
+            drafts.push(item);
         } else if is_split_continuation(&name_lower) {
             continuations.push(item);
         } else {
@@ -730,9 +838,12 @@ pub fn discover_models_in_dir(
     primary.sort_by(|a, b| a.0.cmp(&b.0));
     mmproj.sort_by(|a, b| a.0.cmp(&b.0));
     shards.sort_by(|a, b| a.0.cmp(&b.0));
+    drafts.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mmproj_path = mmproj.first().map(|(_, _, p, _)| p.display().to_string());
     let mmproj_bytes = mmproj.first().map(|(_, _, _, s)| *s).unwrap_or(0);
+    let draft_path = drafts.first().map(|(_, _, p, _)| p.display().to_string());
+    let draft_bytes = drafts.first().map(|(_, _, _, s)| *s).unwrap_or(0);
     let shard_paths: Vec<String> = shards
         .iter()
         .map(|(_, _, p, _)| p.display().to_string())
@@ -781,6 +892,7 @@ pub fn discover_models_in_dir(
         let size_bytes = size
             .saturating_add(split_size)
             .saturating_add(shard_bytes)
+            .saturating_add(draft_bytes)
             .saturating_add(mmproj_bytes);
 
         out.push(HfLocalModel {
@@ -789,9 +901,11 @@ pub fn discover_models_in_dir(
             quant,
             ollama_ref,
             source,
+            format: HfModelFormat::Gguf,
             local_dir: local_dir_str.clone(),
             model_path,
             shards: shard_paths.clone(),
+            draft_path: draft_path.clone(),
             mmproj_path: mmproj_path.clone(),
             size_bytes,
         });
@@ -1238,5 +1352,89 @@ mod tests {
         assert_eq!(byte_progress.speed.as_deref(), Some("120.5MB/s"));
         assert_eq!(byte_progress.eta.as_deref(), Some("00:48"));
         assert_eq!(byte_progress.current_file.as_deref(), Some("model.gguf"));
+    }
+
+    #[test]
+    fn dflash_companion_attaches_as_draft_instead_of_second_model() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "meerai_common_hf_draft_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create tempdir");
+        let model_file = dir.join("Muse-Glimmer-1.5-30B-Ora-3.1bpw.gguf");
+        let draft_file = dir.join("dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf");
+        std::fs::write(&model_file, vec![1u8; 1024]).expect("write model");
+        std::fs::write(&draft_file, vec![2u8; 512]).expect("write draft");
+
+        let repo_id = "oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF";
+        let models = discover_models_in_dir(&dir, repo_id, HfModelSource::LocalDir);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, repo_id);
+        assert_eq!(models[0].model_path, model_file.display().to_string());
+        assert_eq!(
+            models[0].draft_path.as_deref(),
+            Some(draft_file.display().to_string()).as_deref()
+        );
+        assert_eq!(models[0].size_bytes, 1536);
+
+        let detected = detect_downloaded_gguf_files(&dir, repo_id, &[]);
+        assert_eq!(
+            detected.model.as_deref(),
+            Some(model_file.display().to_string()).as_deref()
+        );
+        assert_eq!(
+            detected.draft.as_deref(),
+            Some(draft_file.display().to_string()).as_deref()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mlx_safetensors_discovery_handles_local_and_hub_cache() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "meerai_common_hf_mlx_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let local_dir = root.join("local");
+        let hub_non_mlx = root.join("hub_non_mlx");
+        std::fs::create_dir_all(&local_dir).expect("create local dir");
+        std::fs::create_dir_all(&hub_non_mlx).expect("create hub dir");
+
+        std::fs::write(local_dir.join("config.json"), b"{}").expect("write cfg");
+        std::fs::write(local_dir.join("model.safetensors"), vec![0u8; 256]).expect("write st");
+        std::fs::write(local_dir.join(HF_METADATA_FILE_NAME), b"{}").expect("write meta");
+
+        std::fs::write(hub_non_mlx.join("config.json"), b"{}").expect("write hub cfg");
+        std::fs::write(hub_non_mlx.join("model.safetensors"), vec![0u8; 256]).expect("write st");
+
+        let local_models = discover_models_in_dir(
+            &local_dir,
+            "mlx-community/Qwen3-8B-4bit",
+            HfModelSource::LocalDir,
+        );
+        assert_eq!(local_models.len(), 1);
+        assert_eq!(local_models[0].id, "mlx-community/Qwen3-8B-4bit");
+        assert_eq!(local_models[0].format, HfModelFormat::Mlx);
+        assert_eq!(local_models[0].model_path, local_dir.display().to_string());
+        assert!(local_models[0].ollama_ref.is_empty());
+        assert_eq!(local_models[0].size_bytes, 258);
+
+        let hub_ignored = discover_models_in_dir(
+            &hub_non_mlx,
+            "org/standard-transformers",
+            HfModelSource::HubCache,
+        );
+        assert!(hub_ignored.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -86,21 +86,3 @@ fn slash_command_handling() {
     assert!(app.should_quit);
     assert_eq!(rx.try_recv().unwrap(), AgentCommand::Quit);
 }
-
-fn test_agent_definition(id: &str) -> AgentDefinition {
-    AgentDefinition {
-        id: id.to_string(),
-        source: DefinitionSource::Agents,
-        description: None,
-        model: None,
-        steps: None,
-        mode: meerai_common::definitions::AgentMode::All,
-        enabled: true,
-        permissions: Vec::new(),
-        prompt: String::new(),
-        path: PathBuf::from(format!(".agents/agents/{id}.md")),
-        token_estimate: 0,
-        warnings: Vec::new(),
-        supporting_files: Vec::new(),
-    }
-}

@@ -15,7 +15,7 @@ export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
 
 class HubApiClient
     with ModelCatalogApiMixin
-    implements ModelCatalogApi, LlamaServerApi, HfModelsApi {
+    implements ModelCatalogApi, LlamaServerApi, MlxServerApi, HfModelsApi {
   HubApiClient({
     required ServerTarget target,
     HttpClient? httpClient,
@@ -902,14 +902,18 @@ class HubApiClient
   Future<void> decidePermissionRequest(
     String requestId, {
     required bool approve,
+    String? target,
     String? note,
     bool resumeWorker = true,
   }) async {
+    final trimmedTarget = target?.trim();
     await _request(
       'POST',
       '/api/hub/permission-requests/$requestId/decide',
       body: {
         'approve': approve,
+        if (trimmedTarget != null && trimmedTarget.isNotEmpty)
+          'target': trimmedTarget,
         'note': ?note,
         'resume_worker': resumeWorker,
       },
@@ -2052,7 +2056,7 @@ class HubApiClient
       body: {
         'workspace': workspace,
         'message': message,
-        if (paths != null) 'paths': paths,
+        'paths': ?paths,
       },
     );
     return _expectMap(json, 'commitWorkspaceGitChanges');

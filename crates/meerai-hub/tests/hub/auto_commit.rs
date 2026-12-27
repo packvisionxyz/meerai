@@ -3,20 +3,13 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
-use meerai_agents::{AgentEvent, TurnEndReason, TurnId};
 use meerai_hub::{
-    CreateAgentRequest, HubCreateWorkspaceRequest, HubEngine, HubRuntimeConfig,
-    UpdateWorkspaceAutoCommitRequest,
+    HubCreateWorkspaceRequest, HubEngine, HubRuntimeConfig, UpdateWorkspaceAutoCommitRequest,
 };
-use meerai_store::{
-    HubAgentRole, HubNotifyMode, HubRunState, HubToolProfile, HubWorkspaceIsolation, Store,
-};
+use meerai_store::Store;
 use tempfile::TempDir;
 
-use super::common::{
-    FakeOpener, default_runtime, start_engine, trigger_manual_run, wait_for_run_state,
-    wait_for_worker,
-};
+use super::common::{FakeOpener, default_runtime, start_engine};
 
 fn git_head_subject(root: &Path) -> String {
     let out = Command::new("git")

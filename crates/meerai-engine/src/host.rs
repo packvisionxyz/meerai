@@ -47,7 +47,7 @@ use crate::mcp_auth::{
 };
 use crate::toolsets::{
     AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
-    build_workspace_toolsets_for_profile, last_loop_state, matches_tool_pattern,
+    build_workspace_toolsets_for_profile_with_network, last_loop_state, matches_tool_pattern,
     parse_allowed_tools, tighten_only_rules,
 };
 
@@ -257,6 +257,7 @@ pub struct SessionHost {
     pub hub_network_resolver_factory: Option<HubNetworkResolverFactory>,
     pub hub_secret_values_factory: Option<HubSecretValuesFactory>,
     pub llama_server: Arc<meerai_providers::llama_server::LlamaServerManager>,
+    pub mlx_server: Arc<meerai_providers::mlx_server::MlxServerManager>,
     pub hf_download: Arc<meerai_providers::hf_download::HfDownloadManager>,
     pub probed_load_states: Mutex<
         std::collections::HashMap<(String, String), meerai_common::providers::ModelLoadState>,
@@ -635,8 +636,9 @@ impl SessionHost {
         let tool_profile = if let Some(studio) = &studio_policy {
             Some(match studio.tool_profile {
                 EngineStudioToolProfile::Readonly => HubToolProfile::Readonly,
-                EngineStudioToolProfile::Creative => HubToolProfile::Content,
-                EngineStudioToolProfile::Full => HubToolProfile::Full,
+                EngineStudioToolProfile::Creative | EngineStudioToolProfile::Full => {
+                    HubToolProfile::Full
+                }
             })
         } else {
             hub_agent.as_ref().map(|agent| {
@@ -1171,7 +1173,9 @@ impl SessionHost {
                         .and_then(|ws| ws.network_policy.as_ref())
                 })
                 .map(meerai_store::HubNetworkPolicy::to_network_policy)
-                .unwrap_or(meerai_tools::NetworkPolicy::Deny);
+                .unwrap_or_else(|| {
+                    meerai_store::HubNetworkPolicy::default_trusted().to_network_policy()
+                });
             if let Some(ws_net) = hub_workspace
                 .as_ref()
                 .and_then(|ws| ws.network_policy.as_ref())
@@ -1277,13 +1281,14 @@ impl SessionHost {
         if let Some(runtime) = self.script_runtime {
             sac = sac.with_runtime(runtime);
         }
-        let mut initial_tools = build_workspace_toolsets_for_profile(
+        let mut initial_tools = build_workspace_toolsets_for_profile_with_network(
             &code_tools,
             &repo_map,
             &lsp,
             &sac,
             structurally_read_only,
             tool_profile,
+            effective_network_resolver.clone(),
         );
         let memory_project_root = policy_project_root.clone();
         if let Some(store) = &shared_store {
@@ -1612,15 +1617,17 @@ impl SessionHost {
         let subagent_memory_root = memory_project_root.clone();
         let subagent_memory_scope = worker_memory_scope.clone();
         let subagent_session_root = self.session_config.root.clone();
+        let subagent_network_resolver = effective_network_resolver.clone();
         let subagent_factory: SubagentToolFactory = Arc::new(move |sub_ro| {
             let effective_sub_ro = sub_ro || structurally_read_only || effective_read_only;
-            let mut tools = build_workspace_toolsets_for_profile(
+            let mut tools = build_workspace_toolsets_for_profile_with_network(
                 &code_tools,
                 &repo_map,
                 &lsp,
                 &sac,
                 effective_sub_ro,
                 subagent_profile,
+                subagent_network_resolver.clone(),
             );
             if let Some(store) = &subagent_store {
                 tools.push(Box::new(
@@ -2266,12 +2273,8 @@ mod resume_cache_tests {
     use meerai_common::profile::{RuntimePaths, RuntimeProfile};
     use meerai_common::providers::{ProviderCatalog, RuntimeProviderState};
     use meerai_common::secrets::MemorySecretStore;
-    use meerai_common::settings::{AppSettings, EffortLevel};
-    use meerai_core::{ToolCall, ToolObservation};
-    use meerai_session::{
-        ContentBlock, InputSource, PromptSection, Seq, SeqRange, SessionConfig, SessionEvent,
-        SessionId, StreamDigest, TurnId, Usage,
-    };
+    use meerai_common::settings::AppSettings;
+    use meerai_session::{SessionConfig, SessionId};
 
     fn test_host(root: &Path) -> SessionHost {
         let config_dir = root.join("config");
@@ -2330,6 +2333,7 @@ mod resume_cache_tests {
             hub_network_resolver_factory: None,
             hub_secret_values_factory: None,
             llama_server: Arc::new(meerai_providers::llama_server::LlamaServerManager::default()),
+            mlx_server: Arc::new(meerai_providers::mlx_server::MlxServerManager::default()),
             hf_download: Arc::new(meerai_providers::hf_download::HfDownloadManager::default()),
             probed_load_states: Mutex::new(std::collections::HashMap::new()),
         }
@@ -2479,5 +2483,105 @@ mod resume_cache_tests {
             preset.load_state,
             meerai_common::providers::ModelLoadState::Unloaded
         );
+    }
+
+    #[tokio::test]
+    async fn studio_creative_profile_registers_shell_scripts_and_custom_tools_while_readonly_excludes_them()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = test_host(dir.path());
+        host.script_runtime = Some(ScriptRuntime::Python);
+        let tools_dir = host.workspace_root.join(".meerai/tools");
+        std::fs::create_dir_all(&tools_dir).unwrap();
+        std::fs::write(
+            tools_dir.join("smoke.yml"),
+            "id: smoke\ndescription: smoke check\ncommand: echo\nargs: [\"ok\"]\nenabled: true\n",
+        )
+        .unwrap();
+
+        let creative_session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let creative_agent = host
+            .build_agent_with_studio_policy(
+                creative_session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                None,
+                None,
+                Some(EngineStudioPolicy {
+                    project_id: "proj-1".to_string(),
+                    role_id: "tech-artist-3d".to_string(),
+                    tool_profile: EngineStudioToolProfile::Creative,
+                    approval_mode: ApprovalMode::Auto,
+                    mcp_servers: Vec::new(),
+                    ask_mcp_servers: Vec::new(),
+                    max_cost_usd: None,
+                    allow_custom_workspace_tools: true,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let creative_tools = creative_agent.registered_tool_names();
+        assert!(creative_tools.iter().any(|t| t == "code-shell"));
+        assert!(creative_tools.iter().any(|t| t == "sac-run_script"));
+        assert!(creative_tools.iter().any(|t| t == "custom-smoke"));
+        assert!(!creative_tools.iter().any(|t| t == "acp-run"));
+
+        let creative_sub_tools = creative_agent.subagent_child_tool_names(false);
+        assert!(creative_sub_tools.iter().any(|t| t == "code-shell"));
+        assert!(creative_sub_tools.iter().any(|t| t == "sac-run_script"));
+
+        let ro_session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let ro_agent = host
+            .build_agent_with_studio_policy(
+                ro_session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                None,
+                None,
+                Some(EngineStudioPolicy {
+                    project_id: "proj-1".to_string(),
+                    role_id: "critic-qa".to_string(),
+                    tool_profile: EngineStudioToolProfile::Readonly,
+                    approval_mode: ApprovalMode::Plan,
+                    mcp_servers: Vec::new(),
+                    ask_mcp_servers: Vec::new(),
+                    max_cost_usd: None,
+                    allow_custom_workspace_tools: false,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let ro_tools = ro_agent.registered_tool_names();
+        assert!(!ro_tools.iter().any(|t| t == "code-shell"));
+        assert!(!ro_tools.iter().any(|t| t == "code-write_file"));
+        assert!(!ro_tools.iter().any(|t| t == "code-edit_file"));
+        assert!(!ro_tools.iter().any(|t| t == "sac-run_script"));
+        assert!(!ro_tools.iter().any(|t| t == "custom-smoke"));
+
+        let ro_sub_tools = ro_agent.subagent_child_tool_names(false);
+        assert!(!ro_sub_tools.iter().any(|t| t == "code-shell"));
+        assert!(!ro_sub_tools.iter().any(|t| t == "sac-run_script"));
     }
 }

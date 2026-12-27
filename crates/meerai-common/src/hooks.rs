@@ -264,41 +264,8 @@ pub fn append_user_hook(config_dir: &Path, entry: HookEntry) -> std::io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::HooksSettings;
     use std::path::PathBuf;
-    use std::sync::{Mutex, MutexGuard};
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
-
-    struct EnvGuard {
-        prev: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(value: &str) -> Self {
-            let prev = std::env::var("MEERAI_TRUST_PROJECT_HOOKS").ok();
-            unsafe {
-                std::env::set_var("MEERAI_TRUST_PROJECT_HOOKS", value);
-            }
-            Self { prev }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match &self.prev {
-                    Some(value) => std::env::set_var("MEERAI_TRUST_PROJECT_HOOKS", value),
-                    None => std::env::remove_var("MEERAI_TRUST_PROJECT_HOOKS"),
-                }
-            }
-        }
-    }
-
-    fn env_lock() -> MutexGuard<'static, ()> {
-        ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner())
-    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

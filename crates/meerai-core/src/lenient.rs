@@ -520,13 +520,4 @@ mod tests {
             })
         );
     }
-
-    fn escaped(text: &str, times: usize) -> String {
-        let mut out = text.to_string();
-        for _ in 0..times {
-            let quoted = serde_json::Value::String(out).to_string();
-            out = quoted[1..quoted.len() - 1].to_string();
-        }
-        out
-    }
 }

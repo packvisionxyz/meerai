@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/network_policy_editor.dart'
+    show suggestNetworkUrlPattern;
 import '../../ui/widgets/approval_card.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/question_prompt_card.dart';
@@ -141,17 +143,34 @@ class InlinePermissionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isBinary = request.kind == 'binary';
+    final isNetworkPattern =
+        request.kind == 'network' && request.requestedLevel != 'allow_all';
+    final suggestedPattern = isNetworkPattern
+        ? suggestNetworkUrlPattern(request.target)
+        : '';
     return PermissionReviewCard(
       cardKey: Key('permission-card-${request.id}'),
       kind: request.kind,
       title: isBinary
           ? 'Install standalone binary: ${request.target}'
+          : isNetworkPattern
+          ? 'Allow URL pattern: $suggestedPattern'
           : 'Extra access requested: ${request.target} (${request.requestedLevel})',
       reason: request.reason,
       actorLabel: request.workerName,
-      approveLabel: isBinary ? 'Install' : 'Allow',
+      approveLabel: isBinary
+          ? 'Install'
+          : isNetworkPattern
+          ? 'Add URL pattern'
+          : 'Allow',
       busyApproveLabel: isBinary ? 'Installing…' : null,
       denyLabel: 'Deny',
+      editableTarget: isNetworkPattern ? suggestedPattern : null,
+      editableTargetLabel: isNetworkPattern ? 'URL pattern to whitelist' : null,
+      onApproveWithTarget: isNetworkPattern
+          ? (pattern) =>
+                controller.decidePermission(request, approve: true, target: pattern)
+          : null,
       onApprove: () async {
         if (request.kind == 'network' &&
             request.requestedLevel == 'allow_all') {

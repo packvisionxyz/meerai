@@ -259,22 +259,6 @@ pub extern "C" fn meerai_pty_foreground_process(id: u64) -> BridgeBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use base64::Engine;
-    use base64::engine::general_purpose::STANDARD;
-    use std::time::{Duration, Instant};
-
-    fn take_buf(buf: BridgeBuf) -> String {
-        assert!(!buf.is_err);
-        let text = unsafe {
-            std::str::from_utf8(slice::from_raw_parts(buf.ptr, buf.len))
-                .unwrap()
-                .to_string()
-        };
-        unsafe { meerai_bridge_free_buf(buf) };
-        text
-    }
-
     #[test]
     fn renders_markdown_and_highlights_code() {
         let md = meerai_client_core::markdown_render_tree_json("# Hello\n\n- one\n").unwrap();
