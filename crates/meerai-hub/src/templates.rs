@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use meerai_core::prompt::{
@@ -7,6 +8,7 @@ use meerai_core::prompt::{
 use meerai_store::{HubNotifyMode, HubToolProfile, HubWorkspaceIsolation};
 
 use crate::dto::WorkerTemplateDto;
+use crate::workspace_config::{WorkerTypeOverrideConfig, load_workspace_config};
 
 pub const ORCHESTRATOR_PROMPT_FILE: &str = ".meerai/prompts/orchestrator.md";
 pub const WORKER_PROMPTS_DIR: &str = ".meerai/prompts/workers";
@@ -119,7 +121,7 @@ pub fn default_worker_templates() -> &'static [WorkerTemplate] {
 
 pub const CUSTOM_AGENTS_DIR: &str = ".meerai/agents";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WorkerTypeSpec {
     pub id: String,
     pub title: String,
@@ -128,8 +130,66 @@ pub struct WorkerTypeSpec {
     pub approval_mode: String,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub temperature: Option<f32>,
     pub instructions: String,
     pub builtin: bool,
+}
+
+fn apply_workspace_role_override(
+    spec: &mut WorkerTypeSpec,
+    overrides: &BTreeMap<String, WorkerTypeOverrideConfig>,
+) {
+    let Some(ov) = overrides.get(&spec.id) else {
+        return;
+    };
+    if let Some(profile) = ov.tool_profile {
+        spec.tool_profile = profile;
+    }
+    if let Some(mode) = ov.approval_mode.as_deref() {
+        let clean = mode.trim().to_ascii_lowercase();
+        if matches!(clean.as_str(), "ask" | "auto" | "plan") {
+            spec.approval_mode = clean;
+        }
+    }
+    if let Some(iso) = ov.workspace_isolation {
+        spec.workspace_isolation = iso;
+    }
+    if let Some(notify) = ov.notify_manager {
+        spec.notify_manager = notify;
+    }
+    if let Some(provider) = ov
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        spec.provider = Some(provider.to_string());
+    }
+    if let Some(model) = ov.model.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        spec.model = Some(model.to_string());
+    }
+    if let Some(effort) = ov
+        .effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        spec.effort = Some(effort.to_ascii_lowercase());
+    }
+    if let Some(temp) = ov.temperature.filter(|t| t.is_finite()) {
+        spec.temperature = Some(temp);
+    }
+}
+
+fn load_role_overrides(workspace: &Path) -> BTreeMap<String, WorkerTypeOverrideConfig> {
+    load_workspace_config(workspace)
+        .ok()
+        .flatten()
+        .map(|cfg| cfg.worker_types)
+        .unwrap_or_default()
 }
 
 pub fn normalize_worker_type(raw: &str) -> Option<String> {
@@ -148,8 +208,17 @@ pub fn normalize_worker_type(raw: &str) -> Option<String> {
 
 pub fn resolve_worker_type_spec(workspace: &Path, raw: &str) -> Option<WorkerTypeSpec> {
     let id = normalize_worker_type(raw)?;
-    if let Some(tpl) = find_worker_template(&id) {
-        return Some(WorkerTypeSpec {
+    let overrides = load_role_overrides(workspace);
+    resolve_worker_type_spec_with_overrides(workspace, &id, &overrides)
+}
+
+fn resolve_worker_type_spec_with_overrides(
+    workspace: &Path,
+    id: &str,
+    overrides: &BTreeMap<String, WorkerTypeOverrideConfig>,
+) -> Option<WorkerTypeSpec> {
+    if let Some(tpl) = find_worker_template(id) {
+        let mut spec = WorkerTypeSpec {
             id: tpl.id.to_string(),
             title: tpl.title.to_string(),
             summary: tpl.summary.to_string(),
@@ -157,9 +226,15 @@ pub fn resolve_worker_type_spec(workspace: &Path, raw: &str) -> Option<WorkerTyp
             approval_mode: tpl.approval_mode.to_string(),
             workspace_isolation: tpl.workspace_isolation,
             notify_manager: tpl.notify_manager,
+            provider: None,
+            model: None,
+            effort: None,
+            temperature: None,
             instructions: compose_worker_instructions(workspace, tpl, None),
             builtin: true,
-        });
+        };
+        apply_workspace_role_override(&mut spec, overrides);
+        return Some(spec);
     }
     let agent_file = workspace.join(CUSTOM_AGENTS_DIR).join(format!("{id}.md"));
     let text = std::fs::read_to_string(&agent_file).ok()?;
@@ -193,36 +268,51 @@ pub fn resolve_worker_type_spec(workspace: &Path, raw: &str) -> Option<WorkerTyp
                 .filter(|line| !line.is_empty())
         })
         .unwrap_or_else(|| "Custom workspace worker".to_string());
-    Some(WorkerTypeSpec {
-        id: id.clone(),
-        title: id,
+    let mut spec = WorkerTypeSpec {
+        id: id.to_string(),
+        title: id.to_string(),
         summary,
         tool_profile: HubToolProfile::Full,
         approval_mode: "ask".to_string(),
         workspace_isolation: HubWorkspaceIsolation::SharedLock,
         notify_manager: HubNotifyMode::Always,
+        provider: None,
+        model: None,
+        effort: None,
+        temperature: None,
         instructions: if body.is_empty() {
             trimmed.to_string()
         } else {
             body.to_string()
         },
         builtin: false,
-    })
+    };
+    apply_workspace_role_override(&mut spec, overrides);
+    Some(spec)
 }
 
 pub fn list_worker_type_specs(workspace: &Path) -> Vec<WorkerTypeSpec> {
+    let overrides = load_role_overrides(workspace);
     let mut specs: Vec<WorkerTypeSpec> = DEFAULT_WORKER_TEMPLATES
         .iter()
-        .map(|tpl| WorkerTypeSpec {
-            id: tpl.id.to_string(),
-            title: tpl.title.to_string(),
-            summary: tpl.summary.to_string(),
-            tool_profile: tpl.tool_profile,
-            approval_mode: tpl.approval_mode.to_string(),
-            workspace_isolation: tpl.workspace_isolation,
-            notify_manager: tpl.notify_manager,
-            instructions: compose_worker_instructions(workspace, tpl, None),
-            builtin: true,
+        .map(|tpl| {
+            let mut spec = WorkerTypeSpec {
+                id: tpl.id.to_string(),
+                title: tpl.title.to_string(),
+                summary: tpl.summary.to_string(),
+                tool_profile: tpl.tool_profile,
+                approval_mode: tpl.approval_mode.to_string(),
+                workspace_isolation: tpl.workspace_isolation,
+                notify_manager: tpl.notify_manager,
+                provider: None,
+                model: None,
+                effort: None,
+                temperature: None,
+                instructions: compose_worker_instructions(workspace, tpl, None),
+                builtin: true,
+            };
+            apply_workspace_role_override(&mut spec, &overrides);
+            spec
         })
         .collect();
     let dir = workspace.join(CUSTOM_AGENTS_DIR);
@@ -242,7 +332,8 @@ pub fn list_worker_type_specs(workspace: &Path) -> Vec<WorkerTypeSpec> {
         }
         custom_ids.sort();
         for id in custom_ids {
-            if let Some(spec) = resolve_worker_type_spec(workspace, &id) {
+            if let Some(spec) = resolve_worker_type_spec_with_overrides(workspace, &id, &overrides)
+            {
                 specs.push(spec);
             }
         }

@@ -2261,6 +2261,8 @@ async fn generate_orchestrator_instructions(
             provider: body.provider.as_deref(),
             model: body.model.as_deref(),
             workspace: body.workspace.as_deref(),
+            worker_role: body.worker_role.as_deref(),
+            existing_instructions: body.existing_instructions.as_deref(),
         })
         .await
         .map_err(|err| HubError::Internal(anyhow::anyhow!(err)))

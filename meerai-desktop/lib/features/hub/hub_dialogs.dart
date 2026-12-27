@@ -7,9 +7,11 @@ import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/brain_panel.dart';
 import '../../ui/shared/git_author_fields.dart';
+import '../../ui/shared/provider_model_controls.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_icons.dart';
 import '../../ui/widgets/confirm_dialog.dart';
+import '../../ui/widgets/field.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/shells.dart';
@@ -20,11 +22,7 @@ import 'hub_controller.dart';
 enum HubRemoveSessionAction { deleteOnly, summarizeAndDelete }
 
 class HubRemoveSessionChoice {
-  const HubRemoveSessionChoice({
-    required this.action,
-    this.focus,
-    this.scope,
-  });
+  const HubRemoveSessionChoice({required this.action, this.focus, this.scope});
 
   final HubRemoveSessionAction action;
   final String? focus;
@@ -146,7 +144,7 @@ class _HubRemoveSessionDialogState extends State<_HubRemoveSessionDialog> {
         ),
         OutlinedButton(
           key: const Key('confirm-delete-thread-button'),
-          style: AppButtonStyles.fieldDestructive(context),
+          style: AppButtonStyles.toolbarDestructive(context),
           onPressed: () => Navigator.of(context).pop(
             const HubRemoveSessionChoice(
               action: HubRemoveSessionAction.deleteOnly,
@@ -173,6 +171,163 @@ class _HubRemoveSessionDialogState extends State<_HubRemoveSessionDialog> {
   }
 }
 
+Future<String?> showGenerateWorkerInstructionsDialog(
+  BuildContext context, {
+  required HubController controller,
+  required String roleLabel,
+  String? workerRole,
+  String? existingInstructions,
+  String? provider,
+  String? model,
+}) {
+  return showDialog<String>(
+    context: context,
+    builder: (_) => _GenerateWorkerInstructionsDialog(
+      controller: controller,
+      roleLabel: roleLabel,
+      workerRole: workerRole,
+      existingInstructions: existingInstructions,
+      provider: provider,
+      model: model,
+    ),
+  );
+}
+
+class _GenerateWorkerInstructionsDialog extends StatefulWidget {
+  const _GenerateWorkerInstructionsDialog({
+    required this.controller,
+    required this.roleLabel,
+    this.workerRole,
+    this.existingInstructions,
+    this.provider,
+    this.model,
+  });
+
+  final HubController controller;
+  final String roleLabel;
+  final String? workerRole;
+  final String? existingInstructions;
+  final String? provider;
+  final String? model;
+
+  @override
+  State<_GenerateWorkerInstructionsDialog> createState() =>
+      _GenerateWorkerInstructionsDialogState();
+}
+
+class _GenerateWorkerInstructionsDialogState
+    extends State<_GenerateWorkerInstructionsDialog> {
+  final TextEditingController _promptCtrl = TextEditingController();
+  late bool _refineExisting =
+      widget.existingInstructions != null &&
+      widget.existingInstructions!.trim().isNotEmpty;
+  bool _generating = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _promptCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_generating) return;
+    setState(() {
+      _generating = true;
+      _error = null;
+    });
+    try {
+      final res = await widget.controller.generateWorkspaceInstructions(
+        prompt: _promptCtrl.text.trim(),
+        workerRole: widget.workerRole,
+        existingInstructions: _refineExisting
+            ? widget.existingInstructions
+            : null,
+        provider: widget.provider,
+        model: widget.model,
+      );
+      final text = res?['instructions']?.toString().trim() ?? '';
+      if (text.isEmpty) {
+        if (mounted) {
+          setState(
+            () => _error =
+                widget.controller.error ??
+                'The model returned empty instructions.',
+          );
+        }
+        return;
+      }
+      if (mounted) Navigator.of(context).pop(text);
+    } finally {
+      if (mounted) setState(() => _generating = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hasExisting =
+        widget.existingInstructions != null &&
+        widget.existingInstructions!.trim().isNotEmpty;
+    return FormDialog(
+      title: 'Write instructions with AI',
+      subtitle: 'Draft or refine instructions for ${widget.roleLabel}.',
+      icon: Icons.auto_fix_high_outlined,
+      maxWidth: 480,
+      body: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_error != null) ...[
+            AppBanner(tone: AppTone.destructive, message: _error!),
+            const SizedBox(height: AppSpacing.sm),
+          ],
+          Field(
+            label: 'What should this worker do or change?',
+            child: TextField(
+              key: const Key('generate-worker-instructions-prompt'),
+              controller: _promptCtrl,
+              autofocus: true,
+              enabled: !_generating,
+              minLines: 3,
+              maxLines: 6,
+              decoration: InputDecoration(
+                hintText:
+                    'Describe goals, scope, constraints, and handoff format for ${widget.roleLabel}…',
+              ),
+            ),
+          ),
+          if (hasExisting) ...[
+            const SizedBox(height: AppSpacing.sm),
+            SwitchRow(
+              title: 'Refine existing instructions',
+              subtitle: 'Update the current draft instead of starting fresh.',
+              value: _refineExisting,
+              onChanged: _generating
+                  ? null
+                  : (v) => setState(() => _refineExisting = v),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _generating ? null : () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          key: const Key('confirm-generate-worker-instructions-button'),
+          onPressed: _generating ? null : () => unawaited(_submit()),
+          icon: Icon(
+            _generating ? Icons.hourglass_top : Icons.auto_fix_high_outlined,
+            size: 15,
+          ),
+          label: Text(_generating ? 'Writing…' : 'Write instructions'),
+        ),
+      ],
+    );
+  }
+}
+
 Future<bool> showWorkerTypeBehaviorDialog(
   BuildContext context, {
   required HubController controller,
@@ -180,6 +335,7 @@ Future<bool> showWorkerTypeBehaviorDialog(
   required String title,
   required String initialInstructions,
   bool isBuiltin = true,
+  WorkerTypeSummary? role,
 }) async {
   final saved = await showDialog<bool>(
     context: context,
@@ -189,6 +345,7 @@ Future<bool> showWorkerTypeBehaviorDialog(
       title: title,
       initialInstructions: initialInstructions,
       isBuiltin: isBuiltin,
+      role: role,
     ),
   );
   return saved == true;
@@ -201,6 +358,7 @@ class _WorkerTypeBehaviorDialog extends StatefulWidget {
     required this.title,
     required this.initialInstructions,
     required this.isBuiltin,
+    this.role,
   });
 
   final HubController controller;
@@ -208,6 +366,7 @@ class _WorkerTypeBehaviorDialog extends StatefulWidget {
   final String title;
   final String initialInstructions;
   final bool isBuiltin;
+  final WorkerTypeSummary? role;
 
   @override
   State<_WorkerTypeBehaviorDialog> createState() =>
@@ -218,25 +377,53 @@ class _WorkerTypeBehaviorDialogState extends State<_WorkerTypeBehaviorDialog> {
   late final TextEditingController _ctrl = TextEditingController(
     text: widget.initialInstructions,
   );
+  late final TextEditingController _tempCtrl = TextEditingController(
+    text: widget.role?.temperature?.toString() ?? '',
+  );
+  late String _toolProfile = widget.role?.toolProfile ?? 'full';
+  late String _approvalMode = widget.role?.approvalMode ?? 'ask';
+  late String _isolation = widget.role?.workspaceIsolation ?? 'shared_lock';
+  late String _notifyMode = widget.role?.notifyManager ?? 'always';
+  late String? _provider = widget.role?.provider;
+  late String? _model = widget.role?.model;
+  late String? _effort = widget.role?.effort;
   bool _saving = false;
   String? _error;
+
+  bool get _isRoleConfig => widget.workerType != 'orchestrator';
 
   @override
   void dispose() {
     _ctrl.dispose();
+    _tempCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _save(String? value) async {
+  Future<void> _save(String? value, {bool resetAll = false}) async {
     if (_saving) return;
-    if (value == null) {
+    if (resetAll) {
       final confirmed = await showConfirmDialog(
         context,
-        title: 'Reset default instructions?',
-        message: 'Discard custom instructions for ${widget.title} and restore the default?',
+        title: 'Reset role defaults?',
+        message:
+            'Discard custom permissions, model, and instructions for ${widget.title} and restore the default?',
         confirmLabel: 'Reset default',
       );
       if (!confirmed || !mounted) return;
+    }
+    double? temperature;
+    if (_isRoleConfig && !resetAll) {
+      final rawTemp = _tempCtrl.text.trim();
+      if (rawTemp.isNotEmpty) {
+        final parsed = double.tryParse(rawTemp);
+        if (parsed == null || !parsed.isFinite || parsed < 0 || parsed > 2) {
+          setState(
+            () => _error = 'Temperature must be a number from 0.0 to 2.0.',
+          );
+          return;
+        }
+        temperature = parsed;
+      }
     }
     setState(() {
       _saving = true;
@@ -245,12 +432,25 @@ class _WorkerTypeBehaviorDialogState extends State<_WorkerTypeBehaviorDialog> {
     try {
       final ok = await widget.controller.saveWorkerTypePrompt(
         widget.workerType,
-        value,
+        resetAll ? null : value,
+        updateConfig: _isRoleConfig && !resetAll,
+        resetConfig: _isRoleConfig && resetAll,
+        provider: _isRoleConfig && !resetAll ? _provider : null,
+        model: _isRoleConfig && !resetAll ? _model : null,
+        effort: _isRoleConfig && !resetAll ? _effort : null,
+        temperature: _isRoleConfig && !resetAll ? temperature : null,
+        toolProfile: _isRoleConfig && !resetAll ? _toolProfile : null,
+        approvalMode: _isRoleConfig && !resetAll ? _approvalMode : null,
+        workspaceIsolation: _isRoleConfig && !resetAll ? _isolation : null,
+        notifyManager: _isRoleConfig && !resetAll ? _notifyMode : null,
       );
       if (ok && mounted) {
         Navigator.of(context).pop(true);
       } else if (mounted) {
-        setState(() => _error = widget.controller.error ?? 'Failed to save instructions.');
+        setState(
+          () => _error =
+              widget.controller.error ?? 'Failed to save role configuration.',
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -260,43 +460,330 @@ class _WorkerTypeBehaviorDialogState extends State<_WorkerTypeBehaviorDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final providers =
+        widget.controller.providersCatalog?.providers ??
+        const <ProviderSummary>[];
+    final models =
+        (widget.controller.providersCatalog?.models ?? const <ModelItem>[])
+            .where((m) => _provider == null || m.provider == _provider)
+            .toList(growable: false);
+
     return FormDialog(
-      title: '${widget.title} behavior',
+      title: _isRoleConfig
+          ? 'Configure ${widget.title} role'
+          : '${widget.title} behavior',
       subtitle: widget.workerType == 'orchestrator'
           ? '.meerai/prompts/orchestrator.md'
           : (widget.isBuiltin
-                ? '.meerai/prompts/workers/${widget.workerType}.md'
-                : '.meerai/agents/${widget.workerType}.md'),
-      icon: Icons.psychology_outlined,
-      maxWidth: 560,
-      body: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_error != null) ...[
-            AppBanner(tone: AppTone.destructive, message: _error!),
-            const SizedBox(height: AppSpacing.sm),
-          ],
-          Text(
-            'Default instructions applied whenever this role runs in this workspace.',
-            style: AppTypography.bodySecondary(colors.mutedForeground),
+                ? '.meerai/workspace.jsonc · .meerai/prompts/workers/${widget.workerType}.md'
+                : '.meerai/workspace.jsonc · .meerai/agents/${widget.workerType}.md'),
+      icon: Icons.tune_outlined,
+      maxWidth: _isRoleConfig ? 620 : 560,
+      body: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 540),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_error != null) ...[
+                AppBanner(tone: AppTone.destructive, message: _error!),
+                const SizedBox(height: AppSpacing.sm),
+              ],
+              if (_isRoleConfig) ...[
+                Text(
+                  'PERMISSIONS & AUTONOMY',
+                  style: AppTypography.sectionLabelStyle(
+                    colors.mutedForeground,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Tool profile',
+                        child: Select<String>(
+                          value: _toolProfile,
+                          options: const [
+                            SelectOption(value: 'full', label: 'Full access'),
+                            SelectOption(value: 'content', label: 'Content'),
+                            SelectOption(value: 'support', label: 'Support'),
+                            SelectOption(value: 'readonly', label: 'Read-only'),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) {
+                              setState(() => _toolProfile = next);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Field(
+                        label: 'Approval mode',
+                        child: Select<String>(
+                          value: _approvalMode,
+                          options: const [
+                            SelectOption(value: 'ask', label: 'Ask'),
+                            SelectOption(value: 'auto', label: 'Auto'),
+                            SelectOption(value: 'plan', label: 'Plan'),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) {
+                              setState(() => _approvalMode = next);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Workspace isolation',
+                        child: Select<String>(
+                          value: _isolation,
+                          options: const [
+                            SelectOption(
+                              value: 'shared_lock',
+                              label: 'Shared lock',
+                            ),
+                            SelectOption(
+                              value: 'git_worktree',
+                              label: 'Git worktree',
+                            ),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) {
+                              setState(() => _isolation = next);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Field(
+                        label: 'Notify manager',
+                        child: Select<String>(
+                          value: _notifyMode,
+                          options: const [
+                            SelectOption(value: 'always', label: 'Always'),
+                            SelectOption(
+                              value: 'on_exception',
+                              label: 'On exception',
+                            ),
+                            SelectOption(value: 'never', label: 'Never'),
+                          ],
+                          onChanged: (next) {
+                            if (next != null) {
+                              setState(() => _notifyMode = next);
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                Text(
+                  'MODEL & SAMPLING',
+                  style: AppTypography.sectionLabelStyle(
+                    colors.mutedForeground,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Provider override',
+                        child: Select<String>(
+                          value: _provider ?? '',
+                          options: [
+                            const SelectOption(
+                              value: '',
+                              label: 'Workspace default',
+                            ),
+                            for (final p in providers)
+                              SelectOption(
+                                value: p.id,
+                                label: p.displayName,
+                                leading: ProviderStatusDot(
+                                  configured: p.configured,
+                                ),
+                              ),
+                          ],
+                          onChanged: (next) => setState(() {
+                            _provider = (next == null || next.isEmpty)
+                                ? null
+                                : next;
+                            _model = null;
+                          }),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Field(
+                        label: 'Model override',
+                        child: Select<String>(
+                          value: _model ?? '',
+                          options: [
+                            const SelectOption(
+                              value: '',
+                              label: 'Workspace default',
+                            ),
+                            for (final m in models)
+                              SelectOption(value: m.id, label: m.displayName),
+                          ],
+                          onChanged: (next) => setState(() {
+                            _model = (next == null || next.isEmpty)
+                                ? null
+                                : next;
+                          }),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Reasoning effort',
+                        child: Select<String>(
+                          value: _effort ?? '',
+                          options: const [
+                            SelectOption(value: '', label: 'Default'),
+                            SelectOption(value: 'low', label: 'Low'),
+                            SelectOption(value: 'medium', label: 'Medium'),
+                            SelectOption(value: 'high', label: 'High'),
+                            SelectOption(
+                              value: 'extrahigh',
+                              label: 'Extra High',
+                            ),
+                            SelectOption(value: 'max', label: 'Max'),
+                          ],
+                          onChanged: (next) => setState(() {
+                            _effort = (next == null || next.isEmpty)
+                                ? null
+                                : next;
+                          }),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Field(
+                        label: 'Temperature',
+                        child: TextField(
+                          controller: _tempCtrl,
+                          style: AppTypography.monoStyle(13.0),
+                          decoration: const InputDecoration(
+                            hintText: 'Auto (0.0–2.0)',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.lg),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'INSTRUCTIONS',
+                        style: AppTypography.sectionLabelStyle(
+                          colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('worker-type-write-ai-btn'),
+                      style: AppButtonStyles.compactText(context),
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              final generated =
+                                  await showGenerateWorkerInstructionsDialog(
+                                    context,
+                                    controller: widget.controller,
+                                    roleLabel: widget.title,
+                                    workerRole: widget.workerType,
+                                    existingInstructions: _ctrl.text,
+                                    provider: _provider,
+                                    model: _model,
+                                  );
+                              if (generated != null && mounted) {
+                                setState(() => _ctrl.text = generated);
+                              }
+                            },
+                      icon: const Icon(Icons.auto_fix_high_outlined, size: 14),
+                      label: const Text('Write with AI'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xs),
+              ] else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Default instructions applied whenever this role runs in this workspace.',
+                        style: AppTypography.bodySecondary(
+                          colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('worker-type-write-ai-btn'),
+                      style: AppButtonStyles.compactText(context),
+                      onPressed: _saving
+                          ? null
+                          : () async {
+                              final generated =
+                                  await showGenerateWorkerInstructionsDialog(
+                                    context,
+                                    controller: widget.controller,
+                                    roleLabel: widget.title,
+                                    workerRole: widget.workerType,
+                                    existingInstructions: _ctrl.text,
+                                  );
+                              if (generated != null && mounted) {
+                                setState(() => _ctrl.text = generated);
+                              }
+                            },
+                      icon: const Icon(Icons.auto_fix_high_outlined, size: 14),
+                      label: const Text('Write with AI'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.md),
+              ],
+              TextField(
+                key: const Key('worker-type-instructions-input'),
+                controller: _ctrl,
+                minLines: 6,
+                maxLines: 12,
+                style: AppTypography.monoStyle(13.5),
+                decoration: const InputDecoration(
+                  hintText: 'Define role behavior, constraints, and style…',
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: AppSpacing.md),
-          TextField(
-            key: const Key('worker-type-instructions-input'),
-            controller: _ctrl,
-            minLines: 8,
-            maxLines: 14,
-            style: AppTypography.monoStyle(13.5),
-            decoration: const InputDecoration(
-              hintText: 'Define role behavior, constraints, and style…',
-            ),
-          ),
-        ],
+        ),
       ),
       footerLeading: widget.isBuiltin
           ? TextButton(
-              onPressed: _saving ? null : () => _save(null),
+              onPressed: _saving ? null : () => _save(null, resetAll: true),
               child: const Text('Reset default'),
             )
           : null,
@@ -322,19 +809,14 @@ Future<bool> showEditHubMemoryDialog(
 }) async {
   final saved = await showDialog<bool>(
     context: context,
-    builder: (_) => _EditHubMemoryDialog(
-      controller: controller,
-      memory: memory,
-    ),
+    builder: (_) =>
+        _EditHubMemoryDialog(controller: controller, memory: memory),
   );
   return saved == true;
 }
 
 class _EditHubMemoryDialog extends StatefulWidget {
-  const _EditHubMemoryDialog({
-    required this.controller,
-    required this.memory,
-  });
+  const _EditHubMemoryDialog({required this.controller, required this.memory});
 
   final HubController controller;
   final HubMemory memory;
@@ -383,7 +865,9 @@ class _EditHubMemoryDialogState extends State<_EditHubMemoryDialog> {
       if (ok && mounted) {
         Navigator.of(context).pop(true);
       } else if (mounted) {
-        setState(() => _error = widget.controller.error ?? 'Failed to update note.');
+        setState(
+          () => _error = widget.controller.error ?? 'Failed to update note.',
+        );
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -551,7 +1035,10 @@ class _CreateWorkspaceWizardDialogState
     setState(() {
       _pathCtrl.text = picked;
       if (_nameCtrl.text.trim().isEmpty) {
-        final parts = picked.split(RegExp(r'[/\\]')).where((p) => p.isNotEmpty).toList();
+        final parts = picked
+            .split(RegExp(r'[/\\]'))
+            .where((p) => p.isNotEmpty)
+            .toList();
         if (parts.isNotEmpty) _nameCtrl.text = parts.last;
       }
     });
@@ -700,8 +1187,7 @@ class _CreateWorkspaceWizardDialogState
             minLines: 3,
             maxLines: 6,
             decoration: const InputDecoration(
-              hintText:
-                  'Tell your Assistant what this workspace is for and how it should help…',
+              hintText: 'Tell your Assistant what this workspace is for and how it should help…',
             ),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -760,10 +1246,7 @@ class _CreateWorkspaceWizardDialogState
                           hint: 'Provider',
                           options: [
                             for (final p in providers)
-                              SelectOption(
-                                value: p.id,
-                                label: p.displayName,
-                              ),
+                              SelectOption(value: p.id, label: p.displayName),
                           ],
                           onChanged: (next) {
                             final nextModel = widget
@@ -787,10 +1270,7 @@ class _CreateWorkspaceWizardDialogState
                           hint: 'Model',
                           options: [
                             for (final m in models)
-                              SelectOption(
-                                value: m.id,
-                                label: m.displayName,
-                              ),
+                              SelectOption(value: m.id, label: m.displayName),
                           ],
                           onChanged: (next) => setState(() => _model = next),
                         ),

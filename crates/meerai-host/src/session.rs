@@ -291,11 +291,29 @@ pub struct HostCustomProviderOutcome {
     pub reload: Option<HostReloadOutcome>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SamplingFieldPatch<T> {
+    #[default]
+    Unchanged,
+    Set(T),
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HostDefaultSamplingUpdate {
+    pub effort: SamplingFieldPatch<meerai_common::settings::EffortLevel>,
+    pub temperature: SamplingFieldPatch<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostProvidersSnapshot {
     pub default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<meerai_common::settings::EffortLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
     pub providers: Vec<HostProviderItem>,
     pub models: Vec<HostModelItem>,
     pub recent_models: HashMap<String, Vec<String>>,
@@ -729,6 +747,14 @@ pub trait SessionOpener: Send + Sync {
         _model_id: &str,
     ) -> Result<ResolvedModelSelection> {
         anyhow::bail!("model switching is not supported by this client")
+    }
+
+    async fn confirm_model_selection(&self, _provider_id: &str, _model_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn set_default_sampling(&self, _update: HostDefaultSamplingUpdate) -> Result<()> {
+        anyhow::bail!("updating default sampling is not supported by this client")
     }
 
     async fn resolve_agent_application(

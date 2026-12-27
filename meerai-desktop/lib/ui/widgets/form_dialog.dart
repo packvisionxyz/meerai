@@ -89,9 +89,7 @@ class FormDialog extends StatelessWidget {
                         children: [
                           Text(
                             title,
-                            style: AppTypography.dialogTitle(
-                              colors.foreground,
-                            ),
+                            style: AppTypography.dialogTitle(colors.foreground),
                           ),
                           if (subtitle != null && subtitle!.isNotEmpty) ...[
                             const SizedBox(height: 2),
@@ -239,8 +237,7 @@ class _TextPromptDialog extends StatefulWidget {
   final double maxWidth;
 
   @override
-  State<_TextPromptDialog> createState() =>
-      _TextPromptDialogState();
+  State<_TextPromptDialog> createState() => _TextPromptDialogState();
 }
 
 class _TextPromptDialogState extends State<_TextPromptDialog> {

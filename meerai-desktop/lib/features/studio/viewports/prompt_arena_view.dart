@@ -117,8 +117,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
       if (targetModels.isEmpty) {
         if (mounted) {
           setState(
-            () => _error =
-                'No configured Studio models found. Add a provider in Studio AI Providers first.',
+            () => _error = 'No configured Studio models found. Add a provider in Studio AI Providers first.',
           );
         }
         return;
@@ -181,9 +180,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
               width: 110,
               child: TextField(
                 controller: _budgetCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'Max USD',
-                ),
+                decoration: const InputDecoration(hintText: 'Max USD'),
               ),
             ),
             const SizedBox(width: 8),
@@ -205,7 +202,9 @@ class _PromptArenaViewState extends State<PromptArenaView> {
             OutlinedButton(
               key: const Key('ai-arena-codegen-btn'),
               style: AppButtonStyles.fieldOutlined(context),
-              onPressed: widget.client == null ? null : () => unawaited(_previewSdk()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_previewSdk()),
               child: const Text('Export SDK'),
             ),
             const SizedBox(width: 6),
@@ -231,7 +230,10 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                     controller: _promptCtrl,
                     maxLines: null,
                     expands: true,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12.5,
+                    ),
                     decoration: const InputDecoration(
                       labelText: '.prompt.yaml',
                       border: OutlineInputBorder(),
@@ -282,7 +284,10 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                   child: SingleChildScrollView(
                     child: SelectableText(
                       _sdkCode!,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12.5,
+                      ),
                     ),
                   ),
                 )
@@ -290,7 +295,10 @@ class _PromptArenaViewState extends State<PromptArenaView> {
               ? Center(
                   child: Text(
                     'Run Arena to compare outputs, TTFT, tokens, cache reads, and USD cost.',
-                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: colors.mutedForeground,
+                    ),
                   ),
                 )
               : Row(

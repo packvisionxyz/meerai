@@ -160,7 +160,8 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
         _remoteUrlController.text = widget.remoteUrlDraft!;
       }
       _remoteUrlDirty =
-          widget.remoteUrlDraft!.trim() != (widget.remoteServerUrl ?? '').trim();
+          widget.remoteUrlDraft!.trim() !=
+          (widget.remoteServerUrl ?? '').trim();
     } else if (!_remoteUrlFocus.hasFocus &&
         oldWidget.remoteServerUrl != widget.remoteServerUrl &&
         !_remoteUrlDirty) {
@@ -263,8 +264,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     final normalized = ServerConfig.normalizePublicOrigin(raw);
     if (normalized == null || !normalized.startsWith('https://')) {
       setState(() {
-        _corsError =
-            'CORS origin must be an exact https:// origin without path or query.';
+        _corsError = 'CORS origin must be an exact https:// origin without path or query.';
       });
       return;
     }
@@ -386,8 +386,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
       final confirmed = await showConfirmDialog(
         context,
         title: 'Regenerate operator password?',
-        message:
-            'The current operator password will be replaced. Existing sessions using the old password will need to sign in again.',
+        message: 'The current operator password will be replaced. Existing sessions using the old password will need to sign in again.',
         confirmLabel: 'Regenerate',
       );
       if (!confirmed || !mounted) return;
@@ -434,8 +433,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Clear operator password?',
-      message:
-          'The stored operator password will be removed from this device.',
+      message: 'The stored operator password will be removed from this device.',
       confirmLabel: 'Clear Password',
     );
     if (!confirmed || !mounted) return;
@@ -513,7 +511,9 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                           13.5,
                           color: colors.foreground,
                         ),
-                        decoration: const InputDecoration(hintText: '127.0.0.1'),
+                        decoration: const InputDecoration(
+                          hintText: '127.0.0.1',
+                        ),
                         onChanged: (raw) {
                           final trimmed = raw.trim();
                           widget.onChanged(
@@ -665,9 +665,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       ? 'Keychain stored'
                       : 'Session memory')
                 : 'No password',
-            tone: secretStatus.configured
-                ? AppTone.success
-                : AppTone.warning,
+            tone: secretStatus.configured ? AppTone.success : AppTone.warning,
           ),
           children: [
             Padding(
@@ -691,7 +689,9 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       onChanged: (mode) {
                         if (mode == null) return;
                         widget.onChanged(
-                          config.copyWith(auth: config.auth.copyWith(mode: mode)),
+                          config.copyWith(
+                            auth: config.auth.copyWith(mode: mode),
+                          ),
                         );
                       },
                     ),
@@ -761,8 +761,9 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       ),
                       OutlinedButton(
                         style: AppButtonStyles.toolbarDestructive(context),
-                        onPressed:
-                            secretStatus.configured ? _clearSecret : null,
+                        onPressed: secretStatus.configured
+                            ? _clearSecret
+                            : null,
                         child: const Text('Clear'),
                       ),
                     ],
@@ -932,10 +933,7 @@ class _SetOperatorPasswordDialogState
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Save'),
-        ),
+        FilledButton(onPressed: _submit, child: const Text('Save')),
       ],
     );
   }

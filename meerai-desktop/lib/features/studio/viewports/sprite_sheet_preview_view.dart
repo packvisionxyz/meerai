@@ -296,12 +296,7 @@ class _SpriteSheetPreviewViewState extends State<SpriteSheetPreviewView> {
         frame.image.dispose();
         return;
       }
-      _replaceImage(
-        frame.image,
-        relPath: relPath,
-        error: null,
-        loading: false,
-      );
+      _replaceImage(frame.image, relPath: relPath, error: null, loading: false);
     } catch (err) {
       if (seq != _loadSeq || !mounted) return;
       _replaceImage(
@@ -384,10 +379,7 @@ class _SpriteSheetPreviewViewState extends State<SpriteSheetPreviewView> {
                 key: const Key('sprite-play-toggle'),
                 style: AppButtonStyles.compactOutlined(context),
                 onPressed: activeIndices.length <= 1 ? null : _togglePlaying,
-                icon: Icon(
-                  _playing ? Icons.pause : Icons.play_arrow,
-                  size: 14,
-                ),
+                icon: Icon(_playing ? Icons.pause : Icons.play_arrow, size: 14),
                 label: Text(_playing ? 'Pause' : 'Play'),
               ),
               if (_sheet.tags.isNotEmpty)
@@ -420,7 +412,8 @@ class _SpriteSheetPreviewViewState extends State<SpriteSheetPreviewView> {
                   color: colors.mutedForeground,
                 ),
               ),
-              if ((_synthesizedSourceRelPath ?? _resolvedImageRelPath) != null &&
+              if ((_synthesizedSourceRelPath ?? _resolvedImageRelPath) !=
+                      null &&
                   widget.onOpenMemberFile != null)
                 OutlinedButton.icon(
                   style: AppButtonStyles.compactOutlined(context),
@@ -747,10 +740,7 @@ class _SpriteFramePainter extends CustomPainter {
     if (image == null || frame.width <= 0 || frame.height <= 0) {
       final ink = isDark ? Colors.white : const Color(0xFF141417);
       final box = (Offset.zero & size).deflate(10);
-      canvas.drawRect(
-        box,
-        Paint()..color = ink.withValues(alpha: 0.06),
-      );
+      canvas.drawRect(box, Paint()..color = ink.withValues(alpha: 0.06));
       canvas.drawRect(
         box,
         Paint()
@@ -774,10 +764,7 @@ class _SpriteFramePainter extends CustomPainter {
       )..layout(maxWidth: math.max(1.0, box.width - 12));
       tp.paint(
         canvas,
-        Offset(
-          (size.width - tp.width) / 2,
-          (size.height - tp.height) / 2,
-        ),
+        Offset((size.width - tp.width) / 2, (size.height - tp.height) / 2),
       );
       return;
     }

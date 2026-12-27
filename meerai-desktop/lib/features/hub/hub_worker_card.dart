@@ -63,10 +63,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
     super.didUpdateWidget(oldWidget);
     final oldSid = oldWidget.run?.sessionId;
     final newSid = widget.run?.sessionId;
-    if (_expanded &&
-        newSid != null &&
-        newSid.isNotEmpty &&
-        newSid != oldSid) {
+    if (_expanded && newSid != null && newSid.isNotEmpty && newSid != oldSid) {
       widget.controller.loadWorkerTranscript(newSid);
     }
   }
@@ -174,8 +171,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
           SelectionContainer.disabled(
             child: TapSurface(
               key: Key('worker-card-toggle-${worker.id}'),
-              borderRadius:
-                  widget.flat ? AppRadii.radiusSm : BorderRadius.zero,
+              borderRadius: widget.flat ? AppRadii.radiusSm : BorderRadius.zero,
               onTap: _toggleExpanded,
               child: Padding(
                 padding: EdgeInsets.symmetric(
@@ -238,11 +234,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    StatusBadge(
-                      label: statusLabel,
-                      tone: tone,
-                      pulse: pulse,
-                    ),
+                    StatusBadge(label: statusLabel, tone: tone, pulse: pulse),
                     if (!worker.isTerminated &&
                         run != null &&
                         run.isActive) ...[
@@ -368,10 +360,8 @@ class _WorkerTranscriptLine extends StatelessWidget {
     return MarkdownView(
       source: entry.text,
       bridge: bridge,
-      textStyle: AppTypography.proseStyle(colors.foreground).copyWith(
-        fontSize: 13.5,
-      ),
+      textStyle: AppTypography.proseStyle(colors.foreground)
+          .copyWith(fontSize: 13.5),
     );
   }
 }
-

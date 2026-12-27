@@ -336,8 +336,7 @@ class _RichHubApi extends HubApiClient {
     HubThreadSummary(
       sessionId: 'thr-1',
       agentId: 'orch-1',
-      title:
-          'what is hub-connector_send and can you build extensions for telegram connection?',
+      title: 'what is hub-connector_send and can you build extensions for telegram connection?',
       provider: 'openkodo',
       model: 'deepseek-v4.1-flash-1214',
       updatedAtMs: 1798040000000,
@@ -356,34 +355,30 @@ class _RichHubApi extends HubApiClient {
     HubTask(
       id: 'task-1',
       workspace: '/workspace/packvision',
-      title:
-          '[P1-7] Build PackVision OAuth MCP and internal Facebook Bot (no Zalo atm)',
-      goal:
-          'Connect product DB, Agent first_label_scan_at telemetry, billing expiry, and support inbox to PackVision-support; configure Zalo OA/ZNS templates for 24h/48h activation and 72h grace-period nudges.',
+      title: '[P1-7] Build PackVision OAuth MCP and internal Facebook Bot (no Zalo atm)',
+      goal: 'Connect product DB, Agent first_label_scan_at telemetry, billing expiry, and support inbox to PackVision-support; configure Zalo OA/ZNS templates for 24h/48h activation and 72h grace-period nudges.',
       status: 'open',
     ),
     HubTask(
       id: 'task-2',
       workspace: '/workspace/packvision',
       title: '[P1-2] Meta Business verification, App Review, and System User token',
-      goal:
-          'Complete Meta Business verification, submit App Review for pages_manage_posts, pages_read_engagement, leads_retrieval, and store System User token in workspace secrets.',
+      goal: 'Complete Meta Business verification, submit App Review for pages_manage_posts, pages_read_engagement, leads_retrieval, and store System User token in workspace secrets.',
       status: 'open',
     ),
     HubTask(
       id: 'task-3',
       workspace: '/workspace/packvision',
-      title: '[P1-5] Implement Meta Pixel + Conversions API and CRM fbclid join',
-      goal:
-          'Deploy Meta Pixel + server-side Conversions API (Lead, CompleteRegistration, StartTrial, Purchase) with shared event_id deduplication and fbclid capture into CRM/GA4.',
+      title:
+          '[P1-5] Implement Meta Pixel + Conversions API and CRM fbclid join',
+      goal: 'Deploy Meta Pixel + server-side Conversions API (Lead, CompleteRegistration, StartTrial, Purchase) with shared event_id deduplication and fbclid capture into CRM/GA4.',
       status: 'done',
     ),
     HubTask(
       id: 'task-4',
       workspace: '/workspace/packvision',
       title: '[P1-1] Confirm live pricing, ARPU, and \$50/mo lean allocation',
-      goal:
-          'Confirm launch tier pricing and verify lean ad spend guardrails before enabling daily campaign sync.',
+      goal: 'Confirm launch tier pricing and verify lean ad spend guardrails before enabling daily campaign sync.',
       status: 'done',
     ),
   ];
@@ -395,8 +390,7 @@ class _RichHubApi extends HubApiClient {
       workspace: '/workspace/packvision',
       kind: 'cron',
       spec: '0 8 * * 1',
-      prompt:
-          'Run weekly PackVision content batch: read docs/growth/operations-plan.md section 5 and content/voice-guide.md, then draft 5 single-pillar Vietnamese Reel scripts.',
+      prompt: 'Run weekly PackVision content batch: read docs/growth/operations-plan.md section 5 and content/voice-guide.md, then draft 5 single-pillar Vietnamese Reel scripts.',
       enabled: true,
     ),
     HubTrigger(
@@ -405,8 +399,7 @@ class _RichHubApi extends HubApiClient {
       workspace: '/workspace/packvision',
       kind: 'cron',
       spec: '0 * * * *',
-      prompt:
-          'Run PackVision support triage: query live telemetry via packvision MCP tools and update reports/support/YYYY-MM-DD.md with CRITICAL issues first.',
+      prompt: 'Run PackVision support triage: query live telemetry via packvision MCP tools and update reports/support/YYYY-MM-DD.md with CRITICAL issues first.',
       enabled: true,
     ),
     HubTrigger(
@@ -415,8 +408,7 @@ class _RichHubApi extends HubApiClient {
       workspace: '/workspace/packvision',
       kind: 'cron',
       spec: '0 7 * * *',
-      prompt:
-          'Run daily PackVision ads and funnel audit (read-only): pull 7-day Meta Marketing API insights and actual trial/activation counts.',
+      prompt: 'Run daily PackVision ads and funnel audit (read-only): pull 7-day Meta Marketing API insights and actual trial/activation counts.',
       enabled: false,
     ),
   ];
@@ -427,8 +419,7 @@ class _RichHubApi extends HubApiClient {
       projectRoot: '/workspace/packvision',
       scope: 'workspace',
       kind: 'notice',
-      title:
-          'Support triage 2026-12-19 17:00 UTC: 2 zero-scan trials need a human decision',
+      title: 'Support triage 2026-12-19 17:00 UTC: 2 zero-scan trials need a human decision',
       body:
           'Hub restart at 2026-12-20 00:22 UTC interrupted support run 1c3249123b33e16e325dd46c1d50b463 (started 17:00 UTC 12-19). Its report write had already landed: reports/support/2026-12-19.md (mtime 00:02:44), committed as 6b98dfd.\n\n'
           'Live MCP re-check at 2026-12-20 00:22 UTC (get_trial_activation_queue): under_24h=0, 24h_to_48h=1, over_48h=1, total=2.\n'
@@ -444,8 +435,7 @@ class _RichHubApi extends HubApiClient {
       kind: 'progress',
       title:
           'PackVision support triage baseline and telemetry endpoints verified',
-      body:
-          'All read-only MCP telemetry queries returned 200 OK. Keep hourly triage focused on newly crossed 24h/48h activation thresholds.',
+      body: 'All read-only MCP telemetry queries returned 200 OK. Keep hourly triage focused on newly crossed 24h/48h activation thresholds.',
     ),
   ];
 
@@ -583,10 +573,7 @@ class _RichHubApi extends HubApiClient {
       model: 'deepseek-v4.1-flash-1214',
       effort: 'high',
       temperature: 0.2,
-      context: {
-        'contextWindowTokens': 128000,
-        'estimatedTotalTokens': 54200,
-      },
+      context: {'contextWindowTokens': 128000, 'estimatedTotalTokens': 54200},
       metrics: AgentTurnMetrics(
         turnCount: 4,
         toolCalls: 6,
@@ -600,14 +587,12 @@ class _RichHubApi extends HubApiClient {
         HubTranscriptEntry(
           type: 'user',
           id: 'u1',
-          text:
-              'what is hub-connector_send and can you build extensions for telegram connection? if you can what should you build?',
+          text: 'what is hub-connector_send and can you build extensions for telegram connection? if you can what should you build?',
         ),
         HubTranscriptEntry(
           type: 'assistant',
           id: 'r1',
-          reasoning:
-              'Checking the staged git diff and local git identity before committing the connector helper changes.',
+          reasoning: 'Checking the staged git diff and local git identity before committing the connector helper changes.',
         ),
         HubTranscriptEntry(
           type: 'toolCall',
@@ -650,8 +635,7 @@ class _RichHubApi extends HubApiClient {
           type: 'toolCall',
           id: 't5',
           name: 'shell',
-          args:
-              '{"command":"git config --list --show-origin | grep -iE \'user\\\\.|author\'"}',
+          args: '{"command":"git config --list --show-origin | grep -iE \'user\\\\.|author\'"}',
           status: 'ok',
           output: 'file:.git/config user.name=PackVision Bot',
         ),
@@ -756,8 +740,7 @@ class _RichAgentApi extends AgentApiClient {
         type: 'user',
         id: 'au1',
         turnId: 't-1',
-        text:
-            'Add a typed select widget matching the 36px TextField height and remove the pinned prompt header.',
+        text: 'Add a typed select widget matching the 36px TextField height and remove the pinned prompt header.',
       ),
       AgentTranscriptEntry(
         type: 'assistant',
@@ -1097,7 +1080,9 @@ void main() {
     await tester.tap(find.byKey(const Key('launcher-open-diff')));
     await _settle(tester, 300);
     await tester.tap(
-      find.byKey(const Key('diff-file-meerai-desktop/lib/theme/app_theme.dart')),
+      find.byKey(
+        const Key('diff-file-meerai-desktop/lib/theme/app_theme.dart'),
+      ),
     );
     await _settle(tester, 350);
     await _capture(
@@ -1131,12 +1116,7 @@ void main() {
 
     await tester.tap(find.byKey(const Key('shell-search-button')));
     await _settle(tester, 300);
-    await _capture(
-      tester,
-      rootKey,
-      screenshotDir,
-      '06b_hub_search_dark.png',
-    );
+    await _capture(tester, rootKey, screenshotDir, '06b_hub_search_dark.png');
     await tester.tap(find.byIcon(Icons.close).first);
     await _settle(tester, 250);
 

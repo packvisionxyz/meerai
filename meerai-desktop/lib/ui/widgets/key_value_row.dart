@@ -26,9 +26,7 @@ class KeyValueRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 7),
       decoration: showDivider
           ? BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: colors.hairline),
-              ),
+              border: Border(bottom: BorderSide(color: colors.hairline)),
             )
           : null,
       child: Row(
@@ -38,10 +36,7 @@ class KeyValueRow extends StatelessWidget {
             width: labelWidth,
             child: Text(
               label,
-              style: TextStyle(
-                fontSize: 13.5,
-                color: colors.mutedForeground,
-              ),
+              style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
             ),
           ),
           Expanded(

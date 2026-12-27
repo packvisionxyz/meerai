@@ -13,10 +13,7 @@ class ComposerDraft {
 
   bool get isEmpty => value.text.isEmpty && attachments.isEmpty;
 
-  ComposerDraft copyWith({
-    TextEditingValue? value,
-    List<String>? attachments,
-  }) {
+  ComposerDraft copyWith({TextEditingValue? value, List<String>? attachments}) {
     return ComposerDraft(
       value: value ?? this.value,
       attachments: attachments ?? this.attachments,
@@ -54,7 +51,9 @@ class ComposerDraftStore {
 
   void saveAttachments(String key, List<String> attachments) {
     final current = _drafts[key] ?? const ComposerDraft();
-    final next = current.copyWith(attachments: List<String>.unmodifiable(attachments));
+    final next = current.copyWith(
+      attachments: List<String>.unmodifiable(attachments),
+    );
     if (next.isEmpty) {
       _drafts.remove(key);
     } else {
@@ -163,9 +162,11 @@ class ComposerDraftBinding {
         ? _store.attachmentsFor(nextKey)
         : const <String>[];
     _activeKey = nextKey;
-    final hasPrev = prevValue.text.isNotEmpty ||
+    final hasPrev =
+        prevValue.text.isNotEmpty ||
         (trackAttachments && prevAttachments.isNotEmpty);
-    final hasNext = existingNext.text.isNotEmpty ||
+    final hasNext =
+        existingNext.text.isNotEmpty ||
         (trackAttachments && existingAttachments.isNotEmpty);
     final canMigrate =
         (bootstrapKey != null && prevKey == bootstrapKey) ||

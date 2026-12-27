@@ -144,6 +144,10 @@ const QA_RELEASE_AUDIT: &str = include_str!("../skills/studio-qa-release/code-au
 const QA_RELEASE_METRICS: &str =
     include_str!("../skills/studio-qa-release/release-gates-and-metrics.md");
 
+const CR_DELIVERY_SKILL: &str = include_str!("../skills/studio-cr-delivery/SKILL.md");
+const CR_DELIVERY_CHECKLIST: &str =
+    include_str!("../skills/studio-cr-delivery/delivery-checklist.md");
+
 struct BuiltinStudioSkillSpec {
     id: &'static str,
     description: &'static str,
@@ -418,6 +422,13 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
             ("release-gates-and-metrics.md", QA_RELEASE_METRICS),
         ],
     },
+    BuiltinStudioSkillSpec {
+        id: "studio-cr-delivery",
+        description: "End-to-end CR delivery, entrypoint wiring, scope hygiene, pre-handoff self-verification, and structured handoffs.",
+        modules: &[],
+        body: CR_DELIVERY_SKILL,
+        files: &[("delivery-checklist.md", CR_DELIVERY_CHECKLIST)],
+    },
 ];
 
 fn build_skill(spec: &BuiltinStudioSkillSpec) -> SkillDefinition {
@@ -464,7 +475,9 @@ pub(crate) fn builtin_studio_skills_for_pack_and_modules(
     STUDIO_SKILL_SPECS
         .iter()
         .filter(|spec| {
-            let module_ok = modules.is_empty() || spec.modules.iter().any(|m| modules.contains(m));
+            let module_ok = modules.is_empty()
+                || spec.modules.is_empty()
+                || spec.modules.iter().any(|m| modules.contains(m));
             let pack_ok = modules.is_empty() || skill_matches_pack(spec.id, pack_id);
             module_ok && pack_ok
         })
@@ -801,7 +814,7 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 27);
+        assert_eq!(skills.len(), 28);
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
             assert!(skill.model_invocable);

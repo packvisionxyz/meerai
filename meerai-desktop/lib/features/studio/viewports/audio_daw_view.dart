@@ -45,7 +45,9 @@ class _AudioDawViewState extends State<AudioDawView> {
   @override
   void initState() {
     super.initState();
-    _dawCtrl = TextEditingController(text: widget.initialContent ?? _defaultDaw);
+    _dawCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultDaw,
+    );
     _bounce = widget.initialBounce;
     _dawCtrl.addListener(_onDawChanged);
   }
@@ -82,7 +84,10 @@ class _AudioDawViewState extends State<AudioDawView> {
     }
   }
 
-  void _updateTrack(int index, void Function(Map<String, dynamic> track) mutate) {
+  void _updateTrack(
+    int index,
+    void Function(Map<String, dynamic> track) mutate,
+  ) {
     final doc = _parseDaw();
     if (doc == null) return;
     final tracks = doc['tracks'];
@@ -163,7 +168,9 @@ class _AudioDawViewState extends State<AudioDawView> {
             ),
             OutlinedButton(
               key: const Key('audio-transcript-cut-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_applyCut()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_applyCut()),
               child: const Text('Transcript Cut'),
             ),
             FilledButton(
@@ -217,10 +224,14 @@ class _AudioDawViewState extends State<AudioDawView> {
                       i,
                       (t) => t['solo'] = !(t['solo'] as bool? ?? false),
                     ),
-                    onGainChanged: (v) =>
-                        _updateTrack(i, (t) => t['gain_db'] = (v * 10).round() / 10),
-                    onPanChanged: (v) =>
-                        _updateTrack(i, (t) => t['pan'] = (v * 100).round() / 100),
+                    onGainChanged: (v) => _updateTrack(
+                      i,
+                      (t) => t['gain_db'] = (v * 10).round() / 10,
+                    ),
+                    onPanChanged: (v) => _updateTrack(
+                      i,
+                      (t) => t['pan'] = (v * 100).round() / 100,
+                    ),
                   ),
               ],
             ),
@@ -297,7 +308,10 @@ class _AudioDawViewState extends State<AudioDawView> {
                     maxLines: null,
                     expands: true,
                     textAlignVertical: TextAlignVertical.top,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12.5,
+                    ),
                     decoration: const InputDecoration(
                       labelText: '.daw.json',
                       border: OutlineInputBorder(),
@@ -333,10 +347,14 @@ class _TrackStripRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final name = track['name']?.toString() ?? track['id']?.toString() ?? 'Track';
+    final name =
+        track['name']?.toString() ?? track['id']?.toString() ?? 'Track';
     final muted = track['muted'] as bool? ?? false;
     final solo = track['solo'] as bool? ?? false;
-    final gain = ((track['gain_db'] as num?)?.toDouble() ?? 0.0).clamp(-24.0, 12.0);
+    final gain = ((track['gain_db'] as num?)?.toDouble() ?? 0.0).clamp(
+      -24.0,
+      12.0,
+    );
     final pan = ((track['pan'] as num?)?.toDouble() ?? 0.0).clamp(-1.0, 1.0);
     final dspNodes = (track['dsp_nodes'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
@@ -374,7 +392,9 @@ class _TrackStripRow extends StatelessWidget {
             style: TextButton.styleFrom(
               minimumSize: const Size(26, 26),
               padding: EdgeInsets.zero,
-              backgroundColor: solo ? colors.primary.withValues(alpha: 0.2) : null,
+              backgroundColor: solo
+                  ? colors.primary.withValues(alpha: 0.2)
+                  : null,
             ),
             onPressed: onToggleSolo,
             child: Text(
@@ -387,12 +407,23 @@ class _TrackStripRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text('Gain ${gain.toStringAsFixed(1)}dB', style: const TextStyle(fontSize: 12.5)),
+          Text(
+            'Gain ${gain.toStringAsFixed(1)}dB',
+            style: const TextStyle(fontSize: 12.5),
+          ),
           SizedBox(
             width: 96,
-            child: Slider(value: gain, min: -24, max: 12, onChanged: onGainChanged),
+            child: Slider(
+              value: gain,
+              min: -24,
+              max: 12,
+              onChanged: onGainChanged,
+            ),
           ),
-          Text('Pan ${pan.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12.5)),
+          Text(
+            'Pan ${pan.toStringAsFixed(1)}',
+            style: const TextStyle(fontSize: 12.5),
+          ),
           SizedBox(
             width: 72,
             child: Slider(value: pan, min: -1, max: 1, onChanged: onPanChanged),

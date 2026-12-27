@@ -174,14 +174,13 @@ class _TapSurfaceState extends State<TapSurface> {
             },
           ),
         },
-        child: useBleed
+        child: useBleed || !_focused
             ? surface
             : DecoratedBox(
+                position: DecorationPosition.foreground,
                 decoration: BoxDecoration(
                   borderRadius: widget.focusRingRadius ?? radius,
-                  border: _focused
-                      ? Border.all(color: colors.focusRing, width: 1.5)
-                      : Border.all(color: Colors.transparent, width: 1.5),
+                  border: Border.all(color: colors.focusRing, width: 1.5),
                 ),
                 child: surface,
               ),

@@ -1,10 +1,10 @@
-use convert_case::{Case, Casing};
 use darling::{FromMeta, ast::NestedMeta};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ItemFn, PatType};
 
 use super::ToolMeta;
+use super::common::{to_pascal_case, to_title_case};
 
 pub fn tool_attribute_impl(
     attr: &TokenStream,
@@ -27,15 +27,15 @@ pub fn tool_attribute_impl(
     let ItemFn { sig, block, .. } = item;
 
     let struct_ident = syn::Ident::new(
-        &format!("{}Toolset", name.to_case(Case::Pascal)),
+        &format!("{}Toolset", to_pascal_case(&name)),
         proc_macro2::Span::call_site(),
     );
     let toolset_trait_ident = syn::Ident::new(
-        &format!("{}Invoke", name.to_case(Case::Pascal)),
+        &format!("{}Invoke", to_pascal_case(&name)),
         proc_macro2::Span::call_site(),
     );
 
-    let tool_name = name.to_case(Case::Title);
+    let tool_name = to_title_case(&name);
 
     let args_ident = params.clone().into_iter();
     let params_ident = params.clone().into_iter();

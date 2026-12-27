@@ -4,11 +4,13 @@ pub mod client;
 pub mod config;
 pub mod error;
 pub mod merge;
+mod protocol;
 pub mod registry;
 pub mod setup;
 pub mod stderr;
 pub mod tool;
 pub mod toolset;
+mod transport;
 pub mod workspace_config;
 
 pub use auth::{
@@ -27,8 +29,8 @@ pub use budget::{
     index_entry, select_mode, total_tokens,
 };
 pub use client::{
-    EnvResolver, McpConnection, SpawnPlan, call_tool, connect, connect_with, connect_with_auth,
-    default_resolver, render_result, spawn_plan,
+    CallToolResult, ContentBlock, EnvResolver, McpConnection, McpPeer, SpawnPlan, call_tool,
+    connect, connect_with, connect_with_auth, default_resolver, render_result, spawn_plan,
 };
 pub use config::{
     MCP_CONFIG_FILE, McpAuthConfig, McpConfig, McpServerConfig, McpTransport, ToolFilter,

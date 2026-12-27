@@ -6,6 +6,7 @@ import '../../api/protocol_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/workspace_changes_panel.dart';
 import '../../ui/shared/workspace_files_panel.dart';
 import '../../ui/widgets/drawer_tab_bar.dart';
 import '../../ui/widgets/drawer_tab_controller.dart';
@@ -20,6 +21,7 @@ enum HubDrawerTab {
   launcher('New Tab', Icons.search),
   review('Needs Review', Icons.inbox_outlined),
   files('Files', Icons.folder_outlined),
+  changes('Changes', Icons.difference_outlined),
   sessions('Sessions', Icons.chat_bubble_outline),
   behaviors('Behaviors', Icons.tune_outlined),
   memory('Memory', Icons.psychology_outlined),
@@ -42,7 +44,15 @@ class HubRightTabInstance {
   final String title;
 }
 
-enum _HubMoreChoice { review, files, sessions, behaviors, memory, newTerminal }
+enum _HubMoreChoice {
+  review,
+  files,
+  changes,
+  sessions,
+  behaviors,
+  memory,
+  newTerminal,
+}
 
 class HubDrawerPanel extends StatefulWidget {
   const HubDrawerPanel({
@@ -56,6 +66,7 @@ class HubDrawerPanel extends StatefulWidget {
     required this.onNewLauncherTab,
     required this.onOpenKind,
     this.onNewTerminal,
+    this.onOpenFileInDrawer,
     this.fileOpenRequest,
     required this.onClose,
     this.bridge,
@@ -72,6 +83,7 @@ class HubDrawerPanel extends StatefulWidget {
   final VoidCallback onNewLauncherTab;
   final ValueChanged<HubDrawerTab> onOpenKind;
   final VoidCallback? onNewTerminal;
+  final ValueChanged<String>? onOpenFileInDrawer;
   final WorkspaceFileOpenRequest? fileOpenRequest;
   final VoidCallback onClose;
   final MeeraiRustBridge? bridge;
@@ -85,6 +97,7 @@ class HubDrawerPanel extends StatefulWidget {
 class _HubDrawerPanelState extends State<HubDrawerPanel> {
   List<AgentFileChange> _gitChanges = const [];
   String? _loadedGitWorkspace;
+  String? _requestedDiffPath;
 
   @override
   void initState() {
@@ -99,6 +112,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     if (ws != _loadedGitWorkspace) {
       _gitChanges = const [];
       _loadedGitWorkspace = null;
+      _requestedDiffPath = null;
     }
     _maybeLoadGitChanges();
   }
@@ -106,7 +120,8 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
   void _maybeLoadGitChanges() {
     final active = _activeTab;
     final ws = widget.controller.currentWorkspace?.workspace;
-    if (active?.kind == HubDrawerTab.files &&
+    if ((active?.kind == HubDrawerTab.files ||
+            active?.kind == HubDrawerTab.changes) &&
         ws != null &&
         ws.isNotEmpty &&
         _loadedGitWorkspace != ws) {
@@ -119,7 +134,8 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     final client = widget.controller.client;
     try {
       final info = await client.listWorkspaceGitChanges(workspace);
-      if (!mounted || widget.controller.currentWorkspace?.workspace != workspace) {
+      if (!mounted ||
+          widget.controller.currentWorkspace?.workspace != workspace) {
         return;
       }
       setState(() => _gitChanges = workspaceGitChangesToAgentChanges(info));
@@ -140,8 +156,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     if (agent == null) return (sessionCount: 0, memCount: 0);
     final sessionCount = widget.controller.threadsForAgent(agent.id).length;
     final memScope =
-        (!agent.isOrchestrator &&
-            (agent.workerType?.trim().isNotEmpty == true))
+        (!agent.isOrchestrator && (agent.workerType?.trim().isNotEmpty == true))
         ? 'worker_type:${agent.workerType!.trim()}'
         : 'workspace';
     final memCount = widget.controller.memoriesForScope(memScope).length;
@@ -176,6 +191,14 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
           title: 'Files',
           subtitle: 'Browse workspace folders, files, and markdown.',
           onTap: () => widget.onOpenKind(HubDrawerTab.files),
+        ),
+        DrawerLauncherAction(
+          tileKey: const Key('hub-launcher-open-changes'),
+          icon: Icons.difference_outlined,
+          title: 'Changes',
+          subtitle: 'Review git diffs and stage workspace changes.',
+          badge: _gitChanges.isNotEmpty ? '${_gitChanges.length}' : null,
+          onTap: () => widget.onOpenKind(HubDrawerTab.changes),
         ),
         DrawerLauncherAction(
           tileKey: const Key('hub-launcher-open-sessions'),
@@ -273,6 +296,10 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
         workspaceRoot: widget.controller.currentWorkspace?.workspace ?? '',
         gitChanges: _gitChanges,
         openRequest: widget.fileOpenRequest,
+        onOpenInDiff: (path) {
+          setState(() => _requestedDiffPath = path);
+          widget.onOpenKind(HubDrawerTab.changes);
+        },
         onRefreshGit: () {
           final ws = widget.controller.currentWorkspace?.workspace;
           if (ws != null && ws.isNotEmpty) {
@@ -282,6 +309,25 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
         bridge: widget.bridge,
         ideLauncher: widget.ideLauncher,
       ),
+      HubDrawerTab.changes => () {
+        final ws = widget.controller.currentWorkspace?.workspace ?? '';
+        if (ws.isEmpty) {
+          return const SidebarEmptyState(
+            icon: Icons.difference_outlined,
+            title: 'No workspace selected',
+            description: 'Select a workspace to review git changes.',
+          );
+        }
+        return WorkspaceChangesPanel(
+          adapter: widget.controller.client.toChangesAdapter(ws),
+          workspaceRoot: ws,
+          initialPath: _requestedDiffPath,
+          keyPrefix: 'hub',
+          bridge: widget.bridge,
+          ideLauncher: widget.ideLauncher,
+          onOpenInFiles: widget.onOpenFileInDrawer,
+        );
+      }(),
       HubDrawerTab.sessions => _buildInspectorBody(HubInspectorTab.sessions),
       HubDrawerTab.behaviors => _buildInspectorBody(HubInspectorTab.behaviors),
       HubDrawerTab.memory => _buildInspectorBody(HubInspectorTab.memory),
@@ -350,6 +396,14 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
             onPressed: () => widget.onOpenKind(HubDrawerTab.files),
           ),
           DrawerTabIconButton(
+            buttonKey: const Key('hub-drawer-tab-changes'),
+            tooltip: 'Changes',
+            icon: Icons.difference_outlined,
+            iconSize: 15,
+            active: active?.kind == HubDrawerTab.changes,
+            onPressed: () => widget.onOpenKind(HubDrawerTab.changes),
+          ),
+          DrawerTabIconButton(
             buttonKey: const Key('hub-drawer-tab-sessions'),
             tooltip: sessionsLabel,
             icon: Icons.chat_bubble_outline,
@@ -391,6 +445,8 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
                 widget.onOpenKind(HubDrawerTab.review);
               case _HubMoreChoice.files:
                 widget.onOpenKind(HubDrawerTab.files);
+              case _HubMoreChoice.changes:
+                widget.onOpenKind(HubDrawerTab.changes);
               case _HubMoreChoice.sessions:
                 widget.onOpenKind(HubDrawerTab.sessions);
               case _HubMoreChoice.behaviors:
@@ -415,6 +471,11 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
               value: _HubMoreChoice.files,
               label: 'Files',
               selected: active?.kind == HubDrawerTab.files,
+            ),
+            MenuItem(
+              value: _HubMoreChoice.changes,
+              label: 'Changes',
+              selected: active?.kind == HubDrawerTab.changes,
             ),
             MenuItem(
               value: _HubMoreChoice.sessions,

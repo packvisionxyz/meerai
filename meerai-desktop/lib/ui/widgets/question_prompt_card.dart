@@ -4,10 +4,7 @@ import '../../theme/app_theme.dart';
 import 'review_card.dart';
 
 class QuestionOptionSpec {
-  const QuestionOptionSpec({
-    required this.label,
-    this.description,
-  });
+  const QuestionOptionSpec({required this.label, this.description});
 
   final String label;
   final String? description;
@@ -243,8 +240,7 @@ class _InteractiveQuestionCardState extends State<InteractiveQuestionCard> {
           FilledButton(
             key: widget.submitKey,
             style: AppButtonStyles.compactFilled(context),
-            onPressed:
-                (_isBusy || (widget.requireAllAnswers && !_allAnswered))
+            onPressed: (_isBusy || (widget.requireAllAnswers && !_allAnswered))
                 ? null
                 : _submit,
             child: Text(widget.submitLabel),

@@ -69,8 +69,9 @@ class HubApiClient
 
   Future<List<HubWorkspace>> listWorkspaces() async {
     final json = await _request('GET', '/api/hub/workspaces');
-    final list =
-        json is List ? json : (json is Map ? json['workspaces'] : const []);
+    final list = json is List
+        ? json
+        : (json is Map ? json['workspaces'] : const []);
     if (list is! List) return const [];
     return list
         .whereType<Map>()
@@ -88,8 +89,8 @@ class HubApiClient
   }
 
   Future<WorkspaceGitDefaults> getGitDefaults() async {
-    final json = await _request('GET', '/api/hub/git/defaults')
-        as Map<String, dynamic>;
+    final json =
+        await _request('GET', '/api/hub/git/defaults') as Map<String, dynamic>;
     return WorkspaceGitDefaults.fromJson(json);
   }
 
@@ -172,11 +173,7 @@ class HubApiClient
     await _request(
       'POST',
       '/api/hub/workspaces/cleanup',
-      body: {
-        'workspace': workspace,
-        'scope': scope,
-        'agent_id': ?agentId,
-      },
+      body: {'workspace': workspace, 'scope': scope, 'agent_id': ?agentId},
     );
   }
 
@@ -236,9 +233,8 @@ class HubApiClient
     return raw
         .whereType<Map>()
         .map(
-          (e) => HubWorkspaceBinaryStatus.fromJson(
-            Map<String, dynamic>.from(e),
-          ),
+          (e) =>
+              HubWorkspaceBinaryStatus.fromJson(Map<String, dynamic>.from(e)),
         )
         .toList(growable: false);
   }
@@ -250,10 +246,7 @@ class HubApiClient
     final json = await _request(
       'POST',
       '/api/hub/workspaces/binaries/install',
-      body: {
-        'workspace': workspace,
-        'binary_id': binaryId,
-      },
+      body: {'workspace': workspace, 'binary_id': binaryId},
     ) as Map<String, dynamic>;
     return HubWorkspaceBinaryStatus.fromJson(json);
   }
@@ -265,10 +258,7 @@ class HubApiClient
     final json = await _request(
       'POST',
       '/api/hub/workspaces/binaries/remove',
-      body: {
-        'workspace': workspace,
-        'binary_id': binaryId,
-      },
+      body: {'workspace': workspace, 'binary_id': binaryId},
     ) as Map<String, dynamic>;
     return HubWorkspaceBinaryStatus.fromJson(json);
   }
@@ -442,6 +432,17 @@ class HubApiClient
     required String workspace,
     required String workerType,
     String? instructions,
+    bool? updateInstructions,
+    bool updateConfig = false,
+    bool resetConfig = false,
+    String? provider,
+    String? model,
+    String? effort,
+    double? temperature,
+    String? toolProfile,
+    String? approvalMode,
+    String? workspaceIsolation,
+    String? notifyManager,
   }) async {
     final json = await _request(
       'POST',
@@ -450,6 +451,17 @@ class HubApiClient
         'workspace': workspace,
         'worker_type': workerType,
         'instructions': instructions,
+        'update_instructions': ?updateInstructions,
+        if (updateConfig) 'update_config': true,
+        if (resetConfig) 'reset_config': true,
+        'provider': ?provider,
+        'model': ?model,
+        'effort': ?effort,
+        'temperature': ?temperature,
+        'tool_profile': ?toolProfile,
+        'approval_mode': ?approvalMode,
+        'workspace_isolation': ?workspaceIsolation,
+        'notify_manager': ?notifyManager,
       },
     ) as Map<String, dynamic>;
     final list = json['worker_types'];
@@ -534,10 +546,7 @@ class HubApiClient
   }
 
   Future<void> ackNotification(String notificationId) async {
-    await _request(
-      'POST',
-      '/api/hub/notifications/$notificationId/ack',
-    );
+    await _request('POST', '/api/hub/notifications/$notificationId/ack');
   }
 
   Future<void> ackAllNotifications({String? workspace}) async {
@@ -555,10 +564,7 @@ class HubApiClient
     await _request(
       'POST',
       '/api/hub/notifications/clear',
-      body: {
-        'workspace': ?workspace,
-        'only_acknowledged': acknowledgedOnly,
-      },
+      body: {'workspace': ?workspace, 'only_acknowledged': acknowledgedOnly},
     );
   }
 
@@ -611,8 +617,9 @@ class HubApiClient
 
   Future<List<HubThreadSummary>> listAgentThreads(String agentId) async {
     final json = await _request('GET', '/api/hub/agents/$agentId/threads');
-    final list =
-        json is List ? json : (json is Map ? json['threads'] : const []);
+    final list = json is List
+        ? json
+        : (json is Map ? json['threads'] : const []);
     if (list is! List) return const [];
     return list
         .whereType<Map>()
@@ -706,10 +713,7 @@ class HubApiClient
   }
 
   Future<void> cancelSession(String sessionId) async {
-    await _request(
-      'POST',
-      '/api/hub/sessions/$sessionId/cancel',
-    );
+    await _request('POST', '/api/hub/sessions/$sessionId/cancel');
   }
 
   Future<void> setSessionModel(
@@ -796,19 +800,18 @@ class HubApiClient
     String? scope,
   }) async {
     final trimmed = focus?.trim();
-    final resolvedFocus =
-        (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    final resolvedFocus = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : null;
     final trimmedScope = scope?.trim();
-    final resolvedScope =
-        (trimmedScope != null && trimmedScope.isNotEmpty) ? trimmedScope : null;
+    final resolvedScope = (trimmedScope != null && trimmedScope.isNotEmpty)
+        ? trimmedScope
+        : null;
     final json = await _request(
       'POST',
       '/api/hub/sessions/$sessionId/summarize-delete',
       timeout: const Duration(seconds: 60),
-      body: {
-        'focus': ?resolvedFocus,
-        'scope': ?resolvedScope,
-      },
+      body: {'focus': ?resolvedFocus, 'scope': ?resolvedScope},
     );
     _latestTurnIds.remove(sessionId);
     if (json is Map) {
@@ -843,8 +846,7 @@ class HubApiClient
   }) async {
     final trimmedReason = reason?.trim();
     final hasReason = trimmedReason != null && trimmedReason.isNotEmpty;
-    final effectiveType =
-        decisionType == 'decline' && hasReason
+    final effectiveType = decisionType == 'decline' && hasReason
         ? 'decline_with_reason'
         : decisionType;
     final decision = <String, dynamic>{
@@ -874,11 +876,7 @@ class HubApiClient
     await _request(
       'POST',
       '/api/hub/inbox/$sessionId/questions/$requestId',
-      body: {
-        'answers': ?answers,
-        'rerun': rerun,
-        'prompt': ?prompt,
-      },
+      body: {'answers': ?answers, 'rerun': rerun, 'prompt': ?prompt},
     );
   }
 
@@ -890,8 +888,11 @@ class HubApiClient
       if (workspace != null && workspace.isNotEmpty) 'workspace': workspace,
       if (status != null && status.isNotEmpty) 'status': status,
     };
-    final json =
-        await _request('GET', '/api/hub/permission-requests', query: query);
+    final json = await _request(
+      'GET',
+      '/api/hub/permission-requests',
+      query: query,
+    );
     if (json is! List) return const [];
     return json
         .whereType<Map>()
@@ -963,10 +964,7 @@ class HubApiClient
     await _request(
       'POST',
       '/api/hub/env-requests/$requestId/decide',
-      body: {
-        'approve': approve,
-        'note': ?note,
-      },
+      body: {'approve': approve, 'note': ?note},
     );
   }
 
@@ -1038,9 +1036,7 @@ class HubApiClient
         'enabled': enabled,
       },
     );
-    return HubCreateTriggerResult.fromJson(
-      _expectMap(json, 'createTrigger'),
-    );
+    return HubCreateTriggerResult.fromJson(_expectMap(json, 'createTrigger'));
   }
 
   Future<HubTrigger> updateTrigger(
@@ -1093,10 +1089,7 @@ class HubApiClient
   }
 
   Future<void> deleteTrigger(String triggerId) async {
-    await _request(
-      'POST',
-      '/api/hub/triggers/$triggerId/delete',
-    );
+    await _request('POST', '/api/hub/triggers/$triggerId/delete');
   }
 
   Future<List<HubMemory>> listMemories(
@@ -1156,11 +1149,7 @@ class HubApiClient
     final json = await _request(
       'POST',
       '/api/hub/workspaces/memories/$memoryId/pin',
-      body: {
-        'workspace': workspace,
-        'scope': ?scope,
-        'pinned': pinned,
-      },
+      body: {'workspace': workspace, 'scope': ?scope, 'pinned': pinned},
     ) as Map<String, dynamic>;
     return HubMemory.fromJson(json);
   }
@@ -1296,7 +1285,9 @@ class HubApiClient
         'limit': '$limit',
       },
     );
-    final list = json is List ? json : (json is Map ? json['entries'] : const []);
+    final list = json is List
+        ? json
+        : (json is Map ? json['entries'] : const []);
     if (list is! List) return const [];
     return list
         .whereType<Map>()
@@ -1351,10 +1342,7 @@ class HubApiClient
     await _request(
       'POST',
       '/api/hub/workspace-links/delete',
-      body: {
-        'from_workspace': fromWorkspace,
-        'to_workspace': toWorkspace,
-      },
+      body: {'from_workspace': fromWorkspace, 'to_workspace': toWorkspace},
     );
   }
 
@@ -1367,13 +1355,23 @@ class HubApiClient
       '/api/hub/workspaces/dirs',
       body: {'workspace': workspace, 'dirs': dirs},
     );
-    return HubWorkspaceCatalog.fromJson(_expectMap(json, 'updateWorkspaceDirs'));
+    return HubWorkspaceCatalog.fromJson(
+      _expectMap(json, 'updateWorkspaceDirs'),
+    );
   }
 
   Future<Map<String, dynamic>> generateWorkspaceInstructions({
     required String workspace,
     String? prompt,
+    String? workerRole,
+    String? existingInstructions,
+    String? provider,
+    String? model,
   }) async {
+    final cleanRole = workerRole?.trim();
+    final cleanExisting = existingInstructions?.trim();
+    final cleanProvider = provider?.trim();
+    final cleanModel = model?.trim();
     final json = await _request(
       'POST',
       '/api/hub/workspaces/instructions',
@@ -1382,7 +1380,17 @@ class HubApiClient
         'workspace': workspace,
         'prompt': (prompt != null && prompt.trim().isNotEmpty)
             ? prompt.trim()
-            : 'Generate concise workspace instructions for this project.',
+            : (cleanRole != null &&
+                      cleanRole.isNotEmpty &&
+                      cleanRole.toLowerCase() != 'orchestrator'
+                  ? 'Generate concise instructions for the $cleanRole worker role.'
+                  : 'Generate concise workspace instructions for this project.'),
+        if (cleanRole != null && cleanRole.isNotEmpty) 'worker_role': cleanRole,
+        if (cleanExisting != null && cleanExisting.isNotEmpty)
+          'existing_instructions': cleanExisting,
+        if (cleanProvider != null && cleanProvider.isNotEmpty)
+          'provider': cleanProvider,
+        if (cleanModel != null && cleanModel.isNotEmpty) 'model': cleanModel,
       },
     );
     return _expectMap(json, 'generateWorkspaceInstructions');
@@ -1536,7 +1544,9 @@ class HubApiClient
       '/api/hub/workspaces/tools/upsert',
       body: {'workspace': workspace, ...tool},
     );
-    return HubWorkspaceCatalog.fromJson(_expectMap(json, 'upsertWorkspaceTool'));
+    return HubWorkspaceCatalog.fromJson(
+      _expectMap(json, 'upsertWorkspaceTool'),
+    );
   }
 
   Future<HubWorkspaceCatalog> toggleWorkspaceTool({
@@ -1549,7 +1559,9 @@ class HubApiClient
       '/api/hub/workspaces/tools/toggle',
       body: {'workspace': workspace, 'name': id, 'enabled': enabled},
     );
-    return HubWorkspaceCatalog.fromJson(_expectMap(json, 'toggleWorkspaceTool'));
+    return HubWorkspaceCatalog.fromJson(
+      _expectMap(json, 'toggleWorkspaceTool'),
+    );
   }
 
   Future<HubWorkspaceCatalog> deleteWorkspaceTool({
@@ -1561,7 +1573,9 @@ class HubApiClient
       '/api/hub/workspaces/tools/delete',
       body: {'workspace': workspace, 'id': id},
     );
-    return HubWorkspaceCatalog.fromJson(_expectMap(json, 'deleteWorkspaceTool'));
+    return HubWorkspaceCatalog.fromJson(
+      _expectMap(json, 'deleteWorkspaceTool'),
+    );
   }
 
   Future<HubWorkspaceCatalog> upsertWorkspaceSubagent({
@@ -1746,11 +1760,22 @@ class HubApiClient
   Future<ProvidersCatalog> setDefaultModel({
     required String provider,
     required String model,
+    String? effort,
+    bool clearEffort = false,
+    double? temperature,
+    bool clearTemperature = false,
   }) async {
     final json = await _request(
       'PUT',
       '/api/hub/defaults/model',
-      body: {'provider': provider, 'model': model},
+      body: {
+        'provider': provider,
+        'model': model,
+        'effort': ?effort,
+        if (clearEffort) 'clearEffort': true,
+        'temperature': ?temperature,
+        if (clearTemperature) 'clearTemperature': true,
+      },
     );
     if (json is Map) {
       return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
@@ -1792,7 +1817,11 @@ class HubApiClient
   }
 
   Future<ProvidersCatalog> saveCustomProvider(Map<String, dynamic> body) async {
-    final json = await _request('POST', '/api/hub/providers/custom', body: body);
+    final json = await _request(
+      'POST',
+      '/api/hub/providers/custom',
+      body: body,
+    );
     if (json is Map && json['providers'] is Map) {
       return ProvidersCatalog.fromJson(
         Map<String, dynamic>.from(json['providers'] as Map),
@@ -1816,10 +1845,7 @@ class HubApiClient
   }
 
   Future<CopyProvidersResult> copyProvidersFromAgent() async {
-    final json = await _request(
-      'POST',
-      '/api/hub/providers/copy-from-agent',
-    );
+    final json = await _request('POST', '/api/hub/providers/copy-from-agent');
     if (json is Map) {
       return CopyProvidersResult.fromJson(Map<String, dynamic>.from(json));
     }
@@ -1876,9 +1902,8 @@ class HubApiClient
     return raw
         .whereType<Map>()
         .map(
-          (e) => WorkspaceCheckpointSummary.fromJson(
-            Map<String, dynamic>.from(e),
-          ),
+          (e) =>
+              WorkspaceCheckpointSummary.fromJson(Map<String, dynamic>.from(e)),
         )
         .toList(growable: false);
   }
@@ -1897,7 +1922,8 @@ class HubApiClient
         'workspace': workspace,
         'label': label,
         if (reason != null && reason.isNotEmpty) 'reason': reason,
-        if (snapshotId != null && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
+        if (snapshotId != null && snapshotId.isNotEmpty)
+          'snapshotId': snapshotId,
         if (tags.isNotEmpty) 'tags': tags,
       },
     );
@@ -2053,11 +2079,7 @@ class HubApiClient
     final json = await _request(
       'POST',
       '/api/hub/workspaces/changes/commit',
-      body: {
-        'workspace': workspace,
-        'message': message,
-        'paths': ?paths,
-      },
+      body: {'workspace': workspace, 'message': message, 'paths': ?paths},
     );
     return _expectMap(json, 'commitWorkspaceGitChanges');
   }

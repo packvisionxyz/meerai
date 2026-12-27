@@ -179,8 +179,7 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                   ),
                   child: SingleChildScrollView(
                     child: SelectableText(
-                      widget.manifest?.content ??
-                          'No studio.jsonc found.',
+                      widget.manifest?.content ?? 'No studio.jsonc found.',
                       style: AppTypography.monoStyle(
                         13.0,
                         color: colors.foreground,

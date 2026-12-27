@@ -37,8 +37,10 @@ class InstalledIde {
 }
 
 typedef IdeDetector = Future<List<InstalledIde>> Function();
-typedef IdeProcessRunner =
-    Future<bool> Function(String executable, List<String> args);
+typedef IdeProcessRunner = Future<bool> Function(
+  String executable,
+  List<String> args,
+);
 
 class IdeLauncher extends ChangeNotifier {
   IdeLauncher({
@@ -167,7 +169,13 @@ class IdeLauncher extends ChangeNotifier {
   }
 
   static const List<
-    ({IdeKind kind, String label, List<String> macApps, List<String> bins, bool gotoLine})
+    ({
+      IdeKind kind,
+      String label,
+      List<String> macApps,
+      List<String> bins,
+      bool gotoLine,
+    })
   >
   _specs = [
     (

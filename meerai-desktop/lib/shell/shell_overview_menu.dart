@@ -76,7 +76,9 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
     return TapSurface(
       key: spec.key,
       borderRadius: BorderRadius.zero,
-      onTap: () => Navigator.of(menuContext).pop(MenuResult<VoidCallback>(spec.onSelect)),
+      onTap: () =>
+          Navigator.of(menuContext)
+              .pop(MenuResult<VoidCallback>(spec.onSelect)),
       child: Container(
         height: 34,
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -227,9 +229,9 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
         TapSurface(
           key: const Key('overview-menu-runs'),
           borderRadius: BorderRadius.zero,
-          onTap: () => Navigator.of(menuContext).pop(
-            MenuResult<VoidCallback>(() => chrome.onAgentOpenRuns?.call()),
-          ),
+          onTap: () => Navigator.of(
+            menuContext,
+          ).pop(MenuResult<VoidCallback>(() => chrome.onAgentOpenRuns?.call())),
           child: Container(
             height: 36,
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -368,8 +370,8 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
         menuContext,
         _OverviewItemSpec(
           key: const Key('overview-menu-hub-team'),
-          icon: Icons.group_outlined,
-          label: 'Workspace & Team',
+          icon: Icons.tune_outlined,
+          label: 'Workspace Settings',
           onSelect: () => chrome.onHubOpenWorkspaceSettingsSection?.call(1),
         ),
       ),
@@ -431,7 +433,9 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
           child: GestureDetector(
             key: const Key('shell-overview-menu-button'),
             behavior: HitTestBehavior.opaque,
-            onTap: widget.enabled ? () => unawaited(_openMenu(btnContext)) : null,
+            onTap: widget.enabled
+                ? () => unawaited(_openMenu(btnContext))
+                : null,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
               curve: Curves.easeOut,

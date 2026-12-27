@@ -9,6 +9,7 @@ import 'widgets/confirm_dialog.dart';
 import 'widgets/copy_button.dart';
 import 'widgets/key_value_row.dart';
 import 'widgets/page_body.dart';
+import 'widgets/resizable_pane.dart';
 import 'widgets/search_field.dart';
 import 'widgets/settings_group.dart';
 import 'widgets/stat_strip.dart';
@@ -29,16 +30,52 @@ class StatusLogsTab extends StatefulWidget {
 }
 
 class _StatusLogsTabState extends State<StatusLogsTab> {
+  static const String _logHeightKey = 'logs.daemon';
+  static const double _defaultLogHeight = 440;
+  static const double _minLogHeight = 240;
+  static const double _maxLogHeight = 900;
+
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _filterController = TextEditingController();
   bool _autoScroll = true;
+  bool _wrapLines = true;
+  bool _draggingHandle = false;
+  bool _hoverHandle = false;
+  double? _logHeight;
+  bool _loadedHeight = false;
   String _lastLogSignature = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_loadedHeight) {
+      _loadedHeight = true;
+      _logHeight =
+          (PaneSizeScope.maybeOf(context)?.read(
+                    _logHeightKey,
+                    _defaultLogHeight,
+                  ) ??
+                  _defaultLogHeight)
+              .clamp(_minLogHeight, _maxLogHeight);
+    }
+  }
 
   @override
   void dispose() {
     _filterController.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  double get _currentLogHeight =>
+      (_logHeight ?? _defaultLogHeight).clamp(_minLogHeight, _maxLogHeight);
+
+  void _applyLogHeight(double next) {
+    final clamped = next.clamp(_minLogHeight, _maxLogHeight);
+    PaneSizeScope.maybeOf(context)?.write(_logHeightKey, clamped);
+    if (_logHeight != clamped) {
+      setState(() => _logHeight = clamped);
+    }
   }
 
   String _formatDaemonStatus(DaemonStatus status) {
@@ -220,7 +257,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
           title: 'Daemon Logs',
           children: [
             Padding(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
               child: Wrap(
                 spacing: AppSpacing.sm,
                 runSpacing: AppSpacing.sm,
@@ -228,7 +265,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                 children: [
                   OutlinedButton.icon(
                     onPressed: controller.openLogsFolder,
-                    icon: const Icon(Icons.folder_outlined, size: 14),
+                    icon: const Icon(Icons.folder_outlined, size: 15),
                     label: const Text('Open Logs Folder'),
                   ),
                   CopyButton(
@@ -242,6 +279,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                           : '$base\n${pluginLines.join('\n')}';
                     })(),
                     compactLabel: 'Copy Diagnostics',
+                    height: AppControlSize.toolbar,
                     iconSize: 14,
                   ),
                   TextButton(
@@ -257,22 +295,31 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                       fieldKey: const Key('status-logs-filter-input'),
                       controller: _filterController,
                       compact: true,
+                      height: AppControlSize.toolbar,
                       hintText: 'Filter logs…',
                       onChanged: (_) => setState(() {}),
                     ),
+                  ),
+                  TextButton.icon(
+                    onPressed: () => setState(() => _wrapLines = !_wrapLines),
+                    icon: Icon(
+                      _wrapLines ? Icons.wrap_text : Icons.notes,
+                      size: 15,
+                    ),
+                    label: Text(_wrapLines ? 'Wrap' : 'No wrap'),
                   ),
                   TapSurface(
                     borderRadius: AppRadii.radiusMd,
                     onTap: () => setState(() => _autoScroll = !_autoScroll),
                     child: Container(
                       height: AppControlSize.toolbar,
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           SizedBox(
-                            width: 20,
-                            height: 20,
+                            width: 18,
+                            height: 18,
                             child: Checkbox(
                               materialTapTargetSize:
                                   MaterialTapTargetSize.shrinkWrap,
@@ -287,6 +334,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                             'Auto-scroll',
                             style: TextStyle(
                               fontSize: 13.5,
+                              height: 1.0,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -294,18 +342,69 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                       ),
                     ),
                   ),
+                  OutlinedButton.icon(
+                    onPressed: () => showLogViewerDialog(
+                      context,
+                      title: 'Daemon Logs',
+                      listenable: controller,
+                      linesBuilder: () => controller.logs,
+                      emptyText: 'No daemon logs captured yet.',
+                      initialFilter: _filterController.text,
+                      initialWrapLines: _wrapLines,
+                    ),
+                    icon: const Icon(Icons.open_in_full, size: 14),
+                    label: const Text('Expand'),
+                  ),
                 ],
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(12),
-              child: SizedBox(
-                height: 320,
-                child: LogBox(
-                  lines: logs,
-                  scrollController: _scrollController,
-                  emptyText: 'No daemon logs captured yet.',
-                ),
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: _currentLogHeight,
+                    child: LogBox(
+                      lines: logs,
+                      scrollController: _scrollController,
+                      wrapLines: _wrapLines,
+                      emptyText: 'No daemon logs captured yet.',
+                    ),
+                  ),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.resizeRow,
+                    onEnter: (_) => setState(() => _hoverHandle = true),
+                    onExit: (_) => setState(() => _hoverHandle = false),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragStart: (_) =>
+                          setState(() => _draggingHandle = true),
+                      onVerticalDragUpdate: (details) =>
+                          _applyLogHeight(_currentLogHeight + details.delta.dy),
+                      onVerticalDragEnd: (_) =>
+                          setState(() => _draggingHandle = false),
+                      onVerticalDragCancel: () =>
+                          setState(() => _draggingHandle = false),
+                      child: SizedBox(
+                        height: 12,
+                        child: Center(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 120),
+                            width: 36,
+                            height: 3,
+                            decoration: BoxDecoration(
+                              color: _draggingHandle || _hoverHandle
+                                  ? colors.activeAccent.withValues(alpha: 0.7)
+                                  : colors.border,
+                              borderRadius: AppRadii.radiusFull,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

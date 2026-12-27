@@ -124,7 +124,11 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
     final client = widget.client;
     if (client == null) return;
     try {
-      await client.updateReviewStatus(widget.projectId, reviewId, status: status);
+      await client.updateReviewStatus(
+        widget.projectId,
+        reviewId,
+        status: status,
+      );
       await _loadReviews();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -219,11 +223,15 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             const StatusBadge(label: 'Multimodal Review Pins (11 Anchors)'),
             FilledButton.tonal(
               key: const Key('studio-pixel-diff-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_runSampleDiff()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_runSampleDiff()),
               child: const Text('Run Pixel-Diff Heatmap'),
             ),
             IconButton(
-              onPressed: widget.client == null ? null : () => unawaited(_loadReviews()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_loadReviews()),
               icon: const Icon(Icons.refresh, size: 18),
               tooltip: 'Refresh reviews',
             ),
@@ -246,9 +254,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
               width: 200,
               child: TextField(
                 controller: _titleController,
-                decoration: const InputDecoration(
-                  hintText: 'Pin title',
-                ),
+                decoration: const InputDecoration(hintText: 'Pin title'),
               ),
             ),
             if (widget.assets.isNotEmpty)
@@ -275,9 +281,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                 width: 130,
                 child: TextField(
                   controller: _assetController,
-                  decoration: const InputDecoration(
-                    hintText: 'Asset ID',
-                  ),
+                  decoration: const InputDecoration(hintText: 'Asset ID'),
                 ),
               ),
             SizedBox(
@@ -303,18 +307,26 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             FilledButton(
               key: const Key('studio-create-review-btn'),
               style: AppButtonStyles.fieldFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_createReview()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_createReview()),
               child: const Text('Add Pin'),
             ),
           ],
         ),
         if (_notice != null) ...[
           const SizedBox(height: 8),
-          Text(_notice!, style: TextStyle(color: colors.success, fontSize: 13.0)),
+          Text(
+            _notice!,
+            style: TextStyle(color: colors.success, fontSize: 13.0),
+          ),
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 13.0)),
+          Text(
+            _error!,
+            style: TextStyle(color: colors.destructive, fontSize: 13.0),
+          ),
         ],
         const SizedBox(height: 12),
         if (_reviews.isEmpty)
@@ -343,7 +355,8 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                       child: const Text('Approve'),
                     ),
                     TextButton(
-                      onPressed: () => unawaited(_setStatus(r.id, 'changes_requested')),
+                      onPressed: () =>
+                          unawaited(_setStatus(r.id, 'changes_requested')),
                       child: const Text('Changes'),
                     ),
                     TextButton(
@@ -357,7 +370,13 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
           ),
         if (_selectedReviewId != null) ...[
           const SizedBox(height: 12),
-          Text('Comments', style: TextStyle(color: colors.foregroundStrong, fontWeight: FontWeight.w600)),
+          Text(
+            'Comments',
+            style: TextStyle(
+              color: colors.foregroundStrong,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           for (final c in _comments)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
@@ -380,7 +399,9 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
               ),
               const SizedBox(width: 8),
               FilledButton.tonal(
-                onPressed: widget.client == null ? null : () => unawaited(_postComment()),
+                onPressed: widget.client == null
+                    ? null
+                    : () => unawaited(_postComment()),
                 child: const Text('Post'),
               ),
             ],
@@ -461,7 +482,9 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
         linkedProjectId: linkedId,
         alias: alias,
         allowedRoots: roots,
-        pinnedSha256: _shaController.text.trim().isEmpty ? null : _shaController.text.trim(),
+        pinnedSha256: _shaController.text.trim().isEmpty
+            ? null
+            : _shaController.text.trim(),
       );
       _aliasController.clear();
       _shaController.clear();
@@ -523,18 +546,14 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
               width: 120,
               child: TextField(
                 controller: _aliasController,
-                decoration: const InputDecoration(
-                  hintText: 'Alias',
-                ),
+                decoration: const InputDecoration(hintText: 'Alias'),
               ),
             ),
             SizedBox(
               width: 150,
               child: TextField(
                 controller: _rootsController,
-                decoration: const InputDecoration(
-                  hintText: 'Allowed roots',
-                ),
+                decoration: const InputDecoration(hintText: 'Allowed roots'),
               ),
             ),
             SizedBox(
@@ -549,14 +568,19 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
             FilledButton(
               key: const Key('studio-add-link-btn'),
               style: AppButtonStyles.fieldFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_addLink()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_addLink()),
               child: const Text('Link Project'),
             ),
           ],
         ),
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 13.0)),
+          Text(
+            _error!,
+            style: TextStyle(color: colors.destructive, fontSize: 13.0),
+          ),
         ],
         const SizedBox(height: 12),
         if (_links.isEmpty)

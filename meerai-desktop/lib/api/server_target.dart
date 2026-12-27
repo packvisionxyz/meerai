@@ -1,11 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-enum ServerAuthKind {
-  none,
-  basic,
-  bearer,
-}
+enum ServerAuthKind { none, basic, bearer }
 
 class ServerTarget {
   const ServerTarget({
@@ -64,10 +60,7 @@ class ServerTarget {
         originHeader: origin,
       );
     }
-    return ServerTarget(
-      baseUri: uri,
-      originHeader: origin,
-    );
+    return ServerTarget(baseUri: uri, originHeader: origin);
   }
 
   final Uri baseUri;
@@ -92,7 +85,7 @@ class ServerTarget {
   String get hostHeader {
     final hasExplicitPort =
         (baseUri.scheme == 'http' && baseUri.port != 80) ||
-            (baseUri.scheme == 'https' && baseUri.port != 443);
+        (baseUri.scheme == 'https' && baseUri.port != 443);
     return hasExplicitPort ? '${baseUri.host}:${baseUri.port}' : baseUri.host;
   }
 

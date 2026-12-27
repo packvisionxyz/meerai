@@ -12,6 +12,7 @@ class SearchField extends StatelessWidget {
     this.onSubmitted,
     this.fieldKey,
     this.compact = false,
+    this.height,
     this.pill = true,
     this.onClear,
   });
@@ -23,13 +24,14 @@ class SearchField extends StatelessWidget {
   final ValueChanged<String>? onSubmitted;
   final Key? fieldKey;
   final bool compact;
+  final double? height;
   final bool pill;
   final VoidCallback? onClear;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final height = compact ? 32.0 : AppControlSize.field;
+    final height = this.height ?? (compact ? 32.0 : AppControlSize.field);
     final radius = pill ? AppRadii.radiusFull : AppRadii.radiusMd;
 
     return ValueListenableBuilder<TextEditingValue>(

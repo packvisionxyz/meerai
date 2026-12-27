@@ -36,8 +36,7 @@ class PluginsTab extends StatelessWidget {
         children: [
           SettingsPageHeader(
             title: 'Plugins',
-            subtitle:
-                'Optional desktop integrations. Plugin manager is not initialized.',
+            subtitle: 'Optional desktop integrations. Plugin manager is not initialized.',
           ),
         ],
       );
@@ -48,15 +47,11 @@ class PluginsTab extends StatelessWidget {
       children: [
         const SettingsPageHeader(
           title: 'Plugins',
-          subtitle:
-              'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
+          subtitle: 'Optional desktop integrations. All plugins are disabled by default and stored in desktop.yml.',
         ),
         if (manager.lastError != null) ...[
           const SizedBox(height: AppSpacing.xl),
-          AppBanner(
-            tone: AppTone.destructive,
-            message: manager.lastError!,
-          ),
+          AppBanner(tone: AppTone.destructive, message: manager.lastError!),
         ],
         const SizedBox(height: AppSpacing.xl),
         for (var i = 0; i < manager.plugins.length; i++) ...[
@@ -71,10 +66,8 @@ class PluginsTab extends StatelessWidget {
                 const SizedBox(width: AppSpacing.md),
                 AppSwitch(
                   value: manager.plugins[i].isEnabled,
-                  onChanged: (enabled) => manager.setPluginEnabled(
-                    manager.plugins[i].id,
-                    enabled,
-                  ),
+                  onChanged: (enabled) =>
+                      manager.setPluginEnabled(manager.plugins[i].id, enabled),
                 ),
               ],
             ),
@@ -115,10 +108,6 @@ class _PluginStatusBadge extends StatelessWidget {
       PluginRuntimeStatus.error => (AppTone.destructive, false),
     };
 
-    return StatusBadge(
-      label: status.label,
-      tone: tone,
-      pulse: pulse,
-    );
+    return StatusBadge(label: status.label, tone: tone, pulse: pulse);
   }
 }

@@ -18,7 +18,8 @@ import '../widgets/shells.dart';
 import '../widgets/status_badge.dart';
 import 'local_model_runtime.dart';
 
-String formatHfRootSourceLabel(String? source) => formatCacheSourceLabel(source);
+String formatHfRootSourceLabel(String? source) =>
+    formatCacheSourceLabel(source);
 
 String formatHfBytes(int bytes) {
   if (bytes < 1024) return '$bytes B';
@@ -33,10 +34,7 @@ Future<void> _defaultOpenHfDirectory(String dirPath) =>
     openLocalDirectory(dirPath);
 
 class HfDownloadActivity {
-  const HfDownloadActivity({
-    required this.profile,
-    required this.status,
-  });
+  const HfDownloadActivity({required this.profile, required this.status});
 
   final String profile;
   final HfDownloadStatus status;
@@ -118,10 +116,7 @@ class HfDownloadProgressBar extends StatelessWidget {
             detail,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: AppTypography.monoStyle(
-              12.5,
-              color: colors.mutedForeground,
-            ),
+            style: AppTypography.monoStyle(12.5, color: colors.mutedForeground),
           ),
         ],
       ],
@@ -232,12 +227,17 @@ class HfDownloadBackgroundBanner extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          if (onOpen != null)
-            TextButton(
+          if (onOpen != null) ...[
+            OutlinedButton(
               key: const Key('hf-banner-open-button'),
+              style: AppButtonStyles.compactOutlined(context),
               onPressed: onOpen,
               child: const Text('Open'),
             ),
+            if ((running && onCancel != null) ||
+                (!running && onDismiss != null))
+              const SizedBox(width: 8),
+          ],
           if (running && onCancel != null)
             OutlinedButton(
               key: const Key('hf-banner-cancel-button'),
@@ -554,7 +554,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
           setState(() => _library = library);
         }
       }
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       _refreshing = false;
     }
   }
@@ -672,10 +673,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     }
   }
 
-  Future<void> _addToLlamaCpp(
-    HfLocalModel model, {
-    required bool isHub,
-  }) async {
+  Future<void> _addToLlamaCpp(HfLocalModel model, {required bool isHub}) async {
     final cb = isHub
         ? widget.adapter.addToHubLlamaCpp
         : widget.adapter.addToLlamaCpp;
@@ -779,8 +777,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     final colors = AppColors.of(context);
     if (!widget.daemonRunning) {
       return const SettingsOfflineState(
-        message:
-            'Start the local daemon to download or discover Hugging Face models.',
+        message: 'Start the local daemon to download or discover Hugging Face models.',
       );
     }
 
@@ -863,17 +860,14 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                   children: [
                                     Expanded(
                                       child: TextField(
-                                        key: const Key(
-                                          'hf-dir-override-input',
-                                        ),
+                                        key: const Key('hf-dir-override-input'),
                                         controller: _dirCtrl,
                                         style: AppTypography.monoStyle(
                                           13.0,
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
-                                          hintText:
-                                              'Override HF download root (blank = HF_HOME / default)',
+                                          hintText: 'Override HF download root (blank = HF_HOME / default)',
                                         ),
                                       ),
                                     ),
@@ -924,7 +918,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                         trailing: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (_status != null && _status!.state != 'idle') ...[
+                            if (_status != null &&
+                                _status!.state != 'idle') ...[
                               StatusBadge(
                                 label: _status!.state,
                                 tone: switch (_status!.state) {
@@ -954,7 +949,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                if (_status != null && !_status!.binaryFound) ...[
+                                if (_status != null &&
+                                    !_status!.binaryFound) ...[
                                   Row(
                                     children: [
                                       Expanded(
@@ -1003,8 +999,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
-                                          hintText:
-                                              'org/model-GGUF or huggingface.co URL',
+                                          hintText: 'org/model-GGUF or huggingface.co URL',
                                         ),
                                       ),
                                     ),
@@ -1037,8 +1032,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     color: colors.foreground,
                                   ),
                                   decoration: const InputDecoration(
-                                    hintText:
-                                        'Include globs (e.g. *Q4_K_M*.gguf, mmproj-*)',
+                                    hintText: 'Include globs (e.g. *Q4_K_M*.gguf, mmproj-*)',
                                   ),
                                 ),
                                 const SizedBox(height: 8),
@@ -1056,8 +1050,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
-                                          hintText:
-                                              'One-off target dir override (blank = storage dir)',
+                                          hintText: 'One-off target dir override (blank = storage dir)',
                                         ),
                                       ),
                                     ),
@@ -1077,10 +1070,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         key: const Key(
                                           'hf-download-cancel-button',
                                         ),
-                                        style:
-                                            AppButtonStyles.fieldDestructive(
-                                              context,
-                                            ),
+                                        style: AppButtonStyles.fieldDestructive(
+                                          context,
+                                        ),
                                         onPressed: _busy
                                             ? null
                                             : _cancelDownload,
@@ -1119,6 +1111,9 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                   Align(
                                     alignment: Alignment.centerLeft,
                                     child: TextButton.icon(
+                                      style: AppButtonStyles.compactText(
+                                        context,
+                                      ),
                                       onPressed: () => setState(
                                         () => _showLogs = !_showLogs,
                                       ),
@@ -1136,12 +1131,12 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     ),
                                   ),
                                   if (_showLogs)
-                                    SizedBox(
-                                      height: 120,
-                                      child: LogBox(
-                                        lines: _status!.recentLogs,
-                                        padding: const EdgeInsets.all(8),
-                                      ),
+                                    ResizableLogPanel(
+                                      title: 'Download logs',
+                                      lines: _status!.recentLogs,
+                                      initialHeight: 240,
+                                      minHeight: 140,
+                                      maxHeight: 520,
                                     ),
                                 ],
                               ],
@@ -1321,8 +1316,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                                     model.id,
                                                   )
                                                   ? const StatusBadge(
-                                                      label:
-                                                          'In Hub llama.cpp',
+                                                      label: 'In Hub llama.cpp',
                                                       tone: AppTone.success,
                                                     )
                                                   : OutlinedButton(

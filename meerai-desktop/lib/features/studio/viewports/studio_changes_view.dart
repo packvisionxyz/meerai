@@ -1,8 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
+import '../../../bridge/rust_bridge.dart';
+import '../../../shell/ide_launcher.dart';
 import '../../../ui/shared/workspace_changes_panel.dart';
 import '../../../ui/shared/workspace_checkpoints_panel.dart';
+import '../../../ui/widgets/segmented_control.dart';
 import 'phase9_views.dart';
 
 class StudioChangesView extends StatefulWidget {
@@ -10,11 +13,21 @@ class StudioChangesView extends StatefulWidget {
     super.key,
     required this.client,
     required this.projectId,
+    this.workspaceRoot = '',
+    this.initialPath,
+    this.bridge,
+    this.ideLauncher,
+    this.onOpenInFiles,
     this.onChangeRequestCreated,
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final String workspaceRoot;
+  final String? initialPath;
+  final MeeraiRustBridge? bridge;
+  final IdeLauncher? ideLauncher;
+  final ValueChanged<String>? onOpenInFiles;
   final VoidCallback? onChangeRequestCreated;
 
   @override
@@ -29,26 +42,18 @@ class _StudioChangesViewState extends State<StudioChangesView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            ChoiceChip(
-              label: const Text('Working Changes'),
-              selected: _tab == 'git',
-              onSelected: (_) => setState(() => _tab = 'git'),
-            ),
-            ChoiceChip(
-              label: const Text('Checkpoints'),
-              selected: _tab == 'checkpoints',
-              onSelected: (_) => setState(() => _tab = 'checkpoints'),
-            ),
-            ChoiceChip(
-              label: const Text('Review Pins'),
-              selected: _tab == 'reviews',
-              onSelected: (_) => setState(() => _tab = 'reviews'),
-            ),
-          ],
+        Align(
+          alignment: Alignment.centerLeft,
+          child: SegmentedControl<String>(
+            key: const Key('studio-changes-mode-toggle'),
+            value: _tab,
+            onChanged: (next) => setState(() => _tab = next),
+            options: const [
+              SegmentOption(value: 'git', label: 'Working Changes'),
+              SegmentOption(value: 'checkpoints', label: 'Checkpoints'),
+              SegmentOption(value: 'reviews', label: 'Review Pins'),
+            ],
+          ),
         ),
         const SizedBox(height: 12),
         Expanded(
@@ -76,6 +81,11 @@ class _StudioChangesViewState extends State<StudioChangesView> {
                       adapter: widget.client!.toChangesAdapter(
                         widget.projectId,
                       ),
+                      workspaceRoot: widget.workspaceRoot,
+                      initialPath: widget.initialPath,
+                      bridge: widget.bridge,
+                      ideLauncher: widget.ideLauncher,
+                      onOpenInFiles: widget.onOpenInFiles,
                       keyPrefix: 'studio',
                     ),
           },

@@ -110,7 +110,9 @@ class _AgentFlowViewState extends State<AgentFlowView> {
             ),
             FilledButton(
               key: const Key('ai-a2a-validate-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_validate()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_validate()),
               child: const Text('Validate Card'),
             ),
           ],
@@ -176,7 +178,10 @@ class _AgentFlowViewState extends State<AgentFlowView> {
                     maxLines: null,
                     expands: true,
                     textAlignVertical: TextAlignVertical.top,
-                    style: const TextStyle(fontFamily: 'monospace', fontSize: 13.0),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 13.0,
+                    ),
                     decoration: const InputDecoration(
                       labelText: '.agent-card.json',
                       border: OutlineInputBorder(),

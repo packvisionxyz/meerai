@@ -247,8 +247,10 @@ Future<String?> showMcpBearerTokenDialog(
 AppTone mcpStatusTone(String status) {
   return switch (status.toLowerCase()) {
     'connected' || 'ready' || 'ok' || 'authenticated' => AppTone.success,
-    'pending' || 'connecting' || 'oauth_required' || 'needs_auth' =>
-      AppTone.warning,
+    'pending' ||
+    'connecting' ||
+    'oauth_required' ||
+    'needs_auth' => AppTone.warning,
     'error' || 'failed' || 'disconnected' => AppTone.destructive,
     _ => AppTone.neutral,
   };

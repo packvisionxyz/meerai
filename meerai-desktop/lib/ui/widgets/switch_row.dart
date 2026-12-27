@@ -54,9 +54,7 @@ class SwitchRow extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           subtitle!,
-                          style: AppTypography.caption(
-                            colors.mutedForeground,
-                          ),
+                          style: AppTypography.caption(colors.mutedForeground),
                         ),
                       ],
                     ],

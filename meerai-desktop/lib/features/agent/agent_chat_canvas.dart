@@ -28,20 +28,17 @@ const List<StarterPrompt> agentStarterPrompts = [
   StarterPrompt(
     icon: Icons.account_tree_outlined,
     title: 'Explore this repository',
-    prompt:
-        'Summarize the architecture, key crates/packages, and test commands in this repository.',
+    prompt: 'Summarize the architecture, key crates/packages, and test commands in this repository.',
   ),
   StarterPrompt(
     icon: Icons.rate_review_outlined,
     title: 'Review recent changes',
-    prompt:
-        'Inspect git status and diff, then flag any bugs, regressions, or missing tests.',
+    prompt: 'Inspect git status and diff, then flag any bugs, regressions, or missing tests.',
   ),
   StarterPrompt(
     icon: Icons.bug_report_outlined,
     title: 'Fix a failing test',
-    prompt:
-        'Run the relevant tests, diagnose any failure, and propose the smallest fix.',
+    prompt: 'Run the relevant tests, diagnose any failure, and propose the smallest fix.',
   ),
 ];
 
@@ -121,7 +118,8 @@ class AgentChatCanvas extends StatelessWidget {
         scopeKey: '$activeSid',
         entries: entries,
       ),
-      isEmpty: entries.isEmpty &&
+      isEmpty:
+          entries.isEmpty &&
           approvals.isEmpty &&
           questions.isEmpty &&
           !isStreaming,
@@ -428,64 +426,64 @@ class ChangedFilesSummaryBar extends StatelessWidget {
           border: Border.all(color: colors.border),
         ),
         child: Row(
-            children: [
-              Expanded(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.foreground,
-                        ),
+          children: [
+            Expanded(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: colors.foreground,
                       ),
                     ),
-                    if (totals.hasTotals) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        '+${totals.additions}',
-                        style: AppTypography.monoStyle(
-                          12.5,
-                          color: colors.successText,
-                          fontWeight: FontWeight.w600,
-                          height: 1.15,
-                        ),
+                  ),
+                  if (totals.hasTotals) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '+${totals.additions}',
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.successText,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
                       ),
-                      const SizedBox(width: 5),
-                      Text(
-                        '-${totals.deletions}',
-                        style: AppTypography.monoStyle(
-                          12.5,
-                          color: colors.destructiveText,
-                          fontWeight: FontWeight.w600,
-                          height: 1.15,
-                        ),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      '-${totals.deletions}',
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.destructiveText,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
                       ),
-                    ],
-                    const SizedBox(width: 4),
-                    ChevronIcon(
-                      direction: ChevronDirection.right,
-                      size: 15,
-                      color: colors.mutedForeground,
                     ),
                   ],
-                ),
+                  const SizedBox(width: 4),
+                  ChevronIcon(
+                    direction: ChevronDirection.right,
+                    size: 15,
+                    color: colors.mutedForeground,
+                  ),
+                ],
               ),
-              const SizedBox(width: 10),
-              OutlinedButton.icon(
-                key: const Key('chat-changed-files-review-button'),
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: onReview,
-                icon: const Icon(Icons.difference_outlined, size: 13.5),
-                label: const Text('Review'),
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 10),
+            OutlinedButton.icon(
+              key: const Key('chat-changed-files-review-button'),
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: onReview,
+              icon: const Icon(Icons.difference_outlined, size: 13.5),
+              label: const Text('Review'),
+            ),
+          ],
+        ),
       ),
     );
   }

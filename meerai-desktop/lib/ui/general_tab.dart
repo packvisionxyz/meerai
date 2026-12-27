@@ -39,7 +39,9 @@ class _GeneralTabState extends State<GeneralTab> {
   @override
   void initState() {
     super.initState();
-    _portController = TextEditingController(text: widget.config.port.toString());
+    _portController = TextEditingController(
+      text: widget.config.port.toString(),
+    );
     _workspaceController = TextEditingController(
       text: widget.config.defaultWorkspace ?? '',
     );
@@ -94,9 +96,7 @@ class _GeneralTabState extends State<GeneralTab> {
     if (chosen == null || chosen.trim().isEmpty) return;
     final trimmed = chosen.trim();
     _workspaceController.text = trimmed;
-    widget.onChanged(
-      widget.config.copyWith(defaultWorkspace: trimmed),
-    );
+    widget.onChanged(widget.config.copyWith(defaultWorkspace: trimmed));
   }
 
   @override
@@ -108,8 +108,7 @@ class _GeneralTabState extends State<GeneralTab> {
       children: [
         const SettingsPageHeader(
           title: 'General',
-          subtitle:
-              'Configure appearance, desktop behavior, and local server defaults.',
+          subtitle: 'Configure appearance, desktop behavior, and local server defaults.',
         ),
         const SizedBox(height: AppSpacing.xl),
         Text(
@@ -124,6 +123,7 @@ class _GeneralTabState extends State<GeneralTab> {
                 cardKey: const Key('settings-theme-host'),
                 icon: Icons.palette_outlined,
                 title: 'Host',
+                description: 'Match the host terminal colors.',
                 selected: widget.themeMode == DesktopThemeMode.host,
                 onTap: () =>
                     widget.onThemeModeChanged?.call(DesktopThemeMode.host),
@@ -132,6 +132,7 @@ class _GeneralTabState extends State<GeneralTab> {
                 cardKey: const Key('settings-theme-system'),
                 icon: Icons.brightness_auto_outlined,
                 title: 'System',
+                description: 'Follow the operating system theme.',
                 selected: widget.themeMode == DesktopThemeMode.system,
                 onTap: () =>
                     widget.onThemeModeChanged?.call(DesktopThemeMode.system),
@@ -140,6 +141,7 @@ class _GeneralTabState extends State<GeneralTab> {
                 cardKey: const Key('settings-theme-light'),
                 icon: Icons.light_mode_outlined,
                 title: 'Light',
+                description: 'Light surfaces with dark ink.',
                 selected: widget.themeMode == DesktopThemeMode.light,
                 onTap: () =>
                     widget.onThemeModeChanged?.call(DesktopThemeMode.light),
@@ -148,6 +150,7 @@ class _GeneralTabState extends State<GeneralTab> {
                 cardKey: const Key('settings-theme-dark'),
                 icon: Icons.dark_mode_outlined,
                 title: 'Dark',
+                description: 'Obsidian surfaces with chalk text.',
                 selected: widget.themeMode == DesktopThemeMode.dark,
                 onTap: () =>
                     widget.onThemeModeChanged?.call(DesktopThemeMode.dark),
@@ -192,8 +195,7 @@ class _GeneralTabState extends State<GeneralTab> {
             SwitchRow(
               padding: AppInsets.settingsRow,
               title: 'Auto-start server on launch',
-              subtitle:
-                  'Local mode always starts and connects automatically on desktop launch.',
+              subtitle: 'Start the local daemon automatically on launch even in remote-server exposure mode.',
               value: widget.config.autostartServer,
               onChanged: (val) {
                 widget.onChanged(widget.config.copyWith(autostartServer: val));
@@ -302,11 +304,7 @@ class _GeneralTabState extends State<GeneralTab> {
                   if (stacked) {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        label,
-                        const SizedBox(height: 8),
-                        controls,
-                      ],
+                      children: [label, const SizedBox(height: 8), controls],
                     );
                   }
                   return Row(
@@ -329,10 +327,7 @@ class _GeneralTabState extends State<GeneralTab> {
     return TextField(
       controller: _workspaceController,
       focusNode: _workspaceFocus,
-      style: AppTypography.monoStyle(
-        13.5,
-        color: colors.foreground,
-      ),
+      style: AppTypography.monoStyle(13.5, color: colors.foreground),
       decoration: InputDecoration(
         hintText: '/path/to/workspace',
         suffixIcon: widget.config.defaultWorkspace != null
@@ -342,9 +337,7 @@ class _GeneralTabState extends State<GeneralTab> {
                 onPressed: () {
                   _workspaceController.clear();
                   widget.onChanged(
-                    widget.config.copyWith(
-                      clearDefaultWorkspace: true,
-                    ),
+                    widget.config.copyWith(clearDefaultWorkspace: true),
                   );
                 },
               )

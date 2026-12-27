@@ -83,22 +83,16 @@ Future<T?> showPopupMenuAt<T>({
             key: item.itemKey,
             borderRadius: BorderRadius.zero,
             onTap: item.enabled
-                ? () => Navigator.of(
-                    menuContext,
-                  ).pop(MenuResult<T>(item.value))
+                ? () => Navigator.of(menuContext).pop(MenuResult<T>(item.value))
                 : null,
             child: Container(
-              constraints: BoxConstraints(
-                minHeight: hasSubtitle ? 52 : 34,
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 6,
-              ),
+              constraints: BoxConstraints(minHeight: hasSubtitle ? 52 : 34),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               alignment: Alignment.centerLeft,
               child: Row(
-                mainAxisSize:
-                    expandMainAxis ? MainAxisSize.max : MainAxisSize.min,
+                mainAxisSize: expandMainAxis
+                    ? MainAxisSize.max
+                    : MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (item.icon != null) ...[
@@ -258,8 +252,9 @@ class _PopupMenuState<T> extends State<PopupMenu<T>> {
 
     final trigger = Builder(
       builder: (btnContext) => MouseRegion(
-        cursor:
-            widget.enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        cursor: widget.enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
         onEnter: (_) {
           if (!_hovered) setState(() => _hovered = true);
         },

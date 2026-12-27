@@ -2,43 +2,20 @@ use std::collections::BTreeMap;
 
 use meerai_core::ToolObservation;
 use meerai_core::async_trait;
-use rmcp::ClientHandler;
-use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
-    Implementation, JsonObject, ProtocolVersion, Tool,
-};
-use rmcp::service::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient, RunningService};
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
-use tokio::process::Command;
 
 use crate::auth::{HttpAuthProbe, ResolvedMcpAuth, check_http_auth_requirement};
 use crate::config::{McpAuthConfig, McpServerConfig, McpTransport};
 use crate::error::{McpError, McpResult};
+pub use crate::protocol::{CallToolResult, ContentBlock};
 use crate::stderr::StderrTail;
 use crate::tool::{McpTool, screen_description};
+pub use crate::transport::McpPeer;
 
 pub const MAX_INLINE_RESULT_CHARS: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Default)]
-struct MeeraiMcpClient;
-
-impl ClientHandler for MeeraiMcpClient {
-    fn get_info(&self) -> ClientConfig {
-        ClientConfig::new(
-            ClientCapabilities::default(),
-            Implementation::new("meerai", env!("CARGO_PKG_VERSION")),
-        )
-    }
-}
-
-type Client = RunningService<RoleClient, MeeraiMcpClient>;
-type HttpTransport = StreamableHttpClientTransport<reqwest::Client>;
-
 pub struct McpConnection {
     name: String,
-    peer: Peer<RoleClient>,
-    service: Client,
+    peer: McpPeer,
     tools: Vec<McpTool>,
     warnings: Vec<String>,
     stderr: StderrTail,
@@ -49,7 +26,7 @@ impl McpConnection {
         &self.name
     }
 
-    pub fn peer(&self) -> &Peer<RoleClient> {
+    pub fn peer(&self) -> &McpPeer {
         &self.peer
     }
 
@@ -66,14 +43,13 @@ impl McpConnection {
     }
 
     pub(crate) fn invalidate(&self) {
-        self.service.cancellation_token().cancel();
+        self.peer.invalidate();
     }
 
-    pub async fn shutdown(mut self) -> McpResult<()> {
-        self.service
-            .close()
+    pub async fn shutdown(self) -> McpResult<()> {
+        self.peer
+            .shutdown()
             .await
-            .map(|_| ())
             .map_err(|error| McpError::Transport(format!("shutdown {}: {error}", self.name)))
     }
 }
@@ -94,7 +70,7 @@ impl crate::toolset::ToolCaller for McpConnection {
     }
 
     async fn call(&self, tool: &McpTool, args: &str) -> Result<ToolObservation, String> {
-        if self.service.is_closed() {
+        if self.peer.is_closed() {
             return Err("MCP connection is no longer active; reopen the session".to_string());
         }
         call_tool(&self.peer, tool, args)
@@ -146,7 +122,7 @@ async fn start(
     base_dir: Option<&std::path::Path>,
 ) -> McpResult<McpConnection> {
     let mut stderr = StderrTail::default();
-    let service = match &server.transport {
+    let peer = match &server.transport {
         McpTransport::Stdio { .. } => {
             if let McpAuthConfig::Env { keys } = &server.auth {
                 let missing: Vec<&str> = keys
@@ -173,18 +149,15 @@ async fn start(
                     plan.env.insert(k.clone(), v.clone());
                 }
             }
-            let (child, tail) = spawn_command(&plan)?;
+            let (peer, tail) = McpPeer::connect_stdio(&plan).await.map_err(|error| {
+                McpError::Transport(format!(
+                    "connect {} over stdio: {error}{}",
+                    server.name,
+                    stderr.suffix()
+                ))
+            })?;
             stderr = tail;
-            MeeraiMcpClient
-                .serve_with_lifecycle(child, lifecycle_mode())
-                .await
-                .map_err(|error| {
-                    McpError::Transport(format!(
-                        "connect {} over stdio: {error}{}",
-                        server.name,
-                        stderr.suffix()
-                    ))
-                })?
+            peer
         }
         McpTransport::Http { url, headers } => {
             if matches!(
@@ -201,12 +174,15 @@ async fn start(
             if let Some((header_name, header_value)) = auth.and_then(|a| a.bearer_header.as_ref()) {
                 effective_headers.insert(header_name.clone(), header_value.clone());
             }
-            let transport = http_transport(url, &effective_headers, &resolver)?;
-            match MeeraiMcpClient
-                .serve_with_lifecycle(transport, lifecycle_mode())
-                .await
-            {
-                Ok(svc) => svc,
+            let (expanded_url, header_map) = http_config(url, &effective_headers, &resolver)?;
+            match McpPeer::connect_http(expanded_url, header_map).await {
+                Ok(peer) => peer,
+                Err(McpError::AuthRequired(detail)) => {
+                    return Err(McpError::AuthRequired(format!(
+                        "connect {} over http: {detail}",
+                        server.name
+                    )));
+                }
                 Err(error) => {
                     let msg = error.to_string();
                     if msg.contains("401")
@@ -238,23 +214,14 @@ async fn start(
         }
     };
 
-    let peer = service.peer().clone();
     let (tools, warnings) = list_tools(server, &peer).await?;
     Ok(McpConnection {
         name: server.name.clone(),
         peer,
-        service,
         tools,
         warnings,
         stderr,
     })
-}
-
-fn lifecycle_mode() -> ClientLifecycleMode {
-    ClientLifecycleMode::Auto {
-        preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        legacy_version: Some(ProtocolVersion::V_2025_11_25),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,65 +300,40 @@ fn resolve_cwd(cwd: &str, base_dir: Option<&std::path::Path>) -> std::path::Path
     }
 }
 
-fn spawn_command(plan: &SpawnPlan) -> McpResult<(TokioChildProcess, StderrTail)> {
-    let mut command = Command::new(&plan.program);
-    command.args(&plan.args);
-    for name in meerai_core::redact::sensitive_env_names(&[]) {
-        command.env_remove(name);
-    }
-    command.envs(&plan.env);
-    if let Some(cwd) = &plan.cwd {
-        command.current_dir(cwd);
-    }
-    command.kill_on_drop(true);
-    let (child, stderr) = TokioChildProcess::builder(command)
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| McpError::Transport(format!("spawn '{}': {error}", plan.program)))?;
-    let tail = stderr.map(StderrTail::spawn).unwrap_or_default();
-    Ok((child, tail))
-}
-
-fn http_transport(
+fn http_config(
     url: &str,
     headers: &BTreeMap<String, String>,
     resolver: &EnvResolver,
-) -> McpResult<HttpTransport> {
+) -> McpResult<(String, http::HeaderMap)> {
     let lookup = |name: &str| resolver(name);
     let expanded_url = meerai_core::expand::expand_env_reference_trimmed(url, &lookup)
         .ok_or_else(|| McpError::Config("mcp url is empty after expansion".to_string()))?;
-    let mut config = StreamableHttpClientTransportConfig::with_uri(expanded_url);
-    if !headers.is_empty() {
-        let mut map = std::collections::HashMap::new();
-        for (name, value) in headers {
-            let expanded = meerai_core::expand::expand_env_reference(value, &lookup);
-            let key = http::HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
-                McpError::Config(format!("invalid header name '{name}': {error}"))
-            })?;
-            let value = http::HeaderValue::from_str(&expanded).map_err(|error| {
-                McpError::Config(format!("invalid header value for '{name}': {error}"))
-            })?;
-            map.insert(key, value);
-        }
-        config = config.custom_headers(map);
+    let mut map = http::HeaderMap::new();
+    for (name, value) in headers {
+        let expanded = meerai_core::expand::expand_env_reference(value, &lookup);
+        let key = http::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| McpError::Config(format!("invalid header name '{name}': {error}")))?;
+        let value = http::HeaderValue::from_str(&expanded).map_err(|error| {
+            McpError::Config(format!("invalid header value for '{name}': {error}"))
+        })?;
+        map.insert(key, value);
     }
-    Ok(StreamableHttpClientTransport::from_config(config))
+    Ok((expanded_url, map))
 }
 
 async fn list_tools(
     server: &McpServerConfig,
-    peer: &Peer<RoleClient>,
+    peer: &McpPeer,
 ) -> McpResult<(Vec<McpTool>, Vec<String>)> {
     let mut warnings = Vec::new();
-    let listed: Vec<Tool> = peer.list_all_tools().await.map_err(|error| {
+    let listed = peer.list_all_tools().await.map_err(|error| {
         McpError::Protocol(format!("list tools for '{}': {error}", server.name))
     })?;
 
     let mut tools = Vec::with_capacity(listed.len());
     for tool in listed {
-        let name = tool.name.to_string();
         if let Some(filter) = &server.tools
-            && !filter.allows(&name)
+            && !filter.allows(&tool.name)
         {
             continue;
         }
@@ -403,8 +345,8 @@ async fn list_tools(
         tools.push(McpTool {
             server: server.name.clone(),
             description: screen_description(tool.description.as_deref().unwrap_or_default()),
-            name,
-            schema: serde_json::Value::Object((*tool.input_schema).clone()),
+            name: tool.name,
+            schema: serde_json::Value::Object(tool.input_schema),
             read_only,
         });
     }
@@ -420,20 +362,15 @@ async fn list_tools(
     Ok((tools, warnings))
 }
 
-pub async fn call_tool(
-    peer: &Peer<RoleClient>,
-    tool: &McpTool,
-    args: &str,
-) -> McpResult<ToolObservation> {
-    let arguments: JsonObject = if args.trim().is_empty() {
-        JsonObject::new()
+pub async fn call_tool(peer: &McpPeer, tool: &McpTool, args: &str) -> McpResult<ToolObservation> {
+    let arguments: serde_json::Map<String, serde_json::Value> = if args.trim().is_empty() {
+        serde_json::Map::new()
     } else {
         serde_json::from_str(args)
             .map_err(|error| McpError::Protocol(format!("invalid tool arguments: {error}")))?
     };
-    let params = CallToolRequestParams::new(tool.name.clone()).with_arguments(arguments);
-    let result: CallToolResult = peer
-        .call_tool(params)
+    let result = peer
+        .call_tool_raw(&tool.name, arguments)
         .await
         .map_err(|error| McpError::Protocol(format!("call {}: {error}", tool.runtime_name())))?;
     Ok(render_result(result))
@@ -443,27 +380,20 @@ pub fn render_result(result: CallToolResult) -> ToolObservation {
     let mut text = String::new();
     for block in &result.content {
         match block {
-            ContentBlock::Text(content) => push_line(&mut text, &content.text),
-            ContentBlock::Image(image) => {
-                push_line(&mut text, &format!("[image: {}]", image.mime_type));
+            ContentBlock::Text { text: line } => push_line(&mut text, line),
+            ContentBlock::Image { mime_type } => {
+                push_line(&mut text, &format!("[image: {mime_type}]"));
             }
-            ContentBlock::Audio(audio) => {
-                push_line(&mut text, &format!("[audio: {}]", audio.mime_type));
+            ContentBlock::Audio { mime_type } => {
+                push_line(&mut text, &format!("[audio: {mime_type}]"));
             }
-            ContentBlock::Resource(resource) => {
-                let uri = match &resource.resource {
-                    rmcp::model::ResourceContents::TextResourceContents { uri, .. }
-                    | rmcp::model::ResourceContents::BlobResourceContents { uri, .. } => {
-                        uri.as_str()
-                    }
-                    _ => "unknown",
-                };
+            ContentBlock::Resource { uri } => {
                 push_line(&mut text, &format!("[resource: {uri}]"));
             }
-            ContentBlock::ResourceLink(link) => {
-                push_line(&mut text, &format!("[resource link: {}]", link.uri));
+            ContentBlock::ResourceLink { uri } => {
+                push_line(&mut text, &format!("[resource link: {uri}]"));
             }
-            _ => push_line(&mut text, "[unsupported content block]"),
+            ContentBlock::Unsupported => push_line(&mut text, "[unsupported content block]"),
         }
     }
 

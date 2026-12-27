@@ -37,8 +37,7 @@ class AecWorkbenchView extends StatelessWidget {
       inspectEndpoint: 'aec/inspect',
       assetKinds: _aecKinds,
       initialRelPath: initialRelPath,
-      disclaimer:
-          'Preliminary draft — licensed architect or Professional Engineer (PE) review required before construction.',
+      disclaimer: 'Preliminary draft — licensed architect or Professional Engineer (PE) review required before construction.',
     );
   }
 }

@@ -474,6 +474,7 @@ async fn dispatch_get(
                             auto_commit: policy.auto_commit,
                             max_review_rounds: policy.max_review_rounds,
                             reviewer_role: policy.reviewer_role,
+                            verify_commands: policy.verify_commands,
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -3352,6 +3353,23 @@ async fn dispatch_post(
                 };
             }
             if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/review-blockers")
+            {
+                return match mount.engine.review_ticket_blockers(project_id, cr_id).await {
+                    Ok(res) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioBlockerReviewResponse {
+                            change_request: map_change_request_for_mount(mount, res.change_request),
+                            linked_blockers: res.linked_blockers,
+                            suggested_paths: res.suggested_paths,
+                            reviewed_by: res.reviewed_by,
+                            reason: res.reason,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
                 extract_project_pair(path, "/change-requests/", "/review")
             {
                 super::drain_body(req.into_body()).await;
@@ -3485,6 +3503,9 @@ async fn dispatch_post(
                         } else {
                             cr
                         };
+                        mount
+                            .engine
+                            .spawn_ticket_blocker_review(project_id.to_string(), cr.id.clone());
                         json_response(
                             StatusCode::CREATED,
                             &map_change_request_for_mount(mount, cr),
@@ -3923,6 +3944,7 @@ async fn dispatch_put(
                 auto_commit: body.auto_commit,
                 max_review_rounds: body.max_review_rounds,
                 reviewer_role: body.reviewer_role,
+                verify_commands: body.verify_commands,
             },
         ) {
             Ok(policy) => json_response(
@@ -3932,6 +3954,7 @@ async fn dispatch_put(
                     auto_commit: policy.auto_commit,
                     max_review_rounds: policy.max_review_rounds,
                     reviewer_role: policy.reviewer_role,
+                    verify_commands: policy.verify_commands,
                 },
             ),
             Err(err) => studio_err_response(err),
@@ -5482,14 +5505,24 @@ mod tests {
     use meerai_store::Store;
     use meerai_studio::{StudioEngine, StudioEngineConfig};
 
+    #[derive(Default)]
+    struct TestDefaults {
+        provider: Option<String>,
+        model: Option<String>,
+        effort: Option<meerai_common::settings::EffortLevel>,
+        temperature: Option<f32>,
+    }
+
     struct TestOpener {
         creds: Mutex<Vec<(String, Credential)>>,
+        defaults: Mutex<TestDefaults>,
     }
 
     impl TestOpener {
         fn new(initial: Vec<(String, Credential)>) -> Self {
             Self {
                 creds: Mutex::new(initial),
+                defaults: Mutex::new(TestDefaults::default()),
             }
         }
     }
@@ -5536,6 +5569,49 @@ mod tests {
                 }
             }
             Ok((copied, skipped))
+        }
+        async fn providers_snapshot(&self) -> anyhow::Result<meerai_host::HostProvidersSnapshot> {
+            let guard = self.defaults.lock().unwrap();
+            Ok(meerai_host::HostProvidersSnapshot {
+                default_provider: guard.provider.clone(),
+                default_model: guard.model.clone(),
+                default_effort: guard.effort,
+                default_temperature: guard.temperature,
+                ..Default::default()
+            })
+        }
+        async fn select_model(
+            &self,
+            provider_id: &str,
+            model_id: &str,
+        ) -> anyhow::Result<meerai_host::ResolvedModelSelection> {
+            let mut guard = self.defaults.lock().unwrap();
+            guard.provider = Some(provider_id.to_string());
+            guard.model = Some(model_id.to_string());
+            Ok(meerai_host::ResolvedModelSelection {
+                provider: provider_id.to_string(),
+                display_model: model_id.to_string(),
+                command_model: format!("{provider_id}/{model_id}"),
+                context_window_tokens: None,
+                effort_levels: None,
+            })
+        }
+        async fn set_default_sampling(
+            &self,
+            update: meerai_host::HostDefaultSamplingUpdate,
+        ) -> anyhow::Result<()> {
+            let mut guard = self.defaults.lock().unwrap();
+            match update.effort {
+                meerai_host::SamplingFieldPatch::Set(effort) => guard.effort = Some(effort),
+                meerai_host::SamplingFieldPatch::Clear => guard.effort = None,
+                meerai_host::SamplingFieldPatch::Unchanged => {}
+            }
+            match update.temperature {
+                meerai_host::SamplingFieldPatch::Set(temp) => guard.temperature = Some(temp),
+                meerai_host::SamplingFieldPatch::Clear => guard.temperature = None,
+                meerai_host::SamplingFieldPatch::Unchanged => {}
+            }
+            Ok(())
         }
     }
 
@@ -5950,6 +6026,60 @@ mod tests {
         );
         assert_eq!(proj_defaults_res.default_model.as_deref(), Some("gpt-5"));
         assert_eq!(proj_defaults_res.default_effort.as_deref(), Some("high"));
+
+        let bad_temp_res = client
+            .put(format!("{base}/api/studio/defaults/model"))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "provider": "openai",
+                "model": "gpt-5",
+                "temperature": 2.5
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_temp_res.status(), StatusCode::BAD_REQUEST);
+
+        let set_default_res: meerai_protocol::ProvidersResponse = client
+            .put(format!("{base}/api/studio/defaults/model"))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "provider": "openai",
+                "model": "gpt-5",
+                "effort": "high",
+                "temperature": 0.7
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(set_default_res.default_provider.as_deref(), Some("openai"));
+        assert_eq!(set_default_res.default_model.as_deref(), Some("gpt-5"));
+        assert_eq!(
+            set_default_res.default_effort,
+            Some(meerai_protocol::EffortDto::High)
+        );
+        assert_eq!(set_default_res.default_temperature, Some(0.7));
+
+        let clear_default_res: meerai_protocol::ProvidersResponse = client
+            .put(format!("{base}/api/studio/defaults/model"))
+            .header("Origin", &origin)
+            .json(&serde_json::json!({
+                "provider": "openai",
+                "model": "gpt-5",
+                "clearEffort": true,
+                "clearTemperature": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(clear_default_res.default_effort, None);
+        assert_eq!(clear_default_res.default_temperature, None);
 
         let chat_res: StudioChatStateResponse = client
             .get(format!("{base}/api/studio/projects/{}/chat", project.id))

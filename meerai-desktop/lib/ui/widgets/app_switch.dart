@@ -3,12 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 
 class AppSwitch extends StatefulWidget {
-  const AppSwitch({
-    super.key,
-    required this.value,
-    this.onChanged,
-    this.label,
-  });
+  const AppSwitch({super.key, required this.value, this.onChanged, this.label});
 
   final bool value;
   final ValueChanged<bool>? onChanged;
@@ -50,8 +45,9 @@ class _AppSwitchState extends State<AppSwitch> {
       label: widget.label,
       child: FocusableActionDetector(
         enabled: enabled,
-        mouseCursor:
-            enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        mouseCursor: enabled
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
         onShowFocusHighlight: (focused) {
           if (_focused != focused) setState(() => _focused = focused);
         },
@@ -64,8 +60,7 @@ class _AppSwitchState extends State<AppSwitch> {
           ),
         },
         child: MouseRegion(
-          cursor:
-              enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
           onEnter: (_) {
             if (!_hovered) setState(() => _hovered = true);
           },
@@ -103,8 +98,9 @@ class _AppSwitchState extends State<AppSwitch> {
                 child: AnimatedAlign(
                   duration: const Duration(milliseconds: 150),
                   curve: Curves.easeOutCubic,
-                  alignment:
-                      widget.value ? Alignment.centerRight : Alignment.centerLeft,
+                  alignment: widget.value
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
                   child: Container(
                     width: 14,
                     height: 14,

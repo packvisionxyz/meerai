@@ -1335,11 +1335,11 @@ impl StudioEngine {
         };
         let tail_rule = if is_review_subtask {
             format!(
-                "\n\nSubmit your verdict via studio_submit_cr_review with change_request_id \"{cr_id}\" (load it with studio-load_tool if needed), and end your final response with a single JSON object: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"...\",\"feedback\":[\"...\"]}}."
+                "\n\nSubmit your verdict via studio_submit_cr_review with change_request_id \"{cr_id}\" (load it with studio-load_tool if needed), and end your final response with a single JSON object: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"...\",\"feedback\":[\"...\"],\"target_role\":\"role-id\"}}."
             )
         } else {
             format!(
-                "\n\nKeep deliverables in visible project directories (`src/`, `assets/`, `studio/`, `docs/`), verify your output, and summarize created or modified files. Missing binary, network host, or MCP? Call studio_request_permission with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\" (auto-escalates when blocking). For missing media providers, assets, or decisions, call studio_escalate."
+                "\n\nKeep deliverables in visible project directories (`src/`, `assets/`, `studio/`, `docs/`), call studio_verify_change_request (load via studio-load_tool) to check diff and gates, and summarize created or modified files. Missing binary, network host, or MCP? Call studio_request_permission with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\" (auto-escalates when blocking). For missing media providers, assets, or decisions, call studio_escalate."
             )
         };
         let enriched_prompt = format!(
@@ -1657,13 +1657,22 @@ impl StudioEngine {
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| PathBuf::from(&project.root_path));
         let mut policy = self.build_worker_session_policy(project_id, &job.worker_role)?;
-        let is_review_subtask = subtask_id_opt
+        let subtask_kind = subtask_id_opt
             .as_deref()
             .and_then(|subtask_id| self.get_cr_subtask(project_id, subtask_id).ok().flatten())
-            .is_some_and(|st| st.kind == crate::board_store::StudioSubtaskKind::Review);
+            .map(|st| st.kind);
+        let is_review_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Review);
+        let is_fix_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Fix);
         if is_review_subtask {
             policy.read_only_drift = meerai_agents::ReadOnlyDriftPolicy::Exempt;
         }
+        let pre_fix_diff_hash = if is_fix_subtask {
+            cr_id_opt
+                .as_deref()
+                .and_then(|cid| self.compute_cr_content_diff_hash(project_id, cid))
+        } else {
+            None
+        };
         let acp_preset = saved
             .as_ref()
             .and_then(|c| c.acp_preset.as_deref())
@@ -1846,7 +1855,7 @@ impl StudioEngine {
             },
         );
 
-        let submitted_prompt = if is_acp {
+        let mut submitted_prompt = if is_acp {
             if !resumed {
                 let instructions = self
                     .resolve_role_prompt(project_id, &job.worker_role)
@@ -1919,6 +1928,51 @@ impl StudioEngine {
             job.prompt_text.clone()
         };
 
+        if is_review_subtask && !resumed {
+            let policy = self
+                .get_project_automation_policy(project_id)
+                .unwrap_or_default();
+            if !policy.verify_commands.is_empty() {
+                let verify_results = self
+                    .run_verify_commands(project_id, &root, &policy.verify_commands)
+                    .await;
+                for res in &verify_results {
+                    let status = if res.timed_out {
+                        "TIMEOUT"
+                    } else if res.passed {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    };
+                    push_log(
+                        &mut job_logs,
+                        if res.passed { "info" } else { "warning" },
+                        format!("Pre-QA verify {status}: {}", res.command),
+                    );
+                }
+                if let Ok(val) = serde_json::to_value(&job_logs) {
+                    params["logs"] = val;
+                    let _ = self.store().studio().update_job(
+                        job_id,
+                        StudioGenerationJobPatch {
+                            params_json: Some(params.to_string()),
+                            ..Default::default()
+                        },
+                    );
+                }
+                if let Some(cr_id) = cr_id_opt.as_deref() {
+                    self.emit(StudioEvent::ChangeRequestUpdated {
+                        project_id: project_id.to_string(),
+                        change_request_id: cr_id.to_string(),
+                        status: "log".to_string(),
+                    });
+                }
+                let block = Self::format_verify_results_block(&verify_results);
+                submitted_prompt.push_str("\n\n");
+                submitted_prompt.push_str(&wrap_untrusted_data_source("verify-output", &block));
+            }
+        }
+
         let mut rx = self.registry().subscribe_agent_events();
         if let Err(err) = self
             .registry()
@@ -1935,7 +1989,7 @@ impl StudioEngine {
             return Ok(());
         }
 
-        let (mut assistant_text, last_assistant_message, final_error) = self
+        let (mut assistant_text, last_assistant_message, mut final_error) = self
             .await_job_turn_output(
                 &mut rx,
                 &session_id,
@@ -1996,7 +2050,7 @@ impl StudioEngine {
                         status: "log".to_string(),
                     });
                     let repair_prompt = format!(
-                        "Your previous review response did not include a structured verdict. Call studio_submit_cr_review with change_request_id \"{cr_id}\", or reply with ONLY a valid JSON object and no other text: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"concise summary\",\"feedback\":[\"specific fix\"]}}"
+                        "Your previous review response did not include a structured verdict. Call studio_submit_cr_review with change_request_id \"{cr_id}\", or reply with ONLY a valid JSON object and no other text: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"concise summary\",\"feedback\":[\"specific fix\"],\"target_role\":\"role-id\"}}"
                     );
                     if self
                         .registry()
@@ -2045,6 +2099,33 @@ impl StudioEngine {
                             assistant_text = repair_text;
                         }
                     }
+                }
+            }
+        }
+
+        if is_fix_subtask
+            && final_error.is_none()
+            && let Some(cr_id) = cr_id_opt.as_deref()
+        {
+            let job_cancelled = self
+                .store()
+                .studio()
+                .get_job(job_id)?
+                .is_some_and(|j| j.status == StudioJobStatus::Cancelled);
+            let worker_escalated = self
+                .get_change_request_detail(project_id, cr_id)
+                .ok()
+                .is_some_and(|(cr, _)| {
+                    cr.last_review_verdict
+                        == Some(crate::board_store::StudioReviewVerdict::Escalated)
+                });
+            if !job_cancelled && !worker_escalated && pre_fix_diff_hash.is_some() {
+                let post_fix_diff_hash = self.compute_cr_content_diff_hash(project_id, cr_id);
+                if post_fix_diff_hash == pre_fix_diff_hash {
+                    final_error = Some(
+                        "Fix subtask finished with zero workspace file changes; paused to avoid repeating QA on an unchanged diff."
+                            .to_string(),
+                    );
                 }
             }
         }
@@ -2119,6 +2200,12 @@ impl StudioEngine {
         }
 
         let truncated: String = assistant_text.trim().chars().take(4000).collect();
+        let note_source = if !last_assistant_message.trim().is_empty() {
+            last_assistant_message.trim()
+        } else {
+            assistant_text.trim()
+        };
+        let subtask_note = extract_handoff_summary(note_source, 3000);
         if !truncated.is_empty() {
             let summary: String = truncated.chars().take(500).collect();
             push_log(&mut job_logs, "output", summary);
@@ -2131,7 +2218,7 @@ impl StudioEngine {
         if let Ok(val) = serde_json::to_value(&job_logs) {
             params["logs"] = val;
         }
-        params["assistantOutput"] = serde_json::Value::String(truncated.clone());
+        params["assistantOutput"] = serde_json::Value::String(truncated);
         let _ = self.store().studio().update_job(
             job_id,
             StudioGenerationJobPatch {
@@ -2156,7 +2243,7 @@ impl StudioEngine {
                 cr_id,
                 subtask_id,
                 crate::board_store::StudioSubtaskStatus::Completed,
-                Some(truncated),
+                Some(subtask_note),
                 params.get("worktreePath").and_then(|v| v.as_str()),
             );
         }
@@ -2216,7 +2303,13 @@ impl StudioEngine {
             let (ev_sid, event) = match rx.recv().await {
                 Ok(item) => item,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    if final_error.is_none() {
+                        final_error =
+                            Some("worker session event stream closed unexpectedly".to_string());
+                    }
+                    break;
+                }
             };
             if ev_sid != *session_id {
                 continue;
@@ -2253,6 +2346,9 @@ impl StudioEngine {
                     item: meerai_agents::SessionItem::AgentMessage { id, .. },
                     ..
                 } => {
+                    if !assistant_text.is_empty() && !assistant_text.ends_with('\n') {
+                        assistant_text.push('\n');
+                    }
                     active_text_item = Some((id, assistant_text.len()));
                 }
                 AgentEvent::ItemStarted {
@@ -2399,7 +2495,32 @@ impl StudioEngine {
                         });
                     }
                 }
-                AgentEvent::TurnCompleted { .. } => break,
+                AgentEvent::TurnCompleted { reason, .. } => {
+                    match reason {
+                        meerai_session::TurnEndReason::Completed => {}
+                        meerai_session::TurnEndReason::Failed { error } => {
+                            if final_error.is_none() {
+                                final_error = Some(error);
+                            }
+                        }
+                        meerai_session::TurnEndReason::Aborted { cause } => {
+                            if final_error.is_none() {
+                                final_error = Some(format!("turn aborted ({cause:?})"));
+                            }
+                        }
+                        meerai_session::TurnEndReason::MaxTokens => {
+                            if final_error.is_none() {
+                                final_error = Some("turn stopped at max_tokens limit".to_string());
+                            }
+                        }
+                        meerai_session::TurnEndReason::Interrupted => {
+                            if final_error.is_none() {
+                                final_error = Some("turn interrupted".to_string());
+                            }
+                        }
+                    }
+                    break;
+                }
                 AgentEvent::Error { message, .. } => {
                     final_error = Some(message);
                     break;
@@ -2490,12 +2611,37 @@ impl StudioEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
+        let is_continuation_note = |s: &str| {
+            s.contains("Continuing previously paused/stopped work")
+                || s.contains("Returning Change Request from review to In Progress")
+        };
+        let existing_handoff = prev_st
+            .as_ref()
+            .and_then(|s| s.handoff_note.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let handoff_patch = if worker_escalated {
-            if prev_st
+            if existing_handoff.is_some() {
+                None
+            } else {
+                next_note.clone().map(Some)
+            }
+        } else if finished_kind == StudioSubtaskKind::Review
+            && effective_status == StudioSubtaskStatus::Completed
+        {
+            let outcome = prev_st
                 .as_ref()
-                .and_then(|s| s.handoff_note.as_deref())
-                .is_some_and(|s| !s.trim().is_empty())
+                .and_then(|s| s.review_outcome.clone())
+                .or_else(|| parse_cr_review_outcome_from_text(next_note.as_deref()));
+            if let Some(outcome) = outcome
+                && let Ok(compact) = serde_json::to_string(&outcome)
             {
+                Some(Some(compact))
+            } else {
+                next_note.clone().map(Some)
+            }
+        } else if effective_status == StudioSubtaskStatus::Completed {
+            if existing_handoff.is_some_and(|n| !is_continuation_note(n)) {
                 None
             } else {
                 next_note.clone().map(Some)
@@ -2505,11 +2651,7 @@ impl StudioEngine {
                 (Some(text), _) => Some(Some(text.clone())),
                 (None, StudioSubtaskStatus::Failed) => None,
                 (None, _) => {
-                    if prev_st
-                        .as_ref()
-                        .and_then(|s| s.handoff_note.as_deref())
-                        .is_some_and(|s| !s.trim().is_empty())
-                    {
+                    if existing_handoff.is_some() {
                         None
                     } else {
                         note.clone().map(Some)
@@ -2938,17 +3080,31 @@ impl StudioEngine {
                 return;
             }
 
-            let outcome = finished_st
+            let mut outcome = finished_st
                 .as_ref()
                 .and_then(|s| s.review_outcome.clone())
                 .or_else(|| parse_cr_review_outcome_from_text(note.as_deref()));
-            let Some(outcome) = outcome else {
+            let Some(ref mut parsed_outcome) = outcome else {
                 escalate_to_human(
                     "Automated reviewer did not return a structured verdict; operator review required."
                         .to_string(),
                 );
                 return;
             };
+            let current_diff_hash = self.compute_cr_content_diff_hash(project_id, cr_id);
+            parsed_outcome.diff_hash = current_diff_hash.clone();
+            let compact_note = serde_json::to_string(parsed_outcome).ok();
+            let _ = self.update_cr_subtask(
+                project_id,
+                subtask_id,
+                StudioCrSubtaskPatch {
+                    review_outcome: Some(Some(parsed_outcome.clone())),
+                    handoff_note: compact_note.map(Some),
+                    actor: Some("reviewer".to_string()),
+                    ..Default::default()
+                },
+            );
+            let outcome = parsed_outcome.clone();
 
             match outcome.verdict {
                 StudioReviewVerdict::Approved => {
@@ -3002,24 +3158,43 @@ impl StudioEngine {
                                 && s.status == StudioSubtaskStatus::Completed
                         })
                         .and_then(|s| s.review_outcome.as_ref());
-                    let stalled = !current_fp.is_empty()
+                    let same_feedback = !current_fp.is_empty()
                         && prior_review_outcome.is_some_and(|prev| {
                             prev.verdict == StudioReviewVerdict::ChangesRequested
                                 && review_feedback_fingerprint(prev) == current_fp
                         });
+                    let same_diff = current_diff_hash.is_some()
+                        && prior_review_outcome.is_some_and(|prev| {
+                            prev.verdict == StudioReviewVerdict::ChangesRequested
+                                && prev.diff_hash.as_deref() == current_diff_hash.as_deref()
+                        });
+                    let stalled = same_feedback || same_diff;
                     if stalled {
-                        escalate_to_human(format!(
-                            "Automated review stalled after repeated identical findings (round {}/{}): {}",
-                            cr.review_round, policy.max_review_rounds, outcome.summary
-                        ));
+                        let extra = if outcome.feedback.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Feedback: {}", outcome.feedback.join("; "))
+                        };
+                        let reason = if same_diff {
+                            format!(
+                                "Automated review stalled: workspace diff unchanged since prior rejection (round {}/{}): {}{extra}",
+                                cr.review_round, policy.max_review_rounds, outcome.summary
+                            )
+                        } else {
+                            format!(
+                                "Automated review stalled after repeated identical findings (round {}/{}): {}{extra}",
+                                cr.review_round, policy.max_review_rounds, outcome.summary
+                            )
+                        };
+                        escalate_to_human(reason);
                     } else if cr.review_round < policy.max_review_rounds {
-                        let fix_role = subtasks
-                            .iter()
-                            .rev()
-                            .find(|s| s.kind != StudioSubtaskKind::Review)
-                            .map(|s| s.role_id.clone())
-                            .or_else(|| cr.assignee.clone())
-                            .unwrap_or_else(|| "director".to_string());
+                        let fix_role = self.resolve_fix_role(
+                            project_id,
+                            &cr,
+                            &subtasks,
+                            Some(&outcome),
+                            &policy.reviewer_role,
+                        );
                         let mut fix_prompt = vec![format!(
                             "Address the automated QA review feedback for Change Request {} ({}).",
                             cr.issue_key, cr.title
@@ -3555,10 +3730,21 @@ fn parse_cr_review_outcome_from_json_value(
         .map(|key| parse_review_feedback_value(val.get(key)))
         .find(|items| !items.is_empty())
         .unwrap_or_default();
+    let target_role = ["target_role", "targetRole", "fix_role", "fixRole"]
+        .into_iter()
+        .find_map(|key| {
+            val.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
     Some(StudioCrReviewOutcome {
         verdict,
         summary,
         feedback,
+        target_role,
+        diff_hash: None,
     })
 }
 
@@ -3649,10 +3835,21 @@ fn parse_cr_review_outcome_from_labeled_lines(
             }
         }
     }
+    let target_role = lines.iter().rev().find_map(|line| {
+        parse_labeled_line(
+            line,
+            &["target_role", "target role", "fix_role", "fix role"],
+        )
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+    });
     Some(StudioCrReviewOutcome {
         verdict,
         summary,
         feedback,
+        target_role,
+        diff_hash: None,
     })
 }
 
@@ -3723,6 +3920,373 @@ fn normalize_feedback_line(raw: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+pub(crate) fn is_studio_board_metadata_path(path: &str) -> bool {
+    let norm = path.trim().trim_start_matches("./");
+    norm == meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH
+        || norm == meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH
+        || norm == meerai_studio_core::kernel::STUDIO_BOARD_RUNTIME_REL_PATH
+}
+
+pub(crate) fn extract_handoff_summary(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if max_chars == 0 || trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let heading_pos = [
+        "\n## Result",
+        "## Result",
+        "\n## Summary",
+        "## Summary",
+        "\n## Verification",
+        "## Verification",
+        "\n## Created",
+    ]
+    .into_iter()
+    .filter_map(|needle| trimmed.find(needle).map(|idx| (idx, needle)))
+    .min_by_key(|(idx, _)| *idx)
+    .map(|(idx, needle)| {
+        if needle.starts_with('\n') {
+            idx + 1
+        } else {
+            idx
+        }
+    });
+    if let Some(start) = heading_pos {
+        let slice = trimmed[start..].trim();
+        let count = slice.chars().count();
+        if count <= max_chars {
+            return slice.to_string();
+        }
+        return slice.chars().take(max_chars).collect();
+    }
+    let total = trimmed.chars().count();
+    let skip = total.saturating_sub(max_chars);
+    let tail: String = trimmed.chars().skip(skip).collect();
+    format!("...{tail}")
+}
+
+impl StudioEngine {
+    pub(crate) fn compute_cr_content_diff_hash(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+    ) -> Option<String> {
+        let project = self.get_project(project_id).ok()?;
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id).ok()?;
+        let diff = self.diff_change_request(project_id, cr_id, false).ok()?;
+        let root = if cr.execution_mode == crate::board_store::StudioExecutionMode::GitWorktree {
+            cr.worktree_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| PathBuf::from(&project.root_path))
+        } else {
+            PathBuf::from(&project.root_path)
+        };
+        let mut entries: Vec<_> = diff
+            .files
+            .into_iter()
+            .filter(|f| !is_studio_board_metadata_path(&f.path))
+            .collect();
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        if entries.is_empty() {
+            return Some("empty".to_string());
+        }
+        let mut buf = String::new();
+        for entry in entries {
+            let file_path = root.join(&entry.path);
+            let file_digest = if matches!(
+                entry.kind,
+                meerai_host::checkpoints::CheckpointDiffKind::Deleted
+            ) {
+                "deleted".to_string()
+            } else {
+                fs::read(&file_path)
+                    .map(|bytes| sha256_hex(&bytes))
+                    .unwrap_or_else(|_| "missing".to_string())
+            };
+            buf.push_str(&entry.path);
+            buf.push('\0');
+            buf.push_str(&format!("{:?}", entry.kind));
+            buf.push('\0');
+            buf.push_str(&file_digest);
+            buf.push('\n');
+        }
+        Some(sha256_hex(buf.as_bytes()))
+    }
+
+    pub(crate) fn resolve_fix_role(
+        &self,
+        project_id: &str,
+        cr: &crate::board_store::StudioChangeRequest,
+        subtasks: &[crate::board_store::StudioCrSubtask],
+        outcome: Option<&crate::board_store::StudioCrReviewOutcome>,
+        reviewer_role: &str,
+    ) -> String {
+        if let Some(role) = outcome
+            .and_then(|o| o.target_role.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != reviewer_role)
+            && self.resolve_worker_role(project_id, role).is_ok()
+        {
+            return role.to_string();
+        }
+        if let Some(o) = outcome {
+            let mut haystack = o.summary.to_ascii_lowercase();
+            for item in &o.feedback {
+                haystack.push('\n');
+                haystack.push_str(&item.to_ascii_lowercase());
+            }
+            let mut matched_roles: Vec<&str> = Vec::new();
+            for st in subtasks {
+                if st.kind == crate::board_store::StudioSubtaskKind::Review {
+                    continue;
+                }
+                let id_lower = st.id.trim().to_ascii_lowercase();
+                if !id_lower.is_empty()
+                    && haystack.contains(&id_lower)
+                    && st.role_id != reviewer_role
+                    && !matched_roles.contains(&st.role_id.as_str())
+                {
+                    matched_roles.push(st.role_id.as_str());
+                }
+            }
+            if matched_roles.len() == 1 {
+                return matched_roles[0].to_string();
+            }
+        }
+        subtasks
+            .iter()
+            .rev()
+            .find(|s| s.kind != crate::board_store::StudioSubtaskKind::Review)
+            .map(|s| s.role_id.clone())
+            .or_else(|| cr.assignee.clone())
+            .unwrap_or_else(|| "director".to_string())
+    }
+
+    pub(crate) async fn run_verify_commands(
+        &self,
+        project_id: &str,
+        root: &Path,
+        commands: &[String],
+    ) -> Vec<StudioVerifyCommandResult> {
+        let shell_env = self.project_shell_env(project_id);
+        let mut results = Vec::with_capacity(commands.len());
+        for command in commands {
+            #[cfg(not(windows))]
+            let mut cmd = {
+                let mut c = tokio::process::Command::new("sh");
+                c.arg("-c").arg(command);
+                c
+            };
+            #[cfg(windows)]
+            let mut cmd = {
+                let mut c = tokio::process::Command::new("cmd");
+                c.arg("/C").arg(command);
+                c
+            };
+            cmd.current_dir(root).kill_on_drop(true);
+            for (key, _) in std::env::vars() {
+                let upper = key.to_ascii_uppercase();
+                if upper == "MEERAI_VAULT_PASSPHRASE"
+                    || upper.ends_with("_API_KEY")
+                    || upper.ends_with("_TOKEN")
+                    || upper.ends_with("_SECRET")
+                    || upper.ends_with("_PASSWORD")
+                {
+                    cmd.env_remove(&key);
+                }
+            }
+            cmd.envs(&shell_env);
+            let outcome =
+                tokio::time::timeout(std::time::Duration::from_secs(90), cmd.output()).await;
+            match outcome {
+                Ok(Ok(out)) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let combined = if stderr.trim().is_empty() {
+                        stdout.into_owned()
+                    } else if stdout.trim().is_empty() {
+                        format!("[stderr]\n{stderr}")
+                    } else {
+                        format!("{stdout}\n[stderr]\n{stderr}")
+                    };
+                    results.push(StudioVerifyCommandResult {
+                        command: command.clone(),
+                        passed: out.status.success(),
+                        exit_code: out.status.code(),
+                        timed_out: false,
+                        output: extract_handoff_summary(&combined, 3500),
+                    });
+                }
+                Ok(Err(err)) => {
+                    results.push(StudioVerifyCommandResult {
+                        command: command.clone(),
+                        passed: false,
+                        exit_code: None,
+                        timed_out: false,
+                        output: format!("spawn failed: {err}"),
+                    });
+                }
+                Err(_) => {
+                    results.push(StudioVerifyCommandResult {
+                        command: command.clone(),
+                        passed: false,
+                        exit_code: None,
+                        timed_out: true,
+                        output: "timed out after 90s".to_string(),
+                    });
+                }
+            }
+        }
+        results
+    }
+
+    pub(crate) fn format_verify_results_block(results: &[StudioVerifyCommandResult]) -> String {
+        let mut sections = Vec::with_capacity(results.len());
+        for res in results {
+            let status = if res.timed_out {
+                "TIMEOUT".to_string()
+            } else if res.passed {
+                "PASS".to_string()
+            } else {
+                match res.exit_code {
+                    Some(code) => format!("FAIL (exit {code})"),
+                    None => "FAIL".to_string(),
+                }
+            };
+            let body = if res.output.trim().is_empty() {
+                "(no output)".to_string()
+            } else {
+                res.output.clone()
+            };
+            sections.push(format!("[{status}] `{}`\n{body}", res.command));
+        }
+        sections.join("\n\n")
+    }
+
+    pub(crate) async fn verify_change_request(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+    ) -> Result<serde_json::Value, StudioError> {
+        let project = self.get_project(project_id)?;
+        let (cr, subtasks) = match self.get_change_request_detail(project_id, cr_id) {
+            Ok(detail) => detail,
+            Err(StudioError::NotFound(_)) => {
+                let found = self
+                    .list_change_requests(project_id, None, None)?
+                    .into_iter()
+                    .find(|c| c.id == cr_id || c.issue_key.eq_ignore_ascii_case(cr_id))
+                    .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+                self.get_change_request_detail(project_id, &found.id)?
+            }
+            Err(err) => return Err(err),
+        };
+        let diff = self.diff_change_request(project_id, &cr.id, false)?;
+        let filtered_files: Vec<_> = diff
+            .files
+            .into_iter()
+            .filter(|f| !is_studio_board_metadata_path(&f.path))
+            .collect();
+        let out_of_scope_files: Vec<String> = if cr.owned_paths.is_empty() {
+            Vec::new()
+        } else {
+            filtered_files
+                .iter()
+                .filter(|f| {
+                    !cr.owned_paths.iter().any(|pat| {
+                        crate::change_requests::owned_path_pattern_overlaps(pat, &f.path)
+                    })
+                })
+                .map(|f| f.path.clone())
+                .collect()
+        };
+        let open_review_pins: Vec<serde_json::Value> = self
+            .list_reviews(
+                project_id,
+                Some(crate::board_store::StudioReviewStatus::Open),
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| {
+                r.asset_id == cr.id
+                    && matches!(
+                        r.severity,
+                        crate::board_store::StudioReviewSeverity::Blocker
+                            | crate::board_store::StudioReviewSeverity::Major
+                    )
+            })
+            .map(|r| {
+                serde_json::json!({
+                    "id": r.id,
+                    "title": r.title,
+                    "severity": r.severity.as_str(),
+                    "status": r.status.as_str(),
+                })
+            })
+            .collect();
+        let root = if cr.execution_mode == crate::board_store::StudioExecutionMode::GitWorktree {
+            cr.worktree_path
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| PathBuf::from(&project.root_path))
+        } else {
+            PathBuf::from(&project.root_path)
+        };
+        let policy = self.get_project_automation_policy(project_id)?;
+        let results = self
+            .run_verify_commands(project_id, &root, &policy.verify_commands)
+            .await;
+        let all_passed = results.iter().all(|r| r.passed);
+        let subtask_rows: Vec<serde_json::Value> = subtasks
+            .into_iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "title": s.title,
+                    "roleId": s.role_id,
+                    "kind": s.kind.as_str(),
+                    "status": s.status.as_str(),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "changeRequest": {
+                "id": cr.id,
+                "issueKey": cr.issue_key,
+                "title": cr.title,
+                "status": cr.status.as_str(),
+                "acceptanceCriteria": cr.acceptance_criteria,
+                "ownedPaths": cr.owned_paths,
+            },
+            "subtasks": subtask_rows,
+            "openReviewPins": open_review_pins,
+            "diff": {
+                "filesChanged": filtered_files.len(),
+                "files": filtered_files,
+                "outOfScopeFiles": out_of_scope_files,
+            },
+            "verification": {
+                "configured": !policy.verify_commands.is_empty(),
+                "allPassed": all_passed,
+                "results": results,
+            }
+        }))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StudioVerifyCommandResult {
+    pub command: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub output: String,
 }
 
 fn review_feedback_fingerprint(outcome: &crate::board_store::StudioCrReviewOutcome) -> String {
@@ -4230,5 +4794,479 @@ mod tests {
                 .as_str()
                 .is_some_and(|s| s.contains("[missing_tool]") && s.contains("msdf-atlas-gen"))
         );
+    }
+
+    #[test]
+    fn advance_cr_dag_preserves_explicit_handoff_and_compacts_review_note() {
+        use crate::board_store::{
+            NewStudioCrSubtask, StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioReviewVerdict,
+            StudioSubtaskKind, StudioSubtaskStatus,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(tmp.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Compact Notes".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "HUD update", "Brief", vec![], None)
+            .unwrap();
+        let impl_st = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_impl_keep".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "gameplay-coder".to_string(),
+                    title: "Implement HUD".to_string(),
+                    prompt_text: "Build HUD".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Implementation,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: Some("Explicit concise handoff".to_string()),
+                },
+            )
+            .unwrap();
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &impl_st.id,
+            StudioSubtaskStatus::Completed,
+            Some("Long raw transcript with diff --git a/foo b/foo".to_string()),
+            None,
+        );
+        let after_impl = engine
+            .get_cr_subtask(&proj.id, &impl_st.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after_impl.handoff_note.as_deref(),
+            Some("Explicit concise handoff")
+        );
+
+        let rev_st = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_rev_compact".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "AI Review".to_string(),
+                    prompt_text: "Review diff".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Review,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &rev_st.id,
+                StudioCrSubtaskPatch {
+                    review_outcome: Some(Some(StudioCrReviewOutcome {
+                        verdict: StudioReviewVerdict::Approved,
+                        summary: "HUD passes checks".to_string(),
+                        feedback: vec!["Minor spacing tweak".to_string()],
+                        target_role: None,
+                        diff_hash: None,
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &rev_st.id,
+            StudioSubtaskStatus::Completed,
+            Some("diff --git a/slice-sprites.atlas.json b/slice-sprites.atlas.json\n".repeat(40)),
+            None,
+        );
+        let after_rev = engine
+            .get_cr_subtask(&proj.id, &rev_st.id)
+            .unwrap()
+            .unwrap();
+        let rev_note = after_rev.handoff_note.expect("compact review note");
+        assert!(!rev_note.contains("diff --git"));
+        let parsed: serde_json::Value = serde_json::from_str(&rev_note).unwrap();
+        assert_eq!(parsed["verdict"], "approved");
+        assert_eq!(parsed["summary"], "HUD passes checks");
+    }
+
+    #[test]
+    fn review_routes_target_role_and_stalls_on_unchanged_diff() {
+        use crate::board_store::{
+            NewStudioCrSubtask, StudioChangeRequestPatch, StudioChangeRequestStatus,
+            StudioCrReviewOutcome, StudioCrSubtaskPatch, StudioExecutionMode, StudioReviewVerdict,
+            StudioSubtaskKind, StudioSubtaskStatus,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("game");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Loop Guard Game".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "HUD and input",
+                "Build HUD and input",
+                vec!["HUD renders".to_string()],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let base_cp = engine
+            .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
+            .unwrap();
+        engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    base_checkpoint_id: Some(Some(base_cp.id)),
+                    review_round: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_ui".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "ui-designer".to_string(),
+                    title: "HUD".to_string(),
+                    prompt_text: "Build HUD".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Completed,
+                    kind: StudioSubtaskKind::Implementation,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_input".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "gameplay-coder".to_string(),
+                    title: "Input".to_string(),
+                    prompt_text: "Build input".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Completed,
+                    kind: StudioSubtaskKind::Implementation,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        fs::write(proj_dir.join("src.ts"), "export const v = 1;\n").unwrap();
+        let rev1 = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_rev1".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "AI Review 1".to_string(),
+                    prompt_text: "Review".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Review,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        let parsed = parse_cr_review_outcome_from_text(Some(
+            r#"{"verdict":"request_changes","summary":"HUD missing","feedback":["Add canvas HUD"],"target_role":"ui-designer"}"#,
+        ))
+        .unwrap();
+        assert_eq!(parsed.target_role.as_deref(), Some("ui-designer"));
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &rev1.id,
+                StudioCrSubtaskPatch {
+                    review_outcome: Some(Some(parsed)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &rev1.id,
+            StudioSubtaskStatus::Completed,
+            None,
+            None,
+        );
+        let (_, sts_after_r1) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        let fix_st = sts_after_r1
+            .iter()
+            .find(|s| s.kind == StudioSubtaskKind::Fix)
+            .expect("fix subtask");
+        assert_eq!(fix_st.role_id, "ui-designer");
+        let saved_rev1 = sts_after_r1.iter().find(|s| s.id == rev1.id).unwrap();
+        assert!(
+            saved_rev1
+                .review_outcome
+                .as_ref()
+                .and_then(|o| o.diff_hash.as_deref())
+                .is_some()
+        );
+
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &fix_st.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Completed),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    review_round: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rev2 = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_rev2".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "AI Review 2".to_string(),
+                    prompt_text: "Review".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Review,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &rev2.id,
+                StudioCrSubtaskPatch {
+                    review_outcome: Some(Some(StudioCrReviewOutcome {
+                        verdict: StudioReviewVerdict::ChangesRequested,
+                        summary: "Completely rephrased summary".to_string(),
+                        feedback: vec!["Different wording for same missing canvas".to_string()],
+                        target_role: Some("ui-designer".to_string()),
+                        diff_hash: None,
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &rev2.id,
+            StudioSubtaskStatus::Completed,
+            None,
+            None,
+        );
+        let (cr_after_r2, _) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert_eq!(cr_after_r2.status, StudioChangeRequestStatus::InReview);
+        assert_eq!(
+            cr_after_r2.last_review_verdict,
+            Some(StudioReviewVerdict::Escalated)
+        );
+        let summary = cr_after_r2.last_review_summary.unwrap_or_default();
+        assert!(summary.contains("workspace diff unchanged"));
+        assert!(summary.contains("Different wording for same missing canvas"));
+    }
+
+    #[test]
+    fn verify_change_request_runs_commands_filters_metadata_and_flags_scope() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("game");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Verify Tool Game".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let policy = engine
+            .update_project_automation_policy(
+                &proj.id,
+                meerai_store::StudioAutomationPolicy {
+                    verify_commands: vec![
+                        "  echo verify-ok  ".to_string(),
+                        "".to_string(),
+                        "echo verify-ok".to_string(),
+                        "false".to_string(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(policy.verify_commands, vec!["echo verify-ok", "false"]);
+
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "HUD",
+                "Build HUD",
+                vec!["HUD renders".to_string()],
+                Some(crate::board_store::StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let base_cp = engine
+            .create_checkpoint(&proj.id, "Base".to_string(), None, None, vec![])
+            .unwrap();
+        engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                crate::board_store::StudioChangeRequestPatch {
+                    base_checkpoint_id: Some(Some(base_cp.id)),
+                    owned_paths: Some(vec!["src/hud/".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        fs::create_dir_all(proj_dir.join("src/hud")).unwrap();
+        fs::write(proj_dir.join("src/hud/index.ts"), "export {};\n").unwrap();
+        fs::write(proj_dir.join("other.ts"), "export {};\n").unwrap();
+
+        let report = rt
+            .block_on(engine.verify_change_request(&proj.id, &cr.issue_key))
+            .unwrap();
+        assert_eq!(report["verification"]["configured"], true);
+        assert_eq!(report["verification"]["allPassed"], false);
+        let results = report["verification"]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["passed"], true);
+        assert!(results[0]["output"].as_str().unwrap().contains("verify-ok"));
+        assert_eq!(results[1]["passed"], false);
+
+        let files: Vec<&str> = report["diff"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f.get("path").and_then(|p| p.as_str()))
+            .collect();
+        assert!(!files.contains(&meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH));
+        assert!(files.contains(&"src/hud/index.ts"));
+        let out_of_scope: Vec<&str> = report["diff"]["outOfScopeFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.as_str())
+            .collect();
+        assert_eq!(out_of_scope, vec!["other.ts"]);
     }
 }

@@ -234,9 +234,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
               roleId: 'director',
               title: 'Kickoff plan',
             );
-            unawaited(
-              _sendKickoffPrompt(client, project.id, thread.id, pitch),
-            );
+            unawaited(_sendKickoffPrompt(client, project.id, thread.id, pitch));
           } catch (_) {}
         }
       }
@@ -278,30 +276,18 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
       return 'Primary pipeline: Stdlib Python 3 HDL generator (.sv, .sdc, .vcd, .def, .calc.json) with justfile build/check/test.';
     }
     return switch (preset) {
-      'game' =>
-        'Primary 3D/2D pipeline: Three.js WebGPU, procedural geometry/shaders, SVG/Canvas 2D, and optional AI media providers (Blender/Aseprite optional).',
-      'dev' =>
-        'Primary pipeline: Frontend, backend, shared API/data contracts, automated tests, design tokens, and optional AI tooling (Prompt Arena, evals, MCP).',
-      'video' =>
-        'Primary pipeline: Storyboards, .timeline.json/.otio, Motion Canvas, captions, and optional AI media/FFmpeg.',
-      'audio' =>
-        'Primary pipeline: Multitrack .daw.json stems, Foley/SFX, TTS, and -14 LUFS mastering.',
-      'design' =>
-        'Primary pipeline: W3C DTCG 2025.10 tokens, artboards, WCAG AA/AAA audits, and multi-target UI codegen.',
-      'architecture' =>
-        'Primary pipeline: Open-standard .ifc, .dxf, .glb, and .boq.json schedules (licensed architect/PE review required before construction).',
-      'civil' =>
-        'Primary pipeline: Open-standard .geojson, .dxf, .calc.json, and .boq.json schedules (licensed PE sign-off required before construction).',
-      'home_design' =>
-        'Primary pipeline: Residential floor plans (.dxf/.ifc), Neufert/NKBA metric clearances, 3D staging, and renovation BOQ.',
-      'interior_design' =>
-        'Primary pipeline: Room zoning, DTCG palettes, 3-layer lighting (CCT/CRI), 3D staging, and FF&E schedules (.boq.json).',
-      'pcb_electronics' =>
-        'Primary pipeline: KiCad schematics/PCBs, RS-274X Gerbers, SPICE netlists, and BOM checks (ERC/DRC/DFM & EE review required).',
-      'ic_design' =>
-        'Primary pipeline: Synthesizable SystemVerilog RTL, SDC timing, VCD waveforms, and LEF/DEF floorplans (STA/DRC/LVS signoff required).',
-      _ =>
-        'Primary pipeline: Composable Studio workspace aligned with enabled modules.',
+      'game' => 'Primary 3D/2D pipeline: Three.js WebGPU, procedural geometry/shaders, SVG/Canvas 2D, and optional AI media providers (Blender/Aseprite optional).',
+      'dev' => 'Primary pipeline: Frontend, backend, shared API/data contracts, automated tests, design tokens, and optional AI tooling (Prompt Arena, evals, MCP).',
+      'video' => 'Primary pipeline: Storyboards, .timeline.json/.otio, Motion Canvas, captions, and optional AI media/FFmpeg.',
+      'audio' => 'Primary pipeline: Multitrack .daw.json stems, Foley/SFX, TTS, and -14 LUFS mastering.',
+      'design' => 'Primary pipeline: W3C DTCG 2025.10 tokens, artboards, WCAG AA/AAA audits, and multi-target UI codegen.',
+      'architecture' => 'Primary pipeline: Open-standard .ifc, .dxf, .glb, and .boq.json schedules (licensed architect/PE review required before construction).',
+      'civil' => 'Primary pipeline: Open-standard .geojson, .dxf, .calc.json, and .boq.json schedules (licensed PE sign-off required before construction).',
+      'home_design' => 'Primary pipeline: Residential floor plans (.dxf/.ifc), Neufert/NKBA metric clearances, 3D staging, and renovation BOQ.',
+      'interior_design' => 'Primary pipeline: Room zoning, DTCG palettes, 3-layer lighting (CCT/CRI), 3D staging, and FF&E schedules (.boq.json).',
+      'pcb_electronics' => 'Primary pipeline: KiCad schematics/PCBs, RS-274X Gerbers, SPICE netlists, and BOM checks (ERC/DRC/DFM & EE review required).',
+      'ic_design' => 'Primary pipeline: Synthesizable SystemVerilog RTL, SDC timing, VCD waveforms, and LEF/DEF floorplans (STA/DRC/LVS signoff required).',
+      _ => 'Primary pipeline: Composable Studio workspace aligned with enabled modules.',
     };
   }
 
@@ -406,8 +392,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                       },
                       decoration: const InputDecoration(
                         labelText: 'What are you building? (1–3 sentences)',
-                        hintText:
-                            'e.g. A stylized 3D tower defense game where players reshape enemy paths in real time.',
+                        hintText: 'e.g. A stylized 3D tower defense game where players reshape enemy paths in real time.',
                         border: OutlineInputBorder(),
                       ),
                     ),
@@ -431,8 +416,9 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                             selected: _preset == id,
                             onSelected: (_) => setState(() {
                               _preset = id;
-                              _starterTemplate =
-                                  _startersForPreset(id).first.$1;
+                              _starterTemplate = _startersForPreset(id)
+                                  .first
+                                  .$1;
                             }),
                           ),
                       ],
@@ -514,7 +500,10 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                         const SizedBox(width: 8),
                         OutlinedButton.icon(
                           onPressed: () => unawaited(_pickFolder()),
-                          icon: const Icon(Icons.folder_open_outlined, size: 15),
+                          icon: const Icon(
+                            Icons.folder_open_outlined,
+                            size: 15,
+                          ),
                           label: const Text('Browse'),
                         ),
                       ],
@@ -575,7 +564,10 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                         OutlinedButton.icon(
                           key: const Key('studio-onboarding-open-folder-btn'),
                           onPressed: widget.onOpenExistingFolder,
-                          icon: const Icon(Icons.folder_open_outlined, size: 16),
+                          icon: const Icon(
+                            Icons.folder_open_outlined,
+                            size: 16,
+                          ),
                           label: const Text('Open Existing Folder'),
                         ),
                         TextButton.icon(

@@ -205,8 +205,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
             .map(
               (a) => StudioQuestionAnswerItem(
                 header: (a['header'] as String?) ?? '',
-                selected:
-                    (a['selected'] as List?)?.cast<String>() ?? const [],
+                selected: (a['selected'] as List?)?.cast<String>() ?? const [],
               ),
             )
             .toList(growable: false),
@@ -302,10 +301,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     };
   }
 
-  Widget _buildCrDiffBody(
-    AppColors colors,
-    StudioCrDiffInfo? diff,
-  ) {
+  Widget _buildCrDiffBody(AppColors colors, StudioCrDiffInfo? diff) {
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -378,10 +374,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     );
   }
 
-  Widget _buildCrCard(
-    AppColors colors,
-    StudioNeedsReviewChangeRequestInfo cr,
-  ) {
+  Widget _buildCrCard(AppColors colors, StudioNeedsReviewChangeRequestInfo cr) {
     final (badgeLabel, tone) = _verdictBadge(cr);
     final busy = _busyCrIds.contains(cr.id) || cr.reviewerRunning;
     final expanded = _expandedDiffIds.contains(cr.id);
@@ -469,11 +462,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           onPressed: () => unawaited(
             _runCrAction(
               cr.id,
-              (c) => c.applyChangeRequest(
-                widget.projectId,
-                cr.id,
-                commit: true,
-              ),
+              (c) =>
+                  c.applyChangeRequest(widget.projectId, cr.id, commit: true),
             ),
           ),
         ),
@@ -510,11 +500,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           onPressed: () => unawaited(
             _runCrAction(
               cr.id,
-              (c) => c.applyChangeRequest(
-                widget.projectId,
-                cr.id,
-                commit: true,
-              ),
+              (c) =>
+                  c.applyChangeRequest(widget.projectId, cr.id, commit: true),
             ),
           ),
         ),
@@ -527,10 +514,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           onPressed: () => unawaited(
             _runCrAction(
               cr.id,
-              (c) => c.triggerChangeRequestReview(
-                widget.projectId,
-                cr.id,
-              ),
+              (c) => c.triggerChangeRequestReview(widget.projectId, cr.id),
             ),
           ),
         ),
@@ -588,10 +572,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                 unawaited(
                   _runCrAction(
                     cr.id,
-                    (c) => c.triggerChangeRequestReview(
-                      widget.projectId,
-                      cr.id,
-                    ),
+                    (c) =>
+                        c.triggerChangeRequestReview(widget.projectId, cr.id),
                   ),
                 );
               case 'request_changes':
@@ -708,17 +690,11 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         headerTrailing: StatusBadge(label: item.roleId, tone: AppTone.neutral),
         onAllowOnce: () => _decideApproval(item, 'accept'),
         onAllowTurn: () => _decideApproval(item, 'accept', scope: 'turn'),
-        onAllowSession: () => _decideApproval(
-          item,
-          'accept_for_session',
-          scope: 'session',
-        ),
+        onAllowSession: () =>
+            _decideApproval(item, 'accept_for_session', scope: 'session'),
         onDecline: () => _decideApproval(item, 'decline'),
-        onDeclineWithReason: (reason) => _decideApproval(
-          item,
-          'decline_with_reason',
-          reason: reason,
-        ),
+        onDeclineWithReason: (reason) =>
+            _decideApproval(item, 'decline_with_reason', reason: reason),
         onCancelTurn: null,
       ),
     );
@@ -748,7 +724,9 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
             QuestionPromptSpec(
               header: q.roleId,
               question: 'Question waiting',
-              inputKey: Key('studio-needs-review-question-input-${q.requestId}'),
+              inputKey: Key(
+                'studio-needs-review-question-input-${q.requestId}',
+              ),
             ),
           ];
 
@@ -820,8 +798,9 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
               ),
               IconButton(
                 tooltip: 'Refresh Needs Review',
-                onPressed:
-                    widget.client == null ? null : () => unawaited(_load()),
+                onPressed: widget.client == null
+                    ? null
+                    : () => unawaited(_load()),
                 icon: const Icon(Icons.refresh, size: 15),
                 constraints: const BoxConstraints.tightFor(
                   width: 26,
@@ -841,10 +820,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
               value: _filter,
               onChanged: (next) => setState(() => _filter = next),
               options: const [
-                SegmentOption(
-                  value: _StudioReviewFilter.all,
-                  label: 'All',
-                ),
+                SegmentOption(value: _StudioReviewFilter.all, label: 'All'),
                 SegmentOption(
                   value: _StudioReviewFilter.changes,
                   label: 'Changes',

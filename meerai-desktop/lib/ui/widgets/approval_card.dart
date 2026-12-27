@@ -80,7 +80,8 @@ class ToolApprovalCard extends StatelessWidget {
       icon: Icons.gpp_maybe_outlined,
       busy: busy,
       title: title,
-      headerTrailing: headerTrailing ??
+      headerTrailing:
+          headerTrailing ??
           (hasEffect
               ? StatusBadge(label: effect!, tone: AppTone.warning)
               : null),
@@ -197,6 +198,7 @@ class SessionToolApprovalCard extends StatefulWidget {
     this.headerTrailing,
     this.extraBody,
     this.shortcuts = ApprovalActionShortcuts.none,
+    this.externalBusy = false,
     this.allowOnceLabel,
     this.allowTurnLabel,
     this.allowSessionLabel,
@@ -220,6 +222,7 @@ class SessionToolApprovalCard extends StatefulWidget {
   final Widget? headerTrailing;
   final Widget? extraBody;
   final ApprovalActionShortcuts shortcuts;
+  final bool externalBusy;
   final String? allowOnceLabel;
   final String? allowTurnLabel;
   final String? allowSessionLabel;
@@ -243,8 +246,10 @@ class SessionToolApprovalCard extends StatefulWidget {
 class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
   bool _busy = false;
 
+  bool get _isBusy => _busy || widget.externalBusy;
+
   Future<void> _run(Future<void> Function() action) async {
-    if (_busy) return;
+    if (_isBusy) return;
     setState(() => _busy = true);
     try {
       await action();
@@ -254,7 +259,7 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
   }
 
   Future<void> _denyWithReason() async {
-    if (_busy) return;
+    if (_isBusy) return;
     final reason = await showDenyReasonDialog(
       context,
       inputKey: widget.keys.denyInputKey,
@@ -284,25 +289,28 @@ class _SessionToolApprovalCardState extends State<SessionToolApprovalCard> {
       effect: widget.effect,
       headerTrailing: widget.headerTrailing,
       extraBody: widget.extraBody,
-      busy: _busy,
+      busy: _isBusy,
       actions: [
         ApprovalCardAction(
           key: keys.onceKey,
-          label: widget.allowOnceLabel ??
+          label:
+              widget.allowOnceLabel ??
               (withKeys ? 'Allow once (y)' : 'Allow once'),
           style: ApprovalActionStyle.primary,
           onPressed: () => unawaited(_run(widget.onAllowOnce)),
         ),
         ApprovalCardAction(
           key: keys.turnKey,
-          label: widget.allowTurnLabel ??
+          label:
+              widget.allowTurnLabel ??
               (withKeys ? 'Allow turn (t)' : 'Allow turn'),
           style: ApprovalActionStyle.secondary,
           onPressed: () => unawaited(_run(widget.onAllowTurn)),
         ),
         ApprovalCardAction(
           key: keys.sessionKey,
-          label: widget.allowSessionLabel ??
+          label:
+              widget.allowSessionLabel ??
               (withKeys ? 'Allow session (a)' : 'Allow session'),
           style: ApprovalActionStyle.secondary,
           onPressed: () => unawaited(_run(widget.onAllowSession)),

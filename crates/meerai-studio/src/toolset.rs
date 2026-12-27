@@ -241,7 +241,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_update_change_request",
-                "Update a change request title, brief, milestone, status, priority, lead agent (assignee), or acceptance criteria.",
+                "Update a change request title, brief, milestone, status, priority, assignee, criteria, depends_on blockers, or owned_paths.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -293,7 +293,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_plan_change_request",
-                "Create a change request with ordered or parallel worker subtasks.",
+                "Create a change request with subtasks. Inspect board tickets first and set depends_on blockers and owned_paths globs.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -402,6 +402,17 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_verify_change_request",
+                "Check CR acceptance criteria, filtered diff, open review pins, and run project verify commands before handoff.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"}
+                    },
+                    "required": ["change_request_id"]
+                }),
+            ),
+            tool_def(
                 "studio_submit_cr_review",
                 "Submit a QA review verdict (approve, request_changes, or escalate) for a change request.",
                 json!({
@@ -410,7 +421,8 @@ impl StudioToolset {
                         "change_request_id": {"type": "string"},
                         "verdict": {"type": "string", "enum": ["approve", "request_changes", "escalate"]},
                         "summary": {"type": "string"},
-                        "feedback": {"type": "array", "items": {"type": "string"}}
+                        "feedback": {"type": "array", "items": {"type": "string"}},
+                        "target_role": {"type": "string"}
                     },
                     "required": ["change_request_id", "verdict", "summary"]
                 }),
@@ -980,6 +992,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         "studio_audio_bounce"
         | "studio_assign_worker"
         | "studio_request_qa"
+        | "studio_verify_change_request"
         | "studio_execute_change_request"
         | "studio_schedule_backlog" => EffectClass::Execute,
         "studio_generate_media" => EffectClass::External,
@@ -1681,6 +1694,10 @@ impl Toolset for StudioToolset {
                                 change_request_id: cr.id.clone(),
                                 status: cr.status.as_str().to_string(),
                             });
+                        if cr.depends_on.is_empty() {
+                            self.engine
+                                .spawn_ticket_blocker_review(self.project_id.clone(), cr.id.clone());
+                        }
                         Ok(json!({ "changeRequest": cr, "subtasks": created_subtasks }))
                     }
                 }
@@ -2336,6 +2353,21 @@ impl Toolset for StudioToolset {
                             .map_err(|e| e.to_string())
                     }
                 }
+                "studio_verify_change_request" => {
+                    let cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if cr_id.is_empty() {
+                        Err("change_request_id is required".to_string())
+                    } else {
+                        self.engine
+                            .verify_change_request(&self.project_id, cr_id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    }
+                }
                 "studio_submit_cr_review" => {
                     let cr_id = parsed
                         .get("change_request_id")
@@ -2355,6 +2387,13 @@ impl Toolset for StudioToolset {
                     let feedback = crate::workers::parse_review_feedback_value(
                         parsed.get("feedback"),
                     );
+                    let target_role = parsed
+                        .get("target_role")
+                        .or_else(|| parsed.get("targetRole"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
                     let verdict = match crate::workers::parse_review_verdict_token(raw_verdict) {
                         Some(StudioReviewVerdict::Approved) => StudioReviewVerdict::Approved,
                         Some(StudioReviewVerdict::ChangesRequested) => {
@@ -2400,6 +2439,8 @@ impl Toolset for StudioToolset {
                             verdict,
                             summary: summary.to_string(),
                             feedback,
+                            target_role,
+                            diff_hash: None,
                         };
                         if let Some(review_st) = subtasks.iter().rev().find(|st| {
                             st.kind == StudioSubtaskKind::Review
@@ -4231,7 +4272,10 @@ mod tests {
         assert!(ro.contain("studio_diff_change_request"));
         assert!(ro.contain("studio_submit_cr_review"));
         assert!(ro.contain("studio_list_snapshots"));
+        assert!(!ro.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_apply_codegen"));
+        let rw = StudioToolset::new(engine.clone(), &proj.id);
+        assert!(rw.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_capture_turntable"));
 
         engine

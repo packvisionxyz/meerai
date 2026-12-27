@@ -156,7 +156,10 @@ class _VideoNleViewState extends State<VideoNleView> {
     final colors = AppColors.of(context);
     final plan = _plan;
     final doc = _parseTimeline();
-    final durMs = ((doc?['duration_ms'] as num?)?.toDouble() ?? 5000.0).clamp(100.0, 3600000.0);
+    final durMs = ((doc?['duration_ms'] as num?)?.toDouble() ?? 5000.0).clamp(
+      100.0,
+      3600000.0,
+    );
     final fps = ((doc?['fps'] as num?)?.toDouble() ?? 30.0).clamp(1.0, 240.0);
     final clampedHead = _playheadMs.clamp(0.0, durMs);
     final frame = ((clampedHead / 1000.0) * fps).floor();
@@ -172,15 +175,21 @@ class _VideoNleViewState extends State<VideoNleView> {
           runSpacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const StatusBadge(label: 'Zero GPL Linking (.otio / opt-in ffmpeg)'),
+            const StatusBadge(
+              label: 'Zero GPL Linking (.otio / opt-in ffmpeg)',
+            ),
             FilledButton.tonal(
               key: const Key('video-export-otio-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_exportOtio()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_exportOtio()),
               child: const Text('Export .otio'),
             ),
             FilledButton(
               key: const Key('video-render-plan-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_checkRender()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_checkRender()),
               child: const Text('Render Plan'),
             ),
             if (plan?.ffmpegAvailable == true)
@@ -193,11 +202,15 @@ class _VideoNleViewState extends State<VideoNleView> {
                 label: Text(_rendering ? 'Rendering...' : 'Render Video'),
               ),
             OutlinedButton(
-              onPressed: widget.client == null ? null : () => unawaited(_convertSubs('vtt')),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_convertSubs('vtt')),
               child: const Text('SRT → VTT'),
             ),
             OutlinedButton(
-              onPressed: widget.client == null ? null : () => unawaited(_convertSubs('ass')),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_convertSubs('ass')),
               child: const Text('SRT → ASS'),
             ),
           ],
@@ -281,7 +294,10 @@ class _VideoNleViewState extends State<VideoNleView> {
                   _output.isEmpty
                       ? 'Export .otio, build an ffmpeg render plan, or convert captions to inspect output.'
                       : _output,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                 ),
               ),
             );
@@ -297,7 +313,10 @@ class _VideoNleViewState extends State<VideoNleView> {
                           maxLines: null,
                           expands: true,
                           textAlignVertical: TextAlignVertical.top,
-                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12.5,
+                          ),
                           decoration: const InputDecoration(
                             labelText: '.timeline.json',
                             border: OutlineInputBorder(),
@@ -311,7 +330,10 @@ class _VideoNleViewState extends State<VideoNleView> {
                           controller: _srtCtrl,
                           maxLines: null,
                           expands: true,
-                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12.0),
+                          style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 12.0,
+                          ),
                           decoration: const InputDecoration(
                             labelText: '.srt captions',
                             border: OutlineInputBorder(),
@@ -367,7 +389,10 @@ class _TimelineStripPainter extends CustomPainter {
         _ => primary,
       };
       final tp = TextPainter(
-        text: TextSpan(text: name, style: TextStyle(fontSize: 12.5, color: textColor)),
+        text: TextSpan(
+          text: name,
+          style: TextStyle(fontSize: 12.5, color: textColor),
+        ),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
@@ -378,7 +403,8 @@ class _TimelineStripPainter extends CustomPainter {
         Rect.fromLTWH(labelW, y + 3, barW, rowH - 6),
         Paint()..color = borderColor.withValues(alpha: 0.2),
       );
-      final clips = (track['clips'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>();
+      final clips = (track['clips'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>();
       for (final clip in clips) {
         final start = (clip['start_ms'] as num?)?.toDouble() ?? 0.0;
         final dur = (clip['duration_ms'] as num?)?.toDouble() ?? 0.0;
@@ -388,7 +414,10 @@ class _TimelineStripPainter extends CustomPainter {
           Rect.fromLTWH(x0, y + 4, w, (rowH - 8).clamp(4.0, 40.0)),
           const Radius.circular(3),
         );
-        canvas.drawRRect(rect, Paint()..color = clipColor.withValues(alpha: 0.55));
+        canvas.drawRRect(
+          rect,
+          Paint()..color = clipColor.withValues(alpha: 0.55),
+        );
         canvas.drawRRect(
           rect,
           Paint()

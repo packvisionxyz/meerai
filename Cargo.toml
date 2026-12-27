@@ -63,7 +63,18 @@ genai = "0.7"
 # Async & Runtime
 async-trait = "0.1"
 futures = "0.3"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "net",
+  "process",
+  "rt",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
 tokio-util = "0.7"
 
 # Error Handling
@@ -115,9 +126,6 @@ comrak = { version = "1", default-features = false }
 # Time
 jiff = { version = "1" }
 
-# MCP
-rmcp = { version = "3" }
-
 # ACP
 agent-client-protocol = { version = "5.3.0", features = ["process"] }
 
@@ -132,7 +140,6 @@ lsp-types = "0.97"
 regex = "1"
 similar = "3"
 url = "2"
-dotenvy = "0.15"
 
 # Syntax (tree-sitter)
 tree-sitter = "0.27"
@@ -171,7 +178,6 @@ zstd = "0.14"
 naga = { version = "31", default-features = false, features = ["wgsl-in", "glsl-in"] }
 
 # Proc macros
-convert_case = "0.12"
 darling = "0.24"
 proc-macro2 = "1.0"
 quote = "1.0"

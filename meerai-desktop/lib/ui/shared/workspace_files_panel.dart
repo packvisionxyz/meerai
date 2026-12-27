@@ -95,10 +95,7 @@ WorkspaceGitStage _mergeGitStage(
 }
 
 class WorkspaceFileGitInfo {
-  const WorkspaceFileGitInfo({
-    required this.status,
-    required this.stage,
-  });
+  const WorkspaceFileGitInfo({required this.status, required this.stage});
 
   final WorkspaceGitStatus status;
   final WorkspaceGitStage stage;
@@ -164,7 +161,10 @@ String _normalizeGitRelPath(String rawPath) {
   return path;
 }
 
-({Map<String, WorkspaceFileGitInfo> files, Map<String, WorkspaceGitStatus> dirs})
+({
+  Map<String, WorkspaceFileGitInfo> files,
+  Map<String, WorkspaceGitStatus> dirs,
+})
 buildWorkspaceGitStatusMap(List<AgentFileChange> changes) {
   final files = <String, WorkspaceFileGitInfo>{};
   final dirs = <String, WorkspaceGitStatus>{};
@@ -392,8 +392,7 @@ class GitIgnoreMatcher {
       } else if (ch == '*') {
         if (i + 1 < pattern.length && pattern[i + 1] == '*') {
           final isAfterSlash = i == 0 || pattern[i - 1] == '/';
-          final hasSlashAfter =
-              i + 2 < pattern.length && pattern[i + 2] == '/';
+          final hasSlashAfter = i + 2 < pattern.length && pattern[i + 2] == '/';
           if (isAfterSlash && hasSlashAfter) {
             buf.write('(?:.*/)?');
             i += 3;
@@ -540,10 +539,7 @@ Future<GitIgnoreMatcher> _loadIgnoreMatcher(
 }
 
 sealed class _LoadedFile {
-  const _LoadedFile({
-    required this.entry,
-    required this.absolutePath,
-  });
+  const _LoadedFile({required this.entry, required this.absolutePath});
 
   final WorkspaceFsEntry entry;
   final String absolutePath;
@@ -566,10 +562,7 @@ final class _LoadedTextFile extends _LoadedFile {
 }
 
 final class _LoadedImageFile extends _LoadedFile {
-  const _LoadedImageFile({
-    required super.entry,
-    required super.absolutePath,
-  });
+  const _LoadedImageFile({required super.entry, required super.absolutePath});
 }
 
 final class _LoadedBinaryFile extends _LoadedFile {
@@ -597,11 +590,15 @@ String formatWorkspaceFileSize(int bytes) {
   if (bytes < 1024) return '$bytes B';
   final kb = bytes / 1024;
   if (kb < 1024) {
-    return kb >= 100 ? '${kb.toStringAsFixed(0)} KB' : '${kb.toStringAsFixed(1)} KB';
+    return kb >= 100
+        ? '${kb.toStringAsFixed(0)} KB'
+        : '${kb.toStringAsFixed(1)} KB';
   }
   final mb = kb / 1024;
   if (mb < 1024) {
-    return mb >= 100 ? '${mb.toStringAsFixed(0)} MB' : '${mb.toStringAsFixed(1)} MB';
+    return mb >= 100
+        ? '${mb.toStringAsFixed(0)} MB'
+        : '${mb.toStringAsFixed(1)} MB';
   }
   final gb = mb / 1024;
   return '${gb.toStringAsFixed(1)} GB';
@@ -664,10 +661,15 @@ Future<String?> _resolveSafeChild(
   if (p.isAbsolute(trimmed)) return null;
   final segments = trimmed.split('/').where((s) => s.isNotEmpty).toList();
   if (segments.any((s) => s == '..')) return null;
-  final candidate = p.normalize(p.join(canonicalRoot, segments.join(p.separator)));
+  final candidate = p.normalize(
+    p.join(canonicalRoot, segments.join(p.separator)),
+  );
   if (!_isPathInsideRoot(canonicalRoot, candidate)) return null;
   try {
-    final entityType = await FileSystemEntity.type(candidate, followLinks: false);
+    final entityType = await FileSystemEntity.type(
+      candidate,
+      followLinks: false,
+    );
     if (entityType == FileSystemEntityType.notFound) return null;
     final resolved = entityType == FileSystemEntityType.directory
         ? await Directory(candidate).resolveSymbolicLinks()
@@ -688,7 +690,9 @@ Future<List<WorkspaceFsEntry>> _listDirectoryEntries(
 }) async {
   final targetDirPath = await _resolveSafeChild(canonicalRoot, relativeDir);
   if (targetDirPath == null) {
-    throw const FileSystemException('Directory is outside the workspace root or missing.');
+    throw const FileSystemException(
+      'Directory is outside the workspace root or missing.',
+    );
   }
   final matcher = parentIgnored
       ? GitIgnoreMatcher.empty
@@ -926,7 +930,9 @@ Future<String?> _findMatchingRelativePath(
   String canonicalRoot,
   String needle,
 ) async {
-  final cleanNeedle = needle.replaceAll('\\', '/').replaceAll(RegExp(r'^/+'), '');
+  final cleanNeedle = needle
+      .replaceAll('\\', '/')
+      .replaceAll(RegExp(r'^/+'), '');
   if (cleanNeedle.isEmpty) return null;
   final stack = <String>[''];
   var visited = 0;
@@ -1051,7 +1057,9 @@ class _TreeRow {
 class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   final TextEditingController _filterCtrl = TextEditingController();
   final ScrollController _viewerScrollCtrl = ScrollController();
-  final FocusNode _treeFocusNode = FocusNode(debugLabel: 'workspace-files-tree');
+  final FocusNode _treeFocusNode = FocusNode(
+    debugLabel: 'workspace-files-tree',
+  );
   final Map<int, List<({String kind, String text})>> _highlightCache = {};
   final Map<String, List<WorkspaceFsEntry>> _childrenByDir =
       <String, List<WorkspaceFsEntry>>{};
@@ -1078,7 +1086,6 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   FileSortField _sortField = FileSortField.name;
   FileSortDirection _sortDirection = FileSortDirection.ascending;
   bool _dirPaneVisible = true;
-  double _treeWidth = 280;
 
   WorkspaceFsEntry? _selectedEntry;
   _LoadedFile? _loadedFile;
@@ -1249,7 +1256,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     if (selected != null &&
         widget.displayMode != WorkspaceFilesDisplayMode.treeOnly) {
       final eventRel = _relativePathInsideRoot(root, event.path);
-      final moveDestRel = event is FileSystemMoveEvent && event.destination != null
+      final moveDestRel =
+          event is FileSystemMoveEvent && event.destination != null
           ? _relativePathInsideRoot(root, event.destination!)
           : null;
       if (eventRel == selected.relativePath ||
@@ -1398,7 +1406,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         if (relDir.isEmpty) _dirError = null;
       });
     }
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || _dirSeqByPath[relDir] != seq) return;
     if (root == null) {
       _disposeWatchers();
@@ -1450,7 +1459,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     if (!mounted) return;
     if (safe == null) {
       setState(() {
-        _dirError = 'Cannot open "${entry.name}": target is outside the workspace.';
+        _dirError =
+            'Cannot open "${entry.name}": target is outside the workspace.';
       });
       return;
     }
@@ -1467,7 +1477,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   Future<void> _handleOpenRequest(WorkspaceFileOpenRequest req) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     _canonicalRoot = root;
 
@@ -1534,7 +1545,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       if (!mounted) return;
     }
 
-    final entityType = await FileSystemEntity.type(safePath, followLinks: false);
+    final entityType = await FileSystemEntity.type(
+      safePath,
+      followLinks: false,
+    );
     if (!mounted) return;
     if (entityType == FileSystemEntityType.directory) {
       var acc = '';
@@ -1764,7 +1778,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
 
   void _pruneDeletedPaths(String deletedRel, {required bool isDirectory}) {
     _expandedDirs.removeWhere(
-      (dir) => dir == deletedRel || (isDirectory && dir.startsWith('$deletedRel/')),
+      (dir) =>
+          dir == deletedRel || (isDirectory && dir.startsWith('$deletedRel/')),
     );
     _childrenByDir.removeWhere(
       (key, _) =>
@@ -1772,7 +1787,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     );
     _cutPaths.removeWhere(
       (item) =>
-          item == deletedRel || (isDirectory && item.startsWith('$deletedRel/')),
+          item == deletedRel ||
+          (isDirectory && item.startsWith('$deletedRel/')),
     );
     if (_focusedPath == deletedRel ||
         (isDirectory &&
@@ -1801,7 +1817,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   Future<void> _copyEntryPath(WorkspaceFsEntry? entry) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (root == null) return;
     final fullPath = entry == null
         ? root
@@ -1819,7 +1836,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     WorkspaceFsEntry entry,
     FileClipboardOperation operation,
   ) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     final targetPath = await resolveSafeMutationPath(root, entry.relativePath);
     if (!mounted) return;
@@ -1859,7 +1877,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   Future<void> _pasteInto(String targetRelDir) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     final clipboard = await _fileOps.readFileClipboard();
     if (!mounted) return;
@@ -1873,14 +1892,14 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             FileSystemEntityType.directory) {
       if (!mounted) return;
       setState(() {
-        _dirError = 'Destination folder is unavailable or outside the workspace.';
+        _dirError =
+            'Destination folder is unavailable or outside the workspace.';
       });
       return;
     }
 
     final affectedDirs = <String>{targetRelDir};
-    final movedRemaps =
-        <({String oldRel, String newRel, bool isDirectory})>[];
+    final movedRemaps = <({String oldRel, String newRel, bool isDirectory})>[];
     String? errorMessage;
     var anyCutMoved = false;
     var anyCopied = false;
@@ -1986,7 +2005,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         } else if (remap.isDirectory &&
             selectedRel != null &&
             selectedRel.startsWith('${remap.oldRel}/')) {
-          reloadRel = '${remap.newRel}${selectedRel.substring(remap.oldRel.length)}';
+          reloadRel =
+              '${remap.newRel}${selectedRel.substring(remap.oldRel.length)}';
         }
       }
     }
@@ -1997,7 +2017,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         _cutChangeCount = null;
       });
       if (anyCutMoved) {
-        unawaited(_fileOps.clearFileClipboardIfUnchanged(clipboard.changeCount));
+        unawaited(
+          _fileOps.clearFileClipboardIfUnchanged(clipboard.changeCount),
+        );
       }
     }
 
@@ -2028,7 +2050,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     String parentRelDir, {
     required bool isDirectory,
   }) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     final parentAbs = await _resolveSafeChild(root, parentRelDir);
     if (!mounted || parentAbs == null) {
@@ -2041,10 +2064,14 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     final input = await showTextPromptDialog(
       context,
       title: isDirectory ? 'New Folder' : 'New File',
-      label: isDirectory ? 'Folder name or relative path' : 'File name or relative path',
+      label: isDirectory
+          ? 'Folder name or relative path'
+          : 'File name or relative path',
       hintText: isDirectory ? 'components/buttons' : 'notes.md',
       confirmLabel: 'Create',
-      icon: isDirectory ? Icons.create_new_folder_outlined : Icons.note_add_outlined,
+      icon: isDirectory
+          ? Icons.create_new_folder_outlined
+          : Icons.note_add_outlined,
       inputKey: const Key('files-create-input'),
       confirmKey: const Key('files-create-confirm'),
       validator: (value) {
@@ -2127,7 +2154,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   Future<void> _renameEntry(WorkspaceFsEntry entry) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     final parentRel = _parentDirOf(entry.relativePath);
     final oldPath = await resolveSafeMutationPath(root, entry.relativePath);
@@ -2212,7 +2240,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     }
 
     final expandedToReload = _expandedDirs
-        .where((d) => d == entry.relativePath || d.startsWith('${entry.relativePath}/'))
+        .where(
+          (d) =>
+              d == entry.relativePath || d.startsWith('${entry.relativePath}/'),
+        )
         .map(
           (d) => d == entry.relativePath
               ? newRel
@@ -2243,7 +2274,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   Future<void> _deleteEntry(WorkspaceFsEntry entry) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || root == null) return;
     final targetPath = await resolveSafeMutationPath(root, entry.relativePath);
     if (!mounted || targetPath == null) {
@@ -2475,7 +2507,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     Rect anchorRect, {
     Offset offset = const Offset(0, 4),
   }) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || !context.mounted || root == null) return;
     setState(() {
       _focusedPath = entry.relativePath;
@@ -2542,7 +2575,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     Rect anchorRect, {
     Offset offset = const Offset(0, 4),
   }) async {
-    final root = _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
+    final root =
+        _canonicalRoot ?? await _resolveCanonicalRoot(widget.workspaceRoot);
     if (!mounted || !context.mounted || root == null) return;
     setState(() => _menuOpenPath = '');
     final clipboard = await _fileOps.readFileClipboard();
@@ -2607,7 +2641,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       ): () {
         final entry = focusedEntry();
         if (entry != null) {
-          unawaited(_writeEntryToFileClipboard(entry, FileClipboardOperation.copy));
+          unawaited(
+            _writeEntryToFileClipboard(entry, FileClipboardOperation.copy),
+          );
         }
       },
       SingleActivator(
@@ -2617,14 +2653,17 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       ): () {
         final entry = focusedEntry();
         if (entry != null) {
-          unawaited(_writeEntryToFileClipboard(entry, FileClipboardOperation.cut));
+          unawaited(
+            _writeEntryToFileClipboard(entry, FileClipboardOperation.cut),
+          );
         }
       },
       SingleActivator(
         LogicalKeyboardKey.keyV,
         meta: isMac,
         control: !isMac,
-      ): () => unawaited(_pasteInto(pasteTargetDir())),
+      ): () =>
+          unawaited(_pasteInto(pasteTargetDir())),
       if (isMac) ...{
         const SingleActivator(
           LogicalKeyboardKey.keyC,
@@ -2643,10 +2682,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
           final entry = focusedEntry();
           if (entry != null) unawaited(_copyEntryRelativePath(entry));
         },
-        const SingleActivator(
-          LogicalKeyboardKey.backspace,
-          meta: true,
-        ): () {
+        const SingleActivator(LogicalKeyboardKey.backspace, meta: true): () {
           final entry = focusedEntry();
           if (entry != null) unawaited(_deleteEntry(entry));
         },
@@ -2733,8 +2769,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         return a.isDirectory ? -1 : 1;
       }
       final cmp = switch (_sortField) {
-        FileSortField.name =>
-          a.name.toLowerCase().compareTo(b.name.toLowerCase()),
+        FileSortField.name => a.name.toLowerCase().compareTo(
+          b.name.toLowerCase(),
+        ),
         FileSortField.modified => a.modifiedAt.compareTo(b.modifiedAt),
         FileSortField.size => a.sizeBytes.compareTo(b.sizeBytes),
       };
@@ -2776,10 +2813,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       final full = p.normalize(p.join(root, dirEntry.relativePath));
       if (!_isPathInsideRoot(root, full)) return null;
       try {
-        final entities = Directory(full).listSync(
-          recursive: false,
-          followLinks: false,
-        );
+        final entities = Directory(full)
+            .listSync(recursive: false, followLinks: false);
         for (final entity in entities) {
           if (entity is! File) continue;
           final name = p.basename(entity.path);
@@ -2820,7 +2855,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     }
   }
 
-  void _openBundlePrimary(WorkspaceAssetBundle bundle, WorkspaceFsEntry fallback) {
+  void _openBundlePrimary(
+    WorkspaceAssetBundle bundle,
+    WorkspaceFsEntry fallback,
+  ) {
     final target = bundle.primaryRelPath;
     if (widget.displayMode == WorkspaceFilesDisplayMode.treeOnly &&
         widget.onFileSelected != null) {
@@ -2851,7 +2889,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     return best;
   }
 
-  _TreeRowState _rowStateFor(WorkspaceFsEntry entry, {bool forceExpanded = false}) {
+  _TreeRowState _rowStateFor(
+    WorkspaceFsEntry entry, {
+    bool forceExpanded = false,
+  }) {
     if (!entry.isDirectory) return _TreeRowState.leaf;
     if (_loadingDirs.contains(entry.relativePath)) return _TreeRowState.loading;
     if (forceExpanded || _expandedDirs.contains(entry.relativePath)) {
@@ -2909,7 +2950,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         }
       }
 
-      if (!entry.isDirectory && detected.bundledPaths.contains(entry.relativePath)) {
+      if (!entry.isDirectory &&
+          detected.bundledPaths.contains(entry.relativePath)) {
         final bundle = bundleByPrimary[entry.relativePath];
         if (bundle == null) continue;
         final isExpanded = _expandedBundles.contains(bundle.id);
@@ -2917,7 +2959,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
           _TreeRow(
             entry: entry,
             depth: depth,
-            state: isExpanded ? _TreeRowState.expanded : _TreeRowState.collapsed,
+            state: isExpanded
+                ? _TreeRowState.expanded
+                : _TreeRowState.collapsed,
             bundle: bundle,
           ),
         );
@@ -2980,7 +3024,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
           }
         } else if (selfMatches) {
           anyMatch = true;
-          out.add(_TreeRow(entry: entry, depth: depth, state: _TreeRowState.leaf));
+          out.add(
+            _TreeRow(entry: entry, depth: depth, state: _TreeRowState.leaf),
+          );
         }
       }
       return anyMatch;
@@ -3000,7 +3046,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
 
     var anyMatch = false;
     for (final entry in children) {
-      if (!entry.isDirectory && detected.bundledPaths.contains(entry.relativePath)) {
+      if (!entry.isDirectory &&
+          detected.bundledPaths.contains(entry.relativePath)) {
         final bundle = bundleByPrimary[entry.relativePath];
         if (bundle == null) continue;
         final headerMatches = bundle.displayName.toLowerCase().contains(query);
@@ -3014,7 +3061,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             _TreeRow(
               entry: entry,
               depth: depth,
-              state: expanded ? _TreeRowState.expanded : _TreeRowState.collapsed,
+              state: expanded
+                  ? _TreeRowState.expanded
+                  : _TreeRowState.collapsed,
               bundle: bundle,
             ),
           );
@@ -3069,7 +3118,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
         }
       } else if (selfMatches) {
         anyMatch = true;
-        out.add(_TreeRow(entry: entry, depth: depth, state: _TreeRowState.leaf));
+        out.add(
+          _TreeRow(entry: entry, depth: depth, state: _TreeRowState.leaf),
+        );
       }
     }
     return anyMatch;
@@ -3095,7 +3146,12 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   ) {
     final activeBridge = widget.bridge ?? MeeraiRustBridge.instance;
     if (!activeBridge.isNativeLoaded || line.isEmpty || lang.isEmpty) {
-      return [TextSpan(text: line, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: line,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
     var cached = _highlightCache[lineIndex];
     if (cached == null) {
@@ -3119,7 +3175,12 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       _highlightCache[lineIndex] = cached;
     }
     if (cached.isEmpty) {
-      return [TextSpan(text: line, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: line,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
     return [
       for (final token in cached)
@@ -3144,8 +3205,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       FileSortField.size => 'Size',
     };
     final dirArrow = _sortDirection == FileSortDirection.ascending ? '↑' : '↓';
-    final hasExpanded =
-        _expandedDirs.isNotEmpty || _expandedBundles.isNotEmpty;
+    final hasExpanded = _expandedDirs.isNotEmpty || _expandedBundles.isNotEmpty;
     final compactIconStyle = IconButton.styleFrom(
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       minimumSize: const Size.square(26),
@@ -3223,17 +3283,14 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                 borderRadius: AppRadii.radiusMd,
                 selected: _showHidden,
                 selectedColor: colors.sidebarAccent,
-                tooltip: _showHidden ? 'Hide hidden files' : 'Show hidden files',
+                color: colors.secondary.withValues(alpha: 0.6),
+                tooltip: _showHidden
+                    ? 'Hide hidden files'
+                    : 'Show hidden files',
                 onTap: () => setState(() => _showHidden = !_showHidden),
                 child: Container(
                   height: 24,
                   padding: const EdgeInsets.symmetric(horizontal: 7),
-                  decoration: BoxDecoration(
-                    borderRadius: AppRadii.radiusMd,
-                    border: Border.all(
-                      color: _showHidden ? colors.border : colors.hairline,
-                    ),
-                  ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -3251,8 +3308,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                         'Hidden',
                         style: TextStyle(
                           fontSize: 12.5,
-                          fontWeight:
-                              _showHidden ? FontWeight.w500 : FontWeight.w400,
+                          fontWeight: _showHidden
+                              ? FontWeight.w500
+                              : FontWeight.w400,
                           color: _showHidden
                               ? colors.foreground
                               : colors.mutedForeground,
@@ -3297,11 +3355,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             child: SizedBox(
               width: 26,
               height: 26,
-              child: Icon(
-                Icons.sort,
-                size: 15,
-                color: colors.mutedForeground,
-              ),
+              child: Icon(Icons.sort, size: 15, color: colors.mutedForeground),
             ),
           ),
           IconButton(
@@ -3356,10 +3410,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     );
   }
 
-  Widget _buildDirectoryTree(
-    AppColors colors,
-    List<_TreeRow> rows,
-  ) {
+  Widget _buildDirectoryTree(AppColors colors, List<_TreeRow> rows) {
     final rootEntries = _childrenByDir[''] ?? const <WorkspaceFsEntry>[];
     final hiddenCount = rootEntries.where((e) => e.isHidden).length;
     final rootLoading = _loadingDirs.contains('') && rootEntries.isEmpty;
@@ -3376,7 +3427,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     }
     final changedCount = _gitFiles.length;
     final summaryParts = <String>[
-      if (folderCount > 0) '$folderCount ${folderCount == 1 ? "folder" : "folders"}',
+      if (folderCount > 0)
+        '$folderCount ${folderCount == 1 ? "folder" : "folders"}',
       '$fileCount ${fileCount == 1 ? "file" : "files"}',
       if (fileCount > 0) formatWorkspaceFileSize(totalFileBytes),
       if (changedCount > 0) '$changedCount changed',
@@ -3698,39 +3750,41 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                               12.5,
                               color: isHighlighted
                                   ? colors.infoText
-                                  : colors.mutedForeground.withValues(alpha: 0.65),
+                                  : colors.mutedForeground.withValues(
+                                      alpha: 0.65,
+                                    ),
                               fontWeight: isHighlighted
                                   ? FontWeight.w700
                                   : FontWeight.w400,
                             ),
                           ),
                         ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: SelectableText.rich(
-                        TextSpan(
-                          style: AppTypography.monoStyle(
-                            13.5,
-                            color: colors.foreground,
-                          ),
-                          children: _highlightLine(
-                            index,
-                            text,
-                            ext,
-                            colors.foreground,
-                            isDark,
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: SelectableText.rich(
+                            TextSpan(
+                              style: AppTypography.monoStyle(
+                                13.5,
+                                color: colors.foreground,
+                              ),
+                              children: _highlightLine(
+                                index,
+                                text,
+                                ext,
+                                colors.foreground,
+                                isDark,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ),
-      );
-    }(),
+                  );
+                },
+              ),
+            ),
+          );
+        }(),
       };
     }
 
@@ -3742,7 +3796,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             final compactHeader = headerConstraints.maxWidth < 560;
             final showInlineMode = hasPreviewToggle && !compactHeader;
             final showInlineIde =
-                loaded != null && loaded.absolutePath.isNotEmpty && !compactHeader;
+                loaded != null &&
+                loaded.absolutePath.isNotEmpty &&
+                !compactHeader;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -3780,8 +3836,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                           tooltip: _dirPaneVisible
                               ? 'Hide folder list'
                               : 'Show folder list',
-                          onPressed: () =>
-                              setState(() => _dirPaneVisible = !_dirPaneVisible),
+                          onPressed: () => setState(
+                            () => _dirPaneVisible = !_dirPaneVisible,
+                          ),
                           icon: Icon(
                             _dirPaneVisible
                                 ? Icons.view_sidebar_outlined
@@ -3916,8 +3973,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                 ),
                 Container(
                   key: const Key('files-viewer-metadata'),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 5,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.transparent,
                     border: Border(bottom: BorderSide(color: colors.hairline)),
@@ -4019,8 +4078,10 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                             if (_dirPaneVisible)
                               ResizablePane(
                                 key: const Key('files-tree-resizable'),
-                                handleKey: const Key('files-tree-resize-handle'),
-                                width: _treeWidth,
+                                persistenceKey: 'explorer.tree',
+                                handleKey: const Key(
+                                  'files-tree-resize-handle',
+                                ),
                                 minWidth: 180,
                                 maxWidth: (constraints.maxWidth - 280).clamp(
                                   180.0,
@@ -4029,8 +4090,6 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                                 defaultWidth: 280,
                                 edge: PaneEdge.left,
                                 showDivider: true,
-                                onWidthChanged: (w) =>
-                                    setState(() => _treeWidth = w),
                                 child: _buildDirectoryTree(colors, rows),
                               ),
                             Expanded(
@@ -4122,8 +4181,9 @@ class _FileTreeRowState extends State<_FileTreeRow> {
     final gitColor = widget.gitColor;
     final showMenuButton = _hovered || widget.menuOpen;
     const indentStep = 14.0;
-    final sizeLabel =
-        entry.isDirectory ? '' : formatWorkspaceFileSize(entry.sizeBytes);
+    final sizeLabel = entry.isDirectory
+        ? ''
+        : formatWorkspaceFileSize(entry.sizeBytes);
     final dateLabel = formatWorkspaceDateCompact(entry.modifiedAt);
     final tooltipLines = <String>[
       entry.relativePath,
@@ -4151,7 +4211,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
         key: rowKey,
         child: TapSurface(
           borderRadius: AppRadii.radiusSm,
-          selected: selected,
+          selected: selected || widget.menuOpen,
           selectedColor: colors.sidebarAccent,
           tooltip: tooltipLines.join('\n'),
           semanticLabel: labelText,
@@ -4169,12 +4229,6 @@ class _FileTreeRowState extends State<_FileTreeRow> {
           child: Container(
             height: 29,
             padding: const EdgeInsets.only(left: 4, right: 6),
-            decoration: selected || widget.menuOpen
-                ? BoxDecoration(
-                    borderRadius: AppRadii.radiusSm,
-                    border: Border.all(color: colors.border),
-                  )
-                : null,
             child: Opacity(
               opacity: widget.rowOpacity,
               child: LayoutBuilder(

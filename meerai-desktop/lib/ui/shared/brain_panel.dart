@@ -100,16 +100,10 @@ class BrainPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (showHeader) ...[
-          SectionHeader(
-            title: title,
-            description: description,
-          ),
+          SectionHeader(title: title, description: description),
           const SizedBox(height: AppSpacing.lg),
         ],
-        if (footer != null) ...[
-          footer!,
-          const SizedBox(height: AppSpacing.lg),
-        ],
+        if (footer != null) ...[footer!, const SizedBox(height: AppSpacing.lg)],
         if (sorted.isEmpty)
           AppCard(
             child: Text(
@@ -198,10 +192,7 @@ class _BrainMemoryCardState extends State<_BrainMemoryCard> {
                   ),
                   if (entry.pinned) ...[
                     const SizedBox(width: 6),
-                    const StatusBadge(
-                      label: 'pinned',
-                      tone: AppTone.neutral,
-                    ),
+                    const StatusBadge(label: 'pinned', tone: AppTone.neutral),
                   ],
                   if (widget.onPin != null ||
                       widget.onEdit != null ||

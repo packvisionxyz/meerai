@@ -62,18 +62,13 @@ class StatusBadge extends StatelessWidget {
 }
 
 class WorkingDotsIndicator extends StatefulWidget {
-  const WorkingDotsIndicator({
-    super.key,
-    this.size = 11.0,
-    this.color,
-  });
+  const WorkingDotsIndicator({super.key, this.size = 11.0, this.color});
 
   final double size;
   final Color? color;
 
   @override
-  State<WorkingDotsIndicator> createState() =>
-      _WorkingDotsIndicatorState();
+  State<WorkingDotsIndicator> createState() => _WorkingDotsIndicatorState();
 }
 
 class _WorkingDotsIndicatorState extends State<WorkingDotsIndicator>
@@ -144,11 +139,19 @@ class _WorkingDotsIndicatorState extends State<WorkingDotsIndicator>
           children: [
             Row(
               mainAxisSize: MainAxisSize.min,
-              children: [dot(0), SizedBox(width: gap), dot(1)],
+              children: [
+                dot(0),
+                SizedBox(width: gap),
+                dot(1),
+              ],
             ),
             Row(
               mainAxisSize: MainAxisSize.min,
-              children: [dot(3), SizedBox(width: gap), dot(2)],
+              children: [
+                dot(3),
+                SizedBox(width: gap),
+                dot(2),
+              ],
             ),
           ],
         ),

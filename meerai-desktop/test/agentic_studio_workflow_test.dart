@@ -68,8 +68,14 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('studio-asset-svg-mode-toggle')), findsOneWidget);
-    expect(find.byKey(const Key('studio-asset-ask-director-btn')), findsOneWidget);
+    expect(
+      find.byKey(const Key('studio-asset-svg-mode-toggle')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const Key('studio-asset-ask-director-btn')),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('studio-asset-ask-director-btn')));
     expect(asked?.id, 'svg_1');
   });
@@ -84,13 +90,7 @@ void main() {
       metadataJson: '{"mesh_count": 3, "material_count": 2}',
     );
     await tester.pumpWidget(
-      _wrap(
-        Model3DViewport(
-          client: null,
-          projectId: 'proj_1',
-          assets: [glb],
-        ),
-      ),
+      _wrap(Model3DViewport(client: null, projectId: 'proj_1', assets: [glb])),
     );
     await tester.pumpAndSettle();
 
@@ -129,13 +129,7 @@ void main() {
       kind: 'model_3d',
     );
     await tester.pumpWidget(
-      _wrap(
-        ReviewDiffView(
-          client: null,
-          projectId: 'proj_1',
-          assets: [asset],
-        ),
-      ),
+      _wrap(ReviewDiffView(client: null, projectId: 'proj_1', assets: [asset])),
     );
     await tester.pumpAndSettle();
 

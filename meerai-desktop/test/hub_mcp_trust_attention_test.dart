@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/protocol_models.dart';
@@ -21,9 +24,19 @@ class _McpTrustRecordingHubClient extends FakeHubApiClient {
   final List<(String ws, String name)> clearedAuth = [];
   final List<(String ws, String name)> startedOAuth = [];
   final List<(String ws, String name, String input)> completedOAuth = [];
-  final List<(String sessionId, String requestId, String decision, String? reason)>
+  final List<
+    (String sessionId, String requestId, String decision, String? reason)
+  >
   recordedDecisions = [];
   final List<List<Map<String, dynamic>>?> recordedAnswers = [];
+  Future<void> Function()? onDecideApproval;
+  int listInboxCalls = 0;
+
+  @override
+  Future<List<HubInboxItem>> listInbox({String? workspace}) async {
+    listInboxCalls += 1;
+    return super.listInbox(workspace: workspace);
+  }
 
   @override
   Future<HubWorkspace> trustWorkspace(String workspace, String kind) async {
@@ -89,6 +102,10 @@ class _McpTrustRecordingHubClient extends FakeHubApiClient {
     String? prompt,
   }) async {
     recordedDecisions.add((sessionId, requestId, decisionType, reason));
+    final hook = onDecideApproval;
+    if (hook != null) {
+      await hook();
+    }
   }
 
   @override
@@ -383,14 +400,14 @@ void main() {
       client.sseController.add(
         const SseEvent(
           id: '10',
-          data:
-              '{"type":"mcp_oauth_resolved","data":{"workspace":"/repo/demo","server":"linear","status":"completed"}}',
+          data: '{"type":"mcp_oauth_resolved","data":{"workspace":"/repo/demo","server":"linear","status":"completed"}}',
         ),
       );
       client.sseController.add(
         const SseEvent(
           id: '11',
-          data: '{"type":"workspace_updated","data":{"workspace":"/repo/demo"}}',
+          data:
+              '{"type":"workspace_updated","data":{"workspace":"/repo/demo"}}',
         ),
       );
       await tester.pump(const Duration(milliseconds: 250));
@@ -445,8 +462,7 @@ void main() {
       client.sseController.add(
         const SseEvent(
           id: '20',
-          data:
-              '{"type":"mcp_oauth_resolved","data":{"workspace":"/repo/demo","server":"linear","status":"completed"}}',
+          data: '{"type":"mcp_oauth_resolved","data":{"workspace":"/repo/demo","server":"linear","status":"completed"}}',
         ),
       );
       await tester.pump(const Duration(milliseconds: 250));
@@ -486,11 +502,60 @@ void main() {
       );
       expect(pathField.controller?.text, '/tmp/my-team');
       expect(nameField.controller?.text, 'my-team');
-      expect(find.byKey(const Key('create-workspace-git-name')), findsOneWidget);
+      expect(
+        find.byKey(const Key('create-workspace-git-name')),
+        findsOneWidget,
+      );
       expect(
         find.byKey(const Key('create-workspace-git-email')),
         findsOneWidget,
       );
+    },
+  );
+
+  test(
+    'decideApproval deduplicates concurrent calls and evicts stale item on 404',
+    () async {
+      final (client, controller) = await bootController();
+      addTearDown(controller.dispose);
+
+      const item = HubInboxItem(
+        kind: 'approval',
+        workspace: '/repo/demo',
+        sessionId: 'ses-1',
+        agentId: 'a1',
+        agentName: 'PackVision-support',
+        requestId: 'req-1',
+        title: 'edit: reports/support/2026-12-28.md',
+      );
+      client.inboxItems.add(item);
+      await controller.refreshCurrentWorkspace();
+      expect(controller.allInboxItems, hasLength(1));
+
+      final gate = Completer<void>();
+      final beforeCalls = client.listInboxCalls;
+      client.onDecideApproval = () async {
+        await gate.future;
+        client.inboxItems.clear();
+        throw const HttpException(
+          'Hub API POST /api/hub/inbox/ses-1/approvals/req-1 failed (404): '
+          '{"code":"notFound","message":"not found: approval req-1 is not pending"}',
+        );
+      };
+
+      final first = controller.decideApproval(item, 'accept');
+      final second = controller.decideApproval(item, 'accept');
+      expect(controller.isInboxItemBusy(item), isTrue);
+      expect(client.recordedDecisions, hasLength(1));
+
+      gate.complete();
+      await Future.wait([first, second]);
+
+      expect(controller.isInboxItemBusy(item), isFalse);
+      expect(controller.allInboxItems, isEmpty);
+      expect(controller.error, isNull);
+      expect(controller.notice, isNotNull);
+      expect(client.listInboxCalls, greaterThan(beforeCalls));
     },
   );
 }

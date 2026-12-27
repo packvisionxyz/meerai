@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
+import '../../../api/workspace_vcs_models.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/shared/network_policy_editor.dart'
     show
@@ -12,9 +14,14 @@ import '../../../ui/shared/network_policy_editor.dart'
         mergeNetworkAllowlistPatterns,
         showAddNetworkUrlDialog,
         suggestNetworkUrlPattern;
+import '../../../ui/shared/workspace_diff_view.dart';
+import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
+import '../../../ui/widgets/search_field.dart';
+import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/select.dart';
+import '../../../ui/widgets/shells.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
 
@@ -57,7 +64,9 @@ InputDecoration boardInputDecoration(
     prefixIconConstraints: prefixIconConstraints,
     suffixIcon: suffixIcon,
     suffixIconConstraints: suffixIconConstraints,
-    constraints: height == null ? null : BoxConstraints.tightFor(height: height),
+    constraints: height == null
+        ? null
+        : BoxConstraints.tightFor(height: height),
     contentPadding:
         contentPadding ??
         const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
@@ -69,10 +78,7 @@ InputDecoration boardInputDecoration(
 }
 
 class _InlineFormattedText extends StatelessWidget {
-  const _InlineFormattedText({
-    required this.text,
-    required this.style,
-  });
+  const _InlineFormattedText({required this.text, required this.style});
 
   final String text;
   final TextStyle style;
@@ -177,7 +183,9 @@ String assigneeInitials(String name) {
       .toList(growable: false);
   if (parts.isEmpty) return '?';
   if (parts.length == 1) {
-    return parts.first.substring(0, parts.first.length >= 2 ? 2 : 1).toUpperCase();
+    return parts.first
+        .substring(0, parts.first.length >= 2 ? 2 : 1)
+        .toUpperCase();
   }
   return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
 }
@@ -247,11 +255,7 @@ class PriorityBadge extends StatelessWidget {
 }
 
 class AssigneeAvatar extends StatelessWidget {
-  const AssigneeAvatar({
-    super.key,
-    required this.assignee,
-    this.size = 20,
-  });
+  const AssigneeAvatar({super.key, required this.assignee, this.size = 20});
 
   final String? assignee;
   final double size;
@@ -366,7 +370,7 @@ String columnLabelForCrStatus(
   }
   final targetId = switch (status) {
     'queued' => 'todo',
-    'in_progress' || 'paused' => 'in_progress',
+    'in_progress' || 'paused' || 'changes_requested' => 'in_progress',
     'in_review' => 'in_review',
     'applied' || 'cancelled' => 'done',
     _ => 'backlog',
@@ -656,10 +660,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
             Text(
               'Execution isolation: Director decides when scheduled',
               key: const Key('studio-cr-auto-mode-caption'),
-              style: TextStyle(
-                fontSize: 12.5,
-                color: colors.mutedForeground,
-              ),
+              style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
             ),
             if (_error != null) ...[
               const SizedBox(height: 8),
@@ -684,10 +685,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
 }
 
 class RenameColumnDialog extends StatefulWidget {
-  const RenameColumnDialog({
-    super.key,
-    required this.initialLabel,
-  });
+  const RenameColumnDialog({super.key, required this.initialLabel});
 
   final String initialLabel;
 
@@ -749,63 +747,85 @@ class _RenameColumnDialogState extends State<RenameColumnDialog> {
   }
 }
 
-class CrDiffDialog extends StatelessWidget {
+class CrDiffDialog extends StatefulWidget {
   const CrDiffDialog({super.key, required this.cr, required this.diff});
 
   final StudioChangeRequestInfo cr;
   final StudioCrDiffInfo diff;
 
   @override
+  State<CrDiffDialog> createState() => _CrDiffDialogState();
+}
+
+class _CrDiffDialogState extends State<CrDiffDialog> {
+  late final ({
+    List<WorkspaceGitChangeEntryInfo> entries,
+    Map<String, WorkspaceGitFileDiffInfo> diffs,
+  })
+  _parsed;
+  String? _selectedPath;
+
+  @override
+  void initState() {
+    super.initState();
+    final fallbackEntries = [
+      for (final f in widget.diff.files)
+        WorkspaceGitChangeEntryInfo(
+          status: switch (f.kind.toLowerCase()) {
+            'added' || 'created' => 'A',
+            'deleted' || 'removed' => 'D',
+            _ => 'M',
+          },
+          path: f.path,
+          unstaged: true,
+        ),
+    ];
+    _parsed = parseUnifiedPatch(
+      widget.diff.patch ?? '',
+      fallbackEntries: fallbackEntries,
+    );
+    _selectedPath = _parsed.entries.isNotEmpty
+        ? _parsed.entries.first.path
+        : null;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    return AlertDialog(
-      title: Text('Diff: ${cr.title} (${diff.filesChanged} file(s))'),
-      content: SizedBox(
-        width: 640,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              for (final f in diff.files)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    '[${f.kind}] ${f.path}',
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              if (diff.patch != null && diff.patch!.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: colors.hairline),
-                  ),
-                  child: SelectableText(
-                    diff.patch!,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ],
-            ],
+    final activePath = _selectedPath;
+    return DialogShell(
+      title: 'Diff: ${widget.cr.title}',
+      subtitle: '${widget.diff.filesChanged} file(s)',
+      icon: Icons.difference_outlined,
+      maxWidth: 1120,
+      maxHeight: 780,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.diff.patchTruncated)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: AppBanner(
+                tone: AppTone.warning,
+                message: 'Patch output was truncated. Showing partial diff.',
+              ),
+            ),
+          Expanded(
+            child: WorkspaceDiffView(
+              changes: _parsed.entries,
+              selectedPath: activePath,
+              selectedDiff: activePath != null
+                  ? _parsed.diffs[activePath]
+                  : null,
+              cachedDiffFor: (path) => _parsed.diffs[path],
+              onSelectFile: (entry) =>
+                  setState(() => _selectedPath = entry.path),
+              allowExpand: false,
+              filesPanePersistenceKey: 'studio.crDiff.files',
+              splitRatioPersistenceKey: 'studio.crDiff.splitRatio',
+            ),
           ),
-        ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Close'),
-        ),
-      ],
     );
   }
 }
@@ -898,7 +918,8 @@ class _BackToInProgressDialogState extends State<BackToInProgressDialog> {
               decoration: boardInputDecoration(
                 colors,
                 labelText: 'Instructions (optional)',
-                hintText: 'e.g. Focus on relative paths and add a regression test…',
+                hintText:
+                    'e.g. Focus on relative paths and add a regression test…',
                 fillColor: colors.background,
               ),
             ),
@@ -1031,8 +1052,7 @@ bool _matchesLogLevelFilter(
     _CrLogLevelFilter.error => lvl == 'error',
     _CrLogLevelFilter.warn =>
       lvl == 'warn' || lvl == 'warning' || lvl == 'decision',
-    _CrLogLevelFilter.info =>
-      lvl == 'info' || lvl == 'tool' || lvl == 'output',
+    _CrLogLevelFilter.info => lvl == 'info' || lvl == 'tool' || lvl == 'output',
   };
 }
 
@@ -1128,8 +1148,7 @@ _CrLogBuildResult _buildCrLogChannels(
     final explicitJobId = entry.jobId;
     if (explicitJobId != null) {
       final mappedSubtaskId = jobSubtaskMap[explicitJobId];
-      if (mappedSubtaskId != null &&
-          subtaskById.containsKey(mappedSubtaskId)) {
+      if (mappedSubtaskId != null && subtaskById.containsKey(mappedSubtaskId)) {
         subtaskEntries[mappedSubtaskId]!.add(entry);
         tagByEntry[entry] = '#${subtaskIndexById[mappedSubtaskId]! + 1}';
         continue;
@@ -1305,7 +1324,9 @@ class _CrLogEntriesPane extends StatefulWidget {
 
 class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   final _scrollCtrl = ScrollController();
+  final _searchCtrl = TextEditingController();
   _CrLogLevelFilter _levelFilter = _CrLogLevelFilter.all;
+  String _query = '';
   bool _followLogs = true;
   bool _copied = false;
   String? _lastSignature;
@@ -1330,6 +1351,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   void dispose() {
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -1339,9 +1361,18 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
     _followLogs = (pos.maxScrollExtent - pos.pixels) <= 28.0;
   }
 
-  List<StudioCrLogEntryInfo> get _visibleEntries => widget.entries
-      .where((e) => _matchesLogLevelFilter(e, _levelFilter))
-      .toList(growable: false);
+  List<StudioCrLogEntryInfo> get _visibleEntries {
+    final q = _query.trim().toLowerCase();
+    return widget.entries
+        .where((e) => _matchesLogLevelFilter(e, _levelFilter))
+        .where((e) {
+          if (q.isEmpty) return true;
+          return e.message.toLowerCase().contains(q) ||
+              e.source.toLowerCase().contains(q) ||
+              e.level.toLowerCase().contains(q);
+        })
+        .toList(growable: false);
+  }
 
   void _scheduleAutoScroll() {
     final visible = _visibleEntries;
@@ -1472,47 +1503,37 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
           decoration: BoxDecoration(
             color: colors.background.withValues(alpha: 0.45),
             border: Border(bottom: BorderSide(color: colors.hairline)),
           ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Wrap(
-                spacing: 2,
-                runSpacing: 2,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              Row(
                 children: [
-                  buildLevelPill(
-                    _CrLogLevelFilter.all,
-                    'All',
-                    widget.entries.length,
+                  Expanded(
+                    child: SearchField(
+                      fieldKey: const Key('studio-cr-log-search-input'),
+                      controller: _searchCtrl,
+                      hintText: 'Filter logs…',
+                      compact: true,
+                      pill: false,
+                      height: AppControlSize.compact,
+                      onChanged: (v) {
+                        setState(() {
+                          _query = v;
+                          _lastSignature = null;
+                        });
+                      },
+                      onClear: () => setState(() {
+                        _query = '';
+                        _lastSignature = null;
+                      }),
+                    ),
                   ),
-                  buildLevelPill(
-                    _CrLogLevelFilter.error,
-                    'Errors',
-                    errorCount,
-                    accent: errorCount > 0 ? colors.destructive : null,
-                  ),
-                  buildLevelPill(
-                    _CrLogLevelFilter.warn,
-                    'Warn',
-                    warnCount,
-                    accent: warnCount > 0 ? colors.warning : null,
-                  ),
-                  buildLevelPill(_CrLogLevelFilter.info, 'Info', infoCount),
-                ],
-              ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
+                  const SizedBox(width: 6),
                   if (widget.trailingMeta != null) widget.trailingMeta!,
                   if (visible.isNotEmpty) ...[
                     IconButton(
@@ -1548,6 +1569,32 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                       onPressed: _scrollToEnd,
                     ),
                   ],
+                ],
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 2,
+                runSpacing: 2,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  buildLevelPill(
+                    _CrLogLevelFilter.all,
+                    'All',
+                    widget.entries.length,
+                  ),
+                  buildLevelPill(
+                    _CrLogLevelFilter.error,
+                    'Errors',
+                    errorCount,
+                    accent: errorCount > 0 ? colors.destructive : null,
+                  ),
+                  buildLevelPill(
+                    _CrLogLevelFilter.warn,
+                    'Warn',
+                    warnCount,
+                    accent: warnCount > 0 ? colors.warning : null,
+                  ),
+                  buildLevelPill(_CrLogLevelFilter.info, 'Info', infoCount),
                 ],
               ),
             ],
@@ -1776,6 +1823,110 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
         snap.cr.status == 'in_progress' ||
         snap.subtasks.any((s) => s.status == 'running');
 
+    Widget channelRow(_CrLogChannel ch) {
+      final selected = ch.id == activeChannel.id;
+      final hasErrors = ch.errorCount > 0;
+      return TapSurface(
+        key: Key('studio-cr-log-tab-${ch.id}'),
+        borderRadius: AppRadii.radiusSm,
+        color: selected ? colors.surfaceElevated : Colors.transparent,
+        tooltip: ch.subtitle == null
+            ? ch.label
+            : '${ch.label} · ${ch.subtitle}',
+        onTap: () => setState(() => _selectedChannelId = ch.id),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: AppRadii.radiusSm,
+            border: Border.all(
+              color: selected ? colors.border : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: [
+              if (ch.kind == _CrLogChannelKind.all)
+                Icon(
+                  Icons.layers_outlined,
+                  size: 13,
+                  color: selected
+                      ? colors.foregroundStrong
+                      : colors.mutedForeground,
+                )
+              else if (ch.kind == _CrLogChannelKind.ticket)
+                Icon(
+                  Icons.confirmation_number_outlined,
+                  size: 13,
+                  color: selected
+                      ? colors.foregroundStrong
+                      : colors.mutedForeground,
+                )
+              else
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: _logStatusDotColor(colors, ch.status),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      ch.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.0,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: selected
+                            ? colors.foregroundStrong
+                            : colors.mutedForeground,
+                      ),
+                    ),
+                    if (ch.subtitle != null && ch.subtitle!.isNotEmpty)
+                      Text(
+                        ch.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.0,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 4),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: hasErrors
+                      ? colors.tintFill(colors.destructive)
+                      : colors.secondary,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '${ch.entries.length}',
+                  style: AppTypography.monoStyle(
+                    12.0,
+                    color: hasErrors
+                        ? colors.toneTextColor(AppTone.destructive)
+                        : colors.mutedForeground,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     return Dialog(
       key: const Key('studio-cr-detail-logs-dialog'),
       insetPadding: const EdgeInsets.all(24),
@@ -1786,10 +1937,10 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
         side: BorderSide(color: colors.modalEdge),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 960, maxHeight: 740),
+        constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 760),
         child: SizedBox(
-          width: 960,
-          height: 640,
+          width: 1080,
+          height: 668,
           child: Column(
             key: const Key('studio-cr-detail-logs'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1851,222 +2002,163 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.card,
-                  border: Border(bottom: BorderSide(color: colors.hairline)),
-                ),
-                child: Wrap(
-                  spacing: 4,
-                  runSpacing: 4,
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final ch in channels)
-                      Tooltip(
-                        message: ch.subtitle == null
-                            ? ch.label
-                            : '${ch.label} · ${ch.subtitle}',
-                        child: TapSurface(
-                          key: Key('studio-cr-log-tab-${ch.id}'),
-                          borderRadius: AppRadii.radiusSm,
-                          color: ch.id == activeChannel.id
-                              ? colors.surfaceElevated
-                              : Colors.transparent,
-                          onTap: () =>
-                              setState(() => _selectedChannelId = ch.id),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 5,
-                            ),
+                    SizedBox(
+                      width: 240,
+                      child: ColoredBox(
+                        color: colors.card,
+                        child: ListView(
+                          padding: const EdgeInsets.all(10),
+                          children: [
+                            for (final ch in channels) channelRow(ch),
+                          ],
+                        ),
+                      ),
+                    ),
+                    VerticalDivider(width: 1, color: colors.hairline),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
                             decoration: BoxDecoration(
-                              borderRadius: AppRadii.radiusSm,
-                              border: Border.all(
-                                color: ch.id == activeChannel.id
-                                    ? colors.border
-                                    : Colors.transparent,
+                              color: colors.background.withValues(alpha: 0.4),
+                              border: Border(
+                                bottom: BorderSide(color: colors.hairline),
                               ),
                             ),
                             child: Row(
-                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (ch.kind == _CrLogChannelKind.all)
-                                  Icon(
-                                    Icons.layers_outlined,
-                                    size: 12,
-                                    color: ch.id == activeChannel.id
-                                        ? colors.foregroundStrong
-                                        : colors.mutedForeground,
-                                  )
-                                else if (ch.kind == _CrLogChannelKind.ticket)
-                                  Icon(
-                                    Icons.confirmation_number_outlined,
-                                    size: 12,
-                                    color: ch.id == activeChannel.id
-                                        ? colors.foregroundStrong
-                                        : colors.mutedForeground,
-                                  )
-                                else
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: BoxDecoration(
-                                      color: _logStatusDotColor(
-                                        colors,
-                                        ch.status,
-                                      ),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                const SizedBox(width: 5),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 180,
-                                  ),
+                                Expanded(
                                   child: Text(
-                                    ch.label,
+                                    activeChannel.label,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 13.5,
-                                      fontWeight: ch.id == activeChannel.id
-                                          ? FontWeight.w600
-                                          : FontWeight.w500,
-                                      color: ch.id == activeChannel.id
-                                          ? colors.foregroundStrong
-                                          : colors.mutedForeground,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.foregroundStrong,
                                     ),
                                   ),
                                 ),
-                                const SizedBox(width: 5),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 4.5,
-                                    vertical: 1,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: ch.errorCount > 0
-                                        ? colors.tintFill(colors.destructive)
-                                        : colors.secondary,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    '${ch.entries.length}',
-                                    style: AppTypography.monoStyle(
-                                      12.0,
-                                      color: ch.errorCount > 0
-                                          ? colors.toneTextColor(
-                                              AppTone.destructive,
-                                            )
-                                          : colors.mutedForeground,
+                                if (activeChannel.status != null) ...[
+                                  const SizedBox(width: 8),
+                                  StatusBadge(
+                                    label: activeChannel.status!.replaceAll(
+                                      '_',
+                                      ' ',
                                     ),
+                                    tone: switch (activeChannel.status) {
+                                      'completed' ||
+                                      'succeeded' => AppTone.success,
+                                      'failed' => AppTone.destructive,
+                                      'running' => AppTone.info,
+                                      'cancelled' ||
+                                      'queued' => AppTone.warning,
+                                      _ => AppTone.neutral,
+                                    },
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                           ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: _CrLogEntriesPane(
-                  key: ValueKey('logs-pane-${activeChannel.id}'),
-                  entries: activeChannel.entries,
-                  loading: snap.loading,
-                  emptyMessage: 'No activity logs yet.',
-                  tagByEntryIdentity: snap.logData.tagByEntryIdentity,
-                  showTaskTag: activeChannel.kind == _CrLogChannelKind.all,
-                  trailingMeta:
-                      (activeChannel.kind == _CrLogChannelKind.subtask ||
-                          activeChannel.kind == _CrLogChannelKind.job)
-                      ? Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (activeChannel.status != null)
-                              StatusBadge(
-                                label: activeChannel.status!.replaceAll(
-                                  '_',
-                                  ' ',
-                                ),
-                                tone: switch (activeChannel.status) {
-                                  'completed' || 'succeeded' => AppTone.success,
-                                  'failed' => AppTone.destructive,
-                                  'running' => AppTone.info,
-                                  'cancelled' || 'queued' => AppTone.warning,
-                                  _ => AppTone.neutral,
-                                },
-                              ),
-                            if (activeChannel.subtitle != null &&
-                                activeChannel.subtitle!.isNotEmpty)
-                              Text(
-                                activeChannel.subtitle!,
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            if (activeChannel.durationMs != null)
-                              Text(
-                                _formatBoardDuration(activeChannel.durationMs!),
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            if (activeChannel.costUsd != null)
-                              Text(
-                                '\$${activeChannel.costUsd!.toStringAsFixed(2)}',
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            if (activeChannel.subtask != null &&
-                                (activeChannel.subtask!.status == 'failed' ||
-                                    activeChannel.subtask!.status ==
-                                        'cancelled'))
-                              SizedBox(
-                                height: 24,
-                                child: OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 7,
-                                    ),
-                                    foregroundColor: colors.toneTextColor(
-                                      AppTone.destructive,
-                                    ),
-                                    side: BorderSide(
-                                      color: colors.tintBorder(
-                                        colors.destructive,
-                                      ),
-                                    ),
-                                  ),
-                                  onPressed: snap.busy
-                                      ? null
-                                      : () => unawaited(
-                                          widget.onRetrySubtask(
-                                            snap.cr,
-                                            activeChannel.subtask!,
+                          Expanded(
+                            child: _CrLogEntriesPane(
+                              key: ValueKey('logs-pane-${activeChannel.id}'),
+                              entries: activeChannel.entries,
+                              loading: snap.loading,
+                              emptyMessage: 'No activity logs yet.',
+                              tagByEntryIdentity:
+                                  snap.logData.tagByEntryIdentity,
+                              showTaskTag:
+                                  activeChannel.kind == _CrLogChannelKind.all,
+                              trailingMeta:
+                                  (activeChannel.kind ==
+                                          _CrLogChannelKind.subtask ||
+                                      activeChannel.kind ==
+                                          _CrLogChannelKind.job)
+                                  ? Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        if (activeChannel.durationMs != null)
+                                          Text(
+                                            _formatBoardDuration(
+                                              activeChannel.durationMs!,
+                                            ),
+                                            style: AppTypography.monoStyle(
+                                              12.5,
+                                              color: colors.mutedForeground,
+                                            ),
                                           ),
-                                        ),
-                                  icon: const Icon(Icons.refresh, size: 12),
-                                  label: const Text(
-                                    'Retry',
-                                    style: TextStyle(fontSize: 12.5),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        )
-                      : null,
+                                        if (activeChannel.costUsd != null)
+                                          Text(
+                                            '\$${activeChannel.costUsd!.toStringAsFixed(2)}',
+                                            style: AppTypography.monoStyle(
+                                              12.5,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ),
+                                        if (activeChannel.subtask != null &&
+                                            (activeChannel.subtask!.status ==
+                                                    'failed' ||
+                                                activeChannel.subtask!.status ==
+                                                    'cancelled'))
+                                          SizedBox(
+                                            height: 24,
+                                            child: OutlinedButton.icon(
+                                              style: OutlinedButton.styleFrom(
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 7,
+                                                    ),
+                                                foregroundColor: colors
+                                                    .toneTextColor(
+                                                      AppTone.destructive,
+                                                    ),
+                                                side: BorderSide(
+                                                  color: colors.tintBorder(
+                                                    colors.destructive,
+                                                  ),
+                                                ),
+                                              ),
+                                              onPressed: snap.busy
+                                                  ? null
+                                                  : () => unawaited(
+                                                      widget.onRetrySubtask(
+                                                        snap.cr,
+                                                        activeChannel.subtask!,
+                                                      ),
+                                                    ),
+                                              icon: const Icon(
+                                                Icons.refresh,
+                                                size: 12,
+                                              ),
+                                              label: const Text(
+                                                'Retry',
+                                                style: TextStyle(
+                                                  fontSize: 12.5,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -2110,7 +2202,9 @@ class _CrHistoryDialog extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
                     decoration: BoxDecoration(
                       color: colors.card,
-                      border: Border(bottom: BorderSide(color: colors.hairline)),
+                      border: Border(
+                        bottom: BorderSide(color: colors.hairline),
+                      ),
                     ),
                     child: Row(
                       children: [
@@ -2240,38 +2334,135 @@ class _CrHistoryDialog extends StatelessWidget {
   }
 }
 
-class _CrScopeDialog extends StatefulWidget {
-  const _CrScopeDialog({required this.cr, required this.onSave});
+StudioChangeRequestInfo? _resolveCrRef(
+  List<StudioChangeRequestInfo> allCrs,
+  String ref,
+) {
+  final needle = ref.trim();
+  if (needle.isEmpty) return null;
+  for (final item in allCrs) {
+    if (item.id == needle ||
+        (item.issueKey.isNotEmpty &&
+            item.issueKey.toLowerCase() == needle.toLowerCase())) {
+      return item;
+    }
+  }
+  return null;
+}
 
+bool _crMatchesRef(StudioChangeRequestInfo cr, String ref) {
+  final needle = ref.trim();
+  if (needle.isEmpty) return false;
+  return cr.id == needle ||
+      (cr.issueKey.isNotEmpty &&
+          cr.issueKey.toLowerCase() == needle.toLowerCase());
+}
+
+bool _wouldCreateCrCycle(
+  String crId,
+  String candidateDepId,
+  List<StudioChangeRequestInfo> allCrs,
+) {
+  if (candidateDepId == crId) return true;
+  final visited = <String>{};
+  final stack = <String>[candidateDepId];
+  while (stack.isNotEmpty) {
+    final current = stack.removeLast();
+    if (current == crId) return true;
+    if (!visited.add(current)) continue;
+    final found = _resolveCrRef(allCrs, current);
+    if (found == null) continue;
+    for (final next in found.dependsOn) {
+      final resolvedNext = _resolveCrRef(allCrs, next)?.id ?? next;
+      stack.add(resolvedNext);
+    }
+  }
+  return false;
+}
+
+Color _crStatusDotColor(AppColors colors, String status) {
+  return switch (status) {
+    'applied' => colors.success,
+    'in_progress' || 'in_review' => colors.info,
+    'queued' || 'paused' || 'changes_requested' => colors.warning,
+    'cancelled' => colors.destructive,
+    _ => colors.mutedForeground,
+  };
+}
+
+String _crStatusShortLabel(String status) {
+  return switch (status) {
+    'applied' => 'Done',
+    'in_progress' => 'In Progress',
+    'in_review' => 'In Review',
+    'queued' => 'To Do',
+    'paused' => 'Paused',
+    'changes_requested' => 'Changes Req',
+    'cancelled' => 'Cancelled',
+    _ => 'Backlog',
+  };
+}
+
+class _CrScopeDialog extends StatefulWidget {
+  const _CrScopeDialog({
+    required this.client,
+    required this.projectId,
+    required this.cr,
+    required this.allChangeRequests,
+    required this.onSave,
+    this.onSuggestBlockers,
+  });
+
+  final StudioApiClient client;
+  final String projectId;
   final StudioChangeRequestInfo cr;
+  final List<StudioChangeRequestInfo> allChangeRequests;
   final Future<void> Function(List<String> dependsOn, List<String> ownedPaths)
   onSave;
+  final Future<StudioBlockerReviewInfo> Function()? onSuggestBlockers;
 
   @override
   State<_CrScopeDialog> createState() => _CrScopeDialogState();
 }
 
 class _CrScopeDialogState extends State<_CrScopeDialog> {
-  late final TextEditingController _depsCtrl;
-  late final TextEditingController _pathsCtrl;
+  static const Set<String> _ignoredDirs = {
+    '.git',
+    '.meerai',
+    'node_modules',
+    'target',
+    'dist',
+    'build',
+    '.dart_tool',
+  };
+
+  final TextEditingController _depSearchCtrl = TextEditingController();
+  final TextEditingController _pathSearchCtrl = TextEditingController();
+  late final List<String> _deps = List<String>.from(widget.cr.dependsOn);
+  late final List<String> _paths = List<String>.from(widget.cr.ownedPaths);
+  final Set<String> _loadedDirs = <String>{};
+  final Set<String> _knownFiles = <String>{};
+  final Set<String> _knownDirs = <String>{};
+  bool _loadingFiles = false;
+  bool _suggesting = false;
   bool _saving = false;
+  String? _notice;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _depsCtrl = TextEditingController(text: widget.cr.dependsOn.join(', '));
-    _pathsCtrl = TextEditingController(text: widget.cr.ownedPaths.join(', '));
-    _depsCtrl.addListener(_onChanged);
-    _pathsCtrl.addListener(_onChanged);
+    _depSearchCtrl.addListener(_onChanged);
+    _pathSearchCtrl.addListener(_onPathQueryChanged);
+    unawaited(_loadDir(''));
   }
 
   @override
   void dispose() {
-    _depsCtrl.removeListener(_onChanged);
-    _pathsCtrl.removeListener(_onChanged);
-    _depsCtrl.dispose();
-    _pathsCtrl.dispose();
+    _depSearchCtrl.removeListener(_onChanged);
+    _pathSearchCtrl.removeListener(_onPathQueryChanged);
+    _depSearchCtrl.dispose();
+    _pathSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -2279,23 +2470,136 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
     if (mounted) setState(() {});
   }
 
-  List<String> _parseList(String raw) => raw
-      .split(',')
-      .map((s) => s.trim())
-      .where((s) => s.isNotEmpty)
-      .toList(growable: false);
+  void _onPathQueryChanged() {
+    final raw = _pathSearchCtrl.text.trim().replaceAll('\\', '/');
+    final slash = raw.lastIndexOf('/');
+    if (slash > 0) {
+      final dir = raw.substring(0, slash).replaceAll(RegExp(r'^/+|/+$'), '');
+      if (dir.isNotEmpty && !_loadedDirs.contains(dir)) {
+        unawaited(_loadDir(dir));
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadDir(String relDir) async {
+    if (_loadedDirs.contains(relDir)) return;
+    _loadedDirs.add(relDir);
+    if (mounted && relDir.isEmpty) setState(() => _loadingFiles = true);
+    try {
+      final listing = await widget.client.listProjectFiles(
+        widget.projectId,
+        path: relDir,
+      );
+      if (!mounted) return;
+      final subDirsToFetch = <String>[];
+      setState(() {
+        for (final entry in listing.entries) {
+          final name = entry.name.trim();
+          final path = entry.relPath.trim().replaceAll('\\', '/');
+          if (name.isEmpty || path.isEmpty) continue;
+          if (entry.isDir) {
+            if (_ignoredDirs.contains(name)) continue;
+            _knownDirs.add(path);
+            if (relDir.isEmpty && subDirsToFetch.length < 10) {
+              subDirsToFetch.add(path);
+            }
+          } else {
+            _knownFiles.add(path);
+          }
+        }
+        _loadingFiles = false;
+      });
+      for (final sub in subDirsToFetch) {
+        unawaited(_loadDir(sub));
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingFiles = false);
+    }
+  }
+
+  void _addDep(String value) {
+    final clean = value.trim();
+    if (clean.isEmpty || _deps.contains(clean) || clean == widget.cr.id) return;
+    final resolved = _resolveCrRef(widget.allChangeRequests, clean);
+    final canonical = resolved?.id ?? clean;
+    if (_deps.contains(canonical) ||
+        _wouldCreateCrCycle(
+          widget.cr.id,
+          canonical,
+          widget.allChangeRequests,
+        )) {
+      return;
+    }
+    setState(() {
+      _deps.add(canonical);
+      _depSearchCtrl.clear();
+    });
+  }
+
+  void _addPath(String value) {
+    var clean = value.trim().replaceAll('\\', '/');
+    while (clean.startsWith('./')) {
+      clean = clean.substring(2);
+    }
+    clean = clean.replaceAll(RegExp(r'^/+|/+$'), '');
+    if (clean.isEmpty || _paths.contains(clean)) return;
+    setState(() {
+      _paths.add(clean);
+      _pathSearchCtrl.clear();
+    });
+  }
+
+  Future<void> _suggestBlockers() async {
+    final handler = widget.onSuggestBlockers;
+    if (handler == null || _suggesting || _saving) return;
+    setState(() {
+      _suggesting = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final result = await handler();
+      if (!mounted) return;
+      setState(() {
+        for (final dep in result.changeRequest.dependsOn) {
+          if (!_deps.contains(dep)) _deps.add(dep);
+        }
+        for (final path in result.suggestedPaths) {
+          if (!_paths.contains(path)) _paths.add(path);
+        }
+        _notice = result.reason.isNotEmpty
+            ? '${result.reviewedBy}: ${result.reason}'
+            : 'Reviewed by ${result.reviewedBy}.';
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _suggesting = false);
+    }
+  }
 
   Future<void> _save() async {
     if (_saving) return;
+    final pendingDep = _depSearchCtrl.text.trim();
+    if (pendingDep.isNotEmpty && pendingDep.contains(',')) {
+      for (final part in pendingDep.split(',')) {
+        _addDep(part);
+      }
+    }
+    final pendingPath = _pathSearchCtrl.text.trim();
+    if (pendingPath.isNotEmpty &&
+        (pendingPath.contains('*') || pendingPath.contains('/'))) {
+      for (final part in pendingPath.split(',')) {
+        _addPath(part);
+      }
+    }
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
-      await widget.onSave(
-        _parseList(_depsCtrl.text),
-        _parseList(_pathsCtrl.text),
-      );
+      await widget.onSave(_deps, _paths);
       if (mounted) Navigator.of(context).pop();
     } catch (err) {
       if (mounted) {
@@ -2310,28 +2614,48 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final deps = _parseList(_depsCtrl.text);
-    final paths = _parseList(_pathsCtrl.text);
+    final depQuery = _depSearchCtrl.text.trim().toLowerCase();
+    final depCandidates = widget.allChangeRequests
+        .where((item) {
+          if (item.id == widget.cr.id || item.status == 'cancelled') {
+            return false;
+          }
+          if (_deps.any((d) => _crMatchesRef(item, d))) return false;
+          if (depQuery.isEmpty) return true;
+          return item.issueKey.toLowerCase().contains(depQuery) ||
+              item.title.toLowerCase().contains(depQuery) ||
+              item.id.toLowerCase().contains(depQuery);
+        })
+        .take(12)
+        .toList(growable: false);
 
-    Widget chipWrap(List<String> items) => Wrap(
-      spacing: 5,
-      runSpacing: 5,
-      children: [
-        for (final item in items)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: colors.secondary,
-              borderRadius: BorderRadius.circular(4),
-              border: Border.all(color: colors.hairline),
-            ),
-            child: Text(
-              item,
-              style: AppTypography.monoStyle(12.5, color: colors.foreground),
-            ),
-          ),
-      ],
-    );
+    final pathQueryRaw = _pathSearchCtrl.text.trim().replaceAll('\\', '/');
+    final pathQuery = pathQueryRaw.toLowerCase();
+    final pathSuggestions = <({String pattern, bool isDir})>[];
+    final sortedDirs = _knownDirs.toList()..sort();
+    for (final dir in sortedDirs) {
+      final glob = '$dir/**';
+      if (_paths.contains(glob)) continue;
+      if (pathQuery.isEmpty ||
+          dir.toLowerCase().contains(pathQuery) ||
+          glob.toLowerCase().contains(pathQuery)) {
+        pathSuggestions.add((pattern: glob, isDir: true));
+      }
+    }
+    final sortedFiles = _knownFiles.toList()..sort();
+    for (final file in sortedFiles) {
+      if (_paths.contains(file)) continue;
+      if (pathQuery.isEmpty || file.toLowerCase().contains(pathQuery)) {
+        pathSuggestions.add((pattern: file, isDir: false));
+      }
+    }
+    final visiblePathSuggestions = pathSuggestions
+        .take(16)
+        .toList(growable: false);
+    final exactPathMatch =
+        pathQueryRaw.isNotEmpty &&
+        (_paths.contains(pathQueryRaw) ||
+            visiblePathSuggestions.any((s) => s.pattern == pathQueryRaw));
 
     return Dialog(
       key: const Key('studio-cr-scope-dialog'),
@@ -2343,9 +2667,9 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
         side: BorderSide(color: colors.modalEdge),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 580),
+        constraints: const BoxConstraints(maxWidth: 660, maxHeight: 720),
         child: SizedBox(
-          width: 580,
+          width: 660,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2365,13 +2689,26 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        'Dependencies & File Scope',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: colors.foregroundStrong,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Dependencies & File Scope',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: colors.foregroundStrong,
+                            ),
+                          ),
+                          Text(
+                            '${widget.cr.issueKey.isNotEmpty ? widget.cr.issueKey : widget.cr.id} · ${widget.cr.title}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTypography.caption(
+                              colors.mutedForeground,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     IconButton(
@@ -2383,91 +2720,499 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                   ],
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (_error != null) ...[
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: colors.tintFill(colors.destructive),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: colors.tintBorder(colors.destructive),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_error != null) ...[
+                        AppBanner(
+                          tone: AppTone.destructive,
+                          message: _error!,
+                          selectable: true,
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_notice != null) ...[
+                        AppBanner(tone: AppTone.info, message: _notice!),
+                        const SizedBox(height: 12),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Blocked by (prerequisites)',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.foregroundStrong,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            '${_deps.length} linked',
+                            style: AppTypography.monoStyle(
+                              12.0,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (_deps.isNotEmpty) ...[
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final dep in _deps)
+                              Builder(
+                                builder: (context) {
+                                  final resolved = _resolveCrRef(
+                                    widget.allChangeRequests,
+                                    dep,
+                                  );
+                                  final dotColor = resolved == null
+                                      ? colors.mutedForeground
+                                      : _crStatusDotColor(
+                                          colors,
+                                          resolved.status,
+                                        );
+                                  final keyLabel =
+                                      resolved != null &&
+                                          resolved.issueKey.isNotEmpty
+                                      ? resolved.issueKey
+                                      : dep;
+                                  return Container(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      8,
+                                      4,
+                                      4,
+                                      4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: colors.surfaceElevated,
+                                      borderRadius: AppRadii.radiusFull,
+                                      border: Border.all(
+                                        color: colors.hairline,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Container(
+                                          width: 6.5,
+                                          height: 6.5,
+                                          decoration: BoxDecoration(
+                                            color: dotColor,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          keyLabel,
+                                          style: AppTypography.monoStyle(
+                                            12.0,
+                                            color: colors.foregroundStrong,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        if (resolved != null) ...[
+                                          const SizedBox(width: 5),
+                                          ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                              maxWidth: 180,
+                                            ),
+                                            child: Text(
+                                              resolved.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.0,
+                                                color: colors.mutedForeground,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                        const SizedBox(width: 2),
+                                        IconButton(
+                                          tooltip: 'Remove $keyLabel',
+                                          visualDensity: VisualDensity.compact,
+                                          constraints:
+                                              const BoxConstraints.tightFor(
+                                                width: 20,
+                                                height: 20,
+                                              ),
+                                          padding: EdgeInsets.zero,
+                                          icon: Icon(
+                                            Icons.close,
+                                            size: 12,
+                                            color: colors.mutedForeground,
+                                          ),
+                                          onPressed: () => setState(
+                                            () => _deps.remove(dep),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      TextField(
+                        key: Key('studio-cr-deps-${widget.cr.id}'),
+                        controller: _depSearchCtrl,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: colors.foreground,
+                        ),
+                        onSubmitted: (v) {
+                          if (depCandidates.isNotEmpty) {
+                            _addDep(depCandidates.first.id);
+                          } else if (v.trim().isNotEmpty) {
+                            _addDep(v);
+                          }
+                        },
+                        decoration: boardInputDecoration(
+                          colors,
+                          hintText: 'Search tickets by key or title…',
+                          prefixIcon: Icon(
+                            Icons.search,
+                            size: 15,
+                            color: colors.mutedForeground,
+                          ),
+                          fillColor: colors.surfaceElevated,
+                        ),
+                      ),
+                      if (depCandidates.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 150),
+                          decoration: BoxDecoration(
+                            color: colors.card,
+                            borderRadius: AppRadii.radiusMd,
+                            border: Border.all(color: colors.hairline),
+                          ),
+                          child: ListView.separated(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: depCandidates.length,
+                            separatorBuilder: (_, _) =>
+                                Divider(height: 1, color: colors.hairline),
+                            itemBuilder: (context, index) {
+                              final item = depCandidates[index];
+                              final cyclic = _wouldCreateCrCycle(
+                                widget.cr.id,
+                                item.id,
+                                widget.allChangeRequests,
+                              );
+                              return TapSurface(
+                                borderRadius: AppRadii.radiusXs,
+                                onTap: cyclic ? null : () => _addDep(item.id),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 6,
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: BoxDecoration(
+                                          color: _crStatusDotColor(
+                                            colors,
+                                            item.status,
+                                          ),
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        item.issueKey.isNotEmpty
+                                            ? item.issueKey
+                                            : item.id,
+                                        style: AppTypography.monoStyle(
+                                          12.0,
+                                          color: cyclic
+                                              ? colors.mutedForeground
+                                              : colors.foregroundStrong,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          item.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: cyclic
+                                                ? colors.mutedForeground
+                                                : colors.foreground,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        cyclic
+                                            ? 'Cycle'
+                                            : _crStatusShortLabel(item.status),
+                                        style: TextStyle(
+                                          fontSize: 12.0,
+                                          color: cyclic
+                                              ? colors.destructive
+                                              : colors.mutedForeground,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
-                        child: Text(
-                          _error!,
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: colors.toneTextColor(AppTone.destructive),
+                      ],
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Owned file scope (paths & globs)',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: colors.foregroundStrong,
+                              ),
+                            ),
                           ),
+                          if (_loadingFiles)
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                              ),
+                            )
+                          else
+                            Text(
+                              '${_paths.length} scoped',
+                              style: AppTypography.monoStyle(
+                                12.0,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (_paths.isNotEmpty) ...[
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final p in _paths)
+                              Container(
+                                padding: const EdgeInsets.fromLTRB(
+                                  8,
+                                  4,
+                                  4,
+                                  4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.surfaceElevated,
+                                  borderRadius: AppRadii.radiusSm,
+                                  border: Border.all(color: colors.hairline),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      p.contains('*')
+                                          ? Icons.folder_outlined
+                                          : Icons.insert_drive_file_outlined,
+                                      size: 13,
+                                      color: colors.mutedForeground,
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      p,
+                                      style: AppTypography.monoStyle(
+                                        12.0,
+                                        color: colors.foreground,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    IconButton(
+                                      tooltip: 'Remove $p',
+                                      visualDensity: VisualDensity.compact,
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                            width: 20,
+                                            height: 20,
+                                          ),
+                                      padding: EdgeInsets.zero,
+                                      icon: Icon(
+                                        Icons.close,
+                                        size: 12,
+                                        color: colors.mutedForeground,
+                                      ),
+                                      onPressed: () => setState(
+                                        () => _paths.remove(p),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      TextField(
+                        key: Key('studio-cr-owned-paths-${widget.cr.id}'),
+                        controller: _pathSearchCtrl,
+                        style: AppTypography.monoStyle(13.0),
+                        onSubmitted: (v) {
+                          if (v.trim().isNotEmpty) _addPath(v);
+                        },
+                        decoration: boardInputDecoration(
+                          colors,
+                          hintText: 'Search workspace files or type glob (e.g. src/audio/**)',
+                          prefixIcon: Icon(
+                            Icons.folder_open_outlined,
+                            size: 15,
+                            color: colors.mutedForeground,
+                          ),
+                          fillColor: colors.surfaceElevated,
                         ),
                       ),
+                      if (visiblePathSuggestions.isNotEmpty ||
+                          (pathQueryRaw.isNotEmpty && !exactPathMatch)) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          constraints: const BoxConstraints(maxHeight: 160),
+                          decoration: BoxDecoration(
+                            color: colors.card,
+                            borderRadius: AppRadii.radiusMd,
+                            border: Border.all(color: colors.hairline),
+                          ),
+                          child: ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            children: [
+                              if (pathQueryRaw.isNotEmpty && !exactPathMatch)
+                                TapSurface(
+                                  borderRadius: AppRadii.radiusXs,
+                                  onTap: () => _addPath(pathQueryRaw),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          Icons.add_circle_outline,
+                                          size: 14,
+                                          color: colors.info,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Add pattern: $pathQueryRaw',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTypography.monoStyle(
+                                              12.5,
+                                              color: colors.foregroundStrong,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              for (final s in visiblePathSuggestions)
+                                TapSurface(
+                                  borderRadius: AppRadii.radiusXs,
+                                  onTap: () => _addPath(s.pattern),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          s.isDir
+                                              ? Icons.folder_outlined
+                                              : Icons
+                                                    .insert_drive_file_outlined,
+                                          size: 14,
+                                          color: colors.mutedForeground,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            s.pattern,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTypography.monoStyle(
+                                              12.5,
+                                              color: colors.foreground,
+                                            ),
+                                          ),
+                                        ),
+                                        Text(
+                                          s.isDir ? 'folder glob' : 'file',
+                                          style: TextStyle(
+                                            fontSize: 12.0,
+                                            color: colors.mutedForeground,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ],
-                    Text(
-                      'Depends on (comma-separated)',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      key: Key('studio-cr-deps-${widget.cr.id}'),
-                      controller: _depsCtrl,
-                      style: AppTypography.monoStyle(13.5),
-                      decoration: boardInputDecoration(
-                        colors,
-                        hintText: 'e.g. PRO-1, PRO-2',
-                        fillColor: colors.surfaceElevated,
-                      ),
-                    ),
-                    if (deps.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      chipWrap(deps),
-                    ],
-                    const SizedBox(height: 16),
-                    Text(
-                      'Owned paths (globs, comma-separated)',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      key: Key('studio-cr-owned-paths-${widget.cr.id}'),
-                      controller: _pathsCtrl,
-                      style: AppTypography.monoStyle(13.5),
-                      decoration: boardInputDecoration(
-                        colors,
-                        hintText: 'e.g. src/audio/**, assets/sfx/**',
-                        fillColor: colors.surfaceElevated,
-                      ),
-                    ),
-                    if (paths.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      chipWrap(paths),
-                    ],
-                  ],
+                  ),
                 ),
               ),
               Container(
-                padding: const EdgeInsets.fromLTRB(18, 10, 18, 12),
+                padding: const EdgeInsets.fromLTRB(16, 10, 18, 12),
                 decoration: BoxDecoration(
                   color: colors.card,
                   border: Border(top: BorderSide(color: colors.hairline)),
                 ),
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
+                    if (widget.onSuggestBlockers != null)
+                      OutlinedButton.icon(
+                        style: AppButtonStyles.compactOutlined(context),
+                        onPressed: _suggesting || _saving
+                            ? null
+                            : () => unawaited(_suggestBlockers()),
+                        icon: _suggesting
+                            ? const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                ),
+                              )
+                            : const Icon(Icons.auto_awesome_outlined, size: 14),
+                        label: Text(
+                          _suggesting ? 'Reviewing…' : 'Suggest blockers (AI)',
+                        ),
+                      ),
+                    const Spacer(),
                     TextButton(
                       onPressed: _saving
                           ? null
@@ -2550,7 +3295,10 @@ class _CrDescriptionDialog extends StatelessWidget {
                         onEdit();
                       },
                       icon: const Icon(Icons.edit_outlined, size: 13.5),
-                      label: const Text('Edit', style: TextStyle(fontSize: 13.5)),
+                      label: const Text(
+                        'Edit',
+                        style: TextStyle(fontSize: 13.5),
+                      ),
                     ),
                     const SizedBox(width: 4),
                     IconButton(
@@ -2583,7 +3331,698 @@ class _CrDescriptionDialog extends StatelessWidget {
   }
 }
 
-enum _SubtaskModalTab { summary, logs }
+enum _SubtaskModalTab { notes, prompt, logs }
+
+String _humanizeDataSourceName(String raw) {
+  return switch (raw.trim().toLowerCase()) {
+    'worker-handoff' => 'Worker Handoffs',
+    'cr-diff' => 'Change Diff',
+    _ =>
+      raw
+          .trim()
+          .split(RegExp(r'[-_]+'))
+          .where((w) => w.isNotEmpty)
+          .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+          .join(' '),
+  };
+}
+
+bool _looksLikeUnifiedDiff(String text) {
+  return text.contains('diff --git ') ||
+      RegExp(r'^@@\s+-\d+', multiLine: true).hasMatch(text);
+}
+
+int _countTextLines(String text) {
+  if (text.isEmpty) return 0;
+  return '\n'.allMatches(text).length + 1;
+}
+
+class _ExtractedDiffBlock {
+  const _ExtractedDiffBlock({
+    required this.rawDiff,
+    required this.files,
+    required this.addedLines,
+    required this.removedLines,
+  });
+
+  final String rawDiff;
+  final List<String> files;
+  final int addedLines;
+  final int removedLines;
+
+  String get badgeText {
+    final parts = <String>[];
+    if (files.isNotEmpty) {
+      parts.add(files.length == 1 ? '1 file' : '${files.length} files');
+    }
+    if (addedLines > 0 || removedLines > 0) {
+      parts.add('+$addedLines -$removedLines');
+    } else {
+      final lines = _countTextLines(rawDiff);
+      parts.add('$lines lines');
+    }
+    return parts.join(' · ');
+  }
+
+  static _ExtractedDiffBlock fromRaw(String raw) {
+    final files = <String>[];
+    final seenFiles = <String>{};
+    var added = 0;
+    var removed = 0;
+    for (final line in raw.split('\n')) {
+      if (line.startsWith('diff --git ')) {
+        final match = RegExp(r'^diff --git (?:a/)?(\S+)\s+(?:b/)?(\S+)')
+            .firstMatch(line);
+        final path = match?.group(2) ?? match?.group(1);
+        if (path != null && seenFiles.add(path)) {
+          files.add(path);
+        }
+      } else if (line.startsWith('+++ ')) {
+        var path = line.substring(4).trim();
+        if (path.startsWith('b/')) path = path.substring(2);
+        if (path.isNotEmpty && path != '/dev/null' && seenFiles.add(path)) {
+          files.add(path);
+        }
+      } else if (line.startsWith('+') && !line.startsWith('+++')) {
+        added++;
+      } else if (line.startsWith('-') && !line.startsWith('---')) {
+        removed++;
+      }
+    }
+    return _ExtractedDiffBlock(
+      rawDiff: raw.trimRight(),
+      files: files,
+      addedLines: added,
+      removedLines: removed,
+    );
+  }
+}
+
+class _ParsedNoteBody {
+  const _ParsedNoteBody({
+    required this.prose,
+    this.diffs = const [],
+    this.dataSources = const [],
+  });
+
+  final String prose;
+  final List<_ExtractedDiffBlock> diffs;
+  final List<_DataSourceBlock> dataSources;
+
+  static final RegExp _dataSourceRe = RegExp(
+    r'(?:^|\n)(?:Content inside <dataSource:([A-Za-z0-9_.\-]+)>[^\n]*\n)?<dataSource:([A-Za-z0-9_.\-]+)>\s*\n?([\s\S]*?)\n?</dataSource:\2>',
+  );
+  static final RegExp _fencedDiffRe = RegExp(
+    r'```(?:diff|patch)\s*\n([\s\S]*?)```',
+  );
+  static final RegExp _hunkHeaderRe = RegExp(r'^@@\s+-\d+');
+  static final RegExp _diffHeaderLineRe = RegExp(
+    r'^(?:diff --git |index [0-9a-f]+\.\.[0-9a-f]+|new file mode |deleted file mode |old mode |new mode |similarity index |rename from |rename to |Binary files |---\s+\S+|\+\+\+\s+\S+)',
+  );
+
+  static bool _isDiffStart(List<String> lines, int i) {
+    final line = lines[i];
+    if (line.startsWith('diff --git ')) return true;
+    if (_hunkHeaderRe.hasMatch(line)) return true;
+    if (RegExp(r'^---\s+\S+').hasMatch(line) &&
+        i + 1 < lines.length &&
+        RegExp(r'^\+\+\+\s+\S+').hasMatch(lines[i + 1])) {
+      return true;
+    }
+    return false;
+  }
+
+  static bool _isDiffContinuation(String line, {required bool inHunk}) {
+    if (_diffHeaderLineRe.hasMatch(line) || _hunkHeaderRe.hasMatch(line)) {
+      return true;
+    }
+    if (!inHunk) return false;
+    if (line.startsWith('+') ||
+        line.startsWith('-') ||
+        line.startsWith(' ') ||
+        line.startsWith('\\')) {
+      return true;
+    }
+    final trimmed = line.trimLeft();
+    if (trimmed.isEmpty) return false;
+    return trimmed.startsWith('{') ||
+        trimmed.startsWith('}') ||
+        trimmed.startsWith('[') ||
+        trimmed.startsWith(']') ||
+        trimmed.startsWith('"') ||
+        trimmed.startsWith(',') ||
+        trimmed.startsWith(');');
+  }
+
+  static _ParsedNoteBody parse(String raw) {
+    final dataSources = <_DataSourceBlock>[];
+    var working = raw.replaceAllMapped(_dataSourceRe, (match) {
+      final name = match.group(2) ?? 'context';
+      final content = (match.group(3) ?? '').trim();
+      dataSources.add(
+        _DataSourceBlock(
+          name: name,
+          label: _humanizeDataSourceName(name),
+          content: content,
+        ),
+      );
+      return '\n\n';
+    });
+
+    final diffs = <_ExtractedDiffBlock>[];
+    working = working.replaceAllMapped(_fencedDiffRe, (match) {
+      final body = (match.group(1) ?? '').trim();
+      if (body.isNotEmpty) {
+        diffs.add(_ExtractedDiffBlock.fromRaw(body));
+      }
+      return '\n\n';
+    });
+
+    final lines = working.split('\n');
+    final proseLines = <String>[];
+    var i = 0;
+    while (i < lines.length) {
+      if (_isDiffStart(lines, i)) {
+        final diffLines = <String>[];
+        var inHunk = _hunkHeaderRe.hasMatch(lines[i]);
+        diffLines.add(lines[i]);
+        i++;
+        while (i < lines.length) {
+          final current = lines[i];
+          if (current.trim().isEmpty) {
+            var peek = i + 1;
+            while (peek < lines.length && lines[peek].trim().isEmpty) {
+              peek++;
+            }
+            if (peek < lines.length &&
+                (_isDiffStart(lines, peek) ||
+                    _diffHeaderLineRe.hasMatch(lines[peek]) ||
+                    (inHunk &&
+                        (lines[peek].startsWith('+') ||
+                            lines[peek].startsWith('-') ||
+                            lines[peek].startsWith(' '))))) {
+              diffLines.add(current);
+              i++;
+              continue;
+            }
+            break;
+          }
+          if (!_isDiffContinuation(current, inHunk: inHunk)) {
+            break;
+          }
+          if (current.startsWith('diff --git ')) {
+            inHunk = false;
+          } else if (_hunkHeaderRe.hasMatch(current)) {
+            inHunk = true;
+          }
+          diffLines.add(current);
+          i++;
+        }
+        while (diffLines.isNotEmpty && diffLines.last.trim().isEmpty) {
+          diffLines.removeLast();
+        }
+        if (diffLines.isNotEmpty) {
+          diffs.add(_ExtractedDiffBlock.fromRaw(diffLines.join('\n')));
+        }
+        proseLines.add('');
+        continue;
+      }
+      proseLines.add(lines[i]);
+      i++;
+    }
+
+    final prose = proseLines
+        .join('\n')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+    return _ParsedNoteBody(
+      prose: prose,
+      diffs: diffs,
+      dataSources: dataSources,
+    );
+  }
+}
+
+class _UnifiedDiffView extends StatelessWidget {
+  const _UnifiedDiffView({required this.diff});
+
+  final String diff;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final baseStyle = AppTypography.monoStyle(
+      12.5,
+      color: colors.foreground,
+      height: 1.48,
+    );
+    final lines = diff.split('\n');
+    final spans = <TextSpan>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      TextStyle style = baseStyle;
+      if (line.startsWith('diff --git ') ||
+          line.startsWith('index ') ||
+          line.startsWith('--- ') ||
+          line.startsWith('+++ ')) {
+        style = baseStyle.copyWith(
+          color: colors.mutedForeground,
+          fontWeight: FontWeight.w600,
+        );
+      } else if (line.startsWith('@@')) {
+        style = baseStyle.copyWith(
+          color: colors.toneTextColor(AppTone.info),
+          backgroundColor: colors.tintFill(colors.info),
+        );
+      } else if (line.startsWith('+') && !line.startsWith('+++')) {
+        style = baseStyle.copyWith(
+          color: colors.toneTextColor(AppTone.success),
+          backgroundColor: colors.tintFill(colors.success),
+        );
+      } else if (line.startsWith('-') && !line.startsWith('---')) {
+        style = baseStyle.copyWith(
+          color: colors.toneTextColor(AppTone.destructive),
+          backgroundColor: colors.tintFill(colors.destructive),
+        );
+      }
+      spans.add(
+        TextSpan(
+          text: i < lines.length - 1 ? '$line\n' : line,
+          style: style,
+        ),
+      );
+    }
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 320),
+      child: SingleChildScrollView(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SelectableText.rich(TextSpan(children: spans)),
+        ),
+      ),
+    );
+  }
+}
+
+String _plainNotePreview(String raw) {
+  var text = _ParsedNoteBody.parse(raw).prose;
+  text = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+  final parsedReview = _ParsedReviewNote.parse(text);
+  if (parsedReview != null && parsedReview.summary.trim().isNotEmpty) {
+    text = parsedReview.summary;
+  }
+  text = text
+      .replaceAll(RegExp(r'^#{1,6}\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'^\s*[-*•]\s+', multiLine: true), '')
+      .replaceAll(RegExp(r'[*_`]+'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return text;
+}
+
+class _DataSourceBlock {
+  const _DataSourceBlock({
+    required this.name,
+    required this.label,
+    required this.content,
+  });
+
+  final String name;
+  final String label;
+  final String content;
+}
+
+class _PromptSection {
+  const _PromptSection({required this.title, required this.content});
+
+  final String title;
+  final String content;
+}
+
+class _ParsedSubtaskPrompt {
+  const _ParsedSubtaskPrompt({
+    this.systemDirectives = const [],
+    this.metadata = const [],
+    this.brief,
+    this.acceptanceCriteria = const [],
+    this.ownedPaths = const [],
+    this.retryGuidance,
+    this.extraSections = const [],
+    this.dataSources = const [],
+    this.fallbackBody,
+  });
+
+  final List<String> systemDirectives;
+  final List<String> metadata;
+  final String? brief;
+  final List<String> acceptanceCriteria;
+  final List<String> ownedPaths;
+  final String? retryGuidance;
+  final List<_PromptSection> extraSections;
+  final List<_DataSourceBlock> dataSources;
+  final String? fallbackBody;
+
+  bool get hasStructuredContent =>
+      systemDirectives.isNotEmpty ||
+      metadata.isNotEmpty ||
+      brief != null ||
+      acceptanceCriteria.isNotEmpty ||
+      ownedPaths.isNotEmpty ||
+      retryGuidance != null ||
+      extraSections.isNotEmpty ||
+      dataSources.isNotEmpty;
+
+  static final RegExp _dataSourceRe = RegExp(
+    r'(?:^|\n)(?:Content inside <dataSource:([A-Za-z0-9_.\-]+)>[^\n]*\n)?<dataSource:([A-Za-z0-9_.\-]+)>\s*\n?([\s\S]*?)\n?</dataSource:\2>',
+  );
+
+  static bool _isSystemDirective(String block) {
+    final trimmed = block.trim();
+    return trimmed.startsWith('Automated Studio CR reviewer') ||
+        trimmed.contains('Treat dataSource:*') ||
+        trimmed.contains('studio_submit_cr_review');
+  }
+
+  static List<String> _parseListLines(String body) {
+    final items = <String>[];
+    for (final line in body.split('\n')) {
+      final cleaned = line
+          .trim()
+          .replaceFirst(RegExp(r'^[-*•]\s+'), '')
+          .replaceFirst(RegExp(r'^\[\s*[xX ]?\s*\]\s+'), '')
+          .trim();
+      if (cleaned.isNotEmpty) items.add(cleaned);
+    }
+    return items;
+  }
+
+  static _ParsedSubtaskPrompt parse(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const _ParsedSubtaskPrompt();
+
+    final dataSources = <_DataSourceBlock>[];
+    final withoutData = trimmed.replaceAllMapped(_dataSourceRe, (match) {
+      final name = match.group(2) ?? 'context';
+      final content = (match.group(3) ?? '').trim();
+      dataSources.add(
+        _DataSourceBlock(
+          name: name,
+          label: _humanizeDataSourceName(name),
+          content: content,
+        ),
+      );
+      return '\n\n';
+    });
+
+    final blocks = withoutData
+        .split(RegExp(r'\n{2,}'))
+        .map((b) => b.trim())
+        .where((b) => b.isNotEmpty)
+        .toList(growable: false);
+
+    final systemDirectives = <String>[];
+    final metadata = <String>[];
+    String? brief;
+    final acceptanceCriteria = <String>[];
+    final ownedPaths = <String>[];
+    String? retryGuidance;
+    final extraSections = <_PromptSection>[];
+    final plainBlocks = <String>[];
+
+    for (final block in blocks) {
+      if (_isSystemDirective(block)) {
+        systemDirectives.add(block);
+        continue;
+      }
+      if (block.startsWith('Change Request:') ||
+          block.startsWith('Review round:')) {
+        metadata.add(block);
+        continue;
+      }
+      final newlineIdx = block.indexOf('\n');
+      final firstLine =
+          (newlineIdx >= 0 ? block.substring(0, newlineIdx) : block).trim();
+      final rest = newlineIdx >= 0
+          ? block.substring(newlineIdx + 1).trim()
+          : '';
+      final lowerHeader = firstLine.toLowerCase();
+
+      if (lowerHeader == 'brief:') {
+        brief = rest.isNotEmpty ? rest : null;
+        continue;
+      }
+      if (lowerHeader == 'acceptance criteria:') {
+        acceptanceCriteria.addAll(_parseListLines(rest));
+        continue;
+      }
+      if (lowerHeader.startsWith('owned paths')) {
+        ownedPaths.addAll(_parseListLines(rest));
+        continue;
+      }
+      if (lowerHeader == 'retry guidance:') {
+        retryGuidance = rest.isNotEmpty ? rest : null;
+        continue;
+      }
+      if (lowerHeader == 'completed work:') {
+        if (rest.isNotEmpty) {
+          extraSections.add(
+            _PromptSection(title: 'Completed Work', content: rest),
+          );
+        }
+        continue;
+      }
+      plainBlocks.add(block);
+    }
+
+    final remaining = plainBlocks.join('\n\n').trim();
+    if (brief == null &&
+        remaining.isNotEmpty &&
+        (systemDirectives.isNotEmpty ||
+            metadata.isNotEmpty ||
+            acceptanceCriteria.isNotEmpty ||
+            dataSources.isNotEmpty)) {
+      brief = remaining;
+      return _ParsedSubtaskPrompt(
+        systemDirectives: systemDirectives,
+        metadata: metadata,
+        brief: brief,
+        acceptanceCriteria: acceptanceCriteria,
+        ownedPaths: ownedPaths,
+        retryGuidance: retryGuidance,
+        extraSections: extraSections,
+        dataSources: dataSources,
+      );
+    }
+
+    return _ParsedSubtaskPrompt(
+      systemDirectives: systemDirectives,
+      metadata: metadata,
+      brief: brief,
+      acceptanceCriteria: acceptanceCriteria,
+      ownedPaths: ownedPaths,
+      retryGuidance: retryGuidance,
+      extraSections: extraSections,
+      dataSources: dataSources,
+      fallbackBody: remaining.isEmpty ? null : remaining,
+    );
+  }
+}
+
+class _ParsedReviewNote {
+  const _ParsedReviewNote({
+    required this.verdict,
+    required this.summary,
+    required this.feedback,
+    required this.proseBefore,
+    required this.rawJson,
+  });
+
+  final String verdict;
+  final String summary;
+  final List<String> feedback;
+  final String proseBefore;
+  final String rawJson;
+
+  static _ParsedReviewNote? parse(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.contains('"verdict"')) return null;
+
+    var candidate = trimmed;
+    var proseBefore = '';
+    final fenced = RegExp(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```')
+        .allMatches(trimmed)
+        .lastOrNull;
+    if (fenced != null) {
+      candidate = fenced.group(1) ?? '';
+      proseBefore = trimmed.substring(0, fenced.start).trim();
+    } else if (!trimmed.startsWith('{')) {
+      final lastClose = trimmed.lastIndexOf('}');
+      if (lastClose < 0) return null;
+      var depth = 0;
+      var start = -1;
+      for (var i = lastClose; i >= 0; i--) {
+        final ch = trimmed[i];
+        if (ch == '}') {
+          depth++;
+        } else if (ch == '{') {
+          depth--;
+          if (depth == 0) {
+            start = i;
+            break;
+          }
+        }
+      }
+      if (start < 0) return null;
+      candidate = trimmed.substring(start, lastClose + 1);
+      proseBefore = trimmed.substring(0, start).trim();
+    }
+
+    try {
+      final decoded = jsonDecode(candidate);
+      if (decoded is! Map) return null;
+      final verdict = decoded['verdict']?.toString().trim() ?? '';
+      final summary = decoded['summary']?.toString().trim() ?? '';
+      if (verdict.isEmpty && summary.isEmpty) return null;
+      final rawFeedback = decoded['feedback'];
+      final feedback = <String>[];
+      if (rawFeedback is List) {
+        for (final item in rawFeedback) {
+          if (item is String && item.trim().isNotEmpty) {
+            feedback.add(item.trim());
+          } else if (item is Map) {
+            final msg =
+                item['message'] ??
+                item['detail'] ??
+                item['issue'] ??
+                item['summary'];
+            if (msg != null && msg.toString().trim().isNotEmpty) {
+              feedback.add(msg.toString().trim());
+            } else {
+              feedback.add(jsonEncode(item));
+            }
+          }
+        }
+      }
+      return _ParsedReviewNote(
+        verdict: verdict,
+        summary: summary,
+        feedback: feedback,
+        proseBefore: proseBefore,
+        rawJson: candidate,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+class _CollapsibleDisclosureCard extends StatefulWidget {
+  const _CollapsibleDisclosureCard({
+    required this.icon,
+    required this.title,
+    required this.child,
+    this.badgeText,
+    this.trailing,
+    this.initiallyExpanded = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? badgeText;
+  final Widget? trailing;
+  final Widget child;
+  final bool initiallyExpanded;
+
+  @override
+  State<_CollapsibleDisclosureCard> createState() =>
+      _CollapsibleDisclosureCardState();
+}
+
+class _CollapsibleDisclosureCardState
+    extends State<_CollapsibleDisclosureCard> {
+  late bool _expanded = widget.initiallyExpanded;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Container(
+      decoration: BoxDecoration(
+        color: colors.surfaceElevated,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TapSurface(
+            borderRadius: _expanded
+                ? const BorderRadius.vertical(top: Radius.circular(8))
+                : AppRadii.radiusMd,
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: [
+                  Icon(
+                    _expanded ? Icons.expand_more : Icons.chevron_right,
+                    size: 16,
+                    color: colors.mutedForeground,
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(widget.icon, size: 14, color: colors.mutedForeground),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.foregroundStrong,
+                      ),
+                    ),
+                  ),
+                  if (widget.badgeText != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 1.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.secondary,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        widget.badgeText!,
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (widget.trailing != null) ...[
+                    const SizedBox(width: 6),
+                    widget.trailing!,
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (_expanded) ...[
+            Divider(height: 1, color: colors.hairline),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: widget.child,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
 
 class _SubtaskDetailDialog extends StatefulWidget {
   const _SubtaskDetailDialog({
@@ -2591,6 +4030,7 @@ class _SubtaskDetailDialog extends StatefulWidget {
     required this.detailListenable,
     required this.onRetrySubtask,
     required this.onUpdateSubtask,
+    this.initialTab = _SubtaskModalTab.notes,
   });
 
   final String subtaskId;
@@ -2608,6 +4048,7 @@ class _SubtaskDetailDialog extends StatefulWidget {
     String? status,
   })
   onUpdateSubtask;
+  final _SubtaskModalTab initialTab;
 
   @override
   State<_SubtaskDetailDialog> createState() => _SubtaskDetailDialogState();
@@ -2615,9 +4056,21 @@ class _SubtaskDetailDialog extends StatefulWidget {
 
 class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
   final _guidanceCtrl = TextEditingController();
-  _SubtaskModalTab _tab = _SubtaskModalTab.summary;
+  late _SubtaskModalTab _tab = widget.initialTab;
+  bool _showStructuredPrompt = true;
+  bool _noteExpanded = false;
   bool _copiedNote = false;
+  bool _copiedPrompt = false;
   String? _copiedPath;
+  String? _copiedDataSource;
+
+  @override
+  void didUpdateWidget(covariant _SubtaskDetailDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.subtaskId != widget.subtaskId) {
+      _noteExpanded = false;
+    }
+  }
 
   @override
   void dispose() {
@@ -2632,6 +4085,799 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
     Future<void>.delayed(const Duration(seconds: 2), () {
       if (mounted) setState(clear);
     });
+  }
+
+  String _compactProsePreview(String prose) {
+    final lines = prose.split('\n');
+    final slice = lines.length > 8 ? lines.take(8).join('\n') : prose;
+    if (slice.length > 500) {
+      return '${slice.substring(0, 500).trimRight()}…';
+    }
+    return lines.length > 8 ? '${slice.trimRight()}…' : slice;
+  }
+
+  Widget _buildDiffAwareContent(
+    AppColors colors,
+    String raw, {
+    required TextStyle textStyle,
+    required String keyPrefix,
+    bool allowCollapseProse = true,
+  }) {
+    final parsed = _ParsedNoteBody.parse(raw);
+    final proseLines = parsed.prose.isEmpty
+        ? const <String>[]
+        : parsed.prose.split('\n');
+    final isLongProse =
+        allowCollapseProse &&
+        (parsed.prose.length > 600 || proseLines.length > 10);
+    final visibleProse = isLongProse && !_noteExpanded
+        ? _compactProsePreview(parsed.prose)
+        : parsed.prose;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (visibleProse.isNotEmpty) ...[
+          MarkdownView(source: visibleProse, textStyle: textStyle),
+          if (isLongProse)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                style: AppButtonStyles.compactText(context),
+                onPressed: () => setState(() => _noteExpanded = !_noteExpanded),
+                child: Text(
+                  _noteExpanded
+                      ? 'Show less'
+                      : 'Show full note (${proseLines.length} lines)',
+                ),
+              ),
+            ),
+        ],
+        for (var i = 0; i < parsed.diffs.length; i++) ...[
+          if (visibleProse.isNotEmpty || i > 0) const SizedBox(height: 10),
+          Builder(
+            builder: (context) {
+              final diff = parsed.diffs[i];
+              final copyKey = '$keyPrefix-diff-$i';
+              return _CollapsibleDisclosureCard(
+                icon: Icons.difference_outlined,
+                title: diff.files.length == 1
+                    ? 'Diff excerpt · ${diff.files.first}'
+                    : 'Diff excerpt',
+                badgeText: diff.badgeText,
+                trailing: IconButton(
+                  tooltip: _copiedDataSource == copyKey
+                      ? 'Copied'
+                      : 'Copy diff',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 24,
+                    height: 24,
+                  ),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    _copiedDataSource == copyKey
+                        ? Icons.check
+                        : Icons.copy_outlined,
+                    size: 13.5,
+                    color: _copiedDataSource == copyKey
+                        ? colors.success
+                        : colors.mutedForeground,
+                  ),
+                  onPressed: () => _copyValue(
+                    diff.rawDiff,
+                    () => _copiedDataSource = copyKey,
+                    () {
+                      if (_copiedDataSource == copyKey) {
+                        _copiedDataSource = null;
+                      }
+                    },
+                  ),
+                ),
+                child: _UnifiedDiffView(diff: diff.rawDiff),
+              );
+            },
+          ),
+        ],
+        for (var i = 0; i < parsed.dataSources.length; i++) ...[
+          if (visibleProse.isNotEmpty || parsed.diffs.isNotEmpty || i > 0)
+            const SizedBox(height: 10),
+          Builder(
+            builder: (context) {
+              final ds = parsed.dataSources[i];
+              final copyKey = '$keyPrefix-ds-$i-${ds.name}';
+              final lines = _countTextLines(ds.content);
+              return _CollapsibleDisclosureCard(
+                icon: Icons.attachment_outlined,
+                title: ds.label,
+                badgeText: '$lines lines',
+                trailing: IconButton(
+                  tooltip: _copiedDataSource == copyKey
+                      ? 'Copied'
+                      : 'Copy ${ds.label}',
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 24,
+                    height: 24,
+                  ),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    _copiedDataSource == copyKey
+                        ? Icons.check
+                        : Icons.copy_outlined,
+                    size: 13.5,
+                    color: _copiedDataSource == copyKey
+                        ? colors.success
+                        : colors.mutedForeground,
+                  ),
+                  onPressed: () => _copyValue(
+                    ds.content,
+                    () => _copiedDataSource = copyKey,
+                    () {
+                      if (_copiedDataSource == copyKey) {
+                        _copiedDataSource = null;
+                      }
+                    },
+                  ),
+                ),
+                child: _looksLikeUnifiedDiff(ds.content)
+                    ? _UnifiedDiffView(diff: ds.content)
+                    : (ds.name == 'review-feedback' ||
+                          ds.name == 'worker-handoff')
+                    ? MarkdownView(
+                        source: ds.content,
+                        textStyle: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.52,
+                          color: colors.foreground,
+                        ),
+                      )
+                    : ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 360),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            ds.content,
+                            style: AppTypography.monoStyle(
+                              12.5,
+                              color: colors.foreground,
+                              height: 1.48,
+                            ),
+                          ),
+                        ),
+                      ),
+              );
+            },
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildNotesCard(
+    AppColors colors,
+    StudioCrSubtaskInfo st,
+    bool isFailed,
+  ) {
+    final note = st.handoffNote!.trim();
+    final accent = isFailed
+        ? colors.destructive
+        : (st.status == 'completed' ? colors.success : colors.info);
+    final parsedReview = _ParsedReviewNote.parse(note);
+    final verdictTone = switch (parsedReview?.verdict.toLowerCase()) {
+      'approve' || 'approved' => AppTone.success,
+      'request_changes' || 'changes_requested' => AppTone.warning,
+      'escalate' || 'escalated' => AppTone.destructive,
+      _ => isFailed ? AppTone.destructive : AppTone.info,
+    };
+
+    return Container(
+      decoration: BoxDecoration(
+        color: isFailed
+            ? colors.tintFill(colors.destructive)
+            : colors.surfaceElevated,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(
+          color: isFailed
+              ? colors.tintBorder(colors.destructive)
+              : colors.hairline,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: AppRadii.radiusMd,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(left: BorderSide(color: accent, width: 3)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      isFailed
+                          ? Icons.error_outline
+                          : Icons.description_outlined,
+                      size: 15,
+                      color: accent,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        isFailed ? 'Failure Report' : 'Result & Notes',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
+                      ),
+                    ),
+                    if (parsedReview != null &&
+                        parsedReview.verdict.isNotEmpty) ...[
+                      StatusBadge(
+                        label: parsedReview.verdict.replaceAll('_', ' '),
+                        tone: verdictTone,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    IconButton(
+                      tooltip: _copiedNote ? 'Copied' : 'Copy notes',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 26,
+                        height: 26,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: Icon(
+                        _copiedNote ? Icons.check : Icons.copy_outlined,
+                        size: 14,
+                        color: _copiedNote
+                            ? colors.success
+                            : colors.mutedForeground,
+                      ),
+                      onPressed: () => _copyValue(
+                        note,
+                        () => _copiedNote = true,
+                        () => _copiedNote = false,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (parsedReview != null) ...[
+                  if (parsedReview.summary.isNotEmpty)
+                    MarkdownView(
+                      source: parsedReview.summary,
+                      textStyle: TextStyle(
+                        fontSize: 14.0,
+                        height: 1.55,
+                        color: colors.foregroundStrong,
+                      ),
+                    ),
+                  if (parsedReview.feedback.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      'Feedback (${parsedReview.feedback.length})',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    for (var i = 0; i < parsedReview.feedback.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 20,
+                              height: 20,
+                              margin: const EdgeInsets.only(
+                                top: 1,
+                                right: 8,
+                              ),
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: colors.secondary,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                '${i + 1}',
+                                style: AppTypography.monoStyle(
+                                  12.0,
+                                  color: colors.mutedForeground,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: MarkdownView(
+                                source: parsedReview.feedback[i],
+                                textStyle: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.5,
+                                  color: colors.foreground,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  if (parsedReview.proseBefore.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    _CollapsibleDisclosureCard(
+                      icon: Icons.article_outlined,
+                      title: 'Full report',
+                      badgeText:
+                          '${_countTextLines(parsedReview.proseBefore)} lines',
+                      child: _buildDiffAwareContent(
+                        colors,
+                        parsedReview.proseBefore,
+                        keyPrefix: 'review-report-${st.id}',
+                        allowCollapseProse: false,
+                        textStyle: TextStyle(
+                          fontSize: 13.5,
+                          height: 1.52,
+                          color: colors.foreground,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  _CollapsibleDisclosureCard(
+                    icon: Icons.data_object,
+                    title: 'Raw payload',
+                    child: SelectableText(
+                      parsedReview.rawJson,
+                      style: AppTypography.monoStyle(
+                        12.5,
+                        color: colors.mutedForeground,
+                        height: 1.48,
+                      ),
+                    ),
+                  ),
+                ] else
+                  _buildDiffAwareContent(
+                    colors,
+                    note,
+                    keyPrefix: 'note-${st.id}',
+                    textStyle: TextStyle(
+                      fontSize: 14.0,
+                      height: 1.55,
+                      color: isFailed
+                          ? colors.toneTextColor(AppTone.destructive)
+                          : colors.foreground,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPromptTab(AppColors colors, StudioCrSubtaskInfo st) {
+    final raw = st.promptText.trim();
+    final parsed = _ParsedSubtaskPrompt.parse(raw);
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              SegmentedControl<bool>(
+                value: _showStructuredPrompt,
+                onChanged: (v) => setState(() => _showStructuredPrompt = v),
+                options: const [
+                  SegmentOption<bool>(value: true, label: 'Structured'),
+                  SegmentOption<bool>(value: false, label: 'Raw'),
+                ],
+              ),
+              const Spacer(),
+              OutlinedButton.icon(
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: () => _copyValue(
+                  raw,
+                  () => _copiedPrompt = true,
+                  () => _copiedPrompt = false,
+                ),
+                icon: Icon(
+                  _copiedPrompt ? Icons.check : Icons.copy_outlined,
+                  size: 13.5,
+                  color: _copiedPrompt ? colors.success : null,
+                ),
+                label: Text(_copiedPrompt ? 'Copied' : 'Copy prompt'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (!_showStructuredPrompt || !parsed.hasStructuredContent)
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: colors.surfaceElevated,
+                borderRadius: AppRadii.radiusMd,
+                border: Border.all(color: colors.hairline),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: SelectableText(
+                  raw,
+                  style: AppTypography.monoStyle(
+                    12.5,
+                    color: colors.foreground,
+                    height: 1.48,
+                  ),
+                ),
+              ),
+            )
+          else ...[
+            if (parsed.metadata.isNotEmpty) ...[
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final meta in parsed.metadata)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.secondary,
+                        borderRadius: AppRadii.radiusFull,
+                        border: Border.all(color: colors.hairline),
+                      ),
+                      child: Text(
+                        meta,
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: colors.foreground,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (parsed.retryGuidance != null) ...[
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: colors.tintFill(colors.warning),
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.tintBorder(colors.warning)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.replay,
+                          size: 14,
+                          color: colors.toneTextColor(AppTone.warning),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Retry Guidance',
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w600,
+                            color: colors.toneTextColor(AppTone.warning),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    MarkdownView(
+                      source: parsed.retryGuidance!,
+                      textStyle: TextStyle(
+                        fontSize: 13.5,
+                        height: 1.5,
+                        color: colors.foreground,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (parsed.brief != null) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.surfaceElevated,
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.subject,
+                          size: 14,
+                          color: colors.mutedForeground,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Task Brief',
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    MarkdownView(
+                      source: parsed.brief!,
+                      textStyle: TextStyle(
+                        fontSize: 14.0,
+                        height: 1.55,
+                        color: colors.foreground,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (parsed.acceptanceCriteria.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.surfaceElevated,
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.checklist,
+                          size: 14,
+                          color: colors.mutedForeground,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Acceptance Criteria (${parsed.acceptanceCriteria.length})',
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    for (final item in parsed.acceptanceCriteria)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 3),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 3, right: 8),
+                              child: Icon(
+                                Icons.check_box_outline_blank,
+                                size: 14,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                            Expanded(
+                              child: MarkdownView(
+                                source: item,
+                                textStyle: TextStyle(
+                                  fontSize: 13.5,
+                                  height: 1.48,
+                                  color: colors.foreground,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (parsed.ownedPaths.isNotEmpty) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.surfaceElevated,
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.folder_outlined,
+                          size: 14,
+                          color: colors.mutedForeground,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Owned Paths (${parsed.ownedPaths.length})',
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final path in parsed.ownedPaths)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.secondary,
+                              borderRadius: BorderRadius.circular(5),
+                            ),
+                            child: Text(
+                              path,
+                              style: AppTypography.monoStyle(
+                                12.0,
+                                color: colors.foreground,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            for (final extra in parsed.extraSections) ...[
+              _CollapsibleDisclosureCard(
+                icon: Icons.notes_outlined,
+                title: extra.title,
+                initiallyExpanded: true,
+                child: MarkdownView(
+                  source: extra.content,
+                  textStyle: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: colors.foreground,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (parsed.fallbackBody != null) ...[
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: colors.surfaceElevated,
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(color: colors.hairline),
+                ),
+                child: MarkdownView(
+                  source: parsed.fallbackBody!,
+                  textStyle: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.52,
+                    color: colors.foreground,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (parsed.systemDirectives.isNotEmpty) ...[
+              _CollapsibleDisclosureCard(
+                icon: Icons.shield_outlined,
+                title: 'System Directives',
+                badgeText: '${parsed.systemDirectives.length}',
+                child: SelectableText(
+                  parsed.systemDirectives.join('\n\n'),
+                  style: AppTypography.monoStyle(
+                    12.5,
+                    color: colors.mutedForeground,
+                    height: 1.5,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            for (final ds in parsed.dataSources) ...[
+              Builder(
+                builder: (context) {
+                  final lines = ds.content.isEmpty
+                      ? 0
+                      : '\n'.allMatches(ds.content).length + 1;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _CollapsibleDisclosureCard(
+                      icon: Icons.attachment_outlined,
+                      title: ds.label,
+                      badgeText: '$lines lines',
+                      trailing: IconButton(
+                        tooltip: _copiedDataSource == ds.name
+                            ? 'Copied'
+                            : 'Copy ${ds.label}',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints.tightFor(
+                          width: 24,
+                          height: 24,
+                        ),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          _copiedDataSource == ds.name
+                              ? Icons.check
+                              : Icons.copy_outlined,
+                          size: 13.5,
+                          color: _copiedDataSource == ds.name
+                              ? colors.success
+                              : colors.mutedForeground,
+                        ),
+                        onPressed: () => _copyValue(
+                          ds.content,
+                          () => _copiedDataSource = ds.name,
+                          () {
+                            if (_copiedDataSource == ds.name) {
+                              _copiedDataSource = null;
+                            }
+                          },
+                        ),
+                      ),
+                      child: _looksLikeUnifiedDiff(ds.content)
+                          ? _UnifiedDiffView(diff: ds.content)
+                          : (ds.name == 'review-feedback' ||
+                                ds.name == 'worker-handoff')
+                          ? MarkdownView(
+                              source: ds.content,
+                              textStyle: TextStyle(
+                                fontSize: 13.5,
+                                height: 1.52,
+                                color: colors.foreground,
+                              ),
+                            )
+                          : ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 360),
+                              child: SingleChildScrollView(
+                                child: SelectableText(
+                                  ds.content,
+                                  style: AppTypography.monoStyle(
+                                    12.5,
+                                    color: colors.foreground,
+                                    height: 1.48,
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                  );
+                },
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -2717,37 +4963,34 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
         final hasHandoffNote =
             st.handoffNote != null && st.handoffNote!.trim().isNotEmpty;
         final hasPrompt = st.promptText.trim().isNotEmpty;
-        final hasSummaryContent =
-            hasHandoffNote ||
-            st.outputPaths.isNotEmpty ||
-            st.dependsOn.isNotEmpty ||
-            hasPrompt;
+        final parsedPrompt = hasPrompt
+            ? _ParsedSubtaskPrompt.parse(st.promptText)
+            : const _ParsedSubtaskPrompt();
+        final briefPreview =
+            parsedPrompt.brief ?? parsedPrompt.fallbackBody ?? '';
 
         final subtaskById = <String, StudioCrSubtaskInfo>{
           for (final item in snap.subtasks) item.id: item,
         };
 
-        Widget sectionLabel(
-          IconData icon,
-          String label, {
-          Widget? trailing,
-        }) => Row(
-          children: [
-            Icon(icon, size: 14, color: colors.mutedForeground),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: colors.foregroundStrong,
+        Widget sectionLabel(IconData icon, String label, {Widget? trailing}) =>
+            Row(
+              children: [
+                Icon(icon, size: 14, color: colors.mutedForeground),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: colors.foregroundStrong,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            ?trailing,
-          ],
-        );
+                ?trailing,
+              ],
+            );
 
         Widget tabButton({
           required Key key,
@@ -2834,7 +5077,9 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                     padding: const EdgeInsets.fromLTRB(20, 14, 12, 14),
                     decoration: BoxDecoration(
                       color: colors.card,
-                      border: Border(bottom: BorderSide(color: colors.hairline)),
+                      border: Border(
+                        bottom: BorderSide(color: colors.hairline),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2868,7 +5113,11 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                       ),
                                     ),
                                   ),
-                                  subtaskStatusIcon(colors, st.status, size: 15),
+                                  subtaskStatusIcon(
+                                    colors,
+                                    st.status,
+                                    size: 15,
+                                  ),
                                   StatusBadge(
                                     label: subtaskMiniStatusLabel(st.status),
                                     tone: switch (st.status) {
@@ -2953,15 +5202,25 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                     ),
                     decoration: BoxDecoration(
                       color: colors.card,
-                      border: Border(bottom: BorderSide(color: colors.hairline)),
+                      border: Border(
+                        bottom: BorderSide(color: colors.hairline),
+                      ),
                     ),
                     child: Row(
                       children: [
                         tabButton(
                           key: const Key('studio-subtask-modal-tab-summary'),
-                          tab: _SubtaskModalTab.summary,
-                          label: 'Summary',
+                          tab: _SubtaskModalTab.notes,
+                          label: 'Notes',
                         ),
+                        if (hasPrompt) ...[
+                          const SizedBox(width: 4),
+                          tabButton(
+                            key: const Key('studio-subtask-modal-tab-prompt'),
+                            tab: _SubtaskModalTab.prompt,
+                            label: 'Prompt',
+                          ),
+                        ],
                         const SizedBox(width: 4),
                         tabButton(
                           key: const Key('studio-subtask-modal-tab-logs'),
@@ -2993,9 +5252,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                               size: 14,
                             ),
                             label: Text(
-                              st.status == 'completed'
-                                  ? 'Reopen'
-                                  : 'Mark Done',
+                              st.status == 'completed' ? 'Reopen' : 'Mark Done',
                               style: const TextStyle(fontSize: 13.5),
                             ),
                           ),
@@ -3010,6 +5267,8 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                             loading: snap.loading,
                             emptyMessage: 'No logs recorded for this subtask.',
                           )
+                        : (_tab == _SubtaskModalTab.prompt && hasPrompt)
+                        ? _buildPromptTab(colors, st)
                         : SingleChildScrollView(
                             padding: const EdgeInsets.all(18),
                             child: Column(
@@ -3044,8 +5303,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                             colors,
                                             height: 34,
                                             fillColor: colors.background,
-                                            hintText:
-                                                'Optional guidance before retrying…',
+                                            hintText: 'Optional guidance before retrying…',
                                             contentPadding:
                                                 const EdgeInsets.symmetric(
                                                   horizontal: 10,
@@ -3086,7 +5344,9 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                               ),
                                               label: const Text(
                                                 'Retry',
-                                                style: TextStyle(fontSize: 13.5),
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                ),
                                               ),
                                             ),
                                             OutlinedButton.icon(
@@ -3118,7 +5378,9 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                               ),
                                               label: const Text(
                                                 'Retry Fresh',
-                                                style: TextStyle(fontSize: 13.5),
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                ),
                                               ),
                                             ),
                                           ],
@@ -3155,67 +5417,124 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                   ),
                                 ],
                                 if (hasHandoffNote) ...[
-                                  sectionLabel(
-                                    isFailed
-                                        ? Icons.error_outline
-                                        : Icons.description_outlined,
-                                    isFailed
-                                        ? 'Failure Details'
-                                        : 'Result & Notes',
-                                    trailing: IconButton(
-                                      tooltip: _copiedNote
-                                          ? 'Copied'
-                                          : 'Copy notes',
-                                      visualDensity: VisualDensity.compact,
-                                      constraints:
-                                          const BoxConstraints.tightFor(
-                                            width: 26,
-                                            height: 26,
-                                          ),
-                                      padding: EdgeInsets.zero,
-                                      icon: Icon(
-                                        _copiedNote
-                                            ? Icons.check
-                                            : Icons.copy_outlined,
-                                        size: 14,
-                                        color: _copiedNote
-                                            ? colors.success
-                                            : colors.mutedForeground,
-                                      ),
-                                      onPressed: () => _copyValue(
-                                        st.handoffNote!.trim(),
-                                        () => _copiedNote = true,
-                                        () => _copiedNote = false,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
+                                  _buildNotesCard(colors, st, isFailed),
+                                  const SizedBox(height: 18),
+                                ] else ...[
                                   Container(
                                     padding: const EdgeInsets.all(14),
                                     decoration: BoxDecoration(
-                                      color: isFailed
-                                          ? colors.tintFill(colors.destructive)
-                                          : colors.surfaceElevated,
-                                      borderRadius: BorderRadius.circular(8),
+                                      color: colors.surfaceElevated,
+                                      borderRadius: AppRadii.radiusMd,
                                       border: Border.all(
-                                        color: isFailed
-                                            ? colors.tintBorder(
-                                                colors.destructive,
-                                              )
-                                            : colors.hairline,
+                                        color: colors.hairline,
                                       ),
                                     ),
-                                    child: MarkdownView(
-                                      source: st.handoffNote!.trim(),
-                                      textStyle: TextStyle(
-                                        fontSize: 13.5,
-                                        height: 1.5,
-                                        color: isFailed
-                                            ? colors.toneTextColor(
-                                                AppTone.destructive,
-                                              )
-                                            : colors.foreground,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          st.status == 'running'
+                                              ? Icons.timelapse
+                                              : Icons.notes_outlined,
+                                          size: 16,
+                                          color: st.status == 'running'
+                                              ? colors.info
+                                              : colors.mutedForeground,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            st.status == 'running'
+                                                ? 'Worker ${st.roleId} is running — result notes will appear here when finished.'
+                                                : 'No result notes recorded yet.',
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ),
+                                        ),
+                                        if (subtaskLogs.isNotEmpty)
+                                          TextButton(
+                                            style: AppButtonStyles.compactText(
+                                              context,
+                                            ),
+                                            onPressed: () => setState(
+                                              () =>
+                                                  _tab = _SubtaskModalTab.logs,
+                                            ),
+                                            child: Text(
+                                              'Logs (${subtaskLogs.length})',
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 16),
+                                ],
+                                if (!hasHandoffNote &&
+                                    briefPreview.trim().isNotEmpty) ...[
+                                  Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: colors.surfaceElevated,
+                                      borderRadius: AppRadii.radiusMd,
+                                      border: Border.all(
+                                        color: colors.hairline,
                                       ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Icon(
+                                              Icons.subject,
+                                              size: 14,
+                                              color: colors.mutedForeground,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: Text(
+                                                'Task Brief',
+                                                style: TextStyle(
+                                                  fontSize: 13.0,
+                                                  fontWeight: FontWeight.w600,
+                                                  color:
+                                                      colors.foregroundStrong,
+                                                ),
+                                              ),
+                                            ),
+                                            TextButton.icon(
+                                              style:
+                                                  AppButtonStyles.compactText(
+                                                    context,
+                                                  ),
+                                              onPressed: () => setState(
+                                                () => _tab =
+                                                    _SubtaskModalTab.prompt,
+                                              ),
+                                              icon: const Icon(
+                                                Icons.arrow_forward,
+                                                size: 13,
+                                              ),
+                                              label: const Text(
+                                                'View full prompt',
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          _plainNotePreview(briefPreview),
+                                          maxLines: 5,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13.5,
+                                            height: 1.5,
+                                            color: colors.foreground,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
                                   const SizedBox(height: 18),
@@ -3377,44 +5696,21 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                   ),
                                   const SizedBox(height: 18),
                                 ],
-                                if (hasPrompt) ...[
-                                  sectionLabel(
-                                    Icons.assignment_outlined,
-                                    'Instructions / Prompt',
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Container(
-                                    padding: const EdgeInsets.all(14),
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceElevated,
-                                      borderRadius: BorderRadius.circular(8),
-                                      border: Border.all(
-                                        color: colors.hairline,
+                                if (hasHandoffNote && hasPrompt)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: OutlinedButton.icon(
+                                      style: AppButtonStyles.compactOutlined(
+                                        context,
                                       ),
-                                    ),
-                                    child: MarkdownView(
-                                      source: st.promptText.trim(),
-                                      textStyle: TextStyle(
-                                        fontSize: 13.5,
-                                        height: 1.5,
-                                        color: colors.foreground,
+                                      onPressed: () => setState(
+                                        () => _tab = _SubtaskModalTab.prompt,
                                       ),
-                                    ),
-                                  ),
-                                ],
-                                if (!hasSummaryContent)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 28,
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        'No notes, outputs, or instructions recorded yet.',
-                                        style: TextStyle(
-                                          fontSize: 13.5,
-                                          color: colors.mutedForeground,
-                                        ),
+                                      icon: const Icon(
+                                        Icons.assignment_outlined,
+                                        size: 14,
                                       ),
+                                      label: const Text('Inspect Prompt'),
                                     ),
                                   ),
                               ],
@@ -3435,11 +5731,19 @@ class _CrReviewReportDialog extends StatefulWidget {
   const _CrReviewReportDialog({
     required this.cr,
     required this.busy,
+    required this.onShowDiff,
+    required this.onApplyCommit,
+    required this.onApplyOnly,
+    required this.onRerunReview,
     this.onSendBackToInProgress,
   });
 
   final StudioChangeRequestInfo cr;
   final bool busy;
+  final Future<void> Function() onShowDiff;
+  final Future<void> Function() onApplyCommit;
+  final Future<void> Function() onApplyOnly;
+  final Future<void> Function() onRerunReview;
   final Future<void> Function(String? guidance)? onSendBackToInProgress;
 
   @override
@@ -3479,6 +5783,17 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
     }
   }
 
+  Future<void> _run(Future<void> Function() action) async {
+    if (_submitting || widget.busy) return;
+    setState(() => _submitting = true);
+    try {
+      await action();
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
@@ -3488,6 +5803,11 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
     final canSendBack =
         widget.onSendBackToInProgress != null &&
         (verdict == 'escalated' || verdict == 'changes_requested');
+    final isWorktree = cr.executionMode == 'git_worktree';
+    final commitLabel = isWorktree ? 'Apply & Commit' : 'Commit';
+    final applyOnlyLabel = isWorktree
+        ? 'Apply (No Commit)'
+        : 'Mark Done (No Commit)';
     final (heading, badgeLabel, tone, icon) = switch (verdict) {
       'escalated' => (
         'Escalated for human review',
@@ -3526,9 +5846,9 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
         side: BorderSide(color: colors.modalEdge),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 780, maxHeight: 720),
+        constraints: const BoxConstraints(maxWidth: 860, maxHeight: 760),
         child: SizedBox(
-          width: 780,
+          width: 860,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3614,17 +5934,17 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
                   ),
                 ),
               ),
-              if (canSendBack)
-                Container(
-                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    border: Border(top: BorderSide(color: colors.hairline)),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 14),
+                decoration: BoxDecoration(
+                  color: colors.card,
+                  border: Border(top: BorderSide(color: colors.hairline)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (canSendBack) ...[
                       SizedBox(
                         height: 36,
                         child: TextField(
@@ -3638,8 +5958,7 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
                             colors,
                             height: 36,
                             fillColor: colors.surfaceElevated,
-                            hintText:
-                                'Optional guidance before sending back to In Progress…',
+                            hintText: 'Optional guidance before sending back to In Progress…',
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 10,
                               vertical: 8,
@@ -3648,34 +5967,77 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: _submitting
-                                ? null
-                                : () => Navigator.of(context).pop(),
-                            child: const Text('Close'),
+                    ],
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.end,
+                      children: [
+                        OutlinedButton.icon(
+                          key: Key('studio-cr-review-report-diff-${cr.id}'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _submitting
+                              ? null
+                              : () => unawaited(_run(widget.onShowDiff)),
+                          icon: const Icon(Icons.difference_outlined, size: 14),
+                          label: const Text('Inspect Diff'),
+                        ),
+                        OutlinedButton.icon(
+                          key: Key('studio-cr-review-report-rerun-${cr.id}'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _submitting
+                              ? null
+                              : () => unawaited(_run(widget.onRerunReview)),
+                          icon: const Icon(
+                            Icons.auto_awesome_outlined,
+                            size: 14,
                           ),
-                          const SizedBox(width: 8),
+                          label: Text(
+                            verdict == null
+                                ? 'Run AI Review'
+                                : 'Re-run AI Review',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: Key('studio-cr-review-report-apply-${cr.id}'),
+                          style: AppButtonStyles.compactOutlined(context),
+                          onPressed: _submitting
+                              ? null
+                              : () => unawaited(_run(widget.onApplyOnly)),
+                          icon: const Icon(Icons.check, size: 14),
+                          label: Text(applyOnlyLabel),
+                        ),
+                        if (canSendBack)
                           FilledButton.icon(
                             key: Key(
                               'studio-cr-review-report-back-in-progress-${cr.id}',
                             ),
-                            style: AppButtonStyles.fieldFilled(context),
+                            style: AppButtonStyles.compactFilled(context),
                             onPressed: (_submitting || widget.busy)
                                 ? null
                                 : () => unawaited(_sendBack()),
-                            icon: const Icon(Icons.replay, size: 15),
+                            icon: const Icon(Icons.replay, size: 14),
                             label: Text(
                               _submitting ? 'Sending…' : 'Back to In Progress',
                             ),
+                          )
+                        else
+                          FilledButton.icon(
+                            key: Key(
+                              'studio-cr-review-report-commit-${cr.id}',
+                            ),
+                            style: AppButtonStyles.compactFilled(context),
+                            onPressed: (_submitting || widget.busy)
+                                ? null
+                                : () => unawaited(_run(widget.onApplyCommit)),
+                            icon: const Icon(Icons.commit, size: 14),
+                            label: Text(commitLabel),
                           ),
-                        ],
-                      ),
-                    ],
-                  ),
+                      ],
+                    ),
+                  ],
                 ),
+              ),
             ],
           ),
         ),
@@ -3703,6 +6065,10 @@ class CrDetailDialog extends StatefulWidget {
     required this.onMoveToColumn,
     required this.onChanged,
     this.refreshListenable,
+    this.initialSubtaskId,
+    this.initialSubtaskTab,
+    this.allChangeRequests = const [],
+    this.onOpenRelatedCr,
   });
 
   final StudioApiClient client;
@@ -3732,6 +6098,10 @@ class CrDetailDialog extends StatefulWidget {
   onMoveToColumn;
   final VoidCallback onChanged;
   final Listenable? refreshListenable;
+  final String? initialSubtaskId;
+  final String? initialSubtaskTab;
+  final List<StudioChangeRequestInfo> allChangeRequests;
+  final Future<void> Function(StudioChangeRequestInfo cr)? onOpenRelatedCr;
 
   @override
   State<CrDetailDialog> createState() => _CrDetailDialogState();
@@ -3759,6 +6129,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   String? _copiedCommitSha;
   String? _editingSubtaskId;
   String? _error;
+  bool _suggestingBlockers = false;
+  String? _blockerReviewNote;
   Timer? _pollTimer;
   Timer? _liveRefreshDebounce;
 
@@ -3792,6 +6164,18 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     _detailNotifier = ValueNotifier<_CrDetailSnapshot>(_buildSnapshot());
     widget.refreshListenable?.addListener(_onExternalRefresh);
     unawaited(_loadDetail());
+    if (widget.initialSubtaskId != null &&
+        widget.initialSubtaskId!.trim().isNotEmpty) {
+      final targetId = widget.initialSubtaskId!.trim();
+      final targetTab = switch (widget.initialSubtaskTab) {
+        'prompt' => _SubtaskModalTab.prompt,
+        'logs' => _SubtaskModalTab.logs,
+        _ => _SubtaskModalTab.notes,
+      };
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openSubtaskModal(targetId, initialTab: targetTab);
+      });
+    }
   }
 
   @override
@@ -4266,10 +6650,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     }
   }
 
-  Future<void> _moveToColumn(
-    StudioChangeRequestInfo cr,
-    String colId,
-  ) async {
+  Future<void> _moveToColumn(StudioChangeRequestInfo cr, String colId) async {
     if (_busy) return;
     StudioBoardColumnInfo? targetCol;
     for (final col in widget.columns) {
@@ -4307,12 +6688,16 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     });
   }
 
-  void _openSubtaskModal(String subtaskId) {
+  void _openSubtaskModal(
+    String subtaskId, {
+    _SubtaskModalTab initialTab = _SubtaskModalTab.notes,
+  }) {
     unawaited(
       showDialog<void>(
         context: context,
         builder: (_) => _SubtaskDetailDialog(
           subtaskId: subtaskId,
+          initialTab: initialTab,
           detailListenable: _detailNotifier,
           onRetrySubtask: _retryOne,
           onUpdateSubtask: _updateSubtask,
@@ -4344,12 +6729,54 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     );
   }
 
+  Future<StudioBlockerReviewInfo> _runBlockerReview() async {
+    setState(() {
+      _suggestingBlockers = true;
+      _error = null;
+      _blockerReviewNote = null;
+    });
+    try {
+      final result = await widget.client.reviewChangeRequestBlockers(
+        widget.projectId,
+        widget.initialCr.id,
+      );
+      if (mounted) {
+        setState(() {
+          final prev = _detail;
+          _detail = StudioChangeRequestDetailInfo(
+            changeRequest: result.changeRequest,
+            subtasks: prev?.subtasks ?? result.changeRequest.subtasks,
+            jobs: prev?.jobs ?? const [],
+            logs: prev?.logs ?? const [],
+            history: prev?.history ?? const [],
+          );
+          _blockerReviewNote = result.reason.isNotEmpty
+              ? '${result.reviewedBy}: ${result.reason}'
+              : 'Reviewed by ${result.reviewedBy}.';
+        });
+        _syncDetailNotifier();
+        widget.onChanged();
+        await _loadDetail(silent: true);
+      }
+      return result;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      rethrow;
+    } finally {
+      if (mounted) setState(() => _suggestingBlockers = false);
+    }
+  }
+
   void _openScopeModal(StudioChangeRequestInfo cr) {
     unawaited(
       showDialog<void>(
         context: context,
         builder: (_) => _CrScopeDialog(
+          client: widget.client,
+          projectId: widget.projectId,
           cr: cr,
+          allChangeRequests: widget.allChangeRequests,
+          onSuggestBlockers: _runBlockerReview,
           onSave: (dependsOn, ownedPaths) async {
             final updated = await widget.client.updateChangeRequest(
               widget.projectId,
@@ -4397,12 +6824,58 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final canSendBack =
         cr.lastReviewVerdict == 'escalated' ||
         cr.lastReviewVerdict == 'changes_requested';
+    Future<void> triggerAiReview() async {
+      setState(() => _busy = true);
+      _syncDetailNotifier();
+      try {
+        await widget.client.triggerChangeRequestReview(
+          widget.projectId,
+          cr.id,
+        );
+        await _loadDetail(silent: true);
+        widget.onChanged();
+      } finally {
+        if (mounted) {
+          setState(() => _busy = false);
+          _syncDetailNotifier();
+        }
+      }
+    }
+
+    Future<void> applyAndCommit() async {
+      setState(() => _busy = true);
+      _syncDetailNotifier();
+      try {
+        await widget.client.applyChangeRequest(
+          widget.projectId,
+          cr.id,
+          commit: true,
+        );
+        await _loadDetail(silent: true);
+        widget.onChanged();
+      } finally {
+        if (mounted) {
+          setState(() => _busy = false);
+          _syncDetailNotifier();
+        }
+      }
+    }
+
     unawaited(
       showDialog<void>(
         context: context,
         builder: (_) => _CrReviewReportDialog(
           cr: cr,
           busy: _busy,
+          onShowDiff: () async {
+            await widget.onShowDiff(cr);
+          },
+          onApplyCommit: applyAndCommit,
+          onApplyOnly: () async {
+            await widget.onApply(cr);
+            await _loadDetail(silent: true);
+          },
+          onRerunReview: triggerAiReview,
           onSendBackToInProgress: canSendBack
               ? (guidance) async {
                   await widget.onContinue(cr, prompt: guidance);
@@ -4527,10 +7000,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           color: colors.foregroundStrong,
                         ),
                       ),
-                      if (badge != null) ...[
-                        const SizedBox(width: 6),
-                        badge,
-                      ],
+                      if (badge != null) ...[const SizedBox(width: 6), badge],
                       if (live) ...[
                         const SizedBox(width: 6),
                         Container(
@@ -4558,11 +7028,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               ),
             ),
             const SizedBox(width: 8),
-            Icon(
-              Icons.chevron_right,
-              size: 16,
-              color: colors.mutedForeground,
-            ),
+            Icon(Icons.chevron_right, size: 16, color: colors.mutedForeground),
           ],
         ),
       ),
@@ -4751,24 +7217,27 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           'approved' => 'AI review approved',
           'changes_requested' => 'AI review requested changes',
           'escalated' => 'Escalated for human review',
-          _ => cr.reviewQueuePosition != null
-              ? 'Review queue #${cr.reviewQueuePosition}'
-              : 'Ready for your review',
+          _ =>
+            cr.reviewQueuePosition != null
+                ? 'Review queue #${cr.reviewQueuePosition}'
+                : 'Ready for your review',
         };
         subtitle = switch (verdict) {
-          'escalated' => cr.reviewRound == 0
-              ? 'Worker escalated a blocker — inspect details, fix the missing tool or asset, or send back to In Progress.'
-              : 'Escalated for human review — inspect findings, resolve any blocker, or send back to In Progress.',
-          'changes_requested' =>
-            'Review requested fixes — inspect findings or send back to In Progress.',
-          'approved' => isWorktree
-              ? 'Automated review passed — inspect diff or apply to workspace.'
-              : 'Automated review passed — inspect diff or commit changes.',
-          _ => cr.reviewQueuePosition != null
-              ? 'Waiting for the active AI review to finish before starting automatically'
-              : (isWorktree
-                    ? 'Inspect the diff, run AI review, or apply to workspace'
-                    : 'Inspect the diff, run AI review, or commit changes'),
+          'escalated' =>
+            cr.reviewRound == 0
+                ? 'Worker escalated a blocker — inspect details, fix the missing tool or asset, or send back to In Progress.'
+                : 'Escalated for human review — inspect findings, resolve any blocker, or send back to In Progress.',
+          'changes_requested' => 'Review requested fixes — inspect findings or send back to In Progress.',
+          'approved' =>
+            isWorktree
+                ? 'Automated review passed — inspect diff or apply to workspace.'
+                : 'Automated review passed — inspect diff or commit changes.',
+          _ =>
+            cr.reviewQueuePosition != null
+                ? 'Waiting for the active AI review to finish before starting automatically'
+                : (isWorktree
+                      ? 'Inspect the diff, run AI review, or apply to workspace'
+                      : 'Inspect the diff, run AI review, or commit changes'),
         };
         Future<void> triggerAiReview() async {
           setState(() => _busy = true);
@@ -4787,6 +7256,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             }
           }
         }
+
         Future<void> applyAndCommit() async {
           setState(() => _busy = true);
           _syncDetailNotifier();
@@ -4805,6 +7275,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             }
           }
         }
+
         Widget moreMenu(List<MenuItem<String>> items) {
           final fg = !_busy ? colors.foreground : colors.mutedForeground;
           return PopupMenu<String>(
@@ -5268,11 +7739,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       ],
                       if (controls.isNotEmpty) ...[
                         const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: controls,
-                        ),
+                        Wrap(spacing: 8, runSpacing: 6, children: controls),
                       ],
                     ],
                     if (showProgress) ...[
@@ -5315,8 +7782,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                   colors,
                                   height: 34,
                                   fillColor: colors.background,
-                                  hintText:
-                                      'Steer active agent mid-turn (e.g. keep existing API shape)…',
+                                  hintText: 'Steer active agent mid-turn (e.g. keep existing API shape)…',
                                   contentPadding: const EdgeInsets.symmetric(
                                     horizontal: 10,
                                     vertical: 8,
@@ -5386,7 +7852,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         ? cr.columnId!
         : switch (cr.status) {
             'queued' => 'todo',
-            'in_progress' || 'paused' => 'in_progress',
+            'in_progress' || 'paused' || 'changes_requested' => 'in_progress',
             'in_review' => 'in_review',
             'applied' || 'cancelled' => 'done',
             _ => 'backlog',
@@ -5669,16 +8135,17 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final commit in (cr.commits.isNotEmpty
-                        ? cr.commits
-                        : [
-                            StudioTicketCommitInfo(
-                              sha: cr.commitSha!.trim(),
-                              shortSha: cr.commitSha!.trim().length > 7
-                                  ? cr.commitSha!.trim().substring(0, 7)
-                                  : cr.commitSha!.trim(),
-                            ),
-                          ]))
+                    for (final commit
+                        in (cr.commits.isNotEmpty
+                            ? cr.commits
+                            : [
+                                StudioTicketCommitInfo(
+                                  sha: cr.commitSha!.trim(),
+                                  shortSha: cr.commitSha!.trim().length > 7
+                                      ? cr.commitSha!.trim().substring(0, 7)
+                                      : cr.commitSha!.trim(),
+                                ),
+                              ]))
                       Padding(
                         padding: const EdgeInsets.only(bottom: 4),
                         child: Tooltip(
@@ -5863,14 +8330,24 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final logData = _buildCrLogChannels(subtasks, jobs, logs);
     final allLogEntries = logData.channels.first.entries;
     final totalLogErrors = logData.channels.first.errorCount;
+    final notesSubtasks = subtasks
+        .where((s) => s.handoffNote != null && s.handoffNote!.trim().isNotEmpty)
+        .toList(growable: false);
+    final hasReviewSummary =
+        cr.lastReviewSummary != null && cr.lastReviewSummary!.trim().isNotEmpty;
+
     final isBriefLong =
         cr.brief.length > 420 || '\n'.allMatches(cr.brief).length > 6;
     final latestLogPreview = allLogEntries.isEmpty
         ? 'No activity logs yet.'
         : '${allLogEntries.last.source}: ${allLogEntries.last.message}';
-    final scopePreview = (cr.dependsOn.isEmpty && cr.ownedPaths.isEmpty)
-        ? 'None configured'
-        : '${cr.dependsOn.length} ${cr.dependsOn.length == 1 ? 'dep' : 'deps'} · ${cr.ownedPaths.length} ${cr.ownedPaths.length == 1 ? 'path' : 'paths'}';
+    final blocksTickets = widget.allChangeRequests
+        .where(
+          (other) =>
+              other.id != cr.id &&
+              other.dependsOn.any((d) => _crMatchesRef(cr, d)),
+        )
+        .toList(growable: false);
     final latestHistoryPreview = history.isEmpty
         ? 'No history recorded yet.'
         : history.last.summary;
@@ -5886,7 +8363,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               decoration: BoxDecoration(
                 color: colors.tintFill(colors.destructive),
                 borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: colors.tintBorder(colors.destructive)),
+                border: Border.all(
+                  color: colors.tintBorder(colors.destructive),
+                ),
               ),
               child: SelectableText(
                 _error!,
@@ -6212,6 +8691,527 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             ],
           ),
           const SizedBox(height: 18),
+          if (hasReviewSummary || notesSubtasks.isNotEmpty) ...[
+            Divider(height: 1, color: colors.hairline),
+            const SizedBox(height: 16),
+            _sectionHeader(
+              colors,
+              Icons.sticky_note_2_outlined,
+              'Notes & Handoffs (${notesSubtasks.length + (hasReviewSummary ? 1 : 0)})',
+            ),
+            const SizedBox(height: 10),
+            Container(
+              decoration: BoxDecoration(
+                color: colors.surfaceElevated,
+                borderRadius: AppRadii.radiusMd,
+                border: Border.all(color: colors.hairline),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (hasReviewSummary)
+                    TapSurface(
+                      borderRadius: notesSubtasks.isEmpty
+                          ? AppRadii.radiusMd
+                          : const BorderRadius.vertical(
+                              top: Radius.circular(8),
+                            ),
+                      onTap: () => _openReviewReportModal(cr),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2, right: 8),
+                              child: Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 15,
+                                color: switch (cr.lastReviewVerdict) {
+                                  'approved' => colors.success,
+                                  'changes_requested' => colors.warning,
+                                  'escalated' => colors.destructive,
+                                  _ => colors.info,
+                                },
+                              ),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text(
+                                        'AI Review Summary',
+                                        style: TextStyle(
+                                          fontSize: 13.0,
+                                          fontWeight: FontWeight.w600,
+                                          color: colors.foregroundStrong,
+                                        ),
+                                      ),
+                                      if (cr.lastReviewVerdict != null) ...[
+                                        const SizedBox(width: 6),
+                                        StatusBadge(
+                                          label: cr.lastReviewVerdict!
+                                              .replaceAll('_', ' '),
+                                          tone: switch (cr.lastReviewVerdict) {
+                                            'approved' => AppTone.success,
+                                            'changes_requested' =>
+                                              AppTone.warning,
+                                            'escalated' => AppTone.destructive,
+                                            _ => AppTone.info,
+                                          },
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    _plainNotePreview(cr.lastReviewSummary!),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.0,
+                                      height: 1.42,
+                                      color: colors.mutedForeground,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Icon(
+                              Icons.chevron_right,
+                              size: 16,
+                              color: colors.mutedForeground,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  for (var i = 0; i < notesSubtasks.length; i++) ...[
+                    if (i > 0 || hasReviewSummary)
+                      Divider(height: 1, color: colors.hairline),
+                    Builder(
+                      builder: (context) {
+                        final st = notesSubtasks[i];
+                        final isFirst = i == 0 && !hasReviewSummary;
+                        final isLast = i == notesSubtasks.length - 1;
+                        return TapSurface(
+                          borderRadius: BorderRadius.vertical(
+                            top: isFirst
+                                ? const Radius.circular(8)
+                                : Radius.zero,
+                            bottom: isLast
+                                ? const Radius.circular(8)
+                                : Radius.zero,
+                          ),
+                          onTap: () => _openSubtaskModal(
+                            st.id,
+                            initialTab: _SubtaskModalTab.notes,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 9,
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 2,
+                                    right: 8,
+                                  ),
+                                  child: subtaskStatusIcon(
+                                    colors,
+                                    st.status,
+                                    size: 14,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              st.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 13.0,
+                                                fontWeight: FontWeight.w600,
+                                                color: colors.foregroundStrong,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            st.roleId,
+                                            style: AppTypography.monoStyle(
+                                              12.0,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _plainNotePreview(st.handoffNote!),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13.0,
+                                          height: 1.4,
+                                          color: st.status == 'failed'
+                                              ? colors.toneTextColor(
+                                                  AppTone.destructive,
+                                                )
+                                              : colors.mutedForeground,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Icon(
+                                  Icons.chevron_right,
+                                  size: 16,
+                                  color: colors.mutedForeground,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+          ],
+          _sectionHeader(
+            colors,
+            Icons.account_tree_outlined,
+            'Dependencies & File Scope',
+            trailing: Wrap(
+              spacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: _suggestingBlockers
+                      ? null
+                      : () => unawaited(_runBlockerReview()),
+                  icon: _suggestingBlockers
+                      ? const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(strokeWidth: 1.5),
+                        )
+                      : const Icon(Icons.auto_awesome_outlined, size: 13.5),
+                  label: Text(
+                    _suggestingBlockers ? 'Reviewing…' : 'Suggest blockers',
+                  ),
+                ),
+                OutlinedButton.icon(
+                  key: Key('studio-cr-open-scope-${cr.id}'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: () => _openScopeModal(cr),
+                  icon: const Icon(Icons.edit_outlined, size: 13.5),
+                  label: const Text('Edit'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_blockerReviewNote != null) ...[
+            AppBanner(tone: AppTone.info, message: _blockerReviewNote!),
+            const SizedBox(height: 8),
+          ],
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: colors.surfaceElevated,
+              borderRadius: AppRadii.radiusMd,
+              border: Border.all(color: colors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (cr.dependsOn.isEmpty &&
+                    blocksTickets.isEmpty &&
+                    cr.ownedPaths.isEmpty)
+                  Text(
+                    'No blockers or file scope configured yet. Use Suggest blockers or Edit to link tickets and paths.',
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: colors.mutedForeground,
+                    ),
+                  )
+                else ...[
+                  if (cr.dependsOn.isNotEmpty) ...[
+                    Text(
+                      'Blocked by (${cr.dependsOn.length})',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final dep in cr.dependsOn)
+                          Builder(
+                            builder: (context) {
+                              final linked = _resolveCrRef(
+                                widget.allChangeRequests,
+                                dep,
+                              );
+                              final unmet =
+                                  linked != null && linked.status != 'applied';
+                              final dotColor = linked == null
+                                  ? colors.mutedForeground
+                                  : _crStatusDotColor(colors, linked.status);
+                              final keyLabel =
+                                  linked != null && linked.issueKey.isNotEmpty
+                                  ? linked.issueKey
+                                  : dep;
+                              return TapSurface(
+                                borderRadius: AppRadii.radiusSm,
+                                color: unmet
+                                    ? colors.tintFill(colors.warning)
+                                    : colors.background,
+                                onTap:
+                                    linked != null &&
+                                        widget.onOpenRelatedCr != null
+                                    ? () {
+                                        Navigator.of(context).pop();
+                                        unawaited(
+                                          widget.onOpenRelatedCr!(linked),
+                                        );
+                                      }
+                                    : () => _openScopeModal(cr),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    borderRadius: AppRadii.radiusSm,
+                                    border: Border.all(
+                                      color: unmet
+                                          ? colors.tintBorder(colors.warning)
+                                          : colors.hairline,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Container(
+                                        width: 6.5,
+                                        height: 6.5,
+                                        decoration: BoxDecoration(
+                                          color: dotColor,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        keyLabel,
+                                        style: AppTypography.monoStyle(
+                                          12.0,
+                                          color: colors.foregroundStrong,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      if (linked != null) ...[
+                                        const SizedBox(width: 5),
+                                        ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 220,
+                                          ),
+                                          child: Text(
+                                            linked.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12.0,
+                                              color: colors.foreground,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                      if (unmet) ...[
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          'Unmet',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: colors.toneTextColor(
+                                              AppTone.warning,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                    if (blocksTickets.isNotEmpty || cr.ownedPaths.isNotEmpty)
+                      const SizedBox(height: 12),
+                  ],
+                  if (blocksTickets.isNotEmpty) ...[
+                    Text(
+                      'Blocks (${blocksTickets.length})',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final downstream in blocksTickets)
+                          TapSurface(
+                            borderRadius: AppRadii.radiusSm,
+                            color: colors.background,
+                            onTap: widget.onOpenRelatedCr == null
+                                ? null
+                                : () {
+                                    Navigator.of(context).pop();
+                                    unawaited(
+                                      widget.onOpenRelatedCr!(downstream),
+                                    );
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                borderRadius: AppRadii.radiusSm,
+                                border: Border.all(color: colors.hairline),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    width: 6.5,
+                                    height: 6.5,
+                                    decoration: BoxDecoration(
+                                      color: _crStatusDotColor(
+                                        colors,
+                                        downstream.status,
+                                      ),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    downstream.issueKey.isNotEmpty
+                                        ? downstream.issueKey
+                                        : downstream.id,
+                                    style: AppTypography.monoStyle(
+                                      12.0,
+                                      color: colors.foregroundStrong,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 220,
+                                    ),
+                                    child: Text(
+                                      downstream.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12.0,
+                                        color: colors.foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (cr.ownedPaths.isNotEmpty) const SizedBox(height: 12),
+                  ],
+                  if (cr.ownedPaths.isNotEmpty) ...[
+                    Text(
+                      'Owned paths (${cr.ownedPaths.length})',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final path in cr.ownedPaths)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.secondary,
+                              borderRadius: AppRadii.radiusSm,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  path.contains('*')
+                                      ? Icons.folder_outlined
+                                      : Icons.insert_drive_file_outlined,
+                                  size: 12.5,
+                                  color: colors.mutedForeground,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  path,
+                                  style: AppTypography.monoStyle(
+                                    12.0,
+                                    color: colors.foreground,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 18),
           Divider(height: 1, color: colors.hairline),
           const SizedBox(height: 16),
           _sectionHeader(
@@ -6274,15 +9274,6 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           const SizedBox(height: 6),
           _buildLauncherRow(
             colors,
-            key: Key('studio-cr-open-scope-${cr.id}'),
-            icon: Icons.account_tree_outlined,
-            title: 'Dependencies & File Scope',
-            preview: scopePreview,
-            onTap: () => _openScopeModal(cr),
-          ),
-          const SizedBox(height: 6),
-          _buildLauncherRow(
-            colors,
             key: Key('studio-cr-open-history-${cr.id}'),
             icon: Icons.manage_history_outlined,
             title: 'History',
@@ -6328,9 +9319,9 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         cr.status != 'applied';
     final isFailed = st.status == 'failed';
     final isEditing = _editingSubtaskId == st.id;
-    final hasNotes =
-        (st.handoffNote != null && st.handoffNote!.trim().isNotEmpty) ||
-        st.promptText.trim().isNotEmpty;
+    final hasHandoffNote =
+        st.handoffNote != null && st.handoffNote!.trim().isNotEmpty;
+    final hasPrompt = st.promptText.trim().isNotEmpty;
     final miniStatusValue = switch (st.status) {
       'completed' => 'completed',
       'running' => 'running',
@@ -6705,13 +9696,20 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     ),
                   if (st.costUsd > 0)
                     StatusBadge(label: '\$${st.costUsd.toStringAsFixed(2)}'),
-                  if (hasNotes)
+                  if (hasHandoffNote)
                     TapSurface(
                       borderRadius: AppRadii.radiusSm,
                       color: isFailed
                           ? colors.tintFill(colors.destructive)
-                          : colors.background,
-                      onTap: () => _openSubtaskModal(st.id),
+                          : colors.tintFill(
+                              st.status == 'completed'
+                                  ? colors.success
+                                  : colors.info,
+                            ),
+                      onTap: () => _openSubtaskModal(
+                        st.id,
+                        initialTab: _SubtaskModalTab.notes,
+                      ),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -6722,7 +9720,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           border: Border.all(
                             color: isFailed
                                 ? colors.tintBorder(colors.destructive)
-                                : colors.hairline,
+                                : colors.tintBorder(
+                                    st.status == 'completed'
+                                        ? colors.success
+                                        : colors.info,
+                                  ),
                           ),
                         ),
                         child: Row(
@@ -6733,7 +9735,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                               size: 11,
                               color: isFailed
                                   ? colors.toneTextColor(AppTone.destructive)
-                                  : colors.mutedForeground,
+                                  : colors.toneTextColor(
+                                      st.status == 'completed'
+                                          ? AppTone.success
+                                          : AppTone.info,
+                                    ),
                             ),
                             const SizedBox(width: 3),
                             Text(
@@ -6743,7 +9749,49 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 fontWeight: FontWeight.w500,
                                 color: isFailed
                                     ? colors.toneTextColor(AppTone.destructive)
-                                    : colors.mutedForeground,
+                                    : colors.toneTextColor(
+                                        st.status == 'completed'
+                                            ? AppTone.success
+                                            : AppTone.info,
+                                      ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (hasPrompt)
+                    TapSurface(
+                      borderRadius: AppRadii.radiusSm,
+                      color: colors.background,
+                      onTap: () => _openSubtaskModal(
+                        st.id,
+                        initialTab: _SubtaskModalTab.prompt,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: AppRadii.radiusSm,
+                          border: Border.all(color: colors.hairline),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.assignment_outlined,
+                              size: 11,
+                              color: colors.mutedForeground,
+                            ),
+                            const SizedBox(width: 3),
+                            Text(
+                              'Prompt',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: colors.mutedForeground,
                               ),
                             ),
                           ],
@@ -6840,34 +9888,56 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                 ],
               ),
             ),
-            if (isFailed &&
-                st.handoffNote != null &&
-                st.handoffNote!.trim().isNotEmpty) ...[
+            if (hasHandoffNote) ...[
               const SizedBox(height: 6),
               Padding(
                 padding: const EdgeInsets.only(left: 46),
                 child: TapSurface(
                   borderRadius: BorderRadius.circular(6),
-                  color: colors.tintFill(colors.destructive),
-                  onTap: () => _openSubtaskModal(st.id),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: colors.tintBorder(colors.destructive),
-                      ),
-                    ),
-                    child: Text(
-                      st.handoffNote!.trim(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        color: colors.toneTextColor(AppTone.destructive),
+                  color: isFailed
+                      ? colors.tintFill(colors.destructive)
+                      : colors.background,
+                  onTap: () => _openSubtaskModal(
+                    st.id,
+                    initialTab: _SubtaskModalTab.notes,
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(
+                            width: 2.5,
+                            color: isFailed
+                                ? colors.destructive
+                                : (st.status == 'completed'
+                                      ? colors.success
+                                      : colors.info),
+                          ),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              child: Text(
+                                _plainNotePreview(st.handoffNote!),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.4,
+                                  color: isFailed
+                                      ? colors.toneTextColor(
+                                          AppTone.destructive,
+                                        )
+                                      : colors.mutedForeground,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -6921,7 +9991,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final isDone = cr.status == 'applied' || cr.status == 'cancelled';
     final hasFailedSubtask = subtasks.any((s) => s.status == 'failed');
     final anyRunning =
-        cr.status == 'in_progress' || subtasks.any((s) => s.status == 'running');
+        cr.status == 'in_progress' ||
+        subtasks.any((s) => s.status == 'running');
     final doneCount = subtasks.where((s) => s.status == 'completed').length;
     final issueKey = cr.issueKey.trim().isNotEmpty
         ? cr.issueKey.trim()
@@ -6931,7 +10002,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         ? cr.columnId!
         : switch (cr.status) {
             'queued' => 'todo',
-            'in_progress' || 'paused' => 'in_progress',
+            'in_progress' || 'paused' || 'changes_requested' => 'in_progress',
             'in_review' => 'in_review',
             'applied' || 'cancelled' => 'done',
             _ => 'backlog',
@@ -7138,9 +10209,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                     tone: AppTone.info,
                                   )
                                 else if (cr.reviewRound > 0)
-                                  StatusBadge(
-                                    label: 'Round ${cr.reviewRound}',
-                                  ),
+                                  StatusBadge(label: 'Round ${cr.reviewRound}'),
                                 if (anyRunning)
                                   Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -7372,12 +10441,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 hasFailedSubtask,
                               ),
                               Divider(height: 1, color: colors.hairline),
-                              _buildSidebar(
-                                colors,
-                                cr,
-                                subtasks,
-                                isDone,
-                              ),
+                              _buildSidebar(colors, cr, subtasks, isDone),
                             ],
                           ),
                         ),

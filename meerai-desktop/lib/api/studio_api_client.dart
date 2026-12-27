@@ -145,25 +145,22 @@ class StudioTemplateInfo {
       starterOptions: (json['starterOptions'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(
-            (e) => StudioStarterOptionInfo.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
+            (e) =>
+                StudioStarterOptionInfo.fromJson(Map<String, dynamic>.from(e)),
           )
           .toList(growable: false),
       starterPrompts: (json['starterPrompts'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(
-            (e) => StudioStarterPromptInfo.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
+            (e) =>
+                StudioStarterPromptInfo.fromJson(Map<String, dynamic>.from(e)),
           )
           .toList(growable: false),
       workbenchPanels: (json['workbenchPanels'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(
-            (e) => StudioWorkbenchPanelInfo.fromJson(
-              Map<String, dynamic>.from(e),
-            ),
+            (e) =>
+                StudioWorkbenchPanelInfo.fromJson(Map<String, dynamic>.from(e)),
           )
           .toList(growable: false),
     );
@@ -266,6 +263,39 @@ class StudioFileEntry {
       isDir: json['isDir'] == true,
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
       modifiedMs: (json['modifiedMs'] as num?)?.toInt(),
+    );
+  }
+}
+
+class StudioBlockerReviewInfo {
+  const StudioBlockerReviewInfo({
+    required this.changeRequest,
+    this.linkedBlockers = const [],
+    this.suggestedPaths = const [],
+    this.reviewedBy = 'scheduler',
+    this.reason = '',
+  });
+
+  final StudioChangeRequestInfo changeRequest;
+  final List<String> linkedBlockers;
+  final List<String> suggestedPaths;
+  final String reviewedBy;
+  final String reason;
+
+  factory StudioBlockerReviewInfo.fromJson(Map<String, dynamic> json) {
+    final rawCr = json['changeRequest'];
+    final rawBlockers = json['linkedBlockers'] as List<dynamic>? ?? const [];
+    final rawPaths = json['suggestedPaths'] as List<dynamic>? ?? const [];
+    return StudioBlockerReviewInfo(
+      changeRequest: StudioChangeRequestInfo.fromJson(
+        rawCr is Map ? Map<String, dynamic>.from(rawCr) : const {},
+      ),
+      linkedBlockers: rawBlockers
+          .map((e) => e.toString())
+          .toList(growable: false),
+      suggestedPaths: rawPaths.map((e) => e.toString()).toList(growable: false),
+      reviewedBy: json['reviewedBy']?.toString() ?? 'scheduler',
+      reason: json['reason']?.toString() ?? '',
     );
   }
 }
@@ -461,7 +491,10 @@ class StudioApiClient
     final list = json['templates'] as List<dynamic>? ?? const [];
     return list
         .whereType<Map>()
-        .map((item) => StudioTemplateInfo.fromJson(Map<String, dynamic>.from(item)))
+        .map(
+          (item) =>
+              StudioTemplateInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
         .toList(growable: false);
   }
 
@@ -473,7 +506,9 @@ class StudioApiClient
     final list = json['projects'] as List<dynamic>? ?? const [];
     return list
         .whereType<Map>()
-        .map((item) => StudioProjectInfo.fromJson(Map<String, dynamic>.from(item)))
+        .map(
+          (item) => StudioProjectInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
         .toList(growable: false);
   }
 
@@ -624,10 +659,7 @@ class StudioApiClient
       await _request(
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(id)}/manifest',
-        body: {
-          'content': content,
-          'baseSha256': ?baseSha256,
-        },
+        body: {'content': content, 'baseSha256': ?baseSha256},
       ),
       'updateManifest',
     );
@@ -643,10 +675,7 @@ class StudioApiClient
       await _request(
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(id)}/modules',
-        body: {
-          'modules': modules,
-          'baseSha256': ?baseSha256,
-        },
+        body: {'modules': modules, 'baseSha256': ?baseSha256},
       ),
       'updateModules',
     );
@@ -677,12 +706,23 @@ class StudioApiClient
   Future<ProvidersCatalog> setDefaultModel({
     required String provider,
     required String model,
+    String? effort,
+    bool clearEffort = false,
+    double? temperature,
+    bool clearTemperature = false,
   }) async {
     final json = _expectMap(
       await _request(
         'PUT',
         '/api/studio/defaults/model',
-        body: {'provider': provider, 'model': model},
+        body: {
+          'provider': provider,
+          'model': model,
+          'effort': ?effort,
+          if (clearEffort) 'clearEffort': true,
+          'temperature': ?temperature,
+          if (clearTemperature) 'clearTemperature': true,
+        },
       ),
       'setDefaultModel',
     );
@@ -750,10 +790,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/apply-skill',
-        body: {
-          'name': skillName,
-          'roleId': ?roleId,
-        },
+        body: {'name': skillName, 'roleId': ?roleId},
       ),
       'applyChatSkill',
     );
@@ -795,9 +832,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/chat/reset',
-        body: {
-          'roleId': ?roleId,
-        },
+        body: {'roleId': ?roleId},
       ),
       'resetChat',
     );
@@ -1004,9 +1039,8 @@ class StudioApiClient
     return raw
         .whereType<Map>()
         .map(
-          (item) => StudioMediaProviderInfo.fromJson(
-            Map<String, dynamic>.from(item),
-          ),
+          (item) =>
+              StudioMediaProviderInfo.fromJson(Map<String, dynamic>.from(item)),
         )
         .toList(growable: false);
   }
@@ -1052,14 +1086,15 @@ class StudioApiClient
       'GET',
       '/api/studio/projects/$projectId/checkpoints?limit=$limit',
     );
-    final map = json is Map ? Map<String, dynamic>.from(json) : const <String, dynamic>{};
+    final map = json is Map
+        ? Map<String, dynamic>.from(json)
+        : const <String, dynamic>{};
     final raw = map['checkpoints'] as List<dynamic>? ?? const [];
     return raw
         .whereType<Map>()
         .map(
-          (e) => WorkspaceCheckpointSummary.fromJson(
-            Map<String, dynamic>.from(e),
-          ),
+          (e) =>
+              WorkspaceCheckpointSummary.fromJson(Map<String, dynamic>.from(e)),
         )
         .toList(growable: false);
   }
@@ -1077,7 +1112,8 @@ class StudioApiClient
       body: {
         'label': label,
         if (reason != null && reason.isNotEmpty) 'reason': reason,
-        if (snapshotId != null && snapshotId.isNotEmpty) 'snapshotId': snapshotId,
+        if (snapshotId != null && snapshotId.isNotEmpty)
+          'snapshotId': snapshotId,
         if (tags.isNotEmpty) 'tags': tags,
       },
     );
@@ -1247,10 +1283,7 @@ class StudioApiClient
       await _request(
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/constitution',
-        body: {
-          'content': content,
-          'baseSha256': ?baseSha256,
-        },
+        body: {'content': content, 'baseSha256': ?baseSha256},
       ),
       'updateConstitution',
     );
@@ -1981,9 +2014,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/from-review/${Uri.encodeComponent(reviewId)}',
-        body: {
-          'milestoneId': ?milestoneId,
-        },
+        body: {'milestoneId': ?milestoneId},
       ),
       'createChangeRequestFromReview',
     );
@@ -2074,10 +2105,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/continue',
-        body: {
-          'prompt': ?prompt,
-          'schedule': ?schedule,
-        },
+        body: {'prompt': ?prompt, 'schedule': ?schedule},
       ),
       'continueChangeRequest',
     );
@@ -2258,7 +2286,13 @@ class StudioApiClient
     return StudioChangeRequestInfo.fromJson(json);
   }
 
-  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  Future<
+    ({
+      List<StudioChangeRequestInfo> started,
+      List<StudioChangeRequestInfo> queued,
+      List<String> skipped,
+    })
+  >
   scheduleBulkChangeRequests(
     String projectId, {
     String schedule = 'auto',
@@ -2289,7 +2323,13 @@ class StudioApiClient
     return (started: started, queued: queued, skipped: skipped);
   }
 
-  Future<({List<StudioChangeRequestInfo> started, List<StudioChangeRequestInfo> queued, List<String> skipped})>
+  Future<
+    ({
+      List<StudioChangeRequestInfo> started,
+      List<StudioChangeRequestInfo> queued,
+      List<String> skipped,
+    })
+  >
   orchestrateTodoChangeRequests(String projectId) async {
     final json = _expectMap(
       await _request(
@@ -2362,6 +2402,21 @@ class StudioApiClient
     );
   }
 
+  Future<StudioBlockerReviewInfo> reviewChangeRequestBlockers(
+    String projectId,
+    String crId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/review-blockers',
+        body: const <String, dynamic>{},
+      ),
+      'reviewChangeRequestBlockers',
+    );
+    return StudioBlockerReviewInfo.fromJson(json);
+  }
+
   Future<StudioAutomationPolicyInfo> getProjectAutomationPolicy(
     String projectId,
   ) async {
@@ -2381,6 +2436,7 @@ class StudioApiClient
     required bool autoCommit,
     required int maxReviewRounds,
     required String reviewerRole,
+    List<String> verifyCommands = const [],
   }) async {
     final json = _expectMap(
       await _request(
@@ -2391,6 +2447,7 @@ class StudioApiClient
           'autoCommit': autoCommit,
           'maxReviewRounds': maxReviewRounds,
           'reviewerRole': reviewerRole,
+          'verifyCommands': verifyCommands,
         },
       ),
       'updateProjectAutomationPolicy',
@@ -2407,10 +2464,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/commit',
-        body: {
-          'message': message,
-          'paths': ?paths,
-        },
+        body: {'message': message, 'paths': ?paths},
       ),
       'commitProjectGitChanges',
     );
@@ -2510,7 +2564,9 @@ class StudioApiClient
     final list = json['workers'] as List<dynamic>? ?? const [];
     return list
         .whereType<Map>()
-        .map((item) => StudioWorkerInfo.fromJson(Map<String, dynamic>.from(item)))
+        .map(
+          (item) => StudioWorkerInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
         .toList(growable: false);
   }
 
@@ -2580,7 +2636,10 @@ class StudioApiClient
     return StudioJobInfo.fromJson(json);
   }
 
-  Future<List<StudioJobInfo>> listJobs(String projectId, {int limit = 100}) async {
+  Future<List<StudioJobInfo>> listJobs(
+    String projectId, {
+    int limit = 100,
+  }) async {
     final json = _expectMap(
       await _request(
         'GET',
@@ -2626,7 +2685,8 @@ class StudioApiClient
     return list
         .whereType<Map>()
         .map(
-          (item) => StudioMcpPresetInfo.fromJson(Map<String, dynamic>.from(item)),
+          (item) =>
+              StudioMcpPresetInfo.fromJson(Map<String, dynamic>.from(item)),
         )
         .toList(growable: false);
   }
@@ -2675,11 +2735,7 @@ class StudioApiClient
     await _request(
       'POST',
       '/api/studio/mcp/${Uri.encodeComponent(server)}/credentials',
-      body: {
-        'projectId': ?projectId,
-        'bearerToken': ?bearerToken,
-        'env': env,
-      },
+      body: {'projectId': ?projectId, 'bearerToken': ?bearerToken, 'env': env},
     );
   }
 
@@ -2754,7 +2810,9 @@ class StudioApiClient
     final list = json['assets'] as List<dynamic>? ?? const [];
     return list
         .whereType<Map>()
-        .map((item) => StudioAssetInfo.fromJson(Map<String, dynamic>.from(item)))
+        .map(
+          (item) => StudioAssetInfo.fromJson(Map<String, dynamic>.from(item)),
+        )
         .toList(growable: false);
   }
 
@@ -2793,10 +2851,7 @@ class StudioApiClient
       await _request(
         'PUT',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/assets/${Uri.encodeComponent(assetId)}/document',
-        body: {
-          'content': content,
-          'baseSha256': ?baseSha256,
-        },
+        body: {'content': content, 'baseSha256': ?baseSha256},
       ),
       'updateDocument',
     );
@@ -2860,7 +2915,8 @@ class StudioApiClient
     return list
         .whereType<Map>()
         .map(
-          (item) => SpriteSliceRectInfo.fromJson(Map<String, dynamic>.from(item)),
+          (item) =>
+              SpriteSliceRectInfo.fromJson(Map<String, dynamic>.from(item)),
         )
         .toList(growable: false);
   }
@@ -2960,10 +3016,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/a2a/validate',
-        body: {
-          'assetId': ?assetId,
-          'rawCard': ?rawCard,
-        },
+        body: {'assetId': ?assetId, 'rawCard': ?rawCard},
       ),
       'validateA2aCard',
     );
@@ -3026,11 +3079,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/design/tokens/export',
-        body: {
-          'target': target,
-          'assetId': ?assetId,
-          'rawTokens': ?rawTokens,
-        },
+        body: {'target': target, 'assetId': ?assetId, 'rawTokens': ?rawTokens},
       ),
       'exportDesignTokens',
     );
@@ -3187,10 +3236,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/timeline/otio',
-        body: {
-          'assetId': ?assetId,
-          'rawTimeline': ?rawTimeline,
-        },
+        body: {'assetId': ?assetId, 'rawTimeline': ?rawTimeline},
       ),
       'exportTimelineOtio',
     );
@@ -3242,7 +3288,9 @@ class StudioApiClient
     required String relPath,
     bool includeSvg = true,
   }) async {
-    final normalized = endpoint.startsWith('/') ? endpoint.substring(1) : endpoint;
+    final normalized = endpoint.startsWith('/')
+        ? endpoint.substring(1)
+        : endpoint;
     return _expectMap(
       await _request(
         'POST',
@@ -3276,11 +3324,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/motion/reframe',
-        body: {
-          'assetId': ?assetId,
-          'rawMotion': ?rawMotion,
-          'aspect': aspect,
-        },
+        body: {'assetId': ?assetId, 'rawMotion': ?rawMotion, 'aspect': aspect},
       ),
       'reframeMotion',
     );
@@ -3357,11 +3401,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
-        body: {
-          'rawSpine': rawSpine,
-          'animation': ?animation,
-          'timeS': timeS,
-        },
+        body: {'rawSpine': rawSpine, 'animation': ?animation, 'timeS': timeS},
       ),
       'evaluateSpine',
     );
@@ -3378,11 +3418,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/spine/evaluate',
-        body: {
-          'rawSpine': rawSpine,
-          'animation': ?animation,
-          'timeS': timeS,
-        },
+        body: {'rawSpine': rawSpine, 'animation': ?animation, 'timeS': timeS},
       ),
       'evaluateSpinePose',
     );
@@ -3396,9 +3432,7 @@ class StudioApiClient
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/codegen/apply',
-        body: {
-          'targetRuntime': ?targetRuntime,
-        },
+        body: {'targetRuntime': ?targetRuntime},
       ),
       'applyGameCodegen',
     );
@@ -4124,8 +4158,7 @@ class ArenaRunResult {
       outputs: (json['outputs'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(
-            (e) =>
-                ArenaModelOutputInfo.fromJson(Map<String, dynamic>.from(e)),
+            (e) => ArenaModelOutputInfo.fromJson(Map<String, dynamic>.from(e)),
           )
           .toList(growable: false),
     );
@@ -4302,7 +4335,8 @@ class McpLabProbeInfo {
   factory McpLabProbeInfo.fromJson(Map<String, dynamic> json) {
     return McpLabProbeInfo(
       server: json['server']?.toString() ?? '',
-      totalEstimatedTokens: (json['totalEstimatedTokens'] as num?)?.toInt() ?? 0,
+      totalEstimatedTokens:
+          (json['totalEstimatedTokens'] as num?)?.toInt() ?? 0,
       tokenBudget: (json['tokenBudget'] as num?)?.toInt() ?? 0,
       withinBudget: json['withinBudget'] as bool? ?? false,
       flaggedTools: (json['flaggedTools'] as List<dynamic>? ?? const [])
@@ -4548,9 +4582,7 @@ class AtlasPageInfo {
       utilizationPct: (json['utilizationPct'] as num?)?.toDouble() ?? 0.0,
       placements: (json['placements'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map(
-            (e) => AtlasPlacementInfo.fromJson(Map<String, dynamic>.from(e)),
-          )
+          .map((e) => AtlasPlacementInfo.fromJson(Map<String, dynamic>.from(e)))
           .toList(growable: false),
     );
   }
@@ -4992,15 +5024,23 @@ class StudioChatStateInfo {
       streamingReasoning: json['streamingReasoning']?.toString() ?? '',
       entries: (json['entries'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioChatEntryInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => StudioChatEntryInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       pendingApprovals: (json['pendingApprovals'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioChatApprovalInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) =>
+                StudioChatApprovalInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       pendingQuestions: (json['pendingQuestions'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioChatQuestionInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) =>
+                StudioChatQuestionInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       error: json['error']?.toString(),
     );
@@ -5087,10 +5127,7 @@ class StudioQuestionAnswerItem {
   final String header;
   final List<String> selected;
 
-  Map<String, dynamic> toJson() => {
-    'header': header,
-    'selected': selected,
-  };
+  Map<String, dynamic> toJson() => {'header': header, 'selected': selected};
 }
 
 class StudioThreadInfo {
@@ -5359,19 +5396,28 @@ class StudioAutomationPolicyInfo {
     this.autoCommit = true,
     this.maxReviewRounds = 3,
     this.reviewerRole = 'critic-qa',
+    this.verifyCommands = const [],
   });
 
   final String mode;
   final bool autoCommit;
   final int maxReviewRounds;
   final String reviewerRole;
+  final List<String> verifyCommands;
 
   factory StudioAutomationPolicyInfo.fromJson(Map<String, dynamic> json) {
     return StudioAutomationPolicyInfo(
       mode: json['mode']?.toString() ?? 'autonomous',
-      autoCommit: json['autoCommit'] is bool ? json['autoCommit'] as bool : true,
+      autoCommit: json['autoCommit'] is bool
+          ? json['autoCommit'] as bool
+          : true,
       maxReviewRounds: (json['maxReviewRounds'] as num?)?.toInt() ?? 3,
       reviewerRole: json['reviewerRole']?.toString() ?? 'critic-qa',
+      verifyCommands:
+          (json['verifyCommands'] as List?)
+              ?.map((e) => e.toString())
+              .toList(growable: false) ??
+          const [],
     );
   }
 }
@@ -5737,11 +5783,7 @@ class StudioBoardColumnInfo {
 
   bool get isBuiltIn => builtInIds.contains(id);
 
-  StudioBoardColumnInfo copyWith({
-    String? id,
-    String? label,
-    int? sortOrder,
-  }) {
+  StudioBoardColumnInfo copyWith({String? id, String? label, int? sortOrder}) {
     return StudioBoardColumnInfo(
       id: id ?? this.id,
       label: label ?? this.label,
@@ -6157,7 +6199,9 @@ class StudioChangeRequestDetailInfo {
       ),
       subtasks: (json['subtasks'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioCrSubtaskInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => StudioCrSubtaskInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       jobs: (json['jobs'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -6165,7 +6209,9 @@ class StudioChangeRequestDetailInfo {
           .toList(growable: false),
       logs: (json['logs'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       history: (json['history'] as List<dynamic>? ?? const [])
           .whereType<Map>()
@@ -6229,7 +6275,9 @@ class StudioCrDiffInfo {
       filesChanged: (json['filesChanged'] as num?)?.toInt() ?? 0,
       files: (json['files'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioCrDiffFileInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => StudioCrDiffFileInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
       patch: json['patch']?.toString(),
       patchTruncated: json['patchTruncated'] == true,
@@ -6352,7 +6400,9 @@ class StudioGitFileDiffInfo {
       deletions: (json['deletions'] as num?)?.toInt() ?? 0,
       rows: (json['rows'] as List<dynamic>? ?? const [])
           .whereType<Map>()
-          .map((e) => StudioGitDiffRowInfo.fromJson(Map<String, dynamic>.from(e)))
+          .map(
+            (e) => StudioGitDiffRowInfo.fromJson(Map<String, dynamic>.from(e)),
+          )
           .toList(growable: false),
     );
   }

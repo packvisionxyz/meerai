@@ -35,6 +35,7 @@ class HubController extends ChangeNotifier {
   int _workspaceEpoch = 0;
   int _agentEpoch = 0;
   int _workspacesRefreshSeq = 0;
+  int _attentionRefreshSeq = 0;
   int _sessionLoadSeq = 0;
   int _threadEpoch = 0;
   bool _disposed = false;
@@ -78,6 +79,13 @@ class HubController extends ChangeNotifier {
   final Map<String, int> _mcpOAuthResolvedSeq = {};
   final Map<String, String> _mcpOAuthResolvedStatus = {};
   final Set<String> _loadingWorkerSessions = {};
+  final Set<String> _inFlightInboxKeys = {};
+
+  String _inboxItemKey(HubInboxItem item) =>
+      '${item.sessionId}:${item.requestId}';
+
+  bool isInboxItemBusy(HubInboxItem item) =>
+      _inFlightInboxKeys.contains(_inboxItemKey(item));
 
   int mcpOAuthResolutionSeq(String server) => _mcpOAuthResolvedSeq[server] ?? 0;
 
@@ -146,8 +154,7 @@ class HubController extends ChangeNotifier {
   }
 
   bool get isActiveChatAgentPaused => activeChatAgent?.isPaused == true;
-  bool get isActiveChatAgentTerminated =>
-      activeChatAgent?.isTerminated == true;
+  bool get isActiveChatAgentTerminated => activeChatAgent?.isTerminated == true;
 
   String? get selectedAgentId => activeChatAgent?.id;
 
@@ -302,7 +309,9 @@ class HubController extends ChangeNotifier {
       }
       _notify();
     } catch (err) {
-      if (_disposed || wsEpoch != _workspaceEpoch || agentEpoch != _agentEpoch) {
+      if (_disposed ||
+          wsEpoch != _workspaceEpoch ||
+          agentEpoch != _agentEpoch) {
         return;
       }
       _error = formatApiError(err);
@@ -346,8 +355,10 @@ class HubController extends ChangeNotifier {
         .toList(growable: false);
     final sorted = [...list];
     sorted.sort((a, b) {
-      final aActive = !a.isTerminated && (latestRunForAgent(a.id)?.isActive == true);
-      final bActive = !b.isTerminated && (latestRunForAgent(b.id)?.isActive == true);
+      final aActive =
+          !a.isTerminated && (latestRunForAgent(a.id)?.isActive == true);
+      final bActive =
+          !b.isTerminated && (latestRunForAgent(b.id)?.isActive == true);
       if (aActive != bActive) return aActive ? -1 : 1;
       if (a.isTerminated != b.isTerminated) return a.isTerminated ? 1 : -1;
       final aTime = latestRunForAgent(a.id)?.startedAtMs ?? 0;
@@ -493,14 +504,13 @@ class HubController extends ChangeNotifier {
             data?['server']?.toString() ??
             data?['name']?.toString() ??
             'MCP server';
-        _notice = 'Complete OAuth sign-in for $serverName in Workspace Settings.';
+        _notice =
+            'Complete OAuth sign-in for $serverName in Workspace Settings.';
         _notify();
       case 'mcp_oauth_resolved':
         _pendingRefreshes.add(_HubRefreshTopic.catalog);
         final serverName =
-            data?['server']?.toString() ??
-            data?['name']?.toString() ??
-            '';
+            data?['server']?.toString() ?? data?['name']?.toString() ?? '';
         final status = data?['status']?.toString() ?? 'completed';
         if (serverName.isNotEmpty) {
           _mcpOAuthResolvedSeq[serverName] =
@@ -598,10 +608,7 @@ class HubController extends ChangeNotifier {
       final results = await Future.wait([
         client.fetchWorkspaceCatalog(ws),
         _safeFetch(() => client.listWorkspaceEnv(ws), _workspaceEnv),
-        _safeFetch(
-          () => client.listWorkspaceBinaries(ws),
-          _workspaceBinaries,
-        ),
+        _safeFetch(() => client.listWorkspaceBinaries(ws), _workspaceBinaries),
       ]);
       if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
         return;
@@ -648,7 +655,9 @@ class HubController extends ChangeNotifier {
             _safeFetch(
               () => client.listAgentThreads(ws.orchestrator!.id),
               _workspaceThreads[ws.workspace] ?? const <HubThreadSummary>[],
-            ).then((threads) => MapEntry(ws.workspace, _sortedThreads(threads))),
+            ).then(
+              (threads) => MapEntry(ws.workspace, _sortedThreads(threads)),
+            ),
       ]);
       if (_disposed || seq != _workspacesRefreshSeq) return;
       for (final entry in threadEntries) {
@@ -704,13 +713,14 @@ class HubController extends ChangeNotifier {
         ? agentId
         : orchestrator?.id;
     if (_selectedWorkspace == workspace) {
-      final isOrch =
-          targetAgentId == null || targetAgentId == orchestrator?.id;
+      final isOrch = targetAgentId == null || targetAgentId == orchestrator?.id;
       final desiredAgentId = isOrch ? null : targetAgentId;
       if (_selectedAgentId != desiredAgentId) {
         _agentEpoch++;
         _selectedAgentId = desiredAgentId;
-        _threads = isOrch ? (_workspaceThreads[workspace] ?? const []) : const [];
+        _threads = isOrch
+            ? (_workspaceThreads[workspace] ?? const [])
+            : const [];
         _activeEvents = null;
       }
       _activeSessionId = sessionId;
@@ -757,7 +767,9 @@ class HubController extends ChangeNotifier {
     _lastCreatedSessionId = null;
     _userStartedDraft = false;
     _activeEvents = null;
-    _threads = isTargetOrch ? (_workspaceThreads[workspace] ?? const []) : const [];
+    _threads = isTargetOrch
+        ? (_workspaceThreads[workspace] ?? const [])
+        : const [];
     _clearWorkspaceScopedState();
     _notify();
     await refreshCurrentWorkspace(autoSelectFirstThread: false);
@@ -823,10 +835,7 @@ class HubController extends ChangeNotifier {
         () => client.listWorkspaceFiles(workspace: ws, limit: 200),
         _workspaceFiles,
       ),
-      _safeFetch(
-        () => client.listWorkspaceBinaries(ws),
-        _workspaceBinaries,
-      ),
+      _safeFetch(() => client.listWorkspaceBinaries(ws), _workspaceBinaries),
     ]);
     if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
       return;
@@ -886,7 +895,8 @@ class HubController extends ChangeNotifier {
 
     final chatAgent = activeChatAgent;
     if (chatAgent != null) {
-      final threadList = _agentThreads[chatAgent.id] ?? const <HubThreadSummary>[];
+      final threadList =
+          _agentThreads[chatAgent.id] ?? const <HubThreadSummary>[];
       _threads = threadList;
       if (chatAgent.isOrchestrator) {
         _workspaceThreads[ws] = threadList;
@@ -978,10 +988,7 @@ class HubController extends ChangeNotifier {
     final selectedAgent = _selectedAgentId;
     try {
       var changed = false;
-      bool threadsDiffer(
-        List<HubThreadSummary> a,
-        List<HubThreadSummary> b,
-      ) {
+      bool threadsDiffer(List<HubThreadSummary> a, List<HubThreadSummary> b) {
         if (a.length != b.length) return true;
         for (var i = 0; i < a.length; i++) {
           if (a[i].sessionId != b[i].sessionId ||
@@ -1000,7 +1007,9 @@ class HubController extends ChangeNotifier {
             _workspaceThreads[ws] ?? const <HubThreadSummary>[],
           ),
         );
-        if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
+        if (_disposed ||
+            wsEpoch != _workspaceEpoch ||
+            ws != _selectedWorkspace) {
           return;
         }
         final prevWs = _workspaceThreads[ws] ?? const <HubThreadSummary>[];
@@ -1041,15 +1050,18 @@ class HubController extends ChangeNotifier {
   }
 
   Future<void> _refreshAttention() async {
-    final wsEpoch = _workspaceEpoch;
+    final seq = ++_attentionRefreshSeq;
     try {
       final results = await Future.wait([
-        client.listInbox(),
-        client.listPermissionRequests(),
-        client.listEnvRequests(),
+        _safeFetch(() => client.listInbox(), _allInboxItems),
+        _safeFetch(
+          () => client.listPermissionRequests(),
+          _allPermissionRequests,
+        ),
+        _safeFetch(() => client.listEnvRequests(), _allEnvRequests),
         _safeFetch(() => client.listNotifications(), _notifications),
       ]);
-      if (_disposed || wsEpoch != _workspaceEpoch) {
+      if (_disposed || seq != _attentionRefreshSeq) {
         return;
       }
       _allInboxItems = results[0] as List<HubInboxItem>;
@@ -1146,8 +1158,9 @@ class HubController extends ChangeNotifier {
     _error = null;
     try {
       HubAgent? target;
-      final explicitAgentId =
-          (agentId != null && agentId.isNotEmpty) ? agentId : null;
+      final explicitAgentId = (agentId != null && agentId.isNotEmpty)
+          ? agentId
+          : null;
       if (explicitAgentId != null) {
         for (final a in _agents) {
           if (a.id == explicitAgentId) {
@@ -1173,7 +1186,8 @@ class HubController extends ChangeNotifier {
           }
         }
       } else if (target.isTerminated) {
-        _error = 'Worker "${target.name}" is stopped. Spawn a new helper to chat.';
+        _error =
+            'Worker "${target.name}" is stopped. Spawn a new helper to chat.';
         _notify();
         return null;
       } else if (target.isPaused) {
@@ -1294,13 +1308,13 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     final patch = <String, dynamic>{
       if (updateInstructions)
-        'instructions':
-            (instructions?.trim().isNotEmpty == true)
-                ? instructions!.trim()
-                : null,
+        'instructions': (instructions?.trim().isNotEmpty == true)
+            ? instructions!.trim()
+            : null,
       if (updateProvider)
-        'provider':
-            (provider?.trim().isNotEmpty == true) ? provider!.trim() : null,
+        'provider': (provider?.trim().isNotEmpty == true)
+            ? provider!.trim()
+            : null,
       if (updateModel)
         'model': (model?.trim().isNotEmpty == true) ? model!.trim() : null,
       if (updateEffort)
@@ -1319,9 +1333,7 @@ class HubController extends ChangeNotifier {
     try {
       final updated = await client.updateAgent(agentId, patch);
       if (_disposed || wsEpoch != _workspaceEpoch) return true;
-      _agents = [
-        for (final a in _agents) a.id == updated.id ? updated : a,
-      ];
+      _agents = [for (final a in _agents) a.id == updated.id ? updated : a];
       if (_activeSessionId != null && activeChatAgent?.id == updated.id) {
         await _loadActiveSessionEvents(_activeSessionId!);
       }
@@ -1339,8 +1351,19 @@ class HubController extends ChangeNotifier {
 
   Future<bool> saveWorkerTypePrompt(
     String workerType,
-    String? instructions,
-  ) async {
+    String? instructions, {
+    bool? updateInstructions,
+    bool updateConfig = false,
+    bool resetConfig = false,
+    String? provider,
+    String? model,
+    String? effort,
+    double? temperature,
+    String? toolProfile,
+    String? approvalMode,
+    String? workspaceIsolation,
+    String? notifyManager,
+  }) async {
     final ws = _selectedWorkspace;
     if (ws == null) return false;
     final wsEpoch = _workspaceEpoch;
@@ -1349,10 +1372,23 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         workerType: workerType,
         instructions: instructions,
+        updateInstructions: updateInstructions,
+        updateConfig: updateConfig,
+        resetConfig: resetConfig,
+        provider: provider,
+        model: model,
+        effort: effort,
+        temperature: temperature,
+        toolProfile: toolProfile,
+        approvalMode: approvalMode,
+        workspaceIsolation: workspaceIsolation,
+        notifyManager: notifyManager,
       );
       if (_disposed || wsEpoch != _workspaceEpoch) return true;
       _workerTypes = updated;
-      _notice = 'Saved default behavior for $workerType.';
+      _notice = resetConfig
+          ? 'Reset defaults for $workerType.'
+          : 'Saved default configuration for $workerType.';
       _notify();
       return true;
     } catch (err) {
@@ -1470,9 +1506,7 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final page = await client.fetchSessionEvents(sid, before: before);
-      if (_disposed ||
-          wsEpoch != _workspaceEpoch ||
-          _activeSessionId != sid) {
+      if (_disposed || wsEpoch != _workspaceEpoch || _activeSessionId != sid) {
         return false;
       }
       final merged = [...page.entries, ...current.entries];
@@ -1542,7 +1576,8 @@ class HubController extends ChangeNotifier {
       return false;
     }
     if (targetAgent.isTerminated) {
-      _error = 'Worker "${targetAgent.name}" is stopped. Spawn a new helper to continue.';
+      _error =
+          'Worker "${targetAgent.name}" is stopped. Spawn a new helper to continue.';
       _notify();
       return false;
     }
@@ -1709,8 +1744,9 @@ class HubController extends ChangeNotifier {
 
   Future<bool> compactThread(String sessionId, {String? focus}) async {
     final trimmed = focus?.trim();
-    final resolvedFocus =
-        (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    final resolvedFocus = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : null;
     try {
       await client.compactSession(sessionId, focus: resolvedFocus);
       _notice = 'Conversation compacted.';
@@ -1768,10 +1804,9 @@ class HubController extends ChangeNotifier {
       }
       await _refreshAgentsAndWorkerTypes();
       if (result.memory != null) {
-        final targetLabel =
-            result.memory!.scope == 'workspace'
-                ? 'Hub Brain'
-                : result.memory!.scope;
+        final targetLabel = result.memory!.scope == 'workspace'
+            ? 'Hub Brain'
+            : result.memory!.scope;
         _notice = 'Summarized to $targetLabel and deleted conversation.';
       } else {
         _notice = 'Deleted empty conversation.';
@@ -2036,7 +2071,9 @@ class HubController extends ChangeNotifier {
         status: status,
       );
       final next = await client.listTasks(workspace: ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _tasks = next;
         _notify();
       }
@@ -2057,7 +2094,9 @@ class HubController extends ChangeNotifier {
     try {
       await client.deleteTask(taskId);
       final next = await client.listTasks(workspace: ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _tasks = next;
         _notify();
       }
@@ -2134,7 +2173,9 @@ class HubController extends ChangeNotifier {
         mode: mode,
         allowlist: allowlist,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Updated workspace network policy.';
         _notify();
@@ -2152,12 +2193,11 @@ class HubController extends ChangeNotifier {
     if (ws == null) return;
     final wsEpoch = _workspaceEpoch;
     try {
-      await client.installWorkspaceBinary(
-        workspace: ws,
-        binaryId: binaryId,
-      );
+      await client.installWorkspaceBinary(workspace: ws, binaryId: binaryId);
       final updated = await client.listWorkspaceBinaries(ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _workspaceBinaries = updated;
         _notice = 'Installed "$binaryId" under .meerai/bin/.';
         _notify();
@@ -2175,12 +2215,11 @@ class HubController extends ChangeNotifier {
     if (ws == null) return;
     final wsEpoch = _workspaceEpoch;
     try {
-      await client.removeWorkspaceBinary(
-        workspace: ws,
-        binaryId: binaryId,
-      );
+      await client.removeWorkspaceBinary(workspace: ws, binaryId: binaryId);
       final updated = await client.listWorkspaceBinaries(ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _workspaceBinaries = updated;
         _notice = 'Removed "$binaryId" from .meerai/bin/.';
         _notify();
@@ -2211,7 +2250,9 @@ class HubController extends ChangeNotifier {
         isSecret: isSecret,
       );
       final updated = await client.listWorkspaceEnv(ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _workspaceEnv = updated;
         _notice = 'Saved variable "$key".';
         _notify();
@@ -2230,7 +2271,9 @@ class HubController extends ChangeNotifier {
     try {
       await client.deleteWorkspaceEnv(workspace: ws, key: key);
       final updated = await client.listWorkspaceEnv(ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _workspaceEnv = updated;
         _notice = 'Deleted variable "$key".';
         _notify();
@@ -2272,6 +2315,10 @@ class HubController extends ChangeNotifier {
     bool rerun = false,
     String? prompt,
   }) async {
+    final key = _inboxItemKey(item);
+    if (_inFlightInboxKeys.contains(key)) return;
+    _inFlightInboxKeys.add(key);
+    _notify();
     try {
       await client.decideApproval(
         item.sessionId,
@@ -2285,8 +2332,29 @@ class HubController extends ChangeNotifier {
       await _refreshAttention();
       await _refreshRunsAndTranscripts();
     } catch (err) {
+      if (isNotFoundApiError(err)) {
+        _allInboxItems = _allInboxItems
+            .where((entry) => _inboxItemKey(entry) != key)
+            .toList(growable: false);
+        if (!_disposed) {
+          _error = null;
+          _notice = item.isQuestion
+              ? 'This question was already answered or cancelled.'
+              : 'This approval was already resolved or cancelled.';
+          _notify();
+        }
+        await _refreshAttention();
+        await _refreshRunsAndTranscripts();
+      } else {
+        if (!_disposed) {
+          _error = formatApiError(err);
+          _notify();
+        }
+        await _refreshAttention();
+      }
+    } finally {
+      _inFlightInboxKeys.remove(key);
       if (!_disposed) {
-        _error = formatApiError(err);
         _notify();
       }
     }
@@ -2298,6 +2366,10 @@ class HubController extends ChangeNotifier {
     bool rerun = false,
     String? prompt,
   }) async {
+    final key = _inboxItemKey(item);
+    if (_inFlightInboxKeys.contains(key)) return;
+    _inFlightInboxKeys.add(key);
+    _notify();
     try {
       await client.answerQuestion(
         item.sessionId,
@@ -2309,8 +2381,29 @@ class HubController extends ChangeNotifier {
       await _refreshAttention();
       await _refreshRunsAndTranscripts();
     } catch (err) {
+      if (isNotFoundApiError(err)) {
+        _allInboxItems = _allInboxItems
+            .where((entry) => _inboxItemKey(entry) != key)
+            .toList(growable: false);
+        if (!_disposed) {
+          _error = null;
+          _notice = item.isQuestion
+              ? 'This question was already answered or cancelled.'
+              : 'This approval was already resolved or cancelled.';
+          _notify();
+        }
+        await _refreshAttention();
+        await _refreshRunsAndTranscripts();
+      } else {
+        if (!_disposed) {
+          _error = formatApiError(err);
+          _notify();
+        }
+        await _refreshAttention();
+      }
+    } finally {
+      _inFlightInboxKeys.remove(key);
       if (!_disposed) {
-        _error = formatApiError(err);
         _notify();
       }
     }
@@ -2445,7 +2538,8 @@ class HubController extends ChangeNotifier {
         }
         final currentAgent = activeChatAgent;
         if (currentAgent == null || currentAgent.isOrchestrator) {
-          _threads = _workspaceThreads[workspace] ??
+          _threads =
+              _workspaceThreads[workspace] ??
               _threads
                   .where((t) => t.sessionId != sessionId)
                   .toList(growable: false);
@@ -2479,14 +2573,8 @@ class HubController extends ChangeNotifier {
           () => client.fetchProvidersCatalog(),
           null,
         ),
-        _safeFetch<List<HubWorkspace>?>(
-          () => client.listWorkspaces(),
-          null,
-        ),
-        _safeFetch(
-          () => client.listWorkspaceBinaries(ws),
-          _workspaceBinaries,
-        ),
+        _safeFetch<List<HubWorkspace>?>(() => client.listWorkspaces(), null),
+        _safeFetch(() => client.listWorkspaceBinaries(ws), _workspaceBinaries),
       ]);
       if (_disposed || wsEpoch != _workspaceEpoch || ws != _selectedWorkspace) {
         return;
@@ -2703,7 +2791,9 @@ class HubController extends ChangeNotifier {
         defaultTemperature: temperature,
         applyToAgents: applyToAgents,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved default model settings.';
       }
@@ -2729,7 +2819,9 @@ class HubController extends ChangeNotifier {
         maxCostUsd: maxCostUsd,
         costWindow: costWindow,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = maxCostUsd == null
             ? 'Removed spending limit.'
@@ -2752,7 +2844,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.updateWorkspaceHold(ws, held);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notify();
       }
@@ -2768,7 +2862,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.updateWorkspaceAutoCommit(ws, enabled);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notify();
       }
@@ -3007,7 +3103,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final list = await client.fetchActivity(workspace: ws);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _activity = list;
         _notify();
       }
@@ -3079,7 +3177,9 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         dirs: dirs,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Updated workspace folders.';
         _notify();
@@ -3096,6 +3196,10 @@ class HubController extends ChangeNotifier {
 
   Future<Map<String, dynamic>?> generateWorkspaceInstructions({
     String? prompt,
+    String? workerRole,
+    String? existingInstructions,
+    String? provider,
+    String? model,
   }) async {
     final ws = _selectedWorkspace;
     if (ws == null) return null;
@@ -3103,9 +3207,13 @@ class HubController extends ChangeNotifier {
       final res = await client.generateWorkspaceInstructions(
         workspace: ws,
         prompt: prompt,
+        workerRole: workerRole,
+        existingInstructions: existingInstructions,
+        provider: provider,
+        model: model,
       );
       await _refreshCatalogAndEnv();
-      _notice = 'Generated workspace instructions.';
+      _notice = 'Generated instructions.';
       _notify();
       return res;
     } catch (err) {
@@ -3275,7 +3383,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.upsertMcp(workspace: ws, server: server);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved MCP server.';
         _notify();
@@ -3300,7 +3410,9 @@ class HubController extends ChangeNotifier {
         name: name,
         enabled: enabled,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notify();
       }
@@ -3320,7 +3432,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.deleteMcp(workspace: ws, name: name);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Deleted MCP server "$name".';
         _notify();
@@ -3382,7 +3496,9 @@ class HubController extends ChangeNotifier {
         bearerToken: bearerToken,
         envValues: envValues,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved credentials for "$name".';
         _notify();
@@ -3403,7 +3519,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.clearMcpAuth(workspace: ws, name: name);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Cleared auth for "$name".';
         _notify();
@@ -3424,7 +3542,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.reconnectMcp(workspace: ws, name: name);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = name != null && name.trim().isNotEmpty
             ? 'Reconnected MCP server "$name".'
@@ -3450,7 +3570,9 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         tool: tool,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved tool.';
         _notify();
@@ -3475,7 +3597,9 @@ class HubController extends ChangeNotifier {
         id: id,
         enabled: enabled,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notify();
       }
@@ -3495,7 +3619,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.deleteWorkspaceTool(workspace: ws, id: id);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Deleted tool "$id".';
         _notify();
@@ -3519,7 +3645,9 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         subagent: subagent,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved subagent.';
         _notify();
@@ -3544,7 +3672,9 @@ class HubController extends ChangeNotifier {
         id: id,
         enabled: enabled,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notify();
       }
@@ -3567,7 +3697,9 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         id: id,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Deleted subagent "$id".';
         _notify();
@@ -3591,7 +3723,9 @@ class HubController extends ChangeNotifier {
         workspace: ws,
         packId: packId,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Installed connector pack "$packId".';
         _notify();
@@ -3623,7 +3757,9 @@ class HubController extends ChangeNotifier {
         config: config,
         secrets: secrets,
       );
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Saved connector "$id".';
         _notify();
@@ -3658,7 +3794,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.deleteConnector(workspace: ws, id: id);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Deleted connector "$id".';
         _notify();
@@ -3679,7 +3817,9 @@ class HubController extends ChangeNotifier {
     final wsEpoch = _workspaceEpoch;
     try {
       final updated = await client.trustConnector(workspace: ws, id: id);
-      if (!_disposed && wsEpoch == _workspaceEpoch && ws == _selectedWorkspace) {
+      if (!_disposed &&
+          wsEpoch == _workspaceEpoch &&
+          ws == _selectedWorkspace) {
         _catalog = updated;
         _notice = 'Trusted connector "$id".';
         _notify();

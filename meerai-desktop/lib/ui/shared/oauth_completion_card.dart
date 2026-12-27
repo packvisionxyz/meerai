@@ -144,8 +144,7 @@ class _OAuthCompletionCardState extends State<OAuthCompletionCard> {
             maxLines: 2,
             style: AppTypography.monoStyle(12.5, color: colors.mutedForeground),
           ),
-          if (widget.callbackUrl != null &&
-              widget.callbackUrl!.isNotEmpty) ...[
+          if (widget.callbackUrl != null && widget.callbackUrl!.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
               'Callback URL: ${widget.callbackUrl}',

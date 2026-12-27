@@ -250,8 +250,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     final ok = await showConfirmDialog(
       context,
       title: 'Start non-sandboxed playtest?',
-      message:
-          'External preview/playtest runs as a supervised host process inheriting your OS user policy. It is NOT a sandbox.',
+      message: 'External preview/playtest runs as a supervised host process inheriting your OS user policy. It is NOT a sandbox.',
       confirmLabel: 'Launch',
     );
     if (!ok || !mounted) return;
@@ -313,7 +312,9 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     }
     if (_mcpCatalog.isEmpty) {
       try {
-        _mcpCatalog = await client.fetchMcpCatalog(projectId: widget.project.id);
+        _mcpCatalog = await client.fetchMcpCatalog(
+          projectId: widget.project.id,
+        );
       } catch (_) {}
     }
     if (!mounted) return;
@@ -895,7 +896,9 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
               ),
             ),
             TextButton.icon(
-              onPressed: widget.client == null ? null : () => unawaited(_reload()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_reload()),
               icon: const Icon(Icons.refresh, size: 13),
               label: const Text('Refresh'),
             ),
@@ -1535,7 +1538,8 @@ class _WorkerDispatchDialogState extends State<_WorkerDispatchDialog> {
               controller: _mcpCtrl,
               decoration: const InputDecoration(
                 isDense: true,
-                hintText: 'Leave empty for built-in LLM, Three.js & shell tools',
+                hintText:
+                    'Leave empty for built-in LLM, Three.js & shell tools',
               ),
             ),
           ),
@@ -1608,11 +1612,10 @@ class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
     super.initState();
     final eligible = _eligibleWorkers;
     if (eligible.isNotEmpty) {
-      final presets = eligible
-          .map((w) => (w.acpPreset ?? '').trim())
-          .toSet();
-      _acpPreset =
-          presets.length == 1 && presets.first.isNotEmpty ? presets.first : '';
+      final presets = eligible.map((w) => (w.acpPreset ?? '').trim()).toSet();
+      _acpPreset = presets.length == 1 && presets.first.isNotEmpty
+          ? presets.first
+          : '';
     } else {
       _acpPreset = '';
     }
@@ -1680,8 +1683,9 @@ class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
     final colors = AppColors.of(context);
     final eligible = _eligibleWorkers;
     final excluded = _excludedWorkers;
-    final nativeTargets =
-        widget.workers.where(widget.isAcpWorker).toList(growable: false);
+    final nativeTargets = widget.workers
+        .where(widget.isAcpWorker)
+        .toList(growable: false);
 
     return DialogShell(
       title: 'Set ${widget.groupLabel} Backend',
@@ -1747,10 +1751,7 @@ class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
               const SizedBox(height: 6),
               Text(
                 'Stays on MeerAI Native: ${excluded.map((w) => w.label).join(', ')}',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: colors.mutedForeground,
-                ),
+                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
               ),
             ],
           ] else ...[

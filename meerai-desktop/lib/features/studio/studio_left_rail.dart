@@ -51,64 +51,56 @@ const List<StudioNewFileTemplate> studioNewFileTemplates = [
     label: 'New Design Canvas (.design.json)',
     defaultPath: 'assets/design/screen.design.json',
     moduleId: 'design',
-    content:
-        '{\n  "id": "screen",\n  "artboards": [\n    {\n      "id": "main",\n      "name": "Main",\n      "width": 1280,\n      "height": 720,\n      "background": "#0B0F17",\n      "root": {\n        "id": "hero",\n        "kind": "container",\n        "direction": "column",\n        "padding": 24,\n        "children": [\n          {\n            "id": "cta",\n            "kind": "button",\n            "label": "Get Started",\n            "width": 160,\n            "height": 48,\n            "interactive": true,\n            "background": "#2563EB",\n            "foreground": "#FFFFFF"\n          }\n        ]\n      }\n    }\n  ]\n}\n',
+    content: '{\n  "id": "screen",\n  "artboards": [\n    {\n      "id": "main",\n      "name": "Main",\n      "width": 1280,\n      "height": 720,\n      "background": "#0B0F17",\n      "root": {\n        "id": "hero",\n        "kind": "container",\n        "direction": "column",\n        "padding": 24,\n        "children": [\n          {\n            "id": "cta",\n            "kind": "button",\n            "label": "Get Started",\n            "width": 160,\n            "height": 48,\n            "interactive": true,\n            "background": "#2563EB",\n            "foreground": "#FFFFFF"\n          }\n        ]\n      }\n    }\n  ]\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'tokens',
     label: 'New Design Tokens (.tokens.json)',
     defaultPath: 'assets/design/palette.tokens.json',
     moduleId: 'design',
-    content:
-        '{\n  "color": {\n    "\$type": "color",\n    "bg": { "\$value": "#0B0F17" },\n    "surface": { "\$value": "#121216" },\n    "accent": { "\$value": "#2563EB" },\n    "fg": { "\$value": "#F5F5F7" }\n  }\n}\n',
+    content: '{\n  "color": {\n    "\$type": "color",\n    "bg": { "\$value": "#0B0F17" },\n    "surface": { "\$value": "#121216" },\n    "accent": { "\$value": "#2563EB" },\n    "fg": { "\$value": "#F5F5F7" }\n  }\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'daw',
     label: 'New Audio Mix (.daw.json)',
     defaultPath: 'assets/audio/mix.daw.json',
     moduleId: 'audio',
-    content:
-        '{\n  "id": "mix",\n  "sample_rate": 48000,\n  "duration_ms": 1000,\n  "tracks": [\n    {\n      "id": "lead",\n      "name": "Synth Lead",\n      "gain_db": 0.0,\n      "pan": 0.0,\n      "dsp_nodes": [\n        { "type": "sine_synth", "freq_hz": 440.0, "amplitude": 0.4 }\n      ],\n      "clips": []\n    }\n  ]\n}\n',
+    content: '{\n  "id": "mix",\n  "sample_rate": 48000,\n  "duration_ms": 1000,\n  "tracks": [\n    {\n      "id": "lead",\n      "name": "Synth Lead",\n      "gain_db": 0.0,\n      "pan": 0.0,\n      "dsp_nodes": [\n        { "type": "sine_synth", "freq_hz": 440.0, "amplitude": 0.4 }\n      ],\n      "clips": []\n    }\n  ]\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'timeline',
     label: 'New Video Timeline (.timeline.json)',
     defaultPath: 'assets/video/sequence.timeline.json',
     moduleId: 'video',
-    content:
-        '{\n  "id": "sequence",\n  "fps": 30,\n  "duration_ms": 5000,\n  "tracks": [\n    {\n      "id": "v1",\n      "kind": "video",\n      "name": "Main",\n      "clips": []\n    }\n  ]\n}\n',
+    content: '{\n  "id": "sequence",\n  "fps": 30,\n  "duration_ms": 5000,\n  "tracks": [\n    {\n      "id": "v1",\n      "kind": "video",\n      "name": "Main",\n      "clips": []\n    }\n  ]\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'prompt',
     label: 'New Prompt Spec (.prompt.yaml)',
     defaultPath: 'prompts/triage.prompt.yaml',
     moduleId: 'dev',
-    content:
-        'id: triage\nsystem: "You are a concise assistant."\nuser: "Summarize: {{input}}"\nvariables:\n  - name: input\n    required: true\n',
+    content: 'id: triage\nsystem: "You are a concise assistant."\nuser: "Summarize: {{input}}"\nvariables:\n  - name: input\n    required: true\n',
   ),
   StudioNewFileTemplate(
     id: 'eval',
     label: 'New Eval Suite (.eval.json)',
     defaultPath: 'evals/smoke.eval.json',
     moduleId: 'dev',
-    content:
-        '{\n  "id": "smoke",\n  "tests": [\n    {\n      "id": "no-leak",\n      "prompt": "Check secret handling",\n      "assertions": [{ "type": "not_contains", "value": "sk-" }]\n    }\n  ]\n}\n',
+    content: '{\n  "id": "smoke",\n  "tests": [\n    {\n      "id": "no-leak",\n      "prompt": "Check secret handling",\n      "assertions": [{ "type": "not_contains", "value": "sk-" }]\n    }\n  ]\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'a2a',
     label: 'New Agent Card (.agent-card.json)',
     defaultPath: 'agents/helper.agent-card.json',
     moduleId: 'dev',
-    content:
-        '{\n  "name": "Studio Helper",\n  "url": "https://example.com/a2a",\n  "version": "1.0.0",\n  "skills": [{ "id": "search", "name": "Search" }]\n}\n',
+    content: '{\n  "name": "Studio Helper",\n  "url": "https://example.com/a2a",\n  "version": "1.0.0",\n  "skills": [{ "id": "search", "name": "Search" }]\n}\n',
   ),
   StudioNewFileTemplate(
     id: 'atlas',
     label: 'New Texture Atlas (.atlas)',
     defaultPath: 'assets/sprites/sheet.atlas',
     moduleId: 'game',
-    content:
-        'sheet.png\nsize: 256, 256\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n\nidle\n  bounds: 0, 0, 64, 64\n  offsets: 0, 0, 64, 64\n  rotate: 0\n',
+    content: 'sheet.png\nsize: 256, 256\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n\nidle\n  bounds: 0, 0, 64, 64\n  offsets: 0, 0, 64, 64\n  rotate: 0\n',
   ),
 ];
 
@@ -203,16 +195,14 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
     final title = studioDisplayTitleForThread(thread, scope);
     final summaryStatus = isWorking
         ? RailSessionStatus.working
-        : (hasAttention
-            ? RailSessionStatus.attention
-            : RailSessionStatus.idle);
+        : (hasAttention ? RailSessionStatus.attention : RailSessionStatus.idle);
     final statusDetail = isWorking
         ? 'Working'
         : (thread.status == 'waiting_approval'
-            ? 'Waiting for approval'
-            : (thread.status == 'waiting_question'
-                ? 'Waiting for answer'
-                : 'Idle'));
+              ? 'Waiting for approval'
+              : (thread.status == 'waiting_question'
+                    ? 'Waiting for answer'
+                    : 'Idle'));
     final scopeLabel = switch (scope) {
       'board' => 'Board',
       'changes' => 'Git Changes',
@@ -376,10 +366,10 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                       _ProjectRow(
                         project: item,
                         selected: item.id == current?.id,
-                        onTap: () => unawaited(
-                          controller.selectProject(item.id),
-                        ),
-                        onOpenFolder: () => widget.onRevealFolder(item.rootPath),
+                        onTap: () =>
+                            unawaited(controller.selectProject(item.id)),
+                        onOpenFolder: () =>
+                            widget.onRevealFolder(item.rootPath),
                         onRename: () => widget.onRenameProject(item),
                         onCopyPath: () {
                           Clipboard.setData(ClipboardData(text: item.rootPath));
@@ -426,7 +416,9 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                             }
                           }
                         } else if (choice.startsWith('tool:')) {
-                          controller.selectTab(choice.substring('tool:'.length));
+                          controller.selectTab(
+                            choice.substring('tool:'.length),
+                          );
                         }
                       },
                       items: [
@@ -515,9 +507,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                           ClipboardData(text: current.rootPath),
                         );
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Copied project path.'),
-                          ),
+                          const SnackBar(content: Text('Copied project path.')),
                         );
                       },
                       child: SizedBox(
@@ -536,9 +526,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                       tooltip: 'Reindex project assets',
                       onTap: controller.reindexing
                           ? null
-                          : () => unawaited(
-                              controller.reindexActiveProject(),
-                            ),
+                          : () => unawaited(controller.reindexActiveProject()),
                       child: SizedBox(
                         width: 22,
                         height: 22,
@@ -565,16 +553,14 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         (
                           scope: 'chat',
                           title: 'Chat',
-                          tooltip:
-                              'Talk to Director, Product Manager, Critic QA, or specialist workers',
+                          tooltip: 'Talk to Director, Product Manager, Critic QA, or specialist workers',
                           icon: Icons.chat_bubble_outline,
                           key: Key('studio-nav-threads'),
                         ),
                         (
                           scope: 'board',
                           title: 'Board',
-                          tooltip:
-                              'Scope milestones and Change Requests with Product Manager',
+                          tooltip: 'Scope milestones and Change Requests with Product Manager',
                           icon: Icons.view_kanban_outlined,
                           key: Key('studio-nav-board'),
                         ),
@@ -601,7 +587,8 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                           final expanded = _expandedScopes.contains(scopeKey);
                           final hasVisibleSelectedChild =
                               (expanded ? scopedThreads : visibleThreads).any(
-                                (thread) => _isThreadSelected(nav.scope, thread),
+                                (thread) =>
+                                    _isThreadSelected(nav.scope, thread),
                               );
                           final hasActiveHidden = overflowThreads.any(
                             (thread) =>
@@ -628,8 +615,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                                   tooltip: 'New ${nav.title} session',
                                   onTap: controller.client == null
                                       ? null
-                                      : () =>
-                                            widget.onCreateSession(nav.scope),
+                                      : () => widget.onCreateSession(nav.scope),
                                   child: SizedBox(
                                     width: 22,
                                     height: 22,
@@ -669,8 +655,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                           ];
                         }(),
                       Tooltip(
-                        message:
-                            'Constitution, team roles, models, MCPs, budgets, and modules',
+                        message: 'Constitution, team roles, models, MCPs, budgets, and modules',
                         child: RailRow(
                           key: const Key('studio-project-settings-btn'),
                           title: 'Project Settings',
@@ -712,25 +697,23 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         searchController: widget.assetSearchController,
                       )
                     : (current.rootPath.trim().isNotEmpty &&
-                              Directory(current.rootPath).existsSync())
-                          ? WorkspaceFilesPanel(
-                              key: ValueKey('studio-rail-files-${current.id}'),
-                              workspaceRoot: current.rootPath,
-                              displayMode: WorkspaceFilesDisplayMode.treeOnly,
-                              enableAssetBundles: true,
-                              gitChanges: widget.gitChanges,
-                              selectedFilePath: controller.activeTab == 'files'
-                                  ? controller.activeFilePath
-                                  : null,
-                              onFileSelected: (relPath) => unawaited(
-                                controller.openFilePreview(relPath),
-                              ),
-                              onOpenInDiff: (_) =>
-                                  controller.selectTab('changes'),
-                              ideLauncher: widget.ideLauncher,
-                              fileOps: widget.fileOps,
-                            )
-                          : StudioFileTreeSection(controller: controller),
+                          Directory(current.rootPath).existsSync())
+                    ? WorkspaceFilesPanel(
+                        key: ValueKey('studio-rail-files-${current.id}'),
+                        workspaceRoot: current.rootPath,
+                        displayMode: WorkspaceFilesDisplayMode.treeOnly,
+                        enableAssetBundles: true,
+                        gitChanges: widget.gitChanges,
+                        selectedFilePath: controller.activeTab == 'files'
+                            ? controller.activeFilePath
+                            : null,
+                        onFileSelected: (relPath) =>
+                            unawaited(controller.openFilePreview(relPath)),
+                        onOpenInDiff: (_) => controller.selectTab('changes'),
+                        ideLauncher: widget.ideLauncher,
+                        fileOps: widget.fileOps,
+                      )
+                    : StudioFileTreeSection(controller: controller),
               ),
             ] else
               const Spacer(),
@@ -950,7 +933,8 @@ class _AssetTreeSectionState extends State<_AssetTreeSection> {
   }) {
     final active =
         (controller.activeTab == 'files' &&
-            controller.activeFilePath == normalizeStudioRelPath(asset.relPath)) ||
+            controller.activeFilePath ==
+                normalizeStudioRelPath(asset.relPath)) ||
         (controller.activeTab == 'asset_preview' &&
             controller.activeAssetId == asset.id);
     final hasWarning = asset.parseState != 'ok';
@@ -1411,10 +1395,7 @@ class StudioFileTreeSection extends StatelessWidget {
                   padding: const EdgeInsets.all(10),
                   child: Text(
                     controller.dirError!,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: colors.destructive,
-                    ),
+                    style: TextStyle(fontSize: 12.5, color: colors.destructive),
                   ),
                 )
               : ListView(

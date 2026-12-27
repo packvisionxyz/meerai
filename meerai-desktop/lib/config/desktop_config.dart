@@ -119,8 +119,9 @@ class CloudflaredPluginConfig {
       enabled: enabled ?? this.enabled,
       runMode: runMode ?? this.runMode,
       binaryPath: clearBinaryPath ? null : (binaryPath ?? this.binaryPath),
-      configFilePath:
-          clearConfigFilePath ? null : (configFilePath ?? this.configFilePath),
+      configFilePath: clearConfigFilePath
+          ? null
+          : (configFilePath ?? this.configFilePath),
       tunnelName: clearTunnelName ? null : (tunnelName ?? this.tunnelName),
       autoStartWithDaemon: autoStartWithDaemon ?? this.autoStartWithDaemon,
     );
@@ -166,13 +167,13 @@ class CloudflaredPluginConfig {
 
   @override
   int get hashCode => Object.hash(
-        enabled,
-        runMode,
-        binaryPath,
-        configFilePath,
-        tunnelName,
-        autoStartWithDaemon,
-      );
+    enabled,
+    runMode,
+    binaryPath,
+    configFilePath,
+    tunnelName,
+    autoStartWithDaemon,
+  );
 }
 
 class DesktopConfig {
@@ -187,6 +188,7 @@ class DesktopConfig {
     this.cloudflared = const CloudflaredPluginConfig(),
     this.sessionOrder = const <String, List<String>>{},
     this.hiddenWorkspaces = const <String>[],
+    this.paneWidths = const <String, double>{},
   });
 
   final DesktopThemeMode themeMode;
@@ -199,6 +201,7 @@ class DesktopConfig {
   final CloudflaredPluginConfig cloudflared;
   final Map<String, List<String>> sessionOrder;
   final List<String> hiddenWorkspaces;
+  final Map<String, double> paneWidths;
 
   bool isPluginEnabled(DesktopPluginId id) {
     switch (id) {
@@ -227,13 +230,15 @@ class DesktopConfig {
     CloudflaredPluginConfig? cloudflared,
     Map<String, List<String>>? sessionOrder,
     List<String>? hiddenWorkspaces,
+    Map<String, double>? paneWidths,
   }) {
     return DesktopConfig(
       themeMode: themeMode ?? this.themeMode,
       activeMode: activeMode ?? this.activeMode,
       windowWidth: clearWindowBounds ? null : (windowWidth ?? this.windowWidth),
-      windowHeight:
-          clearWindowBounds ? null : (windowHeight ?? this.windowHeight),
+      windowHeight: clearWindowBounds
+          ? null
+          : (windowHeight ?? this.windowHeight),
       windowX: clearWindowBounds ? null : (windowX ?? this.windowX),
       windowY: clearWindowBounds ? null : (windowY ?? this.windowY),
       remoteServerUrl: clearRemoteServerUrl
@@ -242,6 +247,7 @@ class DesktopConfig {
       cloudflared: cloudflared ?? this.cloudflared,
       sessionOrder: sessionOrder ?? this.sessionOrder,
       hiddenWorkspaces: hiddenWorkspaces ?? this.hiddenWorkspaces,
+      paneWidths: paneWidths ?? this.paneWidths,
     );
   }
 
@@ -277,6 +283,7 @@ class DesktopConfig {
     final orderNode = doc['session_order'];
     final sessionOrder = _parseSessionOrder(orderNode);
     final hiddenWorkspaces = _parseStringList(doc['hidden_workspaces']);
+    final paneWidths = _parsePaneWidths(doc['pane_widths']);
     return DesktopConfig(
       themeMode: themeMode,
       activeMode: activeMode,
@@ -288,6 +295,7 @@ class DesktopConfig {
       cloudflared: cloudflared,
       sessionOrder: sessionOrder,
       hiddenWorkspaces: hiddenWorkspaces,
+      paneWidths: paneWidths,
     );
   }
 
@@ -314,10 +322,9 @@ class DesktopConfig {
     for (final line in cloudflared.toYamlLines()) {
       buf.writeln(line);
     }
-    final nonEmptyOrderKeys = sessionOrder.keys
-        .where((key) => sessionOrder[key]!.isNotEmpty)
-        .toList()
-      ..sort();
+    final nonEmptyOrderKeys =
+        sessionOrder.keys.where((key) => sessionOrder[key]!.isNotEmpty).toList()
+          ..sort();
     if (nonEmptyOrderKeys.isNotEmpty) {
       buf.writeln('session_order:');
       for (final key in nonEmptyOrderKeys) {
@@ -331,6 +338,21 @@ class DesktopConfig {
       buf.writeln('hidden_workspaces:');
       for (final path in hiddenWorkspaces) {
         buf.writeln('  - ${jsonEncode(path)}');
+      }
+    }
+    final paneKeys = paneWidths.keys.toList()..sort();
+    final validPaneKeys = paneKeys
+        .where((k) => paneWidths[k]!.isFinite && paneWidths[k]! > 0)
+        .toList();
+    if (validPaneKeys.isNotEmpty) {
+      buf.writeln('pane_widths:');
+      for (final key in validPaneKeys) {
+        final v = paneWidths[key]!;
+        final rounded = (v * 10).roundToDouble() / 10.0;
+        final formatted = rounded == rounded.roundToDouble()
+            ? rounded.round().toString()
+            : rounded.toStringAsFixed(1);
+        buf.writeln('  ${jsonEncode(key)}: $formatted');
       }
     }
     return buf.toString();
@@ -349,22 +371,24 @@ class DesktopConfig {
         other.remoteServerUrl == remoteServerUrl &&
         other.cloudflared == cloudflared &&
         _sessionOrderEquals(other.sessionOrder, sessionOrder) &&
-        _stringListEquals(other.hiddenWorkspaces, hiddenWorkspaces);
+        _stringListEquals(other.hiddenWorkspaces, hiddenWorkspaces) &&
+        _paneWidthsEquals(other.paneWidths, paneWidths);
   }
 
   @override
   int get hashCode => Object.hash(
-        themeMode,
-        activeMode,
-        windowWidth,
-        windowHeight,
-        windowX,
-        windowY,
-        remoteServerUrl,
-        cloudflared,
-        _sessionOrderHash(sessionOrder),
-        Object.hashAll(hiddenWorkspaces),
-      );
+    themeMode,
+    activeMode,
+    windowWidth,
+    windowHeight,
+    windowX,
+    windowY,
+    remoteServerUrl,
+    cloudflared,
+    _sessionOrderHash(sessionOrder),
+    Object.hashAll(hiddenWorkspaces),
+    _paneWidthsHash(paneWidths),
+  );
 }
 
 class DesktopConfigRepository {
@@ -529,4 +553,33 @@ bool _stringListEquals(List<String> a, List<String> b) {
     if (a[i] != b[i]) return false;
   }
   return true;
+}
+
+Map<String, double> _parsePaneWidths(Object? raw) {
+  if (raw is! YamlMap) return const <String, double>{};
+  final result = <String, double>{};
+  for (final entry in raw.entries) {
+    final key = entry.key?.toString().trim() ?? '';
+    final value = _asDouble(entry.value);
+    if (key.isEmpty || value == null || !value.isFinite || value <= 0) {
+      continue;
+    }
+    result[key] = value;
+  }
+  return Map<String, double>.unmodifiable(result);
+}
+
+bool _paneWidthsEquals(Map<String, double> a, Map<String, double> b) {
+  if (a.length != b.length) return false;
+  for (final entry in a.entries) {
+    if (b[entry.key] != entry.value) return false;
+  }
+  return true;
+}
+
+int _paneWidthsHash(Map<String, double> widths) {
+  final keys = widths.keys.toList()..sort();
+  return Object.hashAll([
+    for (final key in keys) Object.hash(key, widths[key]),
+  ]);
 }

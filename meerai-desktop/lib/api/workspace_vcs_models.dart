@@ -189,15 +189,26 @@ class WorkspaceChangesAdapter {
     required this.listChanges,
     required this.getFileDiff,
     required this.stageFile,
+    this.revertFile,
+    this.stageAll,
   });
 
   final Future<WorkspaceGitChangesInfo> Function() listChanges;
   final Future<WorkspaceGitFileDiffInfo> Function({
     required String path,
     String status,
-  }) getFileDiff;
+  })
+  getFileDiff;
   final Future<void> Function({required String path, required bool staged})
   stageFile;
+  final Future<void> Function({
+    required String path,
+    String status,
+    bool staged,
+    bool unstaged,
+  })?
+  revertFile;
+  final Future<void> Function()? stageAll;
 }
 
 class WorkspaceDocProposalAdapter {
@@ -210,5 +221,6 @@ class WorkspaceDocProposalAdapter {
   final Future<WorkspaceDocApplyResultInfo> Function({
     required String content,
     String? baseSha256,
-  }) apply;
+  })
+  apply;
 }

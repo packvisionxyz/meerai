@@ -137,15 +137,7 @@ class HubChatCanvas extends StatelessWidget {
           ],
         ],
       ),
-      trailing: [
-        HeaderIconButton(
-          key: const Key('hub-header-inspector-btn'),
-          tooltip: drawerOpen ? 'Hide right sidebar' : 'Open right sidebar',
-          icon: Icons.view_sidebar_outlined,
-          iconColor: drawerOpen ? colors.foreground : null,
-          onPressed: actions.onToggleDrawer,
-        ),
-      ],
+      trailing: const [],
     );
   }
 
@@ -239,8 +231,7 @@ class HubChatCanvas extends StatelessWidget {
           : EmptyState(
               icon: Icons.hub_outlined,
               title: 'Welcome to Meerai Hub',
-              description:
-                  'Create a workspace to chat with an Assistant that organizes tasks, helpers, and routines for you.',
+              description: 'Create a workspace to chat with an Assistant that organizes tasks, helpers, and routines for you.',
               actions: [
                 FilledButton.icon(
                   key: const Key('hub-empty-create-workspace'),

@@ -3,10 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 class MeeraiPaths {
-  const MeeraiPaths({
-    required this.configDir,
-    required this.dataDir,
-  });
+  const MeeraiPaths({required this.configDir, required this.dataDir});
 
   final String configDir;
   final String dataDir;
@@ -27,15 +24,15 @@ class MeeraiPaths {
     final configDir = xdgConfig != null
         ? p.join(xdgConfig, 'meerai')
         : (home != null
-            ? p.join(home, '.config', 'meerai')
-            : p.join('.config', 'meerai'));
+              ? p.join(home, '.config', 'meerai')
+              : p.join('.config', 'meerai'));
 
     final xdgData = _nonEmpty(source['XDG_DATA_HOME']);
     final dataDir = xdgData != null
         ? p.join(xdgData, 'meerai')
         : (home != null
-            ? p.join(home, '.local', 'share', 'meerai')
-            : p.join('.local', 'share', 'meerai'));
+              ? p.join(home, '.local', 'share', 'meerai')
+              : p.join('.local', 'share', 'meerai'));
 
     return MeeraiPaths(configDir: configDir, dataDir: dataDir);
   }

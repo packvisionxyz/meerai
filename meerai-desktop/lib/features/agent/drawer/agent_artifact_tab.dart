@@ -143,33 +143,32 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
       _loadSelectedContent();
     }
     unawaited(
-      discoverWorkspaceArtifactsAsync(
-        root,
-        changes,
-        sessionId: sessionId,
-      ).then((discovered) {
-        if (!mounted || seq != _refreshSeq) return;
-        if (preferred != null &&
-            preferred.isNotEmpty &&
-            !belongsToOtherSessionArtifact(preferred, sessionId) &&
-            !discovered.contains(preferred)) {
-          discovered.insert(0, preferred);
-        }
-        String? nextSelected;
-        if (preferred != null && discovered.contains(preferred)) {
-          nextSelected = preferred;
-        } else if (_selectedPath != null && discovered.contains(_selectedPath)) {
-          nextSelected = _selectedPath;
-        } else if (discovered.isNotEmpty) {
-          nextSelected = discovered.first;
-        }
-        setState(() {
-          _artifacts = discovered;
-          _selectedPath = nextSelected;
-          _editingCommentId = null;
-          _loadSelectedContent();
-        });
-      }),
+      discoverWorkspaceArtifactsAsync(root, changes, sessionId: sessionId).then(
+        (discovered) {
+          if (!mounted || seq != _refreshSeq) return;
+          if (preferred != null &&
+              preferred.isNotEmpty &&
+              !belongsToOtherSessionArtifact(preferred, sessionId) &&
+              !discovered.contains(preferred)) {
+            discovered.insert(0, preferred);
+          }
+          String? nextSelected;
+          if (preferred != null && discovered.contains(preferred)) {
+            nextSelected = preferred;
+          } else if (_selectedPath != null &&
+              discovered.contains(_selectedPath)) {
+            nextSelected = _selectedPath;
+          } else if (discovered.isNotEmpty) {
+            nextSelected = discovered.first;
+          }
+          setState(() {
+            _artifacts = discovered;
+            _selectedPath = nextSelected;
+            _editingCommentId = null;
+            _loadSelectedContent();
+          });
+        },
+      ),
     );
   }
 
@@ -197,7 +196,8 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
         _loadError = 'Artifact path is outside the workspace root or invalid.';
       }
       _headings = _extractHeadings(_content);
-      if (_selectedSection.isNotEmpty && !_headings.contains(_selectedSection)) {
+      if (_selectedSection.isNotEmpty &&
+          !_headings.contains(_selectedSection)) {
         _selectedSection = '';
       }
       return;
@@ -212,8 +212,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
       final file = File(safePath);
       if (await file.exists()) {
         loaded = await file.readAsString();
-      } else if (widget.fallbackContent != null &&
-          path == widget.initialPath) {
+      } else if (widget.fallbackContent != null && path == widget.initialPath) {
         loaded = widget.fallbackContent!;
       } else {
         err = 'Artifact file not found on disk: $path';
@@ -230,7 +229,8 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
       _content = loaded;
       _loadError = err;
       _headings = _extractHeadings(loaded);
-      if (_selectedSection.isNotEmpty && !_headings.contains(_selectedSection)) {
+      if (_selectedSection.isNotEmpty &&
+          !_headings.contains(_selectedSection)) {
         _selectedSection = '';
       }
     });
@@ -263,9 +263,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
     for (final line in markdown.split('\n')) {
       final trimmed = line.trim();
       if (trimmed.isNotEmpty) {
-        return trimmed.length > 120
-            ? '${trimmed.substring(0, 120)}…'
-            : trimmed;
+        return trimmed.length > 120 ? '${trimmed.substring(0, 120)}…' : trimmed;
       }
     }
     return '';
@@ -390,7 +388,10 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
     }
   }
 
-  Future<void> _requestChanges(String path, List<ArtifactComment> comments) async {
+  Future<void> _requestChanges(
+    String path,
+    List<ArtifactComment> comments,
+  ) async {
     final unresolvedCount = comments.where((c) => !c.resolved).length;
     if (unresolvedCount > 0) {
       await _sendComments(path);
@@ -605,8 +606,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                     ? const SidebarEmptyState(
                         icon: Icons.article_outlined,
                         title: 'No artifacts found',
-                        description:
-                            'Session artifacts live in .meerai/artifacts/<session-id>/. Open a changed .md file from Changes to review it here.',
+                        description: 'Session artifacts live in .meerai/artifacts/<session-id>/. Open a changed .md file from Changes to review it here.',
                       )
                     : ListView(
                         padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
@@ -639,8 +639,9 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                 : _content.trim().isEmpty
                                 ? Text(
                                     'This artifact is empty.',
-                                    style:
-                                        Theme.of(context).textTheme.bodySmall,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
                                   )
                                 : MarkdownView(
                                     source: _content,
@@ -866,7 +867,9 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                   OutlinedButton.icon(
                     key: const Key('artifact-send-comments-button'),
                     style: AppButtonStyles.compactOutlined(context),
-                    onPressed: _busy ? null : () => unawaited(_sendComments(path)),
+                    onPressed: _busy
+                        ? null
+                        : () => unawaited(_sendComments(path)),
                     icon: const Icon(Icons.send_outlined, size: 12.5),
                     label: Text('Send ($unresolvedCount)'),
                   ),
@@ -930,10 +933,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  _pendingQuote.replaceAll(
-                                    RegExp(r'\s+'),
-                                    ' ',
-                                  ),
+                                  _pendingQuote.replaceAll(RegExp(r'\s+'), ' '),
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -947,8 +947,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                           ),
                           IconButton(
                             tooltip: 'Switch to whole document comment',
-                            onPressed: () =>
-                                setState(() => _pendingQuote = ''),
+                            onPressed: () => setState(() => _pendingQuote = ''),
                             icon: Icon(
                               Icons.close,
                               size: 13.5,
@@ -977,10 +976,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                           label: 'Whole document',
                         ),
                         for (final heading in _headings)
-                          SelectOption<String>(
-                            value: heading,
-                            label: heading,
-                          ),
+                          SelectOption<String>(value: heading, label: heading),
                       ],
                       onChanged: (next) {
                         if (next != null) {
@@ -1007,7 +1003,10 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                       focusNode: _commentFocusNode,
                       minLines: 2,
                       maxLines: 4,
-                      style: TextStyle(fontSize: 13.5, color: colors.foreground),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        color: colors.foreground,
+                      ),
                       decoration: InputDecoration(
                         hintText: _pendingQuote.isNotEmpty
                             ? 'Comment on selected text… (⌘/Ctrl+Enter)'
@@ -1126,7 +1125,9 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 const Spacer(),
                 IconButton(
                   key: Key('resolve-artifact-comment-${comment.id}'),
-                  tooltip: comment.resolved ? 'Reopen comment' : 'Resolve comment',
+                  tooltip: comment.resolved
+                      ? 'Reopen comment'
+                      : 'Resolve comment',
                   onPressed: () => widget.controller
                       .toggleArtifactCommentResolved(path, comment.id),
                   icon: Icon(
@@ -1242,8 +1243,9 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 style: TextStyle(
                   fontSize: 13.5,
                   height: 1.45,
-                  decoration:
-                      comment.resolved ? TextDecoration.lineThrough : null,
+                  decoration: comment.resolved
+                      ? TextDecoration.lineThrough
+                      : null,
                   color: colors.foreground,
                 ),
               ),
@@ -1253,4 +1255,3 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
     );
   }
 }
-

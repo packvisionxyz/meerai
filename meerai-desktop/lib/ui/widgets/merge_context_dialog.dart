@@ -55,8 +55,7 @@ class _MergeContextDialog extends StatefulWidget {
   final Key confirmKey;
 
   @override
-  State<_MergeContextDialog> createState() =>
-      _MergeContextDialogState();
+  State<_MergeContextDialog> createState() => _MergeContextDialogState();
 }
 
 class _MergeContextDialogState extends State<_MergeContextDialog> {

@@ -18,11 +18,12 @@ import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/shells.dart';
 import '../../ui/widgets/stat_strip.dart';
 import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/tap_surface.dart';
 import 'hub_controller.dart';
 import 'hub_dialogs.dart';
 import 'hub_inline_cards.dart';
 
-class HubTeamTab extends StatelessWidget {
+class HubTeamTab extends StatefulWidget {
   const HubTeamTab({
     super.key,
     required this.controller,
@@ -37,26 +38,251 @@ class HubTeamTab extends StatelessWidget {
   final bool embedded;
 
   @override
+  State<HubTeamTab> createState() => _HubTeamTabState();
+}
+
+class _HubTeamTabState extends State<HubTeamTab> {
+  bool _showStoppedWorkers = false;
+  bool _clearingStopped = false;
+
+  String _shortId(String id) {
+    final cleaned = id.trim();
+    if (cleaned.length <= 6) return cleaned;
+    return cleaned.substring(cleaned.length - 6);
+  }
+
+  Future<void> _clearAllStopped(List<HubAgent> stoppedWorkers) async {
+    if (_clearingStopped || stoppedWorkers.isEmpty) return;
+    final ok = await showConfirmDialog(
+      context,
+      title: 'Clear all stopped workers?',
+      message:
+          'Delete ${stoppedWorkers.length} stopped ${stoppedWorkers.length == 1 ? "worker" : "workers"} and their saved sessions?',
+      confirmLabel: 'Clear all',
+    );
+    if (!ok || !mounted) return;
+    setState(() => _clearingStopped = true);
+    try {
+      for (final w in stoppedWorkers) {
+        await widget.controller.deleteAgent(w.id);
+      }
+      if (mounted) {
+        setState(() => _showStoppedWorkers = false);
+      }
+    } finally {
+      if (mounted) setState(() => _clearingStopped = false);
+    }
+  }
+
+  Widget _buildWorkerRow(
+    BuildContext context,
+    AppColors colors,
+    List<HubAgent> group,
+    HubAgent w,
+  ) {
+    final controller = widget.controller;
+    final (statusLabel, tone, pulse) = friendlyWorkerStatus(
+      w.isTerminated ? 'terminated' : w.state,
+    );
+    final hasParked = group.any(
+      (item) => !item.isTerminated && item.state.toLowerCase() == 'parked',
+    );
+    final hasActive = group.any((item) => !item.isTerminated);
+    final badgeWidth = hasParked ? 124.0 : 92.0;
+    final actionsWidth = hasActive ? 198.0 : 136.0;
+    final infoColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              w.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            Text(
+              '#${_shortId(w.id)}',
+              style: AppTypography.monoStyle(
+                11.5,
+                color: colors.mutedForeground,
+              ),
+            ),
+            StatusBadge(
+              label: friendlyWorkerRole(w.workerType),
+              tone: AppTone.neutral,
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '${w.provider ?? "default"} / ${w.model ?? "default"}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+    final actionButtons = w.isTerminated
+        ? <Widget>[
+            OutlinedButton(
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: () => widget.onOpenChat(w.id),
+              child: const Text('History'),
+            ),
+            const SizedBox(width: 6),
+            OutlinedButton(
+              style: AppButtonStyles.compactDestructive(context),
+              onPressed: () async {
+                final ok = await showConfirmDialog(
+                  context,
+                  title: 'Delete stopped worker?',
+                  message: 'Delete "${w.name}" and its saved sessions?',
+                  confirmLabel: 'Delete',
+                );
+                if (ok) {
+                  await controller.deleteAgent(w.id);
+                }
+              },
+              child: const Text('Delete'),
+            ),
+          ]
+        : <Widget>[
+            OutlinedButton(
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: () => widget.onOpenChat(w.id),
+              child: const Text('Chat'),
+            ),
+            const SizedBox(width: 6),
+            if (w.state == 'paused')
+              OutlinedButton(
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: () => controller.resumeAgent(w.id),
+                child: const Text('Resume'),
+              )
+            else
+              OutlinedButton(
+                style: AppButtonStyles.compactOutlined(context),
+                onPressed: () => controller.pauseAgent(w.id),
+                child: const Text('Pause'),
+              ),
+            const SizedBox(width: 6),
+            OutlinedButton(
+              style: AppButtonStyles.compactDestructive(context),
+              onPressed: () async {
+                final ok = await showConfirmDialog(
+                  context,
+                  title: 'Stop worker?',
+                  message: 'Stop "${w.name}" and end active tasks?',
+                  confirmLabel: 'Stop',
+                );
+                if (ok) {
+                  await controller.terminateWorker(w.id);
+                }
+              },
+              child: const Text('Stop'),
+            ),
+          ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < 560) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                infoColumn,
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    StatusBadge(label: statusLabel, tone: tone, pulse: pulse),
+                    const Spacer(),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: actionButtons,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(child: infoColumn),
+              const SizedBox(width: AppSpacing.md),
+              SizedBox(
+                width: badgeWidth,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: StatusBadge(
+                    label: statusLabel,
+                    tone: tone,
+                    pulse: pulse,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              SizedBox(
+                width: actionsWidth,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: actionButtons,
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final controller = widget.controller;
+    final onOpenChat = widget.onOpenChat;
+    final onOpenKnowledgeScope = widget.onOpenKnowledgeScope;
+    final embedded = widget.embedded;
     final orch = controller.orchestrator;
     final workerTypes = controller.workerTypes;
     final workers = controller.workers;
+    final liveWorkers = workers
+        .where((w) => !w.isTerminated)
+        .toList(growable: false);
+    final stoppedWorkers = workers
+        .where((w) => w.isTerminated)
+        .toList(growable: false);
 
     final activeWorkers = controller.activeWorkers.length;
 
     final sections = <Widget>[
       if (embedded) ...[
         SettingsPageHeader(
-          title: 'Team & Helpers',
+          title: 'Team & Roles',
           subtitle:
-              '${workers.length} helpers · $activeWorkers working · ${workerTypes.length} roles',
+              '${liveWorkers.length} live · $activeWorkers working · ${stoppedWorkers.length} stopped · ${workerTypes.length} roles',
         ),
         const SizedBox(height: 20),
       ] else ...[
         StatStrip(
           items: [
-            StatItem(label: 'Helpers', value: '${workers.length}'),
+            StatItem(label: 'Live workers', value: '${liveWorkers.length}'),
             StatItem(
               label: 'Working',
               value: '$activeWorkers',
@@ -137,14 +363,14 @@ class HubTeamTab extends StatelessWidget {
         ],
       ),
       const SizedBox(height: 20),
-      if (workers.isEmpty)
+      if (liveWorkers.isEmpty)
         SettingsGroup(
-          title: 'Active & Recent Helpers (0)',
+          title: 'Active Workers (0)',
           children: [
             Padding(
               padding: const EdgeInsets.all(16),
               child: Text(
-                'No helpers have been called yet.',
+                'No active workers running. Assistant spawns workers from Worker Roles as needed.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ),
@@ -152,274 +378,300 @@ class HubTeamTab extends StatelessWidget {
         )
       else
         SettingsGroup(
-          title: 'Active & Recent Helpers (${workers.length})',
+          title: 'Active Workers (${liveWorkers.length})',
           children: [
-            for (final w in workers)
-              Builder(
-                builder: (context) {
-                  final (statusLabel, tone, pulse) = friendlyWorkerStatus(
-                    w.isTerminated ? 'terminated' : w.state,
-                  );
-                  final hasParked = workers.any(
-                    (item) =>
-                        !item.isTerminated &&
-                        item.state.toLowerCase() == 'parked',
-                  );
-                  final hasActive = workers.any((item) => !item.isTerminated);
-                  final badgeWidth = hasParked ? 124.0 : 92.0;
-                  final actionsWidth = hasActive ? 198.0 : 136.0;
-                  final infoColumn = Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              w.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            friendlyWorkerRole(w.workerType),
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              color: colors.mutedForeground,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${w.provider ?? "default"} / ${w.model ?? "default"}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ],
-                  );
-                  final actionButtons = w.isTerminated
-                      ? <Widget>[
-                          OutlinedButton(
-                            style: AppButtonStyles.compactOutlined(context),
-                            onPressed: () => onOpenChat(w.id),
-                            child: const Text('History'),
-                          ),
-                          const SizedBox(width: 6),
-                          OutlinedButton(
-                            style: AppButtonStyles.compactDestructive(context),
-                            onPressed: () async {
-                              final ok = await showConfirmDialog(
-                                context,
-                                title: 'Delete stopped helper?',
-                                message:
-                                    'Delete "${w.name}" and its saved sessions?',
-                                confirmLabel: 'Delete',
-                              );
-                              if (ok) {
-                                await controller.deleteAgent(w.id);
-                              }
-                            },
-                            child: const Text('Delete'),
-                          ),
-                        ]
-                      : <Widget>[
-                          OutlinedButton(
-                            style: AppButtonStyles.compactOutlined(context),
-                            onPressed: () => onOpenChat(w.id),
-                            child: const Text('Chat'),
-                          ),
-                          const SizedBox(width: 6),
-                          if (w.state == 'paused')
-                            OutlinedButton(
-                              style: AppButtonStyles.compactOutlined(context),
-                              onPressed: () => controller.resumeAgent(w.id),
-                              child: const Text('Resume'),
-                            )
-                          else
-                            OutlinedButton(
-                              style: AppButtonStyles.compactOutlined(context),
-                              onPressed: () => controller.pauseAgent(w.id),
-                              child: const Text('Pause'),
-                            ),
-                          const SizedBox(width: 6),
-                          OutlinedButton(
-                            style: AppButtonStyles.compactDestructive(context),
-                            onPressed: () async {
-                              final ok = await showConfirmDialog(
-                                context,
-                                title: 'Stop helper?',
-                                message:
-                                    'Stop "${w.name}" and end active tasks?',
-                                confirmLabel: 'Stop',
-                              );
-                              if (ok) {
-                                await controller.terminateWorker(w.id);
-                              }
-                            },
-                            child: const Text('Stop'),
-                          ),
-                        ];
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
-                    ),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        if (constraints.maxWidth < 560) {
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              infoColumn,
-                              const SizedBox(height: AppSpacing.sm),
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  StatusBadge(
-                                    label: statusLabel,
-                                    tone: tone,
-                                    pulse: pulse,
-                                  ),
-                                  const Spacer(),
-                                  Flexible(
-                                    child: SingleChildScrollView(
-                                      scrollDirection: Axis.horizontal,
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: actionButtons,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          );
-                        }
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(child: infoColumn),
-                            const SizedBox(width: AppSpacing.md),
-                            SizedBox(
-                              width: badgeWidth,
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: StatusBadge(
-                                  label: statusLabel,
-                                  tone: tone,
-                                  pulse: pulse,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: AppSpacing.sm),
-                            SizedBox(
-                              width: actionsWidth,
-                              child: Align(
-                                alignment: Alignment.centerRight,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: actionButtons,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  );
-                },
-              ),
+            for (final w in liveWorkers)
+              _buildWorkerRow(context, colors, liveWorkers, w),
           ],
         ),
+      if (stoppedWorkers.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: colors.card,
+            borderRadius: AppRadii.radiusMd,
+            border: Border.all(color: colors.hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TapSurface(
+                key: const Key('hub-stopped-workers-toggle'),
+                borderRadius: _showStoppedWorkers
+                    ? const BorderRadius.vertical(top: Radius.circular(8))
+                    : AppRadii.radiusMd,
+                onTap: () =>
+                    setState(() => _showStoppedWorkers = !_showStoppedWorkers),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 9, 12, 9),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _showStoppedWorkers
+                            ? Icons.expand_more
+                            : Icons.chevron_right,
+                        size: 16,
+                        color: colors.mutedForeground,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Stopped Workers (${stoppedWorkers.length})',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        key: const Key('hub-clear-stopped-workers-btn'),
+                        style: AppButtonStyles.compactDestructive(context),
+                        onPressed: _clearingStopped
+                            ? null
+                            : () => unawaited(_clearAllStopped(stoppedWorkers)),
+                        icon: const Icon(Icons.delete_sweep_outlined, size: 14),
+                        label: Text(
+                          _clearingStopped ? 'Clearing…' : 'Clear all',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_showStoppedWorkers) ...[
+                Divider(height: 1, color: colors.hairline),
+                for (var i = 0; i < stoppedWorkers.length; i++) ...[
+                  if (i > 0) Divider(height: 1, color: colors.hairline),
+                  _buildWorkerRow(
+                    context,
+                    colors,
+                    stoppedWorkers,
+                    stoppedWorkers[i],
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ],
       const SizedBox(height: 22),
       Text(
-        'Helper Roles (${workerTypes.length})',
+        'Worker Roles (${workerTypes.length})',
         style: AppTypography.settingsHeadingStyle(colors.foreground),
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 4),
+      Text(
+        'Reusable specialist blueprints your Assistant delegates to automatically. Configure access, approval mode, model, and instructions per role.',
+        style: AppTypography.bodySecondary(colors.mutedForeground),
+      ),
+      const SizedBox(height: 12),
       if (workerTypes.isEmpty)
         Text(
-          'No helper roles available.',
+          'No worker roles available.',
           style: Theme.of(context).textTheme.bodySmall,
         )
       else
-        Wrap(
-          spacing: 24,
-          runSpacing: 14,
-          children: [
-            for (final wt in workerTypes)
-              SizedBox(
-                width: 260,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      wt.title,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            const gap = 12.0;
+            final twoCol = constraints.maxWidth >= 600;
+            final cardWidth = twoCol
+                ? (constraints.maxWidth - gap) / 2
+                : constraints.maxWidth;
+            IconData iconForRole(String id) => switch (id) {
+              'explorer' => Icons.search_outlined,
+              'planner' => Icons.architecture_outlined,
+              'implementer' => Icons.build_outlined,
+              'reviewer' => Icons.verified_outlined,
+              'integrator' => Icons.extension_outlined,
+              'support' => Icons.support_agent_outlined,
+              'content' => Icons.edit_note_outlined,
+              _ => Icons.smart_toy_outlined,
+            };
+            String accessLabel(String profile) => switch (profile) {
+              'readonly' => 'Read-only',
+              'support' => 'Support',
+              'content' => 'Content',
+              _ => 'Full access',
+            };
+            String approvalLabel(String mode) => switch (mode) {
+              'auto' => 'Auto',
+              'plan' => 'Plan',
+              _ => 'Ask',
+            };
+            Widget metaPill(IconData icon, String label) => Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: colors.secondary,
+                borderRadius: AppRadii.radiusFull,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 12, color: colors.mutedForeground),
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: AppTypography.monoStyle(
+                      12.0,
+                      color: colors.foreground,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      wt.summary,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
+              ),
+            );
+            return Wrap(
+              spacing: gap,
+              runSpacing: gap,
+              children: [
+                for (final wt in workerTypes)
+                  Container(
+                    width: cardWidth,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: colors.card,
+                      borderRadius: AppRadii.radiusLg,
+                      border: Border.all(color: colors.hairline),
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '${wt.activeWorkers} active · ${wt.memoryCount} notes',
-                      style: AppTypography.monoStyle(
-                        13.0,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        OutlinedButton(
-                          style: AppButtonStyles.compactOutlined(context),
-                          onPressed: () async {
-                            final spawned = await controller
-                                .spawnAndSelectWorker(wt.id);
-                            if (spawned != null) onOpenChat(spawned.id);
-                          },
-                          child: const Text('Chat'),
+                        Row(
+                          children: [
+                            Container(
+                              width: 30,
+                              height: 30,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: colors.secondary,
+                                borderRadius: AppRadii.radiusMd,
+                              ),
+                              child: Icon(
+                                iconForRole(wt.id),
+                                size: 16,
+                                color: colors.foreground,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                wt.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 14.0,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            StatusBadge(
+                              label: wt.activeWorkers > 0
+                                  ? '${wt.activeWorkers} active'
+                                  : (wt.builtin ? 'Built-in' : 'Custom'),
+                              tone: wt.activeWorkers > 0
+                                  ? AppTone.info
+                                  : AppTone.neutral,
+                            ),
+                          ],
                         ),
-                        OutlinedButton(
-                          style: AppButtonStyles.compactOutlined(context),
-                          onPressed: () => showWorkerTypeBehaviorDialog(
-                            context,
-                            controller: controller,
-                            workerType: wt.id,
-                            title: wt.title,
-                            initialInstructions: wt.instructions,
-                            isBuiltin: wt.builtin,
+                        const SizedBox(height: 8),
+                        Text(
+                          wt.summary,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.bodySecondary(
+                            colors.mutedForeground,
                           ),
-                          child: const Text('Behaviors'),
                         ),
-                        if (onOpenKnowledgeScope != null)
-                          OutlinedButton(
-                            style: AppButtonStyles.compactOutlined(context),
-                            onPressed: () =>
-                                onOpenKnowledgeScope!('worker_type:${wt.id}'),
-                            child: Text('Memory (${wt.memoryCount})'),
-                          ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 5,
+                          children: [
+                            metaPill(
+                              Icons.security_outlined,
+                              accessLabel(wt.toolProfile),
+                            ),
+                            metaPill(
+                              Icons.verified_user_outlined,
+                              approvalLabel(wt.approvalMode),
+                            ),
+                            metaPill(
+                              Icons.memory_outlined,
+                              wt.model != null && wt.model!.isNotEmpty
+                                  ? (wt.provider != null &&
+                                            wt.provider!.isNotEmpty
+                                        ? '${wt.provider} / ${wt.model}'
+                                        : wt.model!)
+                                  : 'Workspace default',
+                            ),
+                            if (wt.effort != null && wt.effort!.isNotEmpty)
+                              metaPill(Icons.psychology_outlined, wt.effort!),
+                            if (wt.temperature != null)
+                              metaPill(
+                                Icons.thermostat_outlined,
+                                't=${wt.temperature!.toStringAsFixed(1)}',
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              style: AppButtonStyles.compactOutlined(context),
+                              onPressed: () => showWorkerTypeBehaviorDialog(
+                                context,
+                                controller: controller,
+                                workerType: wt.id,
+                                title: wt.title,
+                                initialInstructions: wt.instructions,
+                                isBuiltin: wt.builtin,
+                                role: wt,
+                              ),
+                              icon: const Icon(Icons.tune_outlined, size: 13.5),
+                              label: const Text('Configure'),
+                            ),
+                            OutlinedButton.icon(
+                              style: AppButtonStyles.compactOutlined(context),
+                              onPressed: () async {
+                                final spawned = await controller
+                                    .spawnAndSelectWorker(wt.id);
+                                if (spawned != null) onOpenChat(spawned.id);
+                              },
+                              icon: const Icon(
+                                Icons.chat_bubble_outline,
+                                size: 13.5,
+                              ),
+                              label: const Text('Chat'),
+                            ),
+                            if (onOpenKnowledgeScope != null)
+                              OutlinedButton.icon(
+                                style: AppButtonStyles.compactOutlined(context),
+                                onPressed: () => onOpenKnowledgeScope(
+                                  'worker_type:${wt.id}',
+                                ),
+                                icon: const Icon(
+                                  Icons.psychology_outlined,
+                                  size: 13.5,
+                                ),
+                                label: Text('Memory (${wt.memoryCount})'),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
-                  ],
-                ),
-              ),
-          ],
+                  ),
+              ],
+            );
+          },
         ),
       const SizedBox(height: 22),
       _CustomSubagentsSection(controller: controller),
@@ -433,8 +685,8 @@ class HubTeamTab extends StatelessWidget {
     }
 
     return PageScaffold(
-      title: 'Team & Helpers',
-      description: 'Your Assistant, helper roles, and recent helpers.',
+      title: 'Team & Roles',
+      description: 'Your Assistant, worker roles, and active workers.',
       icon: Icons.group_outlined,
       children: sections,
     );
@@ -450,7 +702,9 @@ class _CustomSubagentsSection extends StatelessWidget {
     BuildContext context, [
     Map<String, dynamic>? existing,
   ]) async {
-    final idCtrl = TextEditingController(text: existing?['id']?.toString() ?? '');
+    final idCtrl = TextEditingController(
+      text: existing?['id']?.toString() ?? '',
+    );
     final descCtrl = TextEditingController(
       text: existing?['description']?.toString() ?? '',
     );
@@ -593,7 +847,11 @@ class _CustomSubagentsSection extends StatelessWidget {
 }
 
 class HubWorkTab extends StatefulWidget {
-  const HubWorkTab({super.key, required this.controller, this.embedded = false});
+  const HubWorkTab({
+    super.key,
+    required this.controller,
+    this.embedded = false,
+  });
 
   final HubController controller;
   final bool embedded;
@@ -693,7 +951,7 @@ class _HubWorkTabState extends State<HubWorkTab> {
         ? 'Clean up idle sessions?'
         : 'Clear finished runs?';
     final msg = scope == 'idle_sessions'
-        ? 'Close idle helper sessions in this workspace?'
+        ? 'Close idle worker sessions in this workspace?'
         : 'Remove completed and dismissed run records?';
     final ok = await showConfirmDialog(
       context,
@@ -772,9 +1030,7 @@ class _HubWorkTabState extends State<HubWorkTab> {
             Expanded(
               child: Text(
                 'Recent Activity (${runs.length})',
-                style: AppTypography.settingsHeadingStyle(
-                  colors.foreground,
-                ),
+                style: AppTypography.settingsHeadingStyle(colors.foreground),
               ),
             ),
             OutlinedButton(
@@ -861,9 +1117,7 @@ class _HubWorkTabState extends State<HubWorkTab> {
           final goalField = TextField(
             key: const Key('hub-task-goal-input'),
             controller: _goalCtrl,
-            decoration: const InputDecoration(
-              hintText: 'Details (optional)',
-            ),
+            decoration: const InputDecoration(hintText: 'Details (optional)'),
             onSubmitted: (_) => _addTask(),
           );
           final addBtn = FilledButton(
@@ -921,13 +1175,14 @@ class _HubWorkTabState extends State<HubWorkTab> {
                     width: 118,
                     child: Select<String>(
                       dense: true,
-                      value: const [
-                        'open',
-                        'in_progress',
-                        'blocked',
-                        'done',
-                        'cancelled',
-                      ].contains(task.status)
+                      value:
+                          const [
+                            'open',
+                            'in_progress',
+                            'blocked',
+                            'done',
+                            'cancelled',
+                          ].contains(task.status)
                           ? task.status
                           : 'open',
                       options: const [
@@ -936,15 +1191,9 @@ class _HubWorkTabState extends State<HubWorkTab> {
                           value: 'in_progress',
                           label: 'In progress',
                         ),
-                        SelectOption(
-                          value: 'blocked',
-                          label: 'Blocked',
-                        ),
+                        SelectOption(value: 'blocked', label: 'Blocked'),
                         SelectOption(value: 'done', label: 'Done'),
-                        SelectOption(
-                          value: 'cancelled',
-                          label: 'Cancelled',
-                        ),
+                        SelectOption(value: 'cancelled', label: 'Cancelled'),
                       ],
                       onChanged: (next) {
                         if (next != null) {
@@ -1121,7 +1370,8 @@ class _HubWorkTabState extends State<HubWorkTab> {
                       if (_canContinueRun(run))
                         OutlinedButton(
                           style: AppButtonStyles.compactOutlined(context),
-                          onPressed: () => widget.controller.continueRun(run.id),
+                          onPressed: () =>
+                              widget.controller.continueRun(run.id),
                           child: const Text('Continue'),
                         ),
                       OutlinedButton(
@@ -1333,7 +1583,7 @@ class HubBrainSectionState extends State<HubBrainSection> {
       showHeader: widget.showHeader,
       title: 'Knowledge',
       description:
-          'Notes and facts remembered by your Assistant and helper roles.',
+          'Notes and facts remembered by your Assistant and worker roles.',
       entries: [for (final m in memories) BrainMemoryEntry.fromHub(m)],
       emptyMessage: 'No notes saved for ${_scopeLabel(_scope)}.',
       onPin: (entry) {

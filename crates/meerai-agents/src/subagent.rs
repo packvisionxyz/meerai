@@ -194,6 +194,7 @@ impl ParentPolicySnapshot {
 #[derive(Clone)]
 pub(crate) struct SubagentBridge {
     pub(crate) parent_agent_id: Option<String>,
+    pub(crate) parent_provider: Option<String>,
     pub(crate) parent_session: Option<Session>,
     pub(crate) event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) approval_tx: mpsc::UnboundedSender<ForwardedApproval>,
@@ -454,7 +455,7 @@ fn apply_child_model(
 
 fn override_model_provider(current_model: &str, provider: &str) -> String {
     let bare = current_model
-        .split_once("::")
+        .rsplit_once("::")
         .map(|(_, model)| model)
         .or_else(|| current_model.split_once(':').map(|(_, model)| model))
         .unwrap_or(current_model)
@@ -900,6 +901,7 @@ impl Toolset for SubagentToolset {
         let mut child_model = resolved.model(&parent_model);
 
         let bridge = SUBAGENT_BRIDGE.try_with(Clone::clone).ok();
+        let mut routed_provider: Option<String> = None;
         if let Some(bridge) = &bridge
             && let Some(route) = bridge
                 .parent_harness_config
@@ -907,6 +909,7 @@ impl Toolset for SubagentToolset {
                 .route(&subagent_task_type(&agent_id))
         {
             child_model = route.model_spec();
+            routed_provider = Some(route.provider.clone());
         }
         if let Some(requested) = parsed.model.as_deref().map(str::trim)
             && !requested.is_empty()
@@ -964,12 +967,17 @@ impl Toolset for SubagentToolset {
             system_prompt,
             child_config,
         );
-        let child_provider = parsed.provider.clone().or_else(|| {
-            child_model
-                .split_once("::")
-                .map(|(provider, _)| provider.trim().to_string())
-                .filter(|provider| !provider.is_empty())
-        });
+        let child_provider = parsed
+            .provider
+            .clone()
+            .or(routed_provider)
+            .or_else(|| bridge.as_ref().and_then(|b| b.parent_provider.clone()))
+            .or_else(|| {
+                child_model
+                    .split_once("::")
+                    .map(|(provider, _)| provider.trim().to_string())
+                    .filter(|provider| !provider.is_empty())
+            });
         if let Some(provider) = child_provider.as_deref() {
             child_agent.set_provider(provider);
         }

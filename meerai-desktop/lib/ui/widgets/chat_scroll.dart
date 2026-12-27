@@ -8,10 +8,7 @@ import 'app_selection_area.dart';
 import 'tap_surface.dart';
 
 class ChatMapEntry {
-  const ChatMapEntry({
-    required this.itemIndex,
-    required this.preview,
-  });
+  const ChatMapEntry({required this.itemIndex, required this.preview});
 
   final int itemIndex;
   final String preview;
@@ -162,7 +159,9 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     _lastMaxScrollExtent = pos.maxScrollExtent;
     _restoring = false;
     _onScroll();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _updateActiveMapIndex());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _updateActiveMapIndex(),
+    );
   }
 
   void _cancelInitialBottom() {
@@ -215,7 +214,9 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     }
     _pendingInitialBottom = false;
     _onScroll();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _updateActiveMapIndex());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _updateActiveMapIndex(),
+    );
   }
 
   int _computeActiveMapIndex() {
@@ -237,8 +238,9 @@ class _ChatScrollViewState extends State<ChatScrollView> {
       var closestDist = double.infinity;
 
       for (var i = 0; i < widget.mapEntries.length; i++) {
-        final itemRender =
-            _itemKeys[widget.mapEntries[i].itemIndex]?.currentContext?.findRenderObject();
+        final itemRender = _itemKeys[widget.mapEntries[i].itemIndex]
+            ?.currentContext
+            ?.findRenderObject();
         if (itemRender is! RenderBox ||
             !itemRender.attached ||
             !itemRender.hasSize) {
@@ -411,9 +413,11 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     }
 
     final denom = (widget.itemCount - 1).clamp(1, 1 << 30);
-    final estimated = ((targetIndex / denom).clamp(0.0, 1.0) *
-            pos.maxScrollExtent)
-        .clamp(0.0, pos.maxScrollExtent);
+    final estimated =
+        ((targetIndex / denom).clamp(0.0, 1.0) * pos.maxScrollExtent).clamp(
+          0.0,
+          pos.maxScrollExtent,
+        );
     pos.jumpTo(estimated);
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => _refineJumpToItem(targetIndex, gen, remainingSteps: 6),
@@ -429,11 +433,7 @@ class _ChatScrollViewState extends State<ChatScrollView> {
     final ctx = _itemKeys[targetIndex]?.currentContext;
     if (ctx != null && ctx.mounted) {
       unawaited(
-        Scrollable.ensureVisible(
-          ctx,
-          alignment: 0.08,
-          duration: Duration.zero,
-        ),
+        Scrollable.ensureVisible(ctx, alignment: 0.08, duration: Duration.zero),
       );
       return;
     }
@@ -456,11 +456,15 @@ class _ChatScrollViewState extends State<ChatScrollView> {
 
     double nextOffset = pos.pixels;
     if (targetIndex < minMounted) {
-      nextOffset = (pos.pixels - pos.viewportDimension * 0.85)
-          .clamp(0.0, pos.maxScrollExtent);
+      nextOffset = (pos.pixels - pos.viewportDimension * 0.85).clamp(
+        0.0,
+        pos.maxScrollExtent,
+      );
     } else if (targetIndex > maxMounted) {
-      nextOffset = (pos.pixels + pos.viewportDimension * 0.85)
-          .clamp(0.0, pos.maxScrollExtent);
+      nextOffset = (pos.pixels + pos.viewportDimension * 0.85).clamp(
+        0.0,
+        pos.maxScrollExtent,
+      );
     }
     if ((nextOffset - pos.pixels).abs() < 0.5) return;
 
@@ -504,7 +508,8 @@ class _ChatScrollViewState extends State<ChatScrollView> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final showMap = widget.mapEntries.length >= 2 &&
+        final showMap =
+            widget.mapEntries.length >= 2 &&
             constraints.maxWidth >= _minMapViewportWidth;
 
         return Stack(

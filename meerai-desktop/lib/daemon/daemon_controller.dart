@@ -121,7 +121,7 @@ class DaemonController extends ChangeNotifier {
         configRepository ?? ServerConfigRepository(_paths.serverConfigPath);
     _secretStore =
         secretStore ??
-        CliKeychainSecretStore(resolveBinary: _resolveBinaryCached);
+        createDefaultOperatorSecretStore(resolveBinary: _resolveBinaryCached);
   }
 
   static const int _maxLogLines = 500;
@@ -287,7 +287,8 @@ class DaemonController extends ChangeNotifier {
       return (hostHeader: null, connectHost: null);
     }
     final rawBind = cfg.bindAddr?.trim();
-    final connectHost = (rawBind == null ||
+    final connectHost =
+        (rawBind == null ||
             rawBind.isEmpty ||
             rawBind == '0.0.0.0' ||
             rawBind == '::' ||
@@ -298,13 +299,16 @@ class DaemonController extends ChangeNotifier {
     for (final origin in cfg.publicOrigins) {
       final uri = Uri.tryParse(origin.trim());
       if (uri == null || uri.host.isEmpty) continue;
-      final hasExplicitPort = uri.hasPort &&
+      final hasExplicitPort =
+          uri.hasPort &&
           ((uri.scheme == 'http' && uri.port != 80) ||
               (uri.scheme == 'https' && uri.port != 443));
       final formattedHost = uri.host.contains(':') && !uri.host.startsWith('[')
           ? '[${uri.host}]'
           : uri.host;
-      hostHeader = hasExplicitPort ? '$formattedHost:${uri.port}' : formattedHost;
+      hostHeader = hasExplicitPort
+          ? '$formattedHost:${uri.port}'
+          : formattedHost;
       break;
     }
     return (hostHeader: hostHeader, connectHost: connectHost);
@@ -442,8 +446,7 @@ class DaemonController extends ChangeNotifier {
     if (healthResult.kind == DaemonHealthFetchKind.unauthorized) {
       _externalLock = lock;
       _ownership = DaemonOwnership.external;
-      _authError =
-          'Daemon rejected authentication (HTTP 401). Check operator credentials.';
+      _authError = 'Daemon rejected authentication (HTTP 401). Check operator credentials.';
       _lastError = _authError;
       _status = DaemonStatus.error;
       _appendLog('[error] $_authError');
@@ -478,8 +481,7 @@ class DaemonController extends ChangeNotifier {
     try {
       if (_configLoadFailed) {
         _setError(
-          _configLoadError ??
-              'server.yml failed to parse. Fix or replace server.yml before starting.',
+          _configLoadError ?? 'server.yml failed to parse. Fix or replace server.yml before starting.',
         );
         return;
       }
@@ -586,8 +588,7 @@ class DaemonController extends ChangeNotifier {
         }
         final healthResult = await _probeHealth(_config.port);
         if (healthResult.kind == DaemonHealthFetchKind.unauthorized) {
-          _authError =
-              'Daemon rejected authentication (HTTP 401). Check operator credentials.';
+          _authError = 'Daemon rejected authentication (HTTP 401). Check operator credentials.';
           _lastError = _authError;
           _status = DaemonStatus.error;
           _appendLog('[error] $_authError');
@@ -774,8 +775,7 @@ class DaemonController extends ChangeNotifier {
     final healthResult = await _probeHealth(port);
     if (healthResult.kind == DaemonHealthFetchKind.unauthorized) {
       _stopBackgroundWatchers();
-      _authError =
-          'Daemon rejected authentication (HTTP 401). Check operator credentials.';
+      _authError = 'Daemon rejected authentication (HTTP 401). Check operator credentials.';
       _lastError = _authError;
       _status = DaemonStatus.error;
       _appendLog('[error] $_authError');
@@ -797,8 +797,7 @@ class DaemonController extends ChangeNotifier {
     final statusResult = await _probeStatus(port);
     if (statusResult.kind == DaemonStatusFetchKind.unauthorized) {
       _stopBackgroundWatchers();
-      _authError =
-          'Authentication failed (HTTP 401). Check your operator password or token.';
+      _authError = 'Authentication failed (HTTP 401). Check your operator password or token.';
       _lastError = _authError;
       _status = DaemonStatus.error;
       _appendLog('[error] $_authError');

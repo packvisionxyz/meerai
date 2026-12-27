@@ -26,10 +26,7 @@ class FileClipboardPayload {
 }
 
 class FileClipboardWriteResult {
-  const FileClipboardWriteResult({
-    required this.ok,
-    this.changeCount,
-  });
+  const FileClipboardWriteResult({required this.ok, this.changeCount});
 
   final bool ok;
   final int? changeCount;
@@ -57,10 +54,7 @@ class DesktopFileOpsService {
     try {
       final raw = await _channel.invokeMapMethod<Object?, Object?>(
         'writeFileClipboard',
-        <String, Object>{
-          'paths': cleaned,
-          'operation': operation.name,
-        },
+        <String, Object>{'paths': cleaned, 'operation': operation.name},
       );
       if (raw != null) {
         final ok = raw['ok'] == true;

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/api_errors.dart';
+import '../../shell/desktop_services.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/env_vault_panel.dart';
@@ -65,38 +66,67 @@ class _HubWorkspaceSettingsDialogState
         ModalNavEntry(
           itemKey: Key('ws-nav-general'),
           icon: Icons.tune_outlined,
-          label: 'General',
+          label: 'General & Model',
           keywords: [
-            'status', 'model', 'budget', 'spend', 'folders',
-            'instructions', 'blueprint', 'danger', 'delete', 'reset',
+            'status',
+            'model',
+            'budget',
+            'spend',
+            'folders',
+            'instructions',
+            'blueprint',
+            'danger',
+            'delete',
+            'reset',
           ],
           value: HubWorkspaceSection.general,
         ),
         ModalNavEntry(
           itemKey: Key('ws-nav-team'),
           icon: Icons.group_outlined,
-          label: 'Team & Helpers',
-          keywords: ['team', 'assistant', 'helpers', 'roles', 'subagents', 'workers'],
+          label: 'Team & Roles',
+          keywords: [
+            'team',
+            'assistant',
+            'helpers',
+            'roles',
+            'subagents',
+            'workers',
+          ],
           value: HubWorkspaceSection.team,
         ),
         ModalNavEntry(
           itemKey: Key('ws-nav-tasks'),
           icon: Icons.task_alt_outlined,
           label: 'Tasks & Activity',
-          keywords: ['tasks', 'activity', 'runs', 'audit', 'cleanup', 'history'],
+          keywords: [
+            'tasks',
+            'activity',
+            'runs',
+            'audit',
+            'cleanup',
+            'history',
+          ],
           value: HubWorkspaceSection.tasks,
         ),
         ModalNavEntry(
           itemKey: Key('ws-nav-checkpoints'),
           icon: Icons.history_outlined,
           label: 'Checkpoints',
-          keywords: ['checkpoints', 'snapshots', 'git', 'changes', 'worktree', 'diff'],
+          keywords: [
+            'checkpoints',
+            'snapshots',
+            'git',
+            'changes',
+            'worktree',
+            'diff',
+          ],
           value: HubWorkspaceSection.checkpoints,
         ),
       ],
     ),
     ModalNavGroup(
-      label: 'CONFIGURATION',
+      label: 'CAPABILITIES & SAFETY',
       items: [
         ModalNavEntry(
           itemKey: Key('ws-nav-automations'),
@@ -117,9 +147,22 @@ class _HubWorkspaceSettingsDialogState
           icon: Icons.verified_user_outlined,
           label: 'Safety & Integrations',
           keywords: [
-            'safety', 'trust', 'approval', 'internet', 'network',
-            'binaries', 'bun', 'uv', 'rg', 'just',
-            'secrets', 'env', 'mcp', 'tools', 'connectors', 'links',
+            'safety',
+            'trust',
+            'approval',
+            'internet',
+            'network',
+            'binaries',
+            'bun',
+            'uv',
+            'rg',
+            'just',
+            'secrets',
+            'env',
+            'mcp',
+            'tools',
+            'connectors',
+            'links',
           ],
           value: HubWorkspaceSection.safety,
         ),
@@ -304,8 +347,7 @@ class _HubWorkspaceSettingsDialogState
                     children: [
                       const SettingsPageHeader(
                         title: 'Checkpoints',
-                        subtitle:
-                            'Inspect shadow-git snapshots and working tree changes.',
+                        subtitle: 'Inspect shadow-git snapshots and working tree changes.',
                       ),
                       const SizedBox(height: AppSpacing.xl),
                       if (widget.controller.currentWorkspace == null)
@@ -345,6 +387,14 @@ class _HubWorkspaceSettingsDialogState
                             adapter: widget.controller.client.toChangesAdapter(
                               widget.controller.currentWorkspace!.workspace,
                             ),
+                            workspaceRoot:
+                                widget.controller.currentWorkspace!.workspace,
+                            bridge: DesktopServicesScope.maybeOf(
+                              context,
+                            )?.bridge,
+                            ideLauncher: DesktopServicesScope.maybeOf(
+                              context,
+                            )?.ideLauncher,
                             keyPrefix: 'hub',
                             embedded: true,
                           ),
@@ -627,7 +677,8 @@ class _WorkspaceDirsSectionState extends State<_WorkspaceDirsSection> {
                           final ok = await showConfirmDialog(
                             context,
                             title: 'Remove folder?',
-                            message: 'Remove "${dir.path}" from this workspace?',
+                            message:
+                                'Remove "${dir.path}" from this workspace?',
                             confirmLabel: 'Remove',
                           );
                           if (!ok) return;
@@ -1026,14 +1077,12 @@ class _IntegrationsTrustTab extends StatelessWidget {
     final rawTools = catalog?.rawTools ?? const [];
     final customTools = rawTools
         .where(
-          (t) =>
-              t['category']?.toString() == 'custom' || t['editable'] == true,
+          (t) => t['category']?.toString() == 'custom' || t['editable'] == true,
         )
         .toList(growable: false);
     final builtinTools = rawTools
         .where(
-          (t) =>
-              t['category']?.toString() != 'custom' && t['editable'] != true,
+          (t) => t['category']?.toString() != 'custom' && t['editable'] != true,
         )
         .toList(growable: false);
     final rawConnectors = catalog?.rawConnectors ?? const [];
@@ -1045,8 +1094,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
       children: [
         const SettingsPageHeader(
           title: 'Safety & Integrations',
-          subtitle:
-              'Review safety approvals, internet access, secrets, and connected tools.',
+          subtitle: 'Review safety approvals, internet access, secrets, and connected tools.',
         ),
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
@@ -1071,9 +1119,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Standalone Binaries (.meerai/bin/)',
-          children: [
-            HubBinariesSection(controller: controller),
-          ],
+          children: [HubBinariesSection(controller: controller)],
         ),
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
@@ -1084,17 +1130,18 @@ class _IntegrationsTrustTab extends StatelessWidget {
               child: EnvVaultPanel(
                 showHeader: false,
                 entries: controller.workspaceEnv,
-                onSet: ({
-                  required key,
-                  required value,
-                  description,
-                  required isSecret,
-                }) => controller.setWorkspaceEnv(
-                  key: key,
-                  value: value,
-                  description: description,
-                  isSecret: isSecret,
-                ),
+                onSet:
+                    ({
+                      required key,
+                      required value,
+                      description,
+                      required isSecret,
+                    }) => controller.setWorkspaceEnv(
+                      key: key,
+                      value: value,
+                      description: description,
+                      isSecret: isSecret,
+                    ),
                 onDelete: controller.deleteWorkspaceEnv,
               ),
             ),
@@ -1103,9 +1150,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Connected Tools / MCP (${rawMcps.length})',
-          children: [
-            HubMcpSection(controller: controller),
-          ],
+          children: [HubMcpSection(controller: controller)],
         ),
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
@@ -1133,7 +1178,8 @@ class _IntegrationsTrustTab extends StatelessWidget {
                     final toggleName = tool['name']?.toString() ?? 'custom-$id';
                     return SettingsRow(
                       title: id,
-                      subtitle: tool['description']?.toString() ??
+                      subtitle:
+                          tool['description']?.toString() ??
                           tool['command']?.toString(),
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1207,9 +1253,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
                   children: [
                     for (final pack in rawPacks)
                       ActionChip(
-                        label: Text(
-                          'Install ${pack['name'] ?? pack['id']}',
-                        ),
+                        label: Text('Install ${pack['name'] ?? pack['id']}'),
                         onPressed: () => controller.installConnectorPack(
                           pack['id']?.toString() ?? '',
                         ),
@@ -1230,7 +1274,9 @@ class _IntegrationsTrustTab extends StatelessWidget {
                 Builder(
                   builder: (context) {
                     final id =
-                        conn['id']?.toString() ?? conn['name']?.toString() ?? '';
+                        conn['id']?.toString() ??
+                        conn['name']?.toString() ??
+                        '';
                     final trust = conn['trust_state']?.toString();
                     return SettingsRow(
                       title: conn['name']?.toString() ?? id,
@@ -1531,7 +1577,10 @@ class _HubMcpSectionState extends State<HubMcpSection> {
         final uri = Uri.tryParse(authUrl);
         if (uri != null) {
           unawaited(
-            launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false),
+            launchUrl(
+              uri,
+              mode: LaunchMode.externalApplication,
+            ).catchError((_) => false),
           );
         }
       }
@@ -1896,77 +1945,85 @@ class _HubMcpSectionState extends State<HubMcpSection> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-        if (untrusted)
-          Container(
-            margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colors.tintFill(colors.warning),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: colors.warning.withValues(alpha: 0.4),
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.shield_outlined, size: 16, color: colors.warning),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'MCP configuration needs approval before servers can be probed, authenticated, or reconnected.',
-                    style: TextStyle(fontSize: 13.0, color: colors.foreground),
+            if (untrusted)
+              Container(
+                margin: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: colors.tintFill(colors.warning),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: colors.warning.withValues(alpha: 0.4),
                   ),
                 ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  key: const Key('hub-mcp-approve-trust'),
-                  style: AppButtonStyles.compactFilled(context),
-                  onPressed: _approvingTrust ? null : _approveMcpTrust,
-                  child: const Text('Approve MCP trust'),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.shield_outlined,
+                      size: 16,
+                      color: colors.warning,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'MCP configuration needs approval before servers can be probed, authenticated, or reconnected.',
+                        style: TextStyle(
+                          fontSize: 13.0,
+                          color: colors.foreground,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const Key('hub-mcp-approve-trust'),
+                      style: AppButtonStyles.compactFilled(context),
+                      onPressed: _approvingTrust ? null : _approveMcpTrust,
+                      child: const Text('Approve MCP trust'),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              OutlinedButton.icon(
-                key: const Key('hub-mcp-reconnect-all'),
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: untrusted || _reconnectingAll || rawMcps.isEmpty
-                    ? null
-                    : _reconnectAll,
-                icon: _reconnectingAll
-                    ? const SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh, size: 14),
-                label: const Text('Reconnect all'),
               ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                style: AppButtonStyles.compactFilled(context),
-                onPressed: () => _openMcpDialog(context),
-                icon: const Icon(Icons.add, size: 14),
-                label: const Text('Add MCP server'),
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('hub-mcp-reconnect-all'),
+                    style: AppButtonStyles.compactOutlined(context),
+                    onPressed: untrusted || _reconnectingAll || rawMcps.isEmpty
+                        ? null
+                        : _reconnectAll,
+                    icon: _reconnectingAll
+                        ? const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.refresh, size: 14),
+                    label: const Text('Reconnect all'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    style: AppButtonStyles.compactFilled(context),
+                    onPressed: () => _openMcpDialog(context),
+                    icon: const Icon(Icons.add, size: 14),
+                    label: const Text('Add MCP server'),
+                  ),
+                ],
               ),
-            ],
-          ),
-        ),
-        if (rawMcps.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-            child: Text(
-              'No external tool servers configured.',
-              style: Theme.of(context).textTheme.bodySmall,
             ),
-          )
-        else
-          for (final srv in rawMcps) _buildServerCard(context, srv, untrusted),
+            if (rawMcps.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                child: Text(
+                  'No external tool servers configured.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              )
+            else
+              for (final srv in rawMcps)
+                _buildServerCard(context, srv, untrusted),
           ],
         );
       },
@@ -1982,20 +2039,21 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     final name = srv['name']?.toString() ?? 'mcp';
     final enabled = srv['enabled'] != false;
     final transport = srv['transport']?.toString() ?? 'stdio';
-    final args = srv['args'] is List
-        ? (srv['args'] as List).join(' ')
-        : '';
+    final args = srv['args'] is List ? (srv['args'] as List).join(' ') : '';
     final target = transport == 'http'
         ? (srv['url']?.toString() ?? '')
-        : [srv['command']?.toString() ?? '', args]
-              .where((s) => s.isNotEmpty)
-              .join(' ');
+        : [
+            srv['command']?.toString() ?? '',
+            args,
+          ].where((s) => s.isNotEmpty).join(' ');
     final authStatus =
         srv['auth_status']?.toString() ?? (enabled ? 'ready' : 'disabled');
     final authKind = srv['auth_kind']?.toString() ?? 'none';
     final authDetail = srv['auth_detail']?.toString().trim() ?? '';
     final tools = srv['tools'] is List
-        ? (srv['tools'] as List).map((e) => e.toString()).toList(growable: false)
+        ? (srv['tools'] as List)
+              .map((e) => e.toString())
+              .toList(growable: false)
         : const <String>[];
     final expanded = _expandedServers.contains(name);
     final pendingOAuth = _pendingOAuth[name];
@@ -2152,7 +2210,8 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                         final ok = await showConfirmDialog(
                           context,
                           title: 'Clear MCP auth?',
-                          message: 'Clear saved auth and cached tools for "$name"?',
+                          message:
+                              'Clear saved auth and cached tools for "$name"?',
                           confirmLabel: 'Clear',
                           destructive: true,
                         );
@@ -2185,7 +2244,8 @@ class _HubMcpSectionState extends State<HubMcpSection> {
           if (pendingOAuth != null) ...[
             const SizedBox(height: 10),
             OAuthCompletionCard(
-              authorizeUrl: pendingOAuth.data['authorize_url']?.toString() ?? '',
+              authorizeUrl:
+                  pendingOAuth.data['authorize_url']?.toString() ?? '',
               callbackUrl: pendingOAuth.data['callback_url']?.toString(),
               title: 'Complete OAuth sign-in',
               hintText: 'Paste callback URL or authorization code',

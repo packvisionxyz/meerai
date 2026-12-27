@@ -78,11 +78,7 @@ typedef _PtyResizeNative = _BridgeBuf Function(
   Uint16 cols,
   Uint16 rows,
 );
-typedef _PtyResizeDart = _BridgeBuf Function(
-  int id,
-  int cols,
-  int rows,
-);
+typedef _PtyResizeDart = _BridgeBuf Function(int id, int cols, int rows);
 
 class PtySpawnResult {
   const PtySpawnResult({
@@ -109,15 +105,9 @@ class PtyReadResult {
 }
 
 class PtyForegroundProcess {
-  const PtyForegroundProcess({
-    this.pid,
-    required this.running,
-    this.command,
-  });
+  const PtyForegroundProcess({this.pid, required this.running, this.command});
 
-  static const PtyForegroundProcess idle = PtyForegroundProcess(
-    running: false,
-  );
+  static const PtyForegroundProcess idle = PtyForegroundProcess(running: false);
 
   final int? pid;
   final bool running;
@@ -431,7 +421,9 @@ class _NativeBindings {
 
   factory _NativeBindings.fromLibrary(DynamicLibrary lib) {
     return _NativeBindings(
-      alloc: lib.lookupFunction<_AllocNative, _AllocDart>('meerai_bridge_alloc'),
+      alloc: lib.lookupFunction<_AllocNative, _AllocDart>(
+        'meerai_bridge_alloc',
+      ),
       freeInput: lib.lookupFunction<_FreeInputNative, _FreeInputDart>(
         'meerai_bridge_free_input',
       ),

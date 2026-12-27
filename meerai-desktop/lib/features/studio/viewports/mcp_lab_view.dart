@@ -93,7 +93,9 @@ class _McpLabViewState extends State<McpLabView> {
             ),
             FilledButton(
               key: const Key('ai-mcp-probe-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_runProbe()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_runProbe()),
               child: const Text('Audit & Sanitize'),
             ),
           ],
@@ -140,7 +142,10 @@ class _McpLabViewState extends State<McpLabView> {
             child: p == null
                 ? Text(
                     'Run Audit & Sanitize to check LazyToolset token budgets and strip unsafe scripts.',
-                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: colors.mutedForeground,
+                    ),
                   )
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -148,7 +153,9 @@ class _McpLabViewState extends State<McpLabView> {
                       Row(
                         children: [
                           StatusBadge(
-                            label: p.withinBudget ? 'Within Budget' : 'Budget Warning',
+                            label: p.withinBudget
+                                ? 'Within Budget'
+                                : 'Budget Warning',
                           ),
                           const SizedBox(width: 8),
                           Flexible(

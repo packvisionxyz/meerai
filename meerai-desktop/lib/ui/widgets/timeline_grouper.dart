@@ -160,7 +160,10 @@ final class TimelinePromptItem extends TimelineItem {
 }
 
 final class TimelineExploreGroupItem extends TimelineItem {
-  const TimelineExploreGroupItem({required this.entries, required this.targets});
+  const TimelineExploreGroupItem({
+    required this.entries,
+    required this.targets,
+  });
 
   final List<TimelineRawEntry> entries;
   final List<String> targets;
@@ -219,7 +222,10 @@ final class TimelineErrorItem extends TimelineItem {
 }
 
 final class TimelineThoughtItem extends TimelineItem {
-  const TimelineThoughtItem({required this.reasoning, this.isStreaming = false});
+  const TimelineThoughtItem({
+    required this.reasoning,
+    this.isStreaming = false,
+  });
 
   final String reasoning;
   final bool isStreaming;
@@ -335,7 +341,10 @@ String humanizeToolName(String raw) {
       lower.contains('find')) {
     return 'Searched';
   }
-  if (lower.contains('list') || lower.contains('glob') || lower.contains('repo_map') || lower.contains('repo-map')) {
+  if (lower.contains('list') ||
+      lower.contains('glob') ||
+      lower.contains('repo_map') ||
+      lower.contains('repo-map')) {
     return 'Listed';
   }
   if (lower.contains('edit') ||
@@ -387,7 +396,9 @@ int? _entryDurationMs(TimelineRawEntry entry) {
   if (statusMatch != null) {
     final value = double.tryParse(statusMatch.group(1)!);
     if (value != null && value > 0) {
-      return statusMatch.group(2) == 's' ? (value * 1000).round() : value.round();
+      return statusMatch.group(2) == 's'
+          ? (value * 1000).round()
+          : value.round();
     }
   }
   return null;

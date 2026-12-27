@@ -68,10 +68,7 @@ class SegmentedControl<T> extends StatelessWidget {
       ),
       child: expand
           ? row
-          : SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: row,
-            ),
+          : SingleChildScrollView(scrollDirection: Axis.horizontal, child: row),
     );
   }
 }
@@ -159,8 +156,7 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final isLight = colors.brightness == Brightness.light;
-    final itemRadius =
-        widget.pill ? AppRadii.radiusFull : AppRadii.radiusSm;
+    final itemRadius = widget.pill ? AppRadii.radiusFull : AppRadii.radiusSm;
     final selected = widget.selected;
     final option = widget.option;
     final fg = (selected || _hovered)
@@ -196,11 +192,6 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
                   ? colors.surfaceElevated
                   : (_hovered ? colors.hoverSurface : Colors.transparent),
               borderRadius: itemRadius,
-              border: _focused
-                  ? Border.all(color: colors.focusRing, width: 1.5)
-                  : (selected
-                        ? Border.all(color: colors.border)
-                        : Border.all(color: Colors.transparent)),
               boxShadow: selected && isLight
                   ? [
                       BoxShadow(
@@ -211,6 +202,12 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
                     ]
                   : const [],
             ),
+            foregroundDecoration: _focused
+                ? BoxDecoration(
+                    borderRadius: itemRadius,
+                    border: Border.all(color: colors.focusRing, width: 1.5),
+                  )
+                : null,
             child: Material(
               color: Colors.transparent,
               borderRadius: itemRadius,

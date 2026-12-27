@@ -9,16 +9,16 @@ void main() {
     expect(dmg, contains('libmeerai_desktop_bridge.dylib'));
     expect(dmg, contains('Contents/Frameworks/libmeerai_desktop_bridge.dylib'));
 
-    final appImage =
-        File('packaging/linux/package_appimage.sh').readAsStringSync();
+    final appImage = File('packaging/linux/package_appimage.sh')
+        .readAsStringSync();
     expect(appImage, contains('libmeerai_desktop_bridge.so'));
     expect(appImage, contains('usr/lib/libmeerai_desktop_bridge.so'));
 
     final msi = File('packaging/windows/package_msi.ps1').readAsStringSync();
     expect(msi, contains('meerai_desktop_bridge.dll'));
 
-    final workflow =
-        File('../.github/workflows/release-desktop.yml').readAsStringSync();
+    final workflow = File('../.github/workflows/release-desktop.yml')
+        .readAsStringSync();
     expect(workflow, contains('meerai-desktop/rust/Cargo.toml'));
     expect(workflow, contains('MEERAI_BRIDGE_LIB'));
     expect(workflow, isNot(contains('build-web.py')));
@@ -28,8 +28,8 @@ void main() {
       Platform.isMacOS
           ? 'rust/target/release/libmeerai_desktop_bridge.dylib'
           : Platform.isWindows
-              ? 'rust/target/release/meerai_desktop_bridge.dll'
-              : 'rust/target/release/libmeerai_desktop_bridge.so',
+          ? 'rust/target/release/meerai_desktop_bridge.dll'
+          : 'rust/target/release/libmeerai_desktop_bridge.so',
     );
     expect(
       releaseBridge.existsSync(),

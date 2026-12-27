@@ -18,6 +18,13 @@ bool isRetryableTransportError(Object error) {
   return false;
 }
 
+bool isNotFoundApiError(Object error) {
+  if (error is HttpException) {
+    return error.message.contains('(404)') || error.message.contains('notFound');
+  }
+  return false;
+}
+
 String formatApiError(Object error) {
   if (error is SocketException) {
     return 'Could not reach the local Meerai service. Check that it is running and retry.';

@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
+import '../../api/workspace_vcs_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/workspace_changes_panel.dart';
 import '../../ui/shared/workspace_files_panel.dart';
 import '../../ui/widgets/drawer_tab_bar.dart';
 import '../../ui/widgets/drawer_tab_controller.dart';
+import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/tabbed_drawer_shell.dart';
 import 'drawer/studio_project_tab.dart';
@@ -22,6 +25,7 @@ enum StudioDrawerTab {
   chat('Chat', Icons.chat_bubble_outline),
   review('Review', Icons.inbox_outlined),
   files('Files', Icons.folder_outlined),
+  changes('Changes', Icons.difference_outlined),
   workers('Workers & Models', Icons.groups_outlined),
   runs('Worker Runs', Icons.play_circle_outline),
   project('Project', Icons.workspaces_outlined),
@@ -48,6 +52,7 @@ enum _StudioMoreChoice {
   chat,
   review,
   files,
+  changes,
   workers,
   runs,
   project,
@@ -68,6 +73,7 @@ class StudioDrawerPanel extends StatefulWidget {
     required this.onNewLauncherTab,
     required this.onOpenKind,
     this.onNewTerminal,
+    this.onOpenFileInDrawer,
     this.fileOpenRequest,
     this.onOpenChanges,
     this.onOpenBoard,
@@ -97,6 +103,7 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback onNewLauncherTab;
   final ValueChanged<StudioDrawerTab> onOpenKind;
   final VoidCallback? onNewTerminal;
+  final ValueChanged<String>? onOpenFileInDrawer;
   final WorkspaceFileOpenRequest? fileOpenRequest;
   final VoidCallback? onOpenChanges;
   final VoidCallback? onOpenBoard;
@@ -104,11 +111,8 @@ class StudioDrawerPanel extends StatefulWidget {
   final int refreshRevision;
   final ValueChanged<int>? onNeedsReviewCountChanged;
   final ValueChanged<String> onToggleModule;
-  final Future<void> Function({
-    String? provider,
-    String? model,
-    String? effort,
-  }) onSaveDefaults;
+  final Future<void> Function({String? provider, String? model, String? effort})
+  onSaveDefaults;
   final VoidCallback? onOpenStudioDefaults;
   final VoidCallback? onOpenProviders;
   final VoidCallback? onOpenMcpVault;
@@ -126,6 +130,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
   StudioNeedsReviewInfo _needsReview = const StudioNeedsReviewInfo();
   List<AgentFileChange> _gitChanges = const [];
   String? _loadedGitProjectId;
+  String? _requestedDiffPath;
 
   @override
   void initState() {
@@ -140,6 +145,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
     if (oldWidget.project.id != widget.project.id) {
       _gitChanges = const [];
       _loadedGitProjectId = null;
+      _requestedDiffPath = null;
       unawaited(_loadNeedsReview());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
         !identical(oldWidget.client, widget.client)) {
@@ -150,7 +156,8 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
 
   void _maybeLoadGitChanges() {
     final active = _activeTab;
-    if (active?.kind == StudioDrawerTab.files &&
+    if ((active?.kind == StudioDrawerTab.files ||
+            active?.kind == StudioDrawerTab.changes) &&
         _loadedGitProjectId != widget.project.id) {
       unawaited(_loadGitChanges(widget.project.id));
     }
@@ -163,17 +170,22 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
     try {
       final info = await client.listGitChanges(projectId);
       if (!mounted || widget.project.id != projectId) return;
-      setState(() {
-        _gitChanges = info.entries
+      final normalized = WorkspaceGitChangesInfo(
+        scopeId: info.projectId,
+        isGitRepo: info.isGitRepo,
+        entries: info.entries
             .map(
-              (entry) => AgentFileChange(
+              (entry) => WorkspaceGitChangeEntryInfo(
                 status: entry.status,
                 path: entry.path,
                 staged: entry.staged,
                 unstaged: entry.unstaged,
               ),
             )
-            .toList(growable: false);
+            .toList(growable: false),
+      );
+      setState(() {
+        _gitChanges = workspaceGitChangesToAgentChanges(normalized);
       });
     } catch (_) {}
   }
@@ -219,7 +231,9 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
       for (final cr in _needsReview.changeRequests.take(4))
         DrawerLauncherContextItem(
           icon: Icons.difference_outlined,
-          title: cr.issueKey.isNotEmpty ? '${cr.issueKey} · ${cr.title}' : cr.title,
+          title: cr.issueKey.isNotEmpty
+              ? '${cr.issueKey} · ${cr.title}'
+              : cr.title,
           subtitle: cr.lastReviewSummary,
           trailing: cr.reviewerRunning ? 'REVIEWING' : 'CR',
           onTap: () => widget.onOpenKind(StudioDrawerTab.review),
@@ -243,8 +257,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
             tileKey: const Key('studio-launcher-open-chat'),
             icon: Icons.chat_bubble_outline,
             title: 'Chat',
-            subtitle:
-                'Talk to Director, Product Manager, or specialist workers about this view.',
+            subtitle: 'Talk to Director, Product Manager, or specialist workers about this view.',
             onTap: () => widget.onOpenKind(StudioDrawerTab.chat),
           ),
         DrawerLauncherAction(
@@ -261,6 +274,14 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           title: 'Files',
           subtitle: 'Inspect and open project files with Git status.',
           onTap: () => widget.onOpenKind(StudioDrawerTab.files),
+        ),
+        DrawerLauncherAction(
+          tileKey: const Key('studio-launcher-open-changes'),
+          icon: Icons.difference_outlined,
+          title: 'Changes',
+          subtitle: 'Review git diffs and stage project changes.',
+          badge: _gitChanges.isNotEmpty ? '${_gitChanges.length}' : null,
+          onTap: () => widget.onOpenKind(StudioDrawerTab.changes),
         ),
         DrawerLauncherAction(
           tileKey: const Key('studio-launcher-open-workers'),
@@ -341,10 +362,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
               child: Text(
                 'Connect the desktop bridge to open a live PTY inside ${widget.project.rootPath}.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: colors.mutedForeground,
-                ),
+                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
               ),
             ),
           ),
@@ -375,13 +393,30 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         workspaceRoot: widget.project.rootPath,
         gitChanges: _gitChanges,
         openRequest: widget.fileOpenRequest,
-        onOpenInDiff: widget.onOpenChanges != null
-            ? (_) => widget.onOpenChanges!()
-            : null,
+        onOpenInDiff: (path) {
+          setState(() => _requestedDiffPath = path);
+          widget.onOpenKind(StudioDrawerTab.changes);
+        },
         onRefreshGit: () => unawaited(_loadGitChanges(widget.project.id)),
         bridge: widget.bridge,
         ideLauncher: widget.ideLauncher,
       ),
+      StudioDrawerTab.changes =>
+        widget.client == null
+            ? const SidebarEmptyState(
+                icon: Icons.difference_outlined,
+                title: 'Daemon not connected',
+                description: 'Connect the daemon to review git changes.',
+              )
+            : WorkspaceChangesPanel(
+                adapter: widget.client!.toChangesAdapter(widget.project.id),
+                workspaceRoot: widget.project.rootPath,
+                initialPath: _requestedDiffPath,
+                keyPrefix: 'studio',
+                bridge: widget.bridge,
+                ideLauncher: widget.ideLauncher,
+                onOpenInFiles: widget.onOpenFileInDrawer,
+              ),
       StudioDrawerTab.workers => Padding(
         padding: const EdgeInsets.all(12),
         child: WorkerJobsView(
@@ -479,6 +514,14 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
             onPressed: () => widget.onOpenKind(StudioDrawerTab.files),
           ),
           DrawerTabIconButton(
+            buttonKey: const Key('studio-drawer-tab-changes'),
+            tooltip: 'Changes',
+            icon: Icons.difference_outlined,
+            iconSize: 14.5,
+            active: active?.kind == StudioDrawerTab.changes,
+            onPressed: () => widget.onOpenKind(StudioDrawerTab.changes),
+          ),
+          DrawerTabIconButton(
             buttonKey: const Key('studio-drawer-tab-workers'),
             tooltip: 'Workers & Models',
             icon: Icons.groups_outlined,
@@ -522,6 +565,8 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
                 widget.onOpenKind(StudioDrawerTab.review);
               case _StudioMoreChoice.files:
                 widget.onOpenKind(StudioDrawerTab.files);
+              case _StudioMoreChoice.changes:
+                widget.onOpenKind(StudioDrawerTab.changes);
               case _StudioMoreChoice.workers:
                 widget.onOpenKind(StudioDrawerTab.workers);
               case _StudioMoreChoice.runs:
@@ -552,6 +597,11 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
               value: _StudioMoreChoice.files,
               label: 'Files',
               selected: active?.kind == StudioDrawerTab.files,
+            ),
+            MenuItem(
+              value: _StudioMoreChoice.changes,
+              label: 'Changes',
+              selected: active?.kind == StudioDrawerTab.changes,
             ),
             MenuItem(
               value: _StudioMoreChoice.workers,

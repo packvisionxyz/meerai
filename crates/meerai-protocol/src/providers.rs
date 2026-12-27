@@ -60,13 +60,17 @@ pub struct ModelItemDto {
     #[serde(default)]
     pub is_custom: bool,
 }
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProvidersResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<EffortDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_temperature: Option<f32>,
     pub providers: Vec<ProviderItemDto>,
     pub models: Vec<ModelItemDto>,
     #[serde(default)]
@@ -77,11 +81,19 @@ pub struct ProvidersResponse {
 pub struct SetApiKeyRequest {
     pub api_key: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetDefaultModelRequest {
     pub provider: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<EffortDto>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_effort: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_temperature: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -133,7 +145,7 @@ pub struct SaveCustomProviderResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_info: Option<HostInfoDto>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeleteCustomProviderResponse {
     pub deleted: bool,
@@ -431,7 +443,7 @@ pub struct HfDownloadStatusDto {
     #[serde(default)]
     pub discovered_models: Vec<HfLocalModelDto>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlamaServerActionResponse {
     pub status: LlamaServerStatusDto,
@@ -461,7 +473,7 @@ pub struct StartMlxServerRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MlxServerActionResponse {
     pub status: MlxServerStatusDto,

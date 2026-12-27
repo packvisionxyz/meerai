@@ -32,20 +32,29 @@ class WorkspaceCheckpointSummary {
     return WorkspaceCheckpointSummary(
       id: json['id']?.toString() ?? '',
       label: json['label']?.toString() ?? '',
-      commitOid: json['commitOid']?.toString() ?? json['commit_oid']?.toString() ?? '',
-      treeOid: json['treeOid']?.toString() ?? json['tree_oid']?.toString() ?? '',
+      commitOid:
+          json['commitOid']?.toString() ?? json['commit_oid']?.toString() ?? '',
+      treeOid:
+          json['treeOid']?.toString() ?? json['tree_oid']?.toString() ?? '',
       parentId: json['parentId']?.toString() ?? json['parent_id']?.toString(),
-      createdAtMs: (json['createdAtMs'] ?? json['created_at_ms'] as num? ?? 0) is num
+      createdAtMs:
+          (json['createdAtMs'] ?? json['created_at_ms'] as num? ?? 0) is num
           ? ((json['createdAtMs'] ?? json['created_at_ms']) as num).toInt()
           : 0,
-      createdBy: json['createdBy']?.toString() ?? json['created_by']?.toString() ?? '',
+      createdBy:
+          json['createdBy']?.toString() ?? json['created_by']?.toString() ?? '',
       reason: json['reason']?.toString(),
-      snapshotId: json['snapshotId']?.toString() ?? json['snapshot_id']?.toString(),
+      snapshotId:
+          json['snapshotId']?.toString() ?? json['snapshot_id']?.toString(),
       tags: rawTags is List
           ? rawTags.map((e) => e.toString()).toList(growable: false)
           : const [],
-      filesTracked: ((json['filesTracked'] ?? json['files_tracked']) as num?)?.toInt() ?? 0,
-      filesChanged: ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ?? 0,
+      filesTracked:
+          ((json['filesTracked'] ?? json['files_tracked']) as num?)?.toInt() ??
+          0,
+      filesChanged:
+          ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ??
+          0,
     );
   }
 }
@@ -67,8 +76,10 @@ class WorkspaceCheckpointDiffEntry {
     return WorkspaceCheckpointDiffEntry(
       path: json['path']?.toString() ?? '',
       kind: json['kind']?.toString() ?? 'modified',
-      addedLines: ((json['addedLines'] ?? json['added_lines']) as num?)?.toInt(),
-      deletedLines: ((json['deletedLines'] ?? json['deleted_lines']) as num?)?.toInt(),
+      addedLines: ((json['addedLines'] ?? json['added_lines']) as num?)
+          ?.toInt(),
+      deletedLines: ((json['deletedLines'] ?? json['deleted_lines']) as num?)
+          ?.toInt(),
     );
   }
 }
@@ -93,21 +104,25 @@ class WorkspaceCheckpointDiff {
   factory WorkspaceCheckpointDiff.fromJson(Map<String, dynamic> json) {
     final rawFiles = json['files'];
     return WorkspaceCheckpointDiff(
-      fromRef: json['fromRef']?.toString() ?? json['from_ref']?.toString() ?? '',
+      fromRef:
+          json['fromRef']?.toString() ?? json['from_ref']?.toString() ?? '',
       toRef: json['toRef']?.toString() ?? json['to_ref']?.toString() ?? '',
-      filesChanged: ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ?? 0,
+      filesChanged:
+          ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ??
+          0,
       files: rawFiles is List
           ? rawFiles
-              .whereType<Map>()
-              .map(
-                (e) => WorkspaceCheckpointDiffEntry.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => WorkspaceCheckpointDiffEntry.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       patch: json['patch']?.toString(),
-      patchTruncated: json['patchTruncated'] == true || json['patch_truncated'] == true,
+      patchTruncated:
+          json['patchTruncated'] == true || json['patch_truncated'] == true,
     );
   }
 }
@@ -141,17 +156,22 @@ class WorkspaceCheckpointRestoreReport {
           (json['safetyCheckpoint'] ?? json['safety_checkpoint']) as Map,
         ),
       ),
-      filesRestored: ((json['filesRestored'] ?? json['files_restored']) as num?)?.toInt() ?? 0,
-      filesDeleted: ((json['filesDeleted'] ?? json['files_deleted']) as num?)?.toInt() ?? 0,
+      filesRestored:
+          ((json['filesRestored'] ?? json['files_restored']) as num?)
+              ?.toInt() ??
+          0,
+      filesDeleted:
+          ((json['filesDeleted'] ?? json['files_deleted']) as num?)?.toInt() ??
+          0,
       partialPaths: (json['partialPaths'] ?? json['partial_paths']) is List
           ? ((json['partialPaths'] ?? json['partial_paths']) as List)
-              .map((e) => e.toString())
-              .toList(growable: false)
+                .map((e) => e.toString())
+                .toList(growable: false)
           : const [],
       changedPaths: (json['changedPaths'] ?? json['changed_paths']) is List
           ? ((json['changedPaths'] ?? json['changed_paths']) as List)
-              .map((e) => e.toString())
-              .toList(growable: false)
+                .map((e) => e.toString())
+                .toList(growable: false)
           : const [],
     );
   }
@@ -214,19 +234,22 @@ class WorkspaceWorktreeDiff {
     return WorkspaceWorktreeDiff(
       id: json['id']?.toString() ?? '',
       path: json['path']?.toString() ?? '',
-      filesChanged: ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ?? 0,
+      filesChanged:
+          ((json['filesChanged'] ?? json['files_changed']) as num?)?.toInt() ??
+          0,
       files: rawFiles is List
           ? rawFiles
-              .whereType<Map>()
-              .map(
-                (e) => WorkspaceCheckpointDiffEntry.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => WorkspaceCheckpointDiffEntry.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       patch: json['patch']?.toString(),
-      patchTruncated: json['patchTruncated'] == true || json['patch_truncated'] == true,
+      patchTruncated:
+          json['patchTruncated'] == true || json['patch_truncated'] == true,
     );
   }
 }
@@ -263,14 +286,19 @@ class WorkspaceWorktreeApplyReport {
           (json['appliedCheckpoint'] ?? json['applied_checkpoint']) as Map,
         ),
       ),
-      filesApplied: ((json['filesApplied'] ?? json['files_applied']) as num?)?.toInt() ?? 0,
-      filesDeleted: ((json['filesDeleted'] ?? json['files_deleted']) as num?)?.toInt() ?? 0,
+      filesApplied:
+          ((json['filesApplied'] ?? json['files_applied']) as num?)?.toInt() ??
+          0,
+      filesDeleted:
+          ((json['filesDeleted'] ?? json['files_deleted']) as num?)?.toInt() ??
+          0,
       changedPaths: (json['changedPaths'] ?? json['changed_paths']) is List
           ? ((json['changedPaths'] ?? json['changed_paths']) as List)
-              .map((e) => e.toString())
-              .toList(growable: false)
+                .map((e) => e.toString())
+                .toList(growable: false)
           : const [],
-      worktreeRemoved: json['worktreeRemoved'] == true || json['worktree_removed'] == true,
+      worktreeRemoved:
+          json['worktreeRemoved'] == true || json['worktree_removed'] == true,
     );
   }
 }

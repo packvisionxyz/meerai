@@ -249,8 +249,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
     await showManageDirectoriesDialog(
       context,
       title: 'Manage Working Directories',
-      description:
-          'Switch active folders, hide inactive projects from the sidebar, or remove their tasks.',
+      description: 'Switch active folders, hide inactive projects from the sidebar, or remove their tasks.',
       emptyTitle: 'No working directories yet',
       emptyDescription: 'Open a repository folder to start organizing tasks.',
       countUnitSingular: 'task',
@@ -481,8 +480,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
       groupedMap[activeRoot] = <_AgentRailRow>[];
     }
     for (final row in filteredRows) {
-      final isHidden =
-          row.cwd != activeRoot && hiddenSet.contains(row.cwd);
+      final isHidden = row.cwd != activeRoot && hiddenSet.contains(row.cwd);
       if (isHidden && !_showHiddenFolders) continue;
       groupedMap.putIfAbsent(row.cwd, () => <_AgentRailRow>[]).add(row);
     }
@@ -566,15 +564,16 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                       enabled: widget.enabled,
                       tooltip: 'Start an external ACP session',
                       menuWidth: 180,
-                      onSelected: (preset) =>
-                          unawaited(controller.createSession(acpPreset: preset)),
+                      onSelected: (preset) => unawaited(
+                        controller.createSession(acpPreset: preset),
+                      ),
                       items: [
                         for (final preset
                             in (controller.hostInfo?.acpPresets.isNotEmpty ==
                                     true
                                 ? controller.hostInfo!.acpPresets
-                                    .map((p) => p.id)
-                                    .toList(growable: false)
+                                      .map((p) => p.id)
+                                      .toList(growable: false)
                                 : const ['agy', 'claude', 'codex']))
                           MenuItem<String>(
                             value: preset,
@@ -757,8 +756,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                                 toggleKey: const Key('agent-flat-show-more'),
                                 expanded: _flatExpanded,
                                 hiddenCount:
-                                    flatRows.length -
-                                    kRailVisibleLimit * 2,
+                                    flatRows.length - kRailVisibleLimit * 2,
                                 hasActiveHidden: false,
                                 onToggle: () => setState(
                                   () => _flatExpanded = !_flatExpanded,
@@ -910,7 +908,9 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                   }
                 case 'copy_path':
                   if (group.cwd.isNotEmpty) {
-                    unawaited(Clipboard.setData(ClipboardData(text: group.cwd)));
+                    unawaited(
+                      Clipboard.setData(ClipboardData(text: group.cwd)),
+                    );
                   }
                 case 'inspector':
                   widget.onOpenInspector?.call();
@@ -954,10 +954,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                 },
                 children: [
                   for (var j = 0; j < overflowRows.length; j++)
-                    buildDraggableRow(
-                      overflowRows[j],
-                      kRailVisibleLimit + j,
-                    ),
+                    buildDraggableRow(overflowRows[j], kRailVisibleLimit + j),
                 ],
               ),
           ],
@@ -982,8 +979,8 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
         : (isPending ? RailSessionStatus.attention : RailSessionStatus.idle);
     final statusDetail = isWorking
         ? (row.activeTool != null && row.activeTool!.trim().isNotEmpty
-            ? 'Running ${row.activeTool!.trim()}'
-            : 'Working')
+              ? 'Running ${row.activeTool!.trim()}'
+              : 'Working')
         : (isPending ? 'Waiting for response' : 'Idle');
     final mergeTargets = allRows
         .where((candidate) => candidate.id != row.id)

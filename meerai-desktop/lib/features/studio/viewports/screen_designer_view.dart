@@ -28,8 +28,7 @@ class ScreenDesignerView extends StatefulWidget {
 
 class _ScreenDesignerViewState extends State<ScreenDesignerView> {
   final TextEditingController _screenCtrl = TextEditingController(
-    text:
-        '{"id":"hud_main","safe_area":{"top":24,"right":24,"bottom":24,"left":24},"widgets":[{"id":"hp","kind":"label","text":"HP: {hp}","x":16,"y":16,"width":220,"height":44,"focus_order":1},{"id":"gold","kind":"label","text":"Gold: {gold}","x":1000,"y":16,"width":220,"height":44,"focus_order":2}]}',
+    text: '{"id":"hud_main","safe_area":{"top":24,"right":24,"bottom":24,"left":24},"widgets":[{"id":"hp","kind":"label","text":"HP: {hp}","x":16,"y":16,"width":220,"height":44,"focus_order":1},{"id":"gold","kind":"label","text":"Gold: {gold}","x":1000,"y":16,"width":220,"height":44,"focus_order":2}]}',
   );
   double _vpW = 1920;
   double _vpH = 1080;
@@ -129,7 +128,9 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
             ),
             FilledButton(
               key: const Key('screen-layout-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_recompute()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_recompute()),
               child: const Text('Compute Layout'),
             ),
             if (widget.onRequestAiEdit != null)
@@ -172,7 +173,10 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                   decoration: const InputDecoration(
                     labelText: '.screen.json',
                     border: OutlineInputBorder(),

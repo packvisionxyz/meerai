@@ -79,7 +79,11 @@ class DrawerTabBar extends StatelessWidget {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                for (var i = 0; i < quickActions.length; i++) ...[
+                                for (
+                                  var i = 0;
+                                  i < quickActions.length;
+                                  i++
+                                ) ...[
                                   if (i > 0) const SizedBox(width: 2),
                                   quickActions[i],
                                 ],
@@ -215,10 +219,13 @@ class _DrawerTabIconButtonState extends State<DrawerTabIconButton> {
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: _drawerTabPillRadius,
-                border: _focused
-                    ? Border.all(color: colors.focusRing, width: 1.25)
-                    : null,
               ),
+              foregroundDecoration: _focused
+                  ? BoxDecoration(
+                      borderRadius: _drawerTabPillRadius,
+                      border: Border.all(color: colors.focusRing, width: 1.25),
+                    )
+                  : null,
               child: Icon(widget.icon, size: widget.iconSize, color: fg),
             ),
           ),
@@ -256,18 +263,17 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
     final colors = AppColors.of(context);
     final selected = widget.selected;
     final tab = widget.tab;
-    final tooltipText = tab.tooltip?.isNotEmpty == true ? tab.tooltip! : tab.title;
+    final tooltipText = tab.tooltip?.isNotEmpty == true
+        ? tab.tooltip!
+        : tab.title;
     final bg = selected
         ? colors.sidebarAccent
         : _hovered
         ? colors.hoverSurface
         : Colors.transparent;
-    final borderColor = _focused
-        ? colors.focusRing
-        : selected
-        ? colors.border
-        : Colors.transparent;
-    final fg = selected || _hovered ? colors.foreground : colors.mutedForeground;
+    final fg = selected || _hovered
+        ? colors.foreground
+        : colors.mutedForeground;
     final showClose = _hovered || _closeHovered || _focused;
 
     return Padding(
@@ -291,11 +297,13 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: _drawerTabPillRadius,
-                border: Border.all(
-                  color: borderColor,
-                  width: _focused ? 1.25 : 1,
-                ),
               ),
+              foregroundDecoration: _focused
+                  ? BoxDecoration(
+                      borderRadius: _drawerTabPillRadius,
+                      border: Border.all(color: colors.focusRing, width: 1.25),
+                    )
+                  : null,
               child: Material(
                 color: Colors.transparent,
                 borderRadius: _drawerTabPillRadius,
@@ -349,7 +357,9 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
                                     hoverColor: Colors.transparent,
                                     onTap: widget.onClose,
                                     child: AnimatedContainer(
-                                      duration: const Duration(milliseconds: 120),
+                                      duration: const Duration(
+                                        milliseconds: 120,
+                                      ),
                                       curve: Curves.easeOut,
                                       width: 18,
                                       height: 18,
@@ -429,10 +439,7 @@ class DrawerLauncherContextItem {
 }
 
 class DrawerLauncherSection {
-  const DrawerLauncherSection({
-    required this.title,
-    required this.items,
-  });
+  const DrawerLauncherSection({required this.title, required this.items});
 
   final String title;
   final List<DrawerLauncherContextItem> items;

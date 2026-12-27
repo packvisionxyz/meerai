@@ -30,8 +30,7 @@ class MotionEditorView extends StatefulWidget {
 
 class _MotionEditorViewState extends State<MotionEditorView> {
   final TextEditingController _motionCtrl = TextEditingController(
-    text:
-        '{"id":"promo","width":1920,"height":1080,"fps":60,"layers":[{"id":"headline","label":"Title","x":1400,"y":200,"width":600,"height":120,"color_hex":"#5b9dff"}]}',
+    text: '{"id":"promo","width":1920,"height":1080,"fps":60,"layers":[{"id":"headline","label":"Title","x":1400,"y":200,"width":600,"height":120,"color_hex":"#5b9dff"}]}',
   );
   String _aspect = '9:16';
   String _smState = 'idle';
@@ -91,8 +90,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
     try {
       final next = await client.stepDotLottie(
         widget.projectId,
-        rawSm:
-            '{"id":"sm","initial_state":"idle","transitions":[{"from":"idle","to":"play","event":"tap"},{"from":"play","to":"idle","event":"tap"}]}',
+        rawSm: '{"id":"sm","initial_state":"idle","transitions":[{"from":"idle","to":"play","event":"tap"},{"from":"play","to":"idle","event":"tap"}]}',
         currentState: _smState,
         event: 'tap',
       );
@@ -135,13 +133,17 @@ class _MotionEditorViewState extends State<MotionEditorView> {
             FilledButton(
               key: const Key('motion-reframe-btn'),
               style: AppButtonStyles.compactFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_reframeComp()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_reframeComp()),
               child: const Text('Reframe'),
             ),
             OutlinedButton(
               key: const Key('motion-dotlottie-step-btn'),
               style: AppButtonStyles.compactOutlined(context),
-              onPressed: widget.client == null ? null : () => unawaited(_stepSm()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_stepSm()),
               child: Text('dotLottie Step ($_smState)'),
             ),
             if (widget.onRequestAiEdit != null)
@@ -185,7 +187,10 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                   decoration: const InputDecoration(
                     labelText: '.motion.json',
                     border: OutlineInputBorder(),
@@ -224,7 +229,9 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                             ),
                           )
                         else
-                          const StatusBadge(label: 'All layers inside safe area'),
+                          const StatusBadge(
+                            label: 'All layers inside safe area',
+                          ),
                         const SizedBox(height: 8),
                       ] else ...[
                         Text(
@@ -348,7 +355,8 @@ class _MotionStagePainter extends CustomPainter {
         lw * scale,
         lh * scale,
       );
-      final clipped = rect.left < safeRect.left ||
+      final clipped =
+          rect.left < safeRect.left ||
           rect.top < safeRect.top ||
           rect.right > safeRect.right ||
           rect.bottom > safeRect.bottom;

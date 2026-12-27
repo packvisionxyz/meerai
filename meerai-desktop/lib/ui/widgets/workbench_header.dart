@@ -123,8 +123,9 @@ class NoticeBanner extends StatelessWidget {
         border: Border.all(color: colors.tintBorder(semantic)),
       ),
       child: Row(
-        crossAxisAlignment:
-            scrollable ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+        crossAxisAlignment: scrollable
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
           Padding(
             padding: EdgeInsets.only(top: scrollable ? 2 : 0),
@@ -142,15 +143,9 @@ class NoticeBanner extends StatelessWidget {
                       ),
                     ),
                   )
-                : Text(
-                    message,
-                    style: TextStyle(fontSize: 13.5, color: fg),
-                  ),
+                : Text(message, style: TextStyle(fontSize: 13.5, color: fg)),
           ),
-          for (final action in actions) ...[
-            const SizedBox(width: 8),
-            action,
-          ],
+          for (final action in actions) ...[const SizedBox(width: 8), action],
           if (onDismiss != null)
             IconButton(
               tooltip: 'Dismiss',

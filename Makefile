@@ -22,6 +22,7 @@ BIN_PKG     := meerai-cli
 DIST_DIR    := dist
 DESKTOP_DIR := meerai-desktop
 FLUTTER     ?= flutter
+DART        ?= dart
 
 UNAME_S := $(shell uname -s 2>/dev/null || echo Windows)
 UNAME_M := $(shell uname -m 2>/dev/null || echo x86_64)
@@ -92,15 +93,17 @@ watch: ## Watch source changes and rerun meerai (requires watchexec)
 dev: ## Watch, rebuild, and restart `meerai serve` only after a green build (requires watchexec)
 	python3 scripts/dev.py $(DEV_ARGS)
 
-fmt: ## Format all workspace and desktop bridge Rust crates
+fmt: ## Format all workspace, desktop bridge Rust crates, and desktop Dart sources
 	cargo fmt --all
 	cargo fmt --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
+	cd $(DESKTOP_DIR) && $(DART) format lib test integration_test
 
 format: fmt ## Alias for fmt
 
-fmt-check: ## Check workspace and desktop bridge formatting without modifying files
+fmt-check: ## Check workspace, desktop bridge, and desktop Dart formatting without modifying files
 	cargo fmt --all -- --check
 	cargo fmt --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml -- --check
+	cd $(DESKTOP_DIR) && $(DART) format --output=none --set-exit-if-changed lib test integration_test
 
 clippy: ## Run clippy across all workspace and desktop bridge targets
 	cargo clippy --workspace --all-targets -- -D warnings

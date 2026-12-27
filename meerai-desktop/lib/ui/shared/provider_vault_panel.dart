@@ -1,8 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/agent_api_client.dart';
 import '../../api/hub_api_client.dart';
@@ -13,15 +11,15 @@ import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/app_divider.dart';
+import '../widgets/resizable_pane.dart';
 import '../widgets/search_field.dart';
-import '../widgets/select.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/shells.dart';
-import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
-import 'context_window_parser.dart';
+import 'custom_provider_form.dart';
+import 'provider_detail_view.dart';
+import 'provider_model_controls.dart';
 import 'llama_server_controls.dart';
-import 'mlx_server_controls.dart';
 
 const List<(String id, String label)> customProviderAdapters = [
   ('openai', 'OpenAI Compatible'),
@@ -163,8 +161,7 @@ class ProviderVaultAdapter {
   factory ProviderVaultAdapter.studio(StudioApiClient client) {
     return ProviderVaultAdapter(
       profileLabel: 'Studio',
-      subtitle:
-          'Isolated Studio provider credentials and OAuth tokens. Never shared with Agent or Hub unless copied.',
+      subtitle: 'Isolated Studio provider credentials and OAuth tokens. Never shared with Agent or Hub unless copied.',
       showSampling: false,
       loadCatalog: client.fetchProvidersCatalog,
       setApiKey: (id, key) async {
@@ -293,8 +290,6 @@ class ProviderVaultDialog extends StatelessWidget {
   }
 }
 
-enum _CustomFormMode { none, create, edit }
-
 class ProviderVaultPanel extends StatefulWidget {
   const ProviderVaultPanel({
     super.key,
@@ -322,7 +317,7 @@ class ProviderVaultPanel extends StatefulWidget {
 class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
   ProvidersCatalog _catalog = const ProvidersCatalog();
   String? _selectedId;
-  _CustomFormMode _customMode = _CustomFormMode.none;
+  CustomFormMode _customMode = CustomFormMode.none;
   bool _loading = false;
   bool _busy = false;
   bool _revealApiKey = false;
@@ -448,7 +443,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       final status = await cb();
       if (!mounted) return;
       setState(() => _llamaStatus = status);
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       _refreshingLlama = false;
     }
   }
@@ -519,7 +515,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       final status = await cb();
       if (!mounted) return;
       setState(() => _mlxStatus = status);
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       _refreshingMlx = false;
     }
   }
@@ -800,7 +797,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       final next = await widget.adapter.deleteCustomProvider(provider.id);
       if (!mounted) return;
       setState(() {
-        _customMode = _CustomFormMode.none;
+        _customMode = CustomFormMode.none;
         _selectedId =
             next.defaultProvider ??
             (next.providers.isNotEmpty ? next.providers.first.id : null);
@@ -824,7 +821,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       final next = await widget.adapter.saveCustomProvider(body);
       if (!mounted) return;
       setState(() {
-        _customMode = _CustomFormMode.none;
+        _customMode = CustomFormMode.none;
         _applyCatalog(
           next,
           selectId: body['id']?.toString(),
@@ -1015,1094 +1012,411 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    final selected = _selected;
-    final editContextWindow =
-        _customMode == _CustomFormMode.edit && selected?.defaultModel != null
-        ? _catalog.models
-              .where(
-                (m) =>
-                    m.provider == selected!.id && m.id == selected.defaultModel,
-              )
-              .map((m) => m.contextWindowTokens)
-              .firstOrNull
-        : null;
-
-    if (!widget.daemonRunning) {
-      return const SettingsOfflineState(
-        message: 'Start the local daemon to view or update provider credentials.',
-      );
-    }
-
+  Widget _buildBanners() {
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        if (widget.showHeader) ...[
+        if (_notice != null)
           Padding(
-            padding: const EdgeInsets.fromLTRB(32, 8, 32, 16),
-            child: SettingsPageHeader(
-              title: '${widget.adapter.profileLabel} Providers',
-              subtitle: widget.adapter.subtitle,
-              trailing: OutlinedButton.icon(
-                onPressed: _loading || _busy ? null : _load,
-                icon: const Icon(Icons.refresh, size: 14),
-                label: const Text('Refresh'),
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+            child: AppBanner(
+              tone: AppTone.success,
+              message: _notice!,
+              trailing: IconButton(
+                tooltip: 'Dismiss',
+                onPressed: () => setState(() => _notice = null),
+                icon: const Icon(Icons.close, size: 14),
               ),
             ),
           ),
-          const AppDivider(),
-        ],
-        if (_notice != null)
+        if (_error != null && _customMode == CustomFormMode.none)
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              0,
-              AppSpacing.lg,
-              AppSpacing.sm,
-            ),
-            child: AppBanner(tone: AppTone.success, message: _notice!),
-          ),
-        if (_error != null && _customMode == _CustomFormMode.none)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg,
-              0,
-              AppSpacing.lg,
-              AppSpacing.sm,
-            ),
+            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
             child: AppBanner(
               tone: AppTone.destructive,
               message: _error!,
               selectable: true,
-            ),
-          ),
-        Expanded(
-          child: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final listWidth = constraints.maxWidth < 760 ? 210.0 : 256.0;
-                    final query = _searchCtrl.text.trim().toLowerCase();
-                    final filtered = [
-                      for (final p in _sortedProviders)
-                        if (query.isEmpty ||
-                            p.displayName.toLowerCase().contains(query) ||
-                            p.id.toLowerCase().contains(query) ||
-                            p.adapter.toLowerCase().contains(query))
-                          p,
-                    ];
-                    final configured = [
-                      for (final p in filtered)
-                        if (p.configured) p,
-                    ];
-                    final unset = [
-                      for (final p in filtered)
-                        if (!p.configured) p,
-                    ];
-                    final showGroupLabels =
-                        configured.isNotEmpty && unset.isNotEmpty;
-                    Widget buildProviderRow(ProviderSummary p) {
-                      final isSel =
-                          _customMode == _CustomFormMode.none &&
-                          selected?.id == p.id;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 2),
-                        child: TapSurface(
-                          key: Key('provider-row-${p.id}'),
-                          borderRadius: AppRadii.radiusMd,
-                          selected: isSel,
-                          selectedColor: colors.sidebarAccent,
-                          onTap: () {
-                            setState(() {
-                              _customMode = _CustomFormMode.none;
-                              _selectedId = p.id;
-                              _notice = null;
-                              _error = null;
-                              _syncDrafts(p);
-                            });
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 7,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    p.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: isSel
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                      color: isSel
-                                          ? colors.sidebarAccentForeground
-                                          : colors.sidebarForeground,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                ConstrainedBox(
-                                  constraints: const BoxConstraints(
-                                    maxWidth: 110,
-                                  ),
-                                  child: StatusBadge(
-                                    label: p.configured
-                                        ? (p.statusBadge.isNotEmpty
-                                              ? p.statusBadge
-                                              : 'ready')
-                                        : 'unset',
-                                    tone: p.configured
-                                        ? AppTone.success
-                                        : AppTone.neutral,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    }
-
-                    return Row(
-                      children: [
-                        Container(
-                          width: listWidth,
-                          color: colors.sidebar,
-                          padding: const EdgeInsets.all(AppSpacing.sm),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              OutlinedButton.icon(
-                                key: const Key('add-custom-provider-button'),
-                                style: AppButtonStyles.compactOutlined(context),
-                                onPressed: () {
-                                  setState(() {
-                                    _customMode = _CustomFormMode.create;
-                                    _error = null;
-                                    _notice = null;
-                                  });
-                                },
-                                icon: const Icon(Icons.add, size: 14),
-                                label: const Text('Add custom provider'),
-                              ),
-                              const SizedBox(height: 8),
-                              SearchField(
-                                fieldKey: const Key(
-                                  'provider-vault-search-input',
-                                ),
-                                controller: _searchCtrl,
-                                compact: true,
-                                hintText: 'Filter providers…',
-                                onChanged: (_) => setState(() {}),
-                              ),
-                              const SizedBox(height: 8),
-                              Expanded(
-                                child: filtered.isEmpty
-                                    ? Center(
-                                        child: Text(
-                                          _catalog.providers.isEmpty
-                                              ? 'No providers reported.'
-                                              : 'No matching providers.',
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall,
-                                        ),
-                                      )
-                                    : ListView(
-                                        children: [
-                                          if (showGroupLabels)
-                                            ModalNavGroupLabel(
-                                              label:
-                                                  'CONFIGURED (${configured.length})',
-                                              first: true,
-                                            ),
-                                          for (final p in configured)
-                                            buildProviderRow(p),
-                                          if (showGroupLabels)
-                                            ModalNavGroupLabel(
-                                              label: 'UNSET (${unset.length})',
-                                            ),
-                                          for (final p in unset)
-                                            buildProviderRow(p),
-                                        ],
-                                      ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    const AppVerticalDivider(),
-                    Expanded(
-                      child: _customMode != _CustomFormMode.none
-                          ? _CustomProviderForm(
-                              initialProvider:
-                                  _customMode == _CustomFormMode.edit
-                                  ? selected
-                                  : null,
-                              initialContextWindow: editContextWindow,
-                              showSampling: widget.adapter.showSampling,
-                              busy: _busy,
-                              error: _error,
-                              onCancel: () => setState(() {
-                                _customMode = _CustomFormMode.none;
-                                _error = null;
-                              }),
-                              onDelete:
-                                  _customMode == _CustomFormMode.edit &&
-                                      selected?.isCustom == true
-                                  ? _deleteCustom
-                                  : null,
-                              onSubmit: _submitCustom,
-                              loadHfModels: widget.adapter.loadHfModels,
-                            )
-                          : selected == null
-                          ? Center(
-                              child: Text(
-                                'Select a provider to configure credentials.',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                            )
-                          : _buildDetail(context, selected),
-                    ),
-                      ],
-                    );
-                  },
-                ),
-        ),
-        if (widget.adapter.copyFromAgent != null ||
-            widget.adapter.resetVault != null)
-          SettingsFooterBar(
-            leading: Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
-              children: [
-                if (widget.adapter.copyFromAgent != null)
-                  OutlinedButton.icon(
-                    key: const Key('hub-copy-from-agent-button'),
-                    onPressed: _busy ? null : _copyFromAgent,
-                    icon: const Icon(Icons.copy_outlined, size: 14),
-                    label: const Text('Copy from Agent vault'),
-                  ),
-                if (widget.adapter.resetVault != null)
-                  OutlinedButton.icon(
-                    key: const Key('hub-reset-vault-button'),
-                    style: AppButtonStyles.toolbarDestructive(context),
-                    onPressed: _busy ? null : _resetVault,
-                    icon: const Icon(Icons.warning_amber_outlined, size: 14),
-                    label: Text('Reset ${widget.adapter.profileLabel} vault'),
-                  ),
-              ],
+              trailing: IconButton(
+                tooltip: 'Dismiss',
+                onPressed: () => setState(() => _error = null),
+                icon: const Icon(Icons.close, size: 14),
+              ),
             ),
           ),
       ],
     );
   }
 
-  Widget _buildDetail(BuildContext context, ProviderSummary selected) {
-    final colors = AppColors.of(context);
-    final supportsOAuth =
-        selected.authKind == 'oAuth' || selected.authKind == 'either';
-    return ListView(
-      padding: const EdgeInsets.all(AppSpacing.xl),
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          selected.displayName,
-                          overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      StatusBadge(
-                        label: selected.configured
-                            ? (selected.statusBadge.isNotEmpty
-                                  ? selected.statusBadge
-                                  : 'ready')
-                            : 'unset',
-                        tone: selected.configured
-                            ? AppTone.success
-                            : AppTone.neutral,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    selected.adapter.isEmpty
-                        ? selected.id
-                        : '${selected.id} · ${selected.adapter}',
-                    style: AppTypography.monoStyle(
-                      13.5,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (selected.isCustom) ...[
-              if (widget.adapter.probeProviderModels != null &&
-                  selected.adapter == 'openai' &&
-                  (selected.baseUrl?.isNotEmpty == true)) ...[
-                OutlinedButton(
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: _busy ? null : () => unawaited(_probeProvider(selected.id)),
-                  child: const Text('Probe'),
-                ),
-                const SizedBox(width: 6),
-              ],
-              OutlinedButton(
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: _busy
-                    ? null
-                    : () => setState(() {
-                        _customMode = _CustomFormMode.edit;
-                        _error = null;
-                        _notice = null;
-                      }),
-                child: const Text('Edit'),
-              ),
-              const SizedBox(width: 6),
-              OutlinedButton(
-                style: AppButtonStyles.compactDestructive(context),
-                onPressed: _busy ? null : _deleteCustom,
-                child: const Text('Delete'),
-              ),
-              const SizedBox(width: 6),
-            ],
-            if (selected.configured)
-              OutlinedButton.icon(
-                key: const Key('provider-remove-key-button'),
-                style: AppButtonStyles.compactDestructive(context),
-                onPressed: _busy ? null : _removeKey,
-                icon: const Icon(Icons.delete_outline, size: 14),
-                label: const Text('Remove key'),
-              ),
-          ],
+  List<Widget> _vaultScopeActions(BuildContext context) {
+    final buttons = <Widget>[
+      if (widget.adapter.copyFromAgent != null)
+        OutlinedButton.icon(
+          key: const Key('hub-copy-from-agent-button'),
+          style: AppButtonStyles.compactOutlined(context),
+          onPressed: _busy ? null : _copyFromAgent,
+          icon: const Icon(Icons.copy_outlined, size: 14),
+          label: const Text('Copy from Agent'),
         ),
-        if (selected.id == 'mlx' &&
-            widget.adapter.loadMlxServerStatus != null) ...[
-          const SizedBox(height: AppSpacing.md),
-          MlxServerControlsCard(
-            status: _mlxStatus,
-            busy: _busy,
-            onRefresh: () => unawaited(_refreshMlxStatus()),
-            onStart: widget.adapter.startMlxServer != null
-                ? _startMlxServer
-                : null,
-            onStop: widget.adapter.stopMlxServer != null
-                ? () => unawaited(_stopMlxServer())
-                : null,
-            onOpenHfModels: widget.onOpenHfModels != null
-                ? () => unawaited(_openHfModels())
-                : null,
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              style: AppButtonStyles.compactOutlined(context),
-              onPressed: _busy ? null : () => unawaited(_probeProvider('mlx')),
-              icon: const Icon(Icons.radar, size: 14),
-              label: const Text('Probe live models'),
-            ),
-          ),
-        ],
-        if (selected.id == 'llama-cpp' &&
-            widget.adapter.loadLlamaServerStatus != null) ...[
-          const SizedBox(height: AppSpacing.md),
-          LlamaServerControlsCard(
-            status: _llamaStatus,
-            busy: _busy,
-            onRefresh: () => unawaited(_refreshLlamaStatus()),
-            onStart: widget.adapter.startLlamaServer != null
-                ? () => unawaited(_startLlamaServer())
-                : null,
-            onStop: widget.adapter.stopLlamaServer != null
-                ? () => unawaited(_stopLlamaServer())
-                : null,
-            onOpenConfig: widget.adapter.loadLlamaServerConfig != null
-                ? _openLlamaConfig
-                : null,
-            onCleanCache: widget.adapter.cleanLlamaServerCache,
-            onOpenHfModels: widget.onOpenHfModels != null
-                ? () => unawaited(_openHfModels())
-                : null,
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: OutlinedButton.icon(
-              style: AppButtonStyles.compactOutlined(context),
-              onPressed: _busy ? null : () => unawaited(_probeProvider('llama-cpp')),
-              icon: const Icon(Icons.radar, size: 14),
-              label: const Text('Probe live models'),
-            ),
-          ),
-        ],
-        if (selected.id == 'ollama' || selected.adapter == 'ollama') ...[
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              if (widget.adapter.probeProviderModels != null)
-                OutlinedButton.icon(
-                  key: const Key('ollama-probe-models-button'),
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: _busy
-                      ? null
-                      : () => unawaited(_probeProvider(selected.id)),
-                  icon: const Icon(Icons.radar, size: 14),
-                  label: const Text('Probe live models'),
-                ),
-              if (widget.onOpenHfModels != null)
-                OutlinedButton.icon(
-                  key: const Key('ollama-open-hf-button'),
-                  style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => unawaited(_openHfModels()),
-                  icon: const Icon(Icons.downloading_outlined, size: 14),
-                  label: const Text('Open Hugging Face'),
-                ),
-            ],
-          ),
-          if (widget.adapter.loadHfModels != null) ...[
-            const SizedBox(height: AppSpacing.sm),
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.card,
-                borderRadius: AppRadii.radiusMd,
-                border: Border.all(color: colors.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Discover Hugging Face models (${_hfLibrary.models.length})',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppTypography.controlLabel(
-                            colors.mutedForeground,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      IconButton(
-                        tooltip: 'Refresh HF models',
-                        constraints: const BoxConstraints.tightFor(
-                          width: 24,
-                          height: 24,
-                        ),
-                        padding: EdgeInsets.zero,
-                        onPressed: () => unawaited(_refreshHfModels()),
-                        icon: const Icon(Icons.refresh, size: 14),
-                      ),
-                    ],
-                  ),
-                  if (_hfLibrary.models.isEmpty)
-                    Text(
-                      'No local Hugging Face GGUF models discovered yet.',
-                      style: TextStyle(
-                        fontSize: 13.0,
-                        color: colors.mutedForeground,
-                      ),
-                    )
-                  else
-                    for (final model in _hfLibrary.models)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                model.ollamaRef,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  color: colors.foreground,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            OutlinedButton(
-                              style: AppButtonStyles.compactOutlined(
-                                context,
-                              ),
-                              onPressed: () {
-                                unawaited(
-                                  Clipboard.setData(
-                                    ClipboardData(text: model.ollamaRef),
-                                  ),
-                                );
-                                setState(() {
-                                  _notice =
-                                      'Copied ${model.ollamaRef} (ollama run ${model.ollamaRef})';
-                                });
-                              },
-                              child: const Text('Copy ref'),
-                            ),
-                            const SizedBox(width: 4),
-                            OutlinedButton(
-                              style: AppButtonStyles.compactOutlined(
-                                context,
-                              ),
-                              onPressed: () {
-                                unawaited(
-                                  Clipboard.setData(
-                                    ClipboardData(text: model.modelPath),
-                                  ),
-                                );
-                                setState(() {
-                                  _notice = 'Copied path ${model.modelPath}';
-                                });
-                              },
-                              child: const Text('Copy path'),
-                            ),
-                          ],
-                        ),
-                      ),
-                ],
-              ),
-            ),
-          ],
-        ],
-        const SizedBox(height: AppSpacing.lg),
-        SettingsGroup(
-          title: 'Credentials',
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'API Key',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const Key('provider-api-key-input'),
-                          controller: _apiKeyCtrl,
-                          obscureText: !_revealApiKey,
-                          decoration: InputDecoration(
-                            hintText: selected.configured
-                                ? 'Enter a new API key to replace…'
-                                : 'Paste API key…',
-                            suffixIcon: IconButton(
-                              tooltip: _revealApiKey
-                                  ? 'Hide API key'
-                                  : 'Reveal API key',
-                              onPressed: () => setState(
-                                () => _revealApiKey = !_revealApiKey,
-                              ),
-                              icon: Icon(
-                                _revealApiKey
-                                    ? Icons.visibility_off_outlined
-                                    : Icons.visibility_outlined,
-                                size: 15,
-                              ),
-                            ),
-                          ),
-                          onSubmitted: (_) => unawaited(_saveApiKey()),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      FilledButton(
-                        key: const Key('provider-save-key-button'),
-                        style: AppButtonStyles.fieldFilled(context),
-                        onPressed: _busy ? null : _saveApiKey,
-                        child: const Text('Save'),
-                      ),
-                    ],
-                  ),
-                  if (selected.envVars.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'Credential source env: ${selected.envVars.join(", ")}',
-                      style: TextStyle(
-                        fontSize: 13.0,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Base URL override',
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: const Key('provider-base-url-input'),
-                          controller: _baseUrlCtrl,
-                          decoration: const InputDecoration(
-                            hintText: 'https://api.example.com/v1',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      OutlinedButton(
-                        key: const Key('provider-save-url-button'),
-                        style: AppButtonStyles.fieldOutlined(context),
-                        onPressed: _busy ? null : _saveBaseUrl,
-                        child: const Text('Save URL'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ],
+      if (widget.adapter.resetVault != null)
+        OutlinedButton.icon(
+          key: const Key('hub-reset-vault-button'),
+          style: AppButtonStyles.compactOutlined(context),
+          onPressed: _busy ? null : _resetVault,
+          icon: const Icon(Icons.restart_alt_outlined, size: 14),
+          label: Text('Reset ${widget.adapter.profileLabel} vault'),
         ),
-        if (supportsOAuth) ...[
-          const SizedBox(height: AppSpacing.xl),
-          SettingsGroup(
-            title: 'ChatGPT OAuth Login',
-            trailing: FilledButton(
-              style: AppButtonStyles.compactFilled(context),
-              onPressed: _busy ? null : _startOAuth,
-              child: const Text('Start OAuth'),
-            ),
-            children: [
-              if (_oauthAttempt != null &&
-                  _oauthAttempt!.providerId == selected.id)
-                Padding(
-                  padding: AppInsets.card,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextButton.icon(
-                        onPressed: () {
-                          final uri = Uri.tryParse(_oauthAttempt!.url);
-                          if (uri != null) {
-                            unawaited(
-                              launchUrl(
-                                uri,
-                                mode: LaunchMode.externalApplication,
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.open_in_new, size: 14),
-                        label: const Text('Open authorization link'),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _oauthPasteCtrl,
-                              decoration: const InputDecoration(
-                                hintText: 'Paste redirect URL or code…',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            style: AppButtonStyles.fieldFilled(context),
-                            onPressed: _busy ? null : _completeOAuth,
-                            child: const Text('Complete'),
-                          ),
-                          const SizedBox(width: 6),
-                          TextButton(
-                            onPressed: () {
-                              final attempt = _oauthAttempt!;
-                              _stopOAuthPollTimer();
-                              unawaited(
-                                widget.adapter.cancelChatGptLogin(
-                                  attempt.providerId,
-                                  attempt.attemptId,
-                                ),
-                              );
-                              setState(() => _oauthAttempt = null);
-                            },
-                            child: const Text('Cancel'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                )
-              else
-                SettingsRow(
-                  title: 'Browser sign-in',
-                  subtitle:
-                      'Authenticate with ChatGPT using the OAuth flow.',
-                  trailing: StatusBadge(
-                    label: selected.configured ? 'connected' : 'not connected',
-                    tone: selected.configured
-                        ? AppTone.success
-                        : AppTone.neutral,
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _CustomProviderForm extends StatefulWidget {
-  const _CustomProviderForm({
-    this.initialProvider,
-    this.initialContextWindow,
-    required this.showSampling,
-    required this.busy,
-    this.error,
-    required this.onCancel,
-    this.onDelete,
-    required this.onSubmit,
-    this.loadHfModels,
-  });
-
-  final ProviderSummary? initialProvider;
-  final int? initialContextWindow;
-  final bool showSampling;
-  final bool busy;
-  final String? error;
-  final VoidCallback onCancel;
-  final VoidCallback? onDelete;
-  final Future<void> Function(Map<String, dynamic> body) onSubmit;
-  final Future<HfLibrarySnapshot> Function()? loadHfModels;
-
-  @override
-  State<_CustomProviderForm> createState() => _CustomProviderFormState();
-}
-
-class _CustomProviderFormState extends State<_CustomProviderForm> {
-  late final TextEditingController _nameCtrl;
-  late final TextEditingController _urlCtrl;
-  late final TextEditingController _keyCtrl;
-  late final TextEditingController _modelCtrl;
-  late final TextEditingController _ctxCtrl;
-  late final TextEditingController _tempCtrl;
-  late String _adapter;
-  String? _effort;
-  bool _revealKey = false;
-  String? _localError;
-  List<HfLocalModel> _hfModels = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    final p = widget.initialProvider;
-    _nameCtrl = TextEditingController(text: p?.displayName ?? '');
-    _urlCtrl = TextEditingController(text: p?.baseUrl ?? '');
-    _keyCtrl = TextEditingController();
-    _modelCtrl = TextEditingController(text: p?.defaultModel ?? '');
-    _ctxCtrl = TextEditingController(
-      text: widget.initialContextWindow?.toString() ?? '',
-    );
-    _tempCtrl = TextEditingController();
-    _adapter = (p?.adapter.isNotEmpty == true) ? p!.adapter : 'openai';
-    _effort = p == null ? 'medium' : null;
-    if (widget.loadHfModels != null) {
-      unawaited(_loadHfModels());
-    }
-  }
-
-  Future<void> _loadHfModels() async {
-    try {
-      final lib = await widget.loadHfModels!();
-      if (!mounted) return;
-      setState(() => _hfModels = lib.models);
-    } catch (_) {}
-  }
-
-  @override
-  void dispose() {
-    _nameCtrl.dispose();
-    _urlCtrl.dispose();
-    _keyCtrl.dispose();
-    _modelCtrl.dispose();
-    _ctxCtrl.dispose();
-    _tempCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    final name = _nameCtrl.text.trim();
-    final url = _urlCtrl.text.trim();
-    if (name.isEmpty) {
-      setState(() => _localError = 'Provider name is required.');
-      return;
-    }
-    if (url.isEmpty) {
-      setState(() => _localError = 'Base URL is required.');
-      return;
-    }
-    final ctxParsed = parseContextWindowInput(_ctxCtrl.text);
-    if (!ctxParsed.isOk) {
-      setState(() => _localError = ctxParsed.error);
-      return;
-    }
-    double? temp;
-    if (widget.showSampling && _tempCtrl.text.trim().isNotEmpty) {
-      final parsed = double.tryParse(_tempCtrl.text.trim());
-      if (parsed == null || parsed < 0 || parsed > 2) {
-        setState(
-          () => _localError = 'Temperature must be between 0.0 and 2.0.',
-        );
-        return;
-      }
-      temp = parsed;
-    }
-    setState(() => _localError = null);
-    final key = _keyCtrl.text.trim();
-    final model = _modelCtrl.text.trim();
-    final existing = widget.initialProvider;
-    await widget.onSubmit({
-      if (existing != null) 'id': existing.id,
-      'displayName': name,
-      'adapter': _adapter,
-      'baseUrl': url,
-      if (key.isNotEmpty) 'apiKey': key,
-      'requiresApiKey': key.isNotEmpty
-          ? true
-          : (existing != null ? existing.authKind != 'none' : false),
-      if (model.isNotEmpty) 'model': model,
-      if (ctxParsed.value != null) 'contextWindowTokens': ctxParsed.value,
-      if (widget.showSampling && _effort != null) 'effort': _effort,
-      if (widget.showSampling && temp != null) 'temperature': temp,
-    });
+    ];
+    return buttons;
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final shownError = _localError ?? widget.error;
-    final ctxHint = formatContextWindowHint(_ctxCtrl.text);
-    final adapterValue = customProviderAdapters.any((a) => a.$1 == _adapter)
-        ? _adapter
-        : customProviderAdapters.first.$1;
+    if (!widget.daemonRunning) {
+      return const SettingsOfflineState(
+        message:
+            'Start the local daemon to view or update provider credentials.',
+      );
+    }
 
-    return ListView(
-      padding: const EdgeInsets.all(AppSpacing.xl),
+    final scopeButtons = _vaultScopeActions(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Text(
-              widget.initialProvider != null
-                  ? 'Edit custom provider'
-                  : 'Add custom provider',
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const Spacer(),
-            TextButton(onPressed: widget.onCancel, child: const Text('Back')),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.md),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('custom-provider-name-input'),
-                controller: _nameCtrl,
-                decoration: const InputDecoration(hintText: 'Provider name'),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            SizedBox(
-              width: 210,
-              child: Select<String>(
-                value: adapterValue,
-                hint: 'Adapter',
-                options: [
-                  for (final a in customProviderAdapters)
-                    SelectOption(value: a.$1, label: a.$2),
+        if (widget.showHeader) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 14),
+            child: SettingsPageHeader(
+              title: '${widget.adapter.profileLabel} Providers',
+              subtitle: widget.adapter.subtitle,
+              trailing: Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _loading || _busy ? null : _load,
+                    icon: const Icon(Icons.refresh, size: 14),
+                    label: const Text('Refresh'),
+                  ),
                 ],
-                onChanged: (next) {
-                  if (next != null) setState(() => _adapter = next);
-                },
               ),
             ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        TextField(
-          key: const Key('custom-provider-url-input'),
-          controller: _urlCtrl,
-          decoration: const InputDecoration(
-            hintText: 'Base URL (https://api.example.com/v1/)',
           ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('custom-provider-key-input'),
-                controller: _keyCtrl,
-                obscureText: !_revealKey,
-                decoration: InputDecoration(
-                  hintText: widget.initialProvider?.configured == true
-                      ? 'API key (blank = keep saved)'
-                      : 'API key (optional)',
-                  suffixIcon: IconButton(
-                    tooltip: _revealKey ? 'Hide API key' : 'Reveal API key',
-                    onPressed: () =>
-                        setState(() => _revealKey = !_revealKey),
-                    icon: Icon(
-                      _revealKey
-                          ? Icons.visibility_off_outlined
-                          : Icons.visibility_outlined,
-                      size: 15,
+          const AppDivider(),
+        ] else if (scopeButtons.isNotEmpty ||
+            _customMode != CustomFormMode.none)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _customMode != CustomFormMode.none
+                        ? 'Custom provider'
+                        : '${widget.adapter.profileLabel} credential vault',
+                    style: AppTypography.caption(
+                      AppColors.of(context).mutedForeground,
                     ),
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: TextField(
-                key: const Key('custom-provider-model-input'),
-                controller: _modelCtrl,
-                style: AppTypography.monoStyle(13.5, color: colors.foreground),
-                decoration: const InputDecoration(hintText: 'Model id'),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        TextField(
-          controller: _ctxCtrl,
-          onChanged: (_) => setState(() {}),
-          style: AppTypography.monoStyle(13.5, color: colors.foreground),
-          decoration: InputDecoration(
-            hintText: 'Max context tokens (e.g. 128000 or 256K)',
-            helperText: ctxHint,
-          ),
-        ),
-        if (_hfModels.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            'Discover HF models',
-            style: AppTypography.controlLabel(colors.mutedForeground),
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final m in _hfModels)
-                ActionChip(
-                  label: Text(
-                    _adapter == 'ollama' ? m.ollamaRef : m.id,
-                    style: AppTypography.monoStyle(12.0),
-                  ),
-                  onPressed: () {
-                    setState(() {
-                      _modelCtrl.text = _adapter == 'ollama'
-                          ? m.ollamaRef
-                          : m.id;
-                    });
-                  },
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  children: scopeButtons,
                 ),
-            ],
-          ),
-        ],
-        if (widget.showSampling) ...[
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: [
-              SizedBox(
-                width: 180,
-                child: Select<String>(
-                  value: _effort,
-                  hint: widget.initialProvider != null
-                      ? 'Effort (keep existing)'
-                      : 'Effort',
-                  options: [
-                    for (final e in effortTierOptions)
-                      SelectOption(value: e, label: e),
-                  ],
-                  onChanged: (next) {
-                    if (next != null) setState(() => _effort = next);
-                  },
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: TextField(
-                  controller: _tempCtrl,
-                  style: AppTypography.monoStyle(
-                    13.5,
-                    color: colors.foreground,
-                  ),
-                  decoration: const InputDecoration(
-                    hintText: 'Temperature (0.0..2.0, optional)',
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-        if (shownError != null) ...[
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            shownError,
-            style: TextStyle(fontSize: 13.5, color: colors.destructiveText),
-          ),
-        ],
-        const SizedBox(height: AppSpacing.lg),
-        Row(
-          children: [
-            if (widget.onDelete != null)
-              OutlinedButton(
-                style: AppButtonStyles.fieldDestructive(context),
-                onPressed: widget.busy ? null : widget.onDelete,
-                child: const Text('Delete provider'),
-              ),
-            const Spacer(),
-            OutlinedButton(
-              onPressed: widget.busy ? null : widget.onCancel,
-              child: const Text('Cancel'),
+              ],
             ),
-            const SizedBox(width: AppSpacing.sm),
-            FilledButton(
-              key: const Key('custom-provider-save-button'),
-              onPressed: widget.busy ? null : _submit,
-              child: const Text('Save provider'),
-            ),
-          ],
+          ),
+        _buildBanners(),
+        Expanded(
+          child: _loading && _catalog.providers.isEmpty
+              ? const Center(child: CircularProgressIndicator())
+              : Padding(
+                  padding: const EdgeInsets.all(AppSpacing.lg),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final listWidth = constraints.maxWidth < 760
+                          ? 216.0
+                          : 248.0;
+                      final query = _searchCtrl.text.trim().toLowerCase();
+                      final filtered = [
+                        for (final p in _sortedProviders)
+                          if (query.isEmpty ||
+                              p.displayName.toLowerCase().contains(query) ||
+                              p.id.toLowerCase().contains(query) ||
+                              p.adapter.toLowerCase().contains(query))
+                            p,
+                      ];
+                      final configured = [
+                        for (final p in filtered)
+                          if (p.configured) p,
+                      ];
+                      final unset = [
+                        for (final p in filtered)
+                          if (!p.configured) p,
+                      ];
+                      final showGroupLabels =
+                          configured.isNotEmpty && unset.isNotEmpty;
+
+                      Widget buildProviderRow(ProviderSummary p) {
+                        final isSel =
+                            _customMode == CustomFormMode.none &&
+                            _selected?.id == p.id;
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: TapSurface(
+                            key: Key('provider-row-${p.id}'),
+                            borderRadius: AppRadii.radiusMd,
+                            selected: isSel,
+                            selectedColor: colors.sidebarAccent,
+                            onTap: () {
+                              setState(() {
+                                _customMode = CustomFormMode.none;
+                                _selectedId = p.id;
+                                _notice = null;
+                                _error = null;
+                                _syncDrafts(p);
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  ProviderStatusDot(configured: p.configured),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      p.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: isSel
+                                            ? FontWeight.w600
+                                            : FontWeight.w400,
+                                        color: colors.foreground,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ResizablePane(
+                            persistenceKey: 'provider_vault.list',
+                            handleKey: const Key(
+                              'provider-vault-list-resize-handle',
+                            ),
+                            minWidth: 180,
+                            maxWidth: (constraints.maxWidth - 320).clamp(
+                              180.0,
+                              360.0,
+                            ),
+                            defaultWidth: listWidth,
+                            edge: PaneEdge.left,
+                            showDivider: false,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: colors.card.withValues(alpha: 0.6),
+                                borderRadius: AppRadii.radiusLg,
+                              ),
+                              padding: const EdgeInsets.all(AppSpacing.sm),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  OutlinedButton.icon(
+                                    key: const Key(
+                                      'add-custom-provider-button',
+                                    ),
+                                    style: AppButtonStyles.compactOutlined(
+                                      context,
+                                    ),
+                                    onPressed: () {
+                                      setState(() {
+                                        _customMode = CustomFormMode.create;
+                                        _error = null;
+                                        _notice = null;
+                                      });
+                                    },
+                                    icon: const Icon(Icons.add, size: 14),
+                                    label: const Text('Add custom provider'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SearchField(
+                                    fieldKey: const Key(
+                                      'provider-vault-search-input',
+                                    ),
+                                    controller: _searchCtrl,
+                                    compact: true,
+                                    hintText: 'Filter providers…',
+                                    onChanged: (_) => setState(() {}),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Expanded(
+                                    child: filtered.isEmpty
+                                        ? Center(
+                                            child: Text(
+                                              _catalog.providers.isEmpty
+                                                  ? 'No providers reported.'
+                                                  : 'No matching providers.',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .bodySmall,
+                                            ),
+                                          )
+                                        : ListView(
+                                            children: [
+                                              if (showGroupLabels)
+                                                ModalNavGroupLabel(
+                                                  label:
+                                                      'CONNECTED (${configured.length})',
+                                                  first: true,
+                                                ),
+                                              for (final p in configured)
+                                                buildProviderRow(p),
+                                              if (showGroupLabels)
+                                                ModalNavGroupLabel(
+                                                  label:
+                                                      'NOT CONNECTED (${unset.length})',
+                                                ),
+                                              for (final p in unset)
+                                                buildProviderRow(p),
+                                            ],
+                                          ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.lg),
+                          Expanded(
+                            child: _customMode != CustomFormMode.none
+                                ? CustomProviderForm(
+                                    key: ValueKey<String>(
+                                      '${_customMode.name}:${_customMode == CustomFormMode.edit ? _selected?.id ?? '' : ''}',
+                                    ),
+                                    initialProvider:
+                                        _customMode == CustomFormMode.edit
+                                        ? _selected
+                                        : null,
+                                    initialContextWindow: _editContextWindow,
+                                    showSampling: widget.adapter.showSampling,
+                                    busy: _busy,
+                                    error: _error,
+                                    onCancel: () => setState(() {
+                                      _customMode = CustomFormMode.none;
+                                      _error = null;
+                                    }),
+                                    onDelete:
+                                        _customMode == CustomFormMode.edit &&
+                                            _selected?.isCustom == true
+                                        ? _deleteCustom
+                                        : null,
+                                    onSubmit: _submitCustom,
+                                    loadHfModels: widget.adapter.loadHfModels,
+                                  )
+                                : _selected == null
+                                ? Center(
+                                    child: Text(
+                                      'Select a provider to configure credentials.',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .bodySmall,
+                                    ),
+                                  )
+                                : _buildDetail(context, _selected!),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
         ),
+        if (widget.showHeader &&
+            scopeButtons.isNotEmpty &&
+            _customMode == CustomFormMode.none)
+          SettingsFooterBar(
+            leading: Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              children: scopeButtons,
+            ),
+          ),
       ],
+    );
+  }
+
+  int? get _editContextWindow {
+    final sel = _selected;
+    if (_customMode != CustomFormMode.edit || sel?.defaultModel == null) {
+      return null;
+    }
+    return _catalog.models
+        .where((m) => m.provider == sel!.id && m.id == sel.defaultModel)
+        .map((m) => m.contextWindowTokens)
+        .firstOrNull;
+  }
+
+  Widget _buildDetail(BuildContext context, ProviderSummary selected) {
+    return buildProviderDetailView(
+      context,
+      adapter: widget.adapter,
+      selected: selected,
+      busy: _busy,
+      revealApiKey: _revealApiKey,
+      apiKeyCtrl: _apiKeyCtrl,
+      baseUrlCtrl: _baseUrlCtrl,
+      oauthPasteCtrl: _oauthPasteCtrl,
+      oauthAttempt: _oauthAttempt,
+      llamaStatus: _llamaStatus,
+      mlxStatus: _mlxStatus,
+      hfLibrary: _hfLibrary,
+      onToggleReveal: () => setState(() => _revealApiKey = !_revealApiKey),
+      onSaveApiKey: _saveApiKey,
+      onSaveBaseUrl: _saveBaseUrl,
+      onRemoveKey: _removeKey,
+      onEditCustom: () => setState(() {
+        _customMode = CustomFormMode.edit;
+        _error = null;
+        _notice = null;
+      }),
+      onDeleteCustom: _deleteCustom,
+      onProbe: (id) => unawaited(_probeProvider(id)),
+      onRefreshLlama: () => unawaited(_refreshLlamaStatus()),
+      onStartLlama: () => unawaited(_startLlamaServer()),
+      onStopLlama: () => unawaited(_stopLlamaServer()),
+      onOpenLlamaConfig: _openLlamaConfig,
+      onRefreshMlx: () => unawaited(_refreshMlxStatus()),
+      onStartMlx: (m) => _startMlxServer(m),
+      onStopMlx: () => unawaited(_stopMlxServer()),
+      onOpenHfModels: widget.onOpenHfModels != null ? _openHfModels : null,
+      onRefreshHfModels: () => unawaited(_refreshHfModels()),
+      onStartOAuth: () => unawaited(_startOAuth()),
+      onCompleteOAuth: () => unawaited(_completeOAuth()),
+      onCancelOAuth: () {
+        final attempt = _oauthAttempt;
+        if (attempt == null) return;
+        _stopOAuthPollTimer();
+        unawaited(
+          widget.adapter.cancelChatGptLogin(
+            attempt.providerId,
+            attempt.attemptId,
+          ),
+        );
+        setState(() => _oauthAttempt = null);
+      },
+      onCopyNotice: (msg) => setState(() => _notice = msg),
     );
   }
 }

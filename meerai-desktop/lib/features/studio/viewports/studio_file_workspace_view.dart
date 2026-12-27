@@ -306,7 +306,6 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
   final Map<String, StudioFileViewMode> _modes = {};
   final Map<String, WorkspaceAssetBundle?> _bundleCache = {};
   final Set<String> _loadingPaths = {};
-  double? _splitEditorWidth;
   String? _statusMessage;
   bool _statusIsError = false;
   String? _shaderResult;
@@ -347,7 +346,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
           widget.controller.setFileDirty(buf.relPath, false);
         }
         _modes.removeWhere(
-          (_, m) => m == StudioFileViewMode.edit || m == StudioFileViewMode.split,
+          (_, m) =>
+              m == StudioFileViewMode.edit || m == StudioFileViewMode.split,
         );
       }
       _wasLocked = isLocked;
@@ -372,10 +372,13 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
     if (active == null || loaded == null) return;
     if (normalizeStudioRelPath(loaded.relPath) != active) return;
     final existing = _buffers[active];
-    if (existing == null || existing.isDirty || existing.localAbsolutePath != null) {
+    if (existing == null ||
+        existing.isDirty ||
+        existing.localAbsolutePath != null) {
       return;
     }
-    if (existing.originalContent != loaded.content || existing.loadError != null) {
+    if (existing.originalContent != loaded.content ||
+        existing.loadError != null) {
       existing.suppressDirtyNotify = true;
       existing.controller.text = loaded.content;
       existing.originalContent = loaded.content;
@@ -523,7 +526,10 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
         final client = widget.controller.client;
         if (client != null && !truncated) {
           try {
-            final meta = await client.readProjectFile(widget.project.id, relPath);
+            final meta = await client.readProjectFile(
+              widget.project.id,
+              relPath,
+            );
             if (mounted && meta.sha256 != null) {
               buf.baseSha256 = meta.sha256;
             }
@@ -585,8 +591,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
             if (!mounted) return;
             setState(() {
               buf.externalChangeDetected = true;
-              _statusMessage =
-                  'File changed on disk. Reload before saving to avoid overwriting.';
+              _statusMessage = 'File changed on disk. Reload before saving to avoid overwriting.';
               _statusIsError = true;
             });
             return;
@@ -739,7 +744,12 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
   ) {
     final activeBridge = widget.bridge ?? MeeraiRustBridge.instance;
     if (!activeBridge.isNativeLoaded || line.isEmpty || lang.isEmpty) {
-      return [TextSpan(text: line, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: line,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
     var cached = buf.highlightCache[lineIndex];
     if (cached == null) {
@@ -763,7 +773,12 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       buf.highlightCache[lineIndex] = cached;
     }
     if (cached.isEmpty) {
-      return [TextSpan(text: line, style: TextStyle(color: baseColor))];
+      return [
+        TextSpan(
+          text: line,
+          style: TextStyle(color: baseColor),
+        ),
+      ];
     }
     return [
       for (final token in cached)
@@ -799,8 +814,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       return SidebarEmptyState(
         icon: Icons.warning_amber_outlined,
         title: 'File too large to edit inline',
-        description:
-            'Files over 512 KB open in read-only preview. Use Open in IDE to edit.',
+        description: 'Files over 512 KB open in read-only preview. Use Open in IDE to edit.',
       );
     }
     return Container(
@@ -843,7 +857,10 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
             itemCount: lines.length,
             itemBuilder: (context, index) {
               return Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 1,
+                ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -955,7 +972,10 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                 ? SvgPicture.string(liveText, fit: BoxFit.contain)
                 : Text(
                     'Empty SVG file.',
-                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: colors.mutedForeground,
+                    ),
                   ),
           ),
         ),
@@ -1003,8 +1023,18 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
               : (target) => widget.onAskAiWithContext!('3D · $target'),
         ),
       ),
-      StudioFileKind.audio => _buildMediaMetaView(buf, colors, Icons.audiotrack_outlined, 'sound'),
-      StudioFileKind.video => _buildMediaMetaView(buf, colors, Icons.movie_outlined, null),
+      StudioFileKind.audio => _buildMediaMetaView(
+        buf,
+        colors,
+        Icons.audiotrack_outlined,
+        'sound',
+      ),
+      StudioFileKind.video => _buildMediaMetaView(
+        buf,
+        colors,
+        Icons.movie_outlined,
+        null,
+      ),
       StudioFileKind.designTokens => Padding(
         padding: const EdgeInsets.all(16),
         child: DesignTokensView(
@@ -1184,7 +1214,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
           initialRelPath: buf.relPath,
         ),
       ),
-      StudioFileKind.shader || StudioFileKind.codeText => _buildCodePreview(buf, colors),
+      StudioFileKind.shader ||
+      StudioFileKind.codeText => _buildCodePreview(buf, colors),
       StudioFileKind.binary => const SizedBox.shrink(),
     };
   }
@@ -1217,11 +1248,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       ),
       child: Row(
         children: [
-          Icon(
-            Icons.inventory_2_outlined,
-            size: 13,
-            color: colors.primary,
-          ),
+          Icon(Icons.inventory_2_outlined, size: 13, color: colors.primary),
           const SizedBox(width: 6),
           Text(
             '${workspaceBundleKindLabel(bundle.kind)} · ${bundle.fileCount}',
@@ -1356,8 +1383,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                 expand: false,
                 icon: Icons.description_outlined,
                 title: 'Preview or edit any file',
-                description:
-                    'Click a file or asset in the left sidebar to open it here. Create a new Studio file to start designing.',
+                description: 'Click a file or asset in the left sidebar to open it here. Create a new Studio file to start designing.',
               ),
               const SizedBox(height: 14),
               Wrap(
@@ -1432,8 +1458,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 ResizablePane(
+                  persistenceKey: 'studio.file_workspace.split',
                   handleKey: const Key('studio-file-split-resize-handle'),
-                  width: _splitEditorWidth ?? defaultWidth,
                   minWidth: 200,
                   maxWidth: (constraints.maxWidth - 200).clamp(
                     200.0,
@@ -1442,12 +1468,9 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                   defaultWidth: defaultWidth,
                   edge: PaneEdge.left,
                   showDivider: true,
-                  onWidthChanged: (w) => setState(() => _splitEditorWidth = w),
                   child: _buildEditor(buf, colors),
                 ),
-                Expanded(
-                  child: _buildPreviewPane(buf, colors, locked: locked),
-                ),
+                Expanded(child: _buildPreviewPane(buf, colors, locked: locked)),
               ],
             );
           },
@@ -1639,9 +1662,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                 OutlinedButton.icon(
                   key: const Key('studio-file-ask-ai-btn'),
                   style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => widget.onAskAiWithContext!(
-                    'File · ${buf.relPath}',
-                  ),
+                  onPressed: () =>
+                      widget.onAskAiWithContext!('File · ${buf.relPath}'),
                   icon: const Icon(Icons.auto_awesome_outlined, size: 13),
                   label: const Text('Ask AI'),
                 ),
@@ -1775,7 +1797,8 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                 ),
                 if (buf.externalChangeDetected)
                   TextButton(
-                    onPressed: () => unawaited(_loadFile(buf.relPath, force: true)),
+                    onPressed: () =>
+                        unawaited(_loadFile(buf.relPath, force: true)),
                     child: const Text('Reload'),
                   ),
                 IconButton(

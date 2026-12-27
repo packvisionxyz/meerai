@@ -42,8 +42,11 @@ class AgentApprovalCard extends StatelessWidget {
         scope: 'session',
       ),
       onDecline: () => controller.decideApproval(request, 'decline'),
-      onDeclineWithReason: (reason) =>
-          controller.decideApproval(request, 'declineWithReason', reason: reason),
+      onDeclineWithReason: (reason) => controller.decideApproval(
+        request,
+        'declineWithReason',
+        reason: reason,
+      ),
       onCancelTurn: controller.cancelActive,
     );
   }

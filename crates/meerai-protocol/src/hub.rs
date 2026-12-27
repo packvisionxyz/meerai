@@ -1267,6 +1267,10 @@ pub struct GenerateInstructionsRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default)]
+    pub worker_role: Option<String>,
+    #[serde(default)]
+    pub existing_instructions: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1998,7 +2002,7 @@ pub enum HubMessageDirection {
     Internal,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkerTypeSummaryDto {
     pub id: String,
     pub title: String,
@@ -2007,6 +2011,14 @@ pub struct WorkerTypeSummaryDto {
     pub approval_mode: String,
     pub workspace_isolation: HubWorkspaceIsolation,
     pub notify_manager: HubNotifyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
     pub builtin: bool,
     pub active_workers: usize,
     pub memory_count: usize,
@@ -2036,15 +2048,37 @@ pub struct SpawnWorkerTypeRequest {
     pub workspace_isolation: Option<HubWorkspaceIsolation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SaveWorkerTypePromptRequest {
     pub workspace: String,
     pub worker_type: String,
     #[serde(default)]
     pub instructions: Option<String>,
+    #[serde(default)]
+    pub update_instructions: Option<bool>,
+    #[serde(default)]
+    pub update_config: bool,
+    #[serde(default)]
+    pub reset_config: bool,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub tool_profile: Option<HubToolProfile>,
+    #[serde(default)]
+    pub approval_mode: Option<String>,
+    #[serde(default)]
+    pub workspace_isolation: Option<HubWorkspaceIsolation>,
+    #[serde(default)]
+    pub notify_manager: Option<HubNotifyMode>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkerTypesResponse {
     pub worker_types: Vec<WorkerTypeSummaryDto>,
 }

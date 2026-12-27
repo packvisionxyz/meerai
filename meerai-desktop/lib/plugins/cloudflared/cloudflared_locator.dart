@@ -5,10 +5,7 @@ import 'package:path/path.dart' as p;
 import '../../daemon/daemon_controller.dart';
 
 class CloudflaredBinaryInfo {
-  const CloudflaredBinaryInfo({
-    required this.path,
-    this.version,
-  });
+  const CloudflaredBinaryInfo({required this.path, this.version});
 
   final String path;
   final String? version;

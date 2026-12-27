@@ -13,10 +13,8 @@ abstract interface class DesktopNotificationService {
 }
 
 class OsNotificationService implements DesktopNotificationService {
-  OsNotificationService({
-    MethodChannel? channel,
-    this._fallbackShow,
-  }) : _channel = channel ?? defaultChannel;
+  OsNotificationService({MethodChannel? channel, this._fallbackShow})
+    : _channel = channel ?? defaultChannel;
 
   static const MethodChannel defaultChannel = MethodChannel(
     'meerai/notifications',
@@ -28,7 +26,8 @@ class OsNotificationService implements DesktopNotificationService {
     String title,
     String body,
     void Function()? onTap,
-  )? _fallbackShow;
+  )?
+  _fallbackShow;
 
   final LinkedHashMap<String, void Function()> _pendingTaps =
       LinkedHashMap<String, void Function()>();

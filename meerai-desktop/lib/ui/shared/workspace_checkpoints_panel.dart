@@ -37,41 +37,37 @@ class WorkspaceCheckpointsAdapter {
     return WorkspaceCheckpointsAdapter(
       scopeKey: 'hub:$workspacePath',
       scopeLabel: 'Workspace Checkpoints',
-      description:
-          'Isolated shadow-git snapshots of this workspace. Project git HEAD and index are never mutated.',
+      description: 'Isolated shadow-git snapshots of this workspace. Project git HEAD and index are never mutated.',
       loadCheckpoints: ({int limit = 50}) =>
           client.fetchWorkspaceCheckpoints(workspacePath, limit: limit),
-      createCheckpoint: ({
-        required String label,
-        String? reason,
-        String? snapshotId,
-        List<String> tags = const [],
-      }) =>
-          client.createWorkspaceCheckpoint(
+      createCheckpoint:
+          ({
+            required String label,
+            String? reason,
+            String? snapshotId,
+            List<String> tags = const [],
+          }) => client.createWorkspaceCheckpoint(
             workspacePath,
             label: label,
             reason: reason,
             snapshotId: snapshotId,
             tags: tags,
           ),
-      diffCheckpoint: (
-        String fromRef, {
-        String? toRef,
-        bool includePatch = true,
-      }) =>
-          client.diffWorkspaceCheckpoint(
-            workspacePath,
-            fromRef,
-            toRef: toRef,
-            includePatch: includePatch,
-          ),
-      restoreCheckpoint: (
-        String checkpointId, {
-        List<String>? paths,
-        String? reason,
-        bool force = false,
-      }) =>
-          client.restoreWorkspaceCheckpoint(
+      diffCheckpoint:
+          (String fromRef, {String? toRef, bool includePatch = true}) =>
+              client.diffWorkspaceCheckpoint(
+                workspacePath,
+                fromRef,
+                toRef: toRef,
+                includePatch: includePatch,
+              ),
+      restoreCheckpoint:
+          (
+            String checkpointId, {
+            List<String>? paths,
+            String? reason,
+            bool force = false,
+          }) => client.restoreWorkspaceCheckpoint(
             workspacePath,
             checkpointId,
             paths: paths,
@@ -94,41 +90,37 @@ class WorkspaceCheckpointsAdapter {
     return WorkspaceCheckpointsAdapter(
       scopeKey: 'studio:$projectId',
       scopeLabel: 'Project Checkpoints',
-      description:
-          'Isolated shadow-git snapshots of this Studio project. Large render and proxy caches are excluded automatically.',
+      description: 'Isolated shadow-git snapshots of this Studio project. Large render and proxy caches are excluded automatically.',
       loadCheckpoints: ({int limit = 50}) =>
           client.fetchProjectCheckpoints(projectId, limit: limit),
-      createCheckpoint: ({
-        required String label,
-        String? reason,
-        String? snapshotId,
-        List<String> tags = const [],
-      }) =>
-          client.createProjectCheckpoint(
+      createCheckpoint:
+          ({
+            required String label,
+            String? reason,
+            String? snapshotId,
+            List<String> tags = const [],
+          }) => client.createProjectCheckpoint(
             projectId,
             label: label,
             reason: reason,
             snapshotId: snapshotId,
             tags: tags,
           ),
-      diffCheckpoint: (
-        String fromRef, {
-        String? toRef,
-        bool includePatch = true,
-      }) =>
-          client.diffProjectCheckpoint(
-            projectId,
-            fromRef,
-            toRef: toRef,
-            includePatch: includePatch,
-          ),
-      restoreCheckpoint: (
-        String checkpointId, {
-        List<String>? paths,
-        String? reason,
-        bool force = false,
-      }) =>
-          client.restoreProjectCheckpoint(
+      diffCheckpoint:
+          (String fromRef, {String? toRef, bool includePatch = true}) =>
+              client.diffProjectCheckpoint(
+                projectId,
+                fromRef,
+                toRef: toRef,
+                includePatch: includePatch,
+              ),
+      restoreCheckpoint:
+          (
+            String checkpointId, {
+            List<String>? paths,
+            String? reason,
+            bool force = false,
+          }) => client.restoreProjectCheckpoint(
             projectId,
             checkpointId,
             paths: paths,
@@ -142,33 +134,35 @@ class WorkspaceCheckpointsAdapter {
   final String scopeLabel;
   final String description;
   final Future<List<WorkspaceCheckpointSummary>> Function({int limit})
-      loadCheckpoints;
+  loadCheckpoints;
   final Future<WorkspaceCheckpointSummary> Function({
     required String label,
     String? reason,
     String? snapshotId,
     List<String> tags,
-  }) createCheckpoint;
+  })
+  createCheckpoint;
   final Future<WorkspaceCheckpointDiff> Function(
     String fromRef, {
     String? toRef,
     bool includePatch,
-  }) diffCheckpoint;
+  })
+  diffCheckpoint;
   final Future<WorkspaceCheckpointRestoreReport> Function(
     String checkpointId, {
     List<String>? paths,
     String? reason,
     bool force,
-  }) restoreCheckpoint;
+  })
+  restoreCheckpoint;
   final Future<List<WorkspaceWorktreeItem>> Function()? loadWorktrees;
-  final Future<WorkspaceWorktreeDiff> Function(
-    String id, {
-    bool includePatch,
-  })? diffWorktree;
+  final Future<WorkspaceWorktreeDiff> Function(String id, {bool includePatch})?
+  diffWorktree;
   final Future<WorkspaceWorktreeApplyReport> Function(
     String id, {
     bool removeAfter,
-  })? applyWorktree;
+  })?
+  applyWorktree;
   final Future<void> Function(String id)? discardWorktree;
 }
 
@@ -340,8 +334,7 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
         final forceOk = await showConfirmDialog(
           context,
           title: 'Active work detected',
-          message:
-              'Runs or jobs are still active in this workspace. Force restoring may conflict with in-progress edits. Force restore anyway?',
+          message: 'Runs or jobs are still active in this workspace. Force restoring may conflict with in-progress edits. Force restore anyway?',
           confirmLabel: 'Force Restore',
           destructive: true,
         );
@@ -468,7 +461,9 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
           FilledButton.icon(
             key: const Key('checkpoints-new-btn'),
             style: AppButtonStyles.compactFilled(context),
-            onPressed: _busy ? null : () => unawaited(_promptCreateCheckpoint()),
+            onPressed: _busy
+                ? null
+                : () => unawaited(_promptCreateCheckpoint()),
             icon: const Icon(Icons.add, size: 14),
             label: const Text('New Checkpoint'),
           ),
@@ -483,17 +478,11 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
         header,
         const SizedBox(height: 16),
         if (_error != null) ...[
-          AppBanner(
-            tone: AppTone.destructive,
-            message: _error!,
-          ),
+          AppBanner(tone: AppTone.destructive, message: _error!),
           const SizedBox(height: 12),
         ],
         if (_notice != null) ...[
-          AppBanner(
-            tone: AppTone.success,
-            message: _notice!,
-          ),
+          AppBanner(tone: AppTone.success, message: _notice!),
           const SizedBox(height: 12),
         ],
         if (_loading && _checkpoints.isEmpty)
@@ -566,7 +555,8 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
                     busy: _busy,
                     onToggleDiff: () =>
                         unawaited(_toggleWorktreeDiff(_worktrees[i].id)),
-                    onApply: () => unawaited(_confirmApplyWorktree(_worktrees[i])),
+                    onApply: () =>
+                        unawaited(_confirmApplyWorktree(_worktrees[i])),
                     onDiscard: () =>
                         unawaited(_confirmDiscardWorktree(_worktrees[i])),
                   ),
@@ -744,10 +734,7 @@ class _WorktreeRow extends StatelessWidget {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               ConstrainedBox(
-                constraints: const BoxConstraints(
-                  minWidth: 220,
-                  maxWidth: 460,
-                ),
+                constraints: const BoxConstraints(minWidth: 220, maxWidth: 460),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -769,13 +756,13 @@ class _WorktreeRow extends StatelessWidget {
                           label: !item.exists
                               ? 'Not created'
                               : item.dirty
-                                  ? '${item.changedFiles.length} changed'
-                                  : 'Clean',
+                              ? '${item.changedFiles.length} changed'
+                              : 'Clean',
                           tone: !item.exists
                               ? AppTone.neutral
                               : item.dirty
-                                  ? AppTone.warning
-                                  : AppTone.success,
+                              ? AppTone.warning
+                              : AppTone.success,
                         ),
                       ],
                     ),
@@ -980,9 +967,7 @@ class _CreateCheckpointDialogState extends State<_CreateCheckpointDialog> {
               key: const Key('checkpoint-label-input'),
               controller: _labelCtrl,
               autofocus: true,
-              decoration: const InputDecoration(
-                hintText: 'Before UI revamp',
-              ),
+              decoration: const InputDecoration(hintText: 'Before UI revamp'),
             ),
           ),
           const SizedBox(height: 12),
@@ -1009,9 +994,7 @@ class _CreateCheckpointDialogState extends State<_CreateCheckpointDialog> {
             final label = _labelCtrl.text.trim();
             if (label.isEmpty) return;
             final reason = _reasonCtrl.text.trim();
-            Navigator.of(context).pop(
-              (label, reason.isEmpty ? null : reason),
-            );
+            Navigator.of(context).pop((label, reason.isEmpty ? null : reason));
           },
           child: const Text('Create'),
         ),

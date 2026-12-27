@@ -951,6 +951,7 @@ impl MultiTurnAgent {
         let (budget_tx, mut budget_rx) = mpsc::unbounded_channel();
         let bridge = SubagentBridge {
             parent_agent_id: harness.agent_id.clone(),
+            parent_provider: self.provider.clone(),
             parent_session: Some(harness.session.clone()),
             event_tx: event_tx.clone(),
             approval_tx,

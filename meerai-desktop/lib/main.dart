@@ -193,6 +193,8 @@ Future<void> main(List<String> args) async {
       pluginManager: pluginManager,
       bridge: MeeraiRustBridge.instance,
       attentionNotifier: attentionNotifier,
+      initialDesktopConfig: initialDesktopConfig,
+      desktopConfigRepository: desktopConfigRepo,
       onModeChanged: (mode) {
         unawaited(
           _saveDesktopConfig(

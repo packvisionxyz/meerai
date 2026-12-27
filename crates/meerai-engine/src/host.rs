@@ -689,21 +689,36 @@ impl SessionHost {
         let effective_caps: Option<HubAgentCapabilities> = if let Some(studio) = &studio_policy {
             let has_wildcard = studio.mcp_servers.iter().any(|s| s == "*");
             let mcp_servers = if has_wildcard {
-                vec![meerai_store::HubMcpGrant {
+                let mut grants = vec![meerai_store::HubMcpGrant {
                     server: "*".to_string(),
-                    permission: HubPermissionLevel::Ask,
-                }]
+                    permission: if studio.approval_mode == ApprovalMode::Auto {
+                        HubPermissionLevel::Allow
+                    } else {
+                        HubPermissionLevel::Ask
+                    },
+                }];
+                for s in &studio.ask_mcp_servers {
+                    if s != "*" {
+                        grants.push(meerai_store::HubMcpGrant {
+                            server: s.clone(),
+                            permission: HubPermissionLevel::Ask,
+                        });
+                    }
+                }
+                grants
             } else {
                 studio
                     .mcp_servers
                     .iter()
-                    .filter(|server| {
-                        studio.approval_mode != ApprovalMode::Auto
-                            || studio.ask_mcp_servers.contains(*server)
-                    })
                     .map(|s| meerai_store::HubMcpGrant {
                         server: s.clone(),
-                        permission: HubPermissionLevel::Ask,
+                        permission: if studio.approval_mode == ApprovalMode::Auto
+                            && !studio.ask_mcp_servers.contains(s)
+                        {
+                            HubPermissionLevel::Allow
+                        } else {
+                            HubPermissionLevel::Ask
+                        },
                     })
                     .collect()
             };
@@ -892,16 +907,33 @@ impl SessionHost {
                     resource: "*/*".to_string(),
                     effect: Effect::Deny,
                 });
-                if studio.approval_mode == ApprovalMode::Auto {
-                    for server in &studio.mcp_servers {
-                        if server != "*" && !studio.ask_mcp_servers.contains(server) {
-                            agent_rules.push(PermissionRule {
-                                action: ActionSelector::Action(PermissionAction::Mcp),
-                                resource: format!("{server}/*"),
-                                effect: Effect::Allow,
-                            });
-                        }
+                for server in &studio.mcp_servers {
+                    if server != "*" {
+                        let effect = if studio.approval_mode == ApprovalMode::Auto
+                            && !studio.ask_mcp_servers.contains(server)
+                        {
+                            Effect::Allow
+                        } else {
+                            Effect::Ask
+                        };
+                        agent_rules.push(PermissionRule {
+                            action: ActionSelector::Action(PermissionAction::Mcp),
+                            resource: format!("{server}/*"),
+                            effect,
+                        });
                     }
+                }
+                if !studio.mcp_servers.is_empty() && studio.approval_mode != ApprovalMode::Plan {
+                    let search_effect = if studio.approval_mode == ApprovalMode::Auto {
+                        Effect::Allow
+                    } else {
+                        Effect::Ask
+                    };
+                    agent_rules.push(PermissionRule {
+                        action: ActionSelector::Action(PermissionAction::Mcp),
+                        resource: crate::mcp_auth::MCP_SEARCH_ALL_RESOURCE.to_string(),
+                        effect: search_effect,
+                    });
                 }
             }
             let denied_tools: &[&str] = match studio.tool_profile {
@@ -2583,5 +2615,80 @@ mod resume_cache_tests {
         let ro_sub_tools = ro_agent.subagent_child_tool_names(false);
         assert!(!ro_sub_tools.iter().any(|t| t == "code-shell"));
         assert!(!ro_sub_tools.iter().any(|t| t == "sac-run_script"));
+    }
+
+    #[tokio::test]
+    async fn studio_readonly_reviewer_allows_allowlisted_mcp_and_mcp_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let config_dir = dir.path().join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(
+            config_dir.join(meerai_mcp::MCP_CONFIG_FILE),
+            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"echo","args":[],"enabled":true},"other":{"type":"stdio","command":"echo","args":[],"enabled":true}}}"#,
+        )
+        .unwrap();
+
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let agent = host
+            .build_agent_with_studio_policy(
+                session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                None,
+                None,
+                Some(EngineStudioPolicy {
+                    project_id: "proj-1".to_string(),
+                    role_id: "critic-qa".to_string(),
+                    tool_profile: EngineStudioToolProfile::Readonly,
+                    approval_mode: ApprovalMode::Auto,
+                    mcp_servers: vec!["playwright".to_string()],
+                    ask_mcp_servers: Vec::new(),
+                    max_cost_usd: None,
+                    allow_custom_workspace_tools: false,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                }),
+            )
+            .await
+            .unwrap();
+
+        let tools = agent.registered_tool_names();
+        assert!(tools.iter().any(|t| t == "mcp-search"));
+        assert!(!tools.iter().any(|t| t == "code-shell"));
+        assert!(!tools.iter().any(|t| t == "sac-run_script"));
+
+        let policy = &agent.harness().unwrap().policy;
+        let search_dec = policy.decide(&meerai_policy::PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: crate::mcp_auth::MCP_SEARCH_ALL_RESOURCE.to_string(),
+            effect: meerai_core::EffectClass::External,
+            tool_name: "mcp-search".to_string(),
+        });
+        assert_eq!(search_dec, meerai_policy::Decision::Allow);
+
+        let pw_dec = policy.decide(&meerai_policy::PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: "playwright/navigate".to_string(),
+            effect: meerai_core::EffectClass::External,
+            tool_name: "mcp__playwright__navigate".to_string(),
+        });
+        assert_eq!(pw_dec, meerai_policy::Decision::Allow);
+
+        let other_dec = policy.decide(&meerai_policy::PermissionCheck {
+            action: PermissionAction::Mcp,
+            resource: "other/tool".to_string(),
+            effect: meerai_core::EffectClass::External,
+            tool_name: "mcp__other__tool".to_string(),
+        });
+        assert!(matches!(other_dec, meerai_policy::Decision::Deny { .. }));
     }
 }

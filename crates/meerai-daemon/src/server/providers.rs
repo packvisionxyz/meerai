@@ -906,7 +906,45 @@ pub(super) async fn handle_set_default_model_with(
             "provider and model must not be empty",
         );
     }
+    if let Some(temp) = body.temperature
+        && (!temp.is_finite() || !(0.0..=2.0).contains(&temp))
+    {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            "temperature must be between 0.0 and 2.0",
+        );
+    }
     if let Err(err) = opener.select_model(provider, model).await {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &err.to_string(),
+        );
+    }
+    if let Err(err) = opener.confirm_model_selection(provider, model).await {
+        eprintln!("failed to mark llama-cpp model load-on-startup: {err:#}");
+    }
+    let sampling_update = meerai_host::HostDefaultSamplingUpdate {
+        effort: if body.clear_effort {
+            meerai_host::SamplingFieldPatch::Clear
+        } else if let Some(effort) = body.effort {
+            meerai_host::SamplingFieldPatch::Set(mapper::unmap_effort(effort))
+        } else {
+            meerai_host::SamplingFieldPatch::Unchanged
+        },
+        temperature: if body.clear_temperature {
+            meerai_host::SamplingFieldPatch::Clear
+        } else if let Some(temp) = body.temperature {
+            meerai_host::SamplingFieldPatch::Set(temp)
+        } else {
+            meerai_host::SamplingFieldPatch::Unchanged
+        },
+    };
+    if (sampling_update.effort != meerai_host::SamplingFieldPatch::Unchanged
+        || sampling_update.temperature != meerai_host::SamplingFieldPatch::Unchanged)
+        && let Err(err) = opener.set_default_sampling(sampling_update).await
+    {
         return json_error(
             StatusCode::BAD_REQUEST,
             ApiErrorCode::BadRequest,

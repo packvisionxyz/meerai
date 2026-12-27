@@ -66,7 +66,8 @@ List<Widget> buildFoldedTimelineWidgets({
           TimelineEditGroupItem() => 'edit-$i',
         }),
         padding: EdgeInsets.only(
-          bottom: (folded[i] is TimelineActivityDigestItem &&
+          bottom:
+              (folded[i] is TimelineActivityDigestItem &&
                   i + 1 < folded.length &&
                   folded[i + 1] is TimelineAssistantItem)
               ? AppSpacing.sm

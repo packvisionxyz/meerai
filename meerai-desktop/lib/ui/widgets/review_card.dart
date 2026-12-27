@@ -220,7 +220,8 @@ class ReviewCard extends StatelessWidget {
   }
 
   Widget _buildAction(BuildContext context, ReviewCardAction action) {
-    final enabled = action.onPressed != null && (!busy || action.allowWhileBusy);
+    final enabled =
+        action.onPressed != null && (!busy || action.allowWhileBusy);
     final callback = enabled ? action.onPressed : null;
     final label = Text(action.label);
     final iconWidget = action.icon != null ? Icon(action.icon, size: 14) : null;

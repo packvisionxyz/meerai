@@ -4,9 +4,9 @@ use meerai_common::secrets::SecretStore;
 use meerai_core::genai::Client;
 use meerai_core::genai::chat::{ChatMessage, ChatRequest};
 use meerai_daemon::server::hub_instructions::{
-    BrainCompactPrompt, INSTRUCTION_SYSTEM_PROMPT, InstructionFuture, InstructionPrompt,
-    MEMORY_COMPACT_SYSTEM_PROMPT, OrchestratorInstructionWriter, SESSION_SUMMARY_SYSTEM_PROMPT,
-    SessionSummaryPrompt, brain_compact_user_message, instruction_user_message,
+    BrainCompactPrompt, InstructionFuture, InstructionPrompt, MEMORY_COMPACT_SYSTEM_PROMPT,
+    OrchestratorInstructionWriter, SESSION_SUMMARY_SYSTEM_PROMPT, SessionSummaryPrompt,
+    brain_compact_user_message, instruction_system_prompt, instruction_user_message_for,
     session_summary_user_message,
 };
 use meerai_providers::providers::{build_genai_client_for, inference_error};
@@ -61,7 +61,8 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
             .unwrap_or(&self.default_provider)
             .to_string();
         let model = prompt.model.unwrap_or(&self.default_model).to_string();
-        let user = instruction_user_message(prompt.prompt, prompt.workspace);
+        let system = instruction_system_prompt(prompt.worker_role);
+        let user = instruction_user_message_for(&prompt);
         Box::pin(async move {
             if model.trim().is_empty() {
                 return Err(
@@ -73,10 +74,8 @@ impl OrchestratorInstructionWriter for ProviderInstructionWriter {
                 Ok(client) => client,
                 Err(err) => return Err(err),
             };
-            let request = ChatRequest::new(vec![
-                ChatMessage::system(INSTRUCTION_SYSTEM_PROMPT),
-                ChatMessage::user(user),
-            ]);
+            let request =
+                ChatRequest::new(vec![ChatMessage::system(system), ChatMessage::user(user)]);
             let response = client
                 .exec_chat(&model, request, None)
                 .await

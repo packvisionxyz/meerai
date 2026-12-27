@@ -43,10 +43,7 @@ class UserMessageAttachment {
 }
 
 class ParsedUserMessage {
-  const ParsedUserMessage({
-    required this.bodyText,
-    required this.attachments,
-  });
+  const ParsedUserMessage({required this.bodyText, required this.attachments});
 
   final String bodyText;
   final List<UserMessageAttachment> attachments;
@@ -74,7 +71,9 @@ UserMessageAttachmentKind _classifyAttachmentKind(
   return UserMessageAttachmentKind.file;
 }
 
-final RegExp _attachedLinePattern = RegExp(r'^-\s*\[(image|file|dir)\]\s+(.+)$');
+final RegExp _attachedLinePattern = RegExp(
+  r'^-\s*\[(image|file|dir)\]\s+(.+)$',
+);
 
 ParsedUserMessage parseUserMessageAttachments(
   String text, {
@@ -172,21 +171,13 @@ List<ChatMapEntry> buildChatMapEntries(
         );
         preview = hasImage ? 'Image attachment' : 'Attachment';
       }
-      entries.add(
-        ChatMapEntry(
-          itemIndex: itemOffset + i,
-          preview: preview,
-        ),
-      );
+      entries.add(ChatMapEntry(itemIndex: itemOffset + i, preview: preview));
     }
   }
   return entries;
 }
 
-void _showImagePreviewDialog(
-  BuildContext context,
-  UserMessageAttachment item,
-) {
+void _showImagePreviewDialog(BuildContext context, UserMessageAttachment item) {
   final label = p.basename(item.path).isNotEmpty
       ? p.basename(item.path)
       : item.path;
@@ -203,10 +194,7 @@ void _showImagePreviewDialog(
           minScale: 0.5,
           maxScale: 4.0,
           child: Center(
-            child: Image.file(
-              File(item.resolvedPath),
-              fit: BoxFit.contain,
-            ),
+            child: Image.file(File(item.resolvedPath), fit: BoxFit.contain),
           ),
         ),
       ),
@@ -231,8 +219,7 @@ class UserMessageBubble extends StatefulWidget {
   final double maxWidth;
 
   @override
-  State<UserMessageBubble> createState() =>
-      _UserMessageBubbleState();
+  State<UserMessageBubble> createState() => _UserMessageBubbleState();
 }
 
 class _UserMessageBubbleState extends State<UserMessageBubble> {
@@ -271,10 +258,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
             maxLines: 2,
             textAlign: TextAlign.center,
             overflow: TextOverflow.ellipsis,
-            style: AppTypography.monoStyle(
-              12.0,
-              color: colors.mutedForeground,
-            ),
+            style: AppTypography.monoStyle(12.0, color: colors.mutedForeground),
           ),
         ],
       ),
@@ -306,10 +290,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     );
   }
 
-  Widget _buildAttachmentChip(
-    AppColors colors,
-    UserMessageAttachment item,
-  ) {
+  Widget _buildAttachmentChip(AppColors colors, UserMessageAttachment item) {
     final baseName = p.basename(item.path).isNotEmpty
         ? p.basename(item.path)
         : item.path;
@@ -329,10 +310,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               baseName,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: AppTypography.monoStyle(
-                12.5,
-                color: colors.foreground,
-              ),
+              style: AppTypography.monoStyle(12.5, color: colors.foreground),
             ),
           ),
         ],
@@ -408,9 +386,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     );
     final onOpenFile = widget.onOpenFile;
     if (onOpenFile == null) {
-      return AppSelectionArea(
-        child: Text(bodyText, style: baseStyle),
-      );
+      return AppSelectionArea(child: Text(bodyText, style: baseStyle));
     }
 
     final spans = <InlineSpan>[];
@@ -439,7 +415,9 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
           ? parsed.path.substring(0, parsed.path.length - 1)
           : parsed.path;
       final slash = trimmedPath.lastIndexOf('/');
-      final baseName = slash >= 0 ? trimmedPath.substring(slash + 1) : trimmedPath;
+      final baseName = slash >= 0
+          ? trimmedPath.substring(slash + 1)
+          : trimmedPath;
       final displayLabel = parsed.isDirectory
           ? '$baseName/'
           : '$baseName${parsed.suffix ?? ''}';
@@ -463,7 +441,10 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   borderRadius: AppRadii.radiusSm,
-                  border: Border.all(color: colors.tintBorder(accent), width: 0.8),
+                  border: Border.all(
+                    color: colors.tintBorder(accent),
+                    width: 0.8,
+                  ),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -482,10 +463,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                                   size: 11.5,
                                   color: accent,
                                 )
-                              : FileLanguageIcon(
-                                  path: parsed.path,
-                                  size: 11.5,
-                                ),
+                              : FileLanguageIcon(path: parsed.path, size: 11.5),
                         ),
                       ),
                       const SizedBox(width: 4),
@@ -514,9 +492,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     }
 
     if (!hasRef) {
-      return AppSelectionArea(
-        child: Text(bodyText, style: baseStyle),
-      );
+      return AppSelectionArea(child: Text(bodyText, style: baseStyle));
     }
     if (cursor < bodyText.length) {
       spans.add(TextSpan(text: bodyText.substring(cursor)));
@@ -676,11 +652,7 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (widget.isStreaming) ...[
-                      PulsingDot(
-                        color: colors.info,
-                        size: 6,
-                        pulse: true,
-                      ),
+                      PulsingDot(color: colors.info, size: 6, pulse: true),
                       const SizedBox(width: 6),
                     ],
                     Text(
@@ -889,9 +861,11 @@ class _ToolCallCardState extends State<ToolCallCard> {
         ? '${outputText.substring(0, _outputCap)}\n…'
         : outputText;
 
-    final diffTruncated = !_showAllDiff && widget.editDiff.length > _diffLineCap;
-    final visibleDiffCount =
-        diffTruncated ? _diffLineCap : widget.editDiff.length;
+    final diffTruncated =
+        !_showAllDiff && widget.editDiff.length > _diffLineCap;
+    final visibleDiffCount = diffTruncated
+        ? _diffLineCap
+        : widget.editDiff.length;
 
     return Container(
       decoration: BoxDecoration(
@@ -914,7 +888,10 @@ class _ToolCallCardState extends State<ToolCallCard> {
                   ? () => setState(() => _expanded = !_expanded)
                   : null,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
                     hasDetails
@@ -1081,13 +1058,13 @@ class _ToolCallCardState extends State<ToolCallCard> {
                                         softWrap: false,
                                         style: AppTypography.monoStyle(
                                           13.5,
-                                          color:
-                                              switch (widget.editDiff[i].kind) {
-                                                'added' => colors.successText,
-                                                'removed' =>
-                                                  colors.destructiveText,
-                                                _ => colors.foreground,
-                                              },
+                                          color: switch (widget
+                                              .editDiff[i]
+                                              .kind) {
+                                            'added' => colors.successText,
+                                            'removed' => colors.destructiveText,
+                                            _ => colors.foreground,
+                                          },
                                         ),
                                       ),
                                     ),
@@ -1218,10 +1195,7 @@ class SystemNoticeCard extends StatelessWidget {
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.0,
-                  color: colors.mutedForeground,
-                ),
+                style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
               ),
             ),
             const SizedBox(width: 10),
@@ -1335,11 +1309,7 @@ class StreamingTurn extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      PulsingDot(
-                        color: colors.info,
-                        size: 6,
-                        pulse: true,
-                      ),
+                      PulsingDot(color: colors.info, size: 6, pulse: true),
                       const SizedBox(width: 7),
                       Text(
                         toolLabel,
@@ -1365,11 +1335,7 @@ class StreamingTurn extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      PulsingDot(
-                        color: colors.info,
-                        size: 6,
-                        pulse: true,
-                      ),
+                      PulsingDot(color: colors.info, size: 6, pulse: true),
                       const SizedBox(width: 7),
                       Text(
                         'Thinking…',
@@ -1420,10 +1386,12 @@ class QuestionCard extends StatelessWidget {
     final out = <String>[];
     for (final item in raw) {
       if (item is Map) {
-        final label = _readString(
-          Map<String, dynamic>.from(item),
-          const ['label', 'text', 'title', 'value'],
-        );
+        final label = _readString(Map<String, dynamic>.from(item), const [
+          'label',
+          'text',
+          'title',
+          'value',
+        ]);
         if (label.isNotEmpty) out.add(label);
       } else {
         final s = item?.toString().trim() ?? '';
@@ -1436,7 +1404,10 @@ class QuestionCard extends StatelessWidget {
   String _formatAnswer(Map<String, dynamic> map) {
     final values = map['values'] ?? map['selected'];
     if (values is List) {
-      return values.map((e) => e.toString()).where((s) => s.isNotEmpty).join(', ');
+      return values
+          .map((e) => e.toString())
+          .where((s) => s.isNotEmpty)
+          .join(', ');
     }
     return _readString(map, const ['answer', 'value', 'text', 'selected']);
   }
@@ -1444,7 +1415,10 @@ class QuestionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final answerTexts = answers.map(_formatAnswer).where((s) => s.isNotEmpty).toList();
+    final answerTexts = answers
+        .map(_formatAnswer)
+        .where((s) => s.isNotEmpty)
+        .toList();
     final hasQuestions = questions.isNotEmpty;
     final bodyFallback = fallbackText.trim().isNotEmpty
         ? fallbackText.trim()
@@ -1455,9 +1429,7 @@ class QuestionCard extends StatelessWidget {
         color: colors.card,
         borderRadius: AppRadii.radiusLg,
         border: Border.all(
-          color: resolved
-              ? colors.border
-              : colors.tintBorder(colors.warning),
+          color: resolved ? colors.border : colors.tintBorder(colors.warning),
         ),
       ),
       clipBehavior: Clip.antiAlias,
@@ -1474,9 +1446,7 @@ class QuestionCard extends StatelessWidget {
                 Icon(
                   Icons.help_outline,
                   size: 14,
-                  color: resolved
-                      ? colors.mutedForeground
-                      : colors.warningText,
+                  color: resolved ? colors.mutedForeground : colors.warningText,
                 ),
                 const SizedBox(width: 6),
                 Text(
@@ -1506,14 +1476,17 @@ class QuestionCard extends StatelessWidget {
                     Builder(
                       builder: (context) {
                         final q = questions[i];
-                        final header = _readString(
-                          q,
-                          const ['header', 'title', 'label'],
-                        );
-                        final prompt = _readString(
-                          q,
-                          const ['question', 'prompt', 'text', 'message'],
-                        );
+                        final header = _readString(q, const [
+                          'header',
+                          'title',
+                          'label',
+                        ]);
+                        final prompt = _readString(q, const [
+                          'question',
+                          'prompt',
+                          'text',
+                          'message',
+                        ]);
                         final options = _readOptions(q);
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1555,7 +1528,9 @@ class QuestionCard extends StatelessWidget {
                                         borderRadius: AppRadii.radiusSm,
                                         border: Border.all(
                                           color: answerTexts.contains(opt)
-                                              ? colors.tintBorder(colors.success)
+                                              ? colors.tintBorder(
+                                                  colors.success,
+                                                )
                                               : colors.border,
                                         ),
                                       ),
@@ -1750,7 +1725,10 @@ class _SubagentCardState extends State<SubagentCard> {
                   ? () => setState(() => _expanded = !_expanded)
                   : null,
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
                 child: Row(
                   children: [
                     hasDetails

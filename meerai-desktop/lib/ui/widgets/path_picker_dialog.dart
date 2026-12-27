@@ -56,8 +56,7 @@ class _PathPickerDialog extends StatefulWidget {
   final PickDirectoryCallback? pickDirectory;
 
   @override
-  State<_PathPickerDialog> createState() =>
-      _PathPickerDialogState();
+  State<_PathPickerDialog> createState() => _PathPickerDialogState();
 }
 
 class _PathPickerDialogState extends State<_PathPickerDialog> {

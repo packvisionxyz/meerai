@@ -3,36 +3,9 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../../../api/protocol_models.dart';
+import '../../../ui/shared/workspace_paths.dart';
 
-String? resolveSafeWorkspacePath(String workspaceRoot, String rawPath) {
-  final rootRaw = workspaceRoot.trim();
-  final targetRaw = rawPath.trim();
-  if (rootRaw.isEmpty || targetRaw.isEmpty || targetRaw.contains('\x00')) {
-    return null;
-  }
-  try {
-    final canonicalRoot = Directory(rootRaw).existsSync()
-        ? Directory(rootRaw).resolveSymbolicLinksSync()
-        : p.normalize(p.absolute(rootRaw));
-    final candidate = p.isAbsolute(targetRaw)
-        ? p.normalize(targetRaw)
-        : p.normalize(p.join(canonicalRoot, targetRaw));
-    if (candidate != canonicalRoot && !p.isWithin(canonicalRoot, candidate)) {
-      return null;
-    }
-    final file = File(candidate);
-    if (file.existsSync()) {
-      final resolved = file.resolveSymbolicLinksSync();
-      if (resolved != canonicalRoot && !p.isWithin(canonicalRoot, resolved)) {
-        return null;
-      }
-      return resolved;
-    }
-    return candidate;
-  } catch (_) {
-    return null;
-  }
-}
+export '../../../ui/shared/workspace_paths.dart' show resolveSafeWorkspacePath;
 
 bool isValidSessionDirName(String? raw) {
   final trimmed = raw?.trim() ?? '';
@@ -71,8 +44,9 @@ Future<List<String>> discoverWorkspaceArtifactsAsync(
   void addRel(String raw) {
     final normalized = raw.trim().replaceAll('\\', '/');
     if (normalized.isEmpty) return;
-    final clean =
-        normalized.startsWith('./') ? normalized.substring(2) : normalized;
+    final clean = normalized.startsWith('./')
+        ? normalized.substring(2)
+        : normalized;
     if (seen.add(clean)) {
       result.add(clean);
     }

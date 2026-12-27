@@ -15,10 +15,8 @@ bool isDirectoryDropPath(String path) {
 }
 
 class DesktopFileDropPayload {
-  DesktopFileDropPayload({
-    required List<String> paths,
-    this.position,
-  }) : paths = List<String>.unmodifiable(paths);
+  DesktopFileDropPayload({required List<String> paths, this.position})
+    : paths = List<String>.unmodifiable(paths);
 
   final List<String> paths;
   final Offset? position;
@@ -57,8 +55,13 @@ class DesktopFileDropState {
   }
 
   @override
-  int get hashCode =>
-      Object.hash(isDragging, position, itemCount, hasDirectories, activeTargetId);
+  int get hashCode => Object.hash(
+    isDragging,
+    position,
+    itemCount,
+    hasDirectories,
+    activeTargetId,
+  );
 }
 
 class DesktopFileDropTargetEntry {
@@ -182,17 +185,17 @@ class DesktopFileDropService {
     if (candidates.isEmpty) return null;
 
     if (position != null) {
-      final hits = candidates
-          .where((entry) => entry.hitTest(position))
-          .toList(growable: false)
-        ..sort((a, b) => b.priority.compareTo(a.priority));
+      final hits =
+          candidates
+              .where((entry) => entry.hitTest(position))
+              .toList(growable: false)
+            ..sort((a, b) => b.priority.compareTo(a.priority));
       if (hits.isNotEmpty) return hits.first;
     }
 
-    final fallbacks = candidates
-        .where((entry) => entry.isFallback)
-        .toList(growable: false)
-      ..sort((a, b) => b.priority.compareTo(a.priority));
+    final fallbacks =
+        candidates.where((entry) => entry.isFallback).toList(growable: false)
+          ..sort((a, b) => b.priority.compareTo(a.priority));
     return fallbacks.isEmpty ? null : fallbacks.first;
   }
 
@@ -206,17 +209,17 @@ class DesktopFileDropService {
 
     final position = payload.position;
     if (position != null) {
-      final hits = candidates
-          .where((entry) => entry.hitTest(position))
-          .toList(growable: false)
-        ..sort((a, b) => b.priority.compareTo(a.priority));
+      final hits =
+          candidates
+              .where((entry) => entry.hitTest(position))
+              .toList(growable: false)
+            ..sort((a, b) => b.priority.compareTo(a.priority));
       if (hits.isNotEmpty) return hits.first;
     }
 
-    final fallbacks = candidates
-        .where((entry) => entry.isFallback)
-        .toList(growable: false)
-      ..sort((a, b) => b.priority.compareTo(a.priority));
+    final fallbacks =
+        candidates.where((entry) => entry.isFallback).toList(growable: false)
+          ..sort((a, b) => b.priority.compareTo(a.priority));
     return fallbacks.isEmpty ? null : fallbacks.first;
   }
 

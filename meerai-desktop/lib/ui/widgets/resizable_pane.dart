@@ -3,15 +3,28 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../config/pane_size_store.dart';
 import '../../theme/app_theme.dart';
 
 enum PaneEdge { left, right }
 
+class PaneSizeScope extends InheritedWidget {
+  const PaneSizeScope({super.key, required this.store, required super.child});
+
+  final PaneSizeStore store;
+
+  static PaneSizeStore? maybeOf(BuildContext context) {
+    return context.dependOnInheritedWidgetOfExactType<PaneSizeScope>()?.store;
+  }
+
+  @override
+  bool updateShouldNotify(covariant PaneSizeScope oldWidget) {
+    return !identical(oldWidget.store, store);
+  }
+}
+
 class _PaneWidthCap extends InheritedWidget {
-  const _PaneWidthCap({
-    required this.maxWidth,
-    required super.child,
-  });
+  const _PaneWidthCap({required this.maxWidth, required super.child});
 
   final double maxWidth;
 
@@ -30,23 +43,26 @@ class _PaneWidthCap extends InheritedWidget {
 class ResizablePane extends StatefulWidget {
   const ResizablePane({
     super.key,
-    required this.width,
+    this.width,
     required this.minWidth,
     required this.maxWidth,
     required this.defaultWidth,
     required this.edge,
-    required this.onWidthChanged,
+    this.onWidthChanged,
+    this.persistenceKey,
     this.handleKey,
     this.showDivider = false,
     required this.child,
-  });
+  }) : assert(width != null || persistenceKey != null),
+       assert(onWidthChanged != null || persistenceKey != null);
 
-  final double width;
+  final double? width;
   final double minWidth;
   final double maxWidth;
   final double defaultWidth;
   final PaneEdge edge;
-  final ValueChanged<double> onWidthChanged;
+  final ValueChanged<double>? onWidthChanged;
+  final String? persistenceKey;
   final Key? handleKey;
   final bool showDivider;
   final Widget child;
@@ -58,10 +74,54 @@ class ResizablePane extends StatefulWidget {
 class _ResizablePaneState extends State<ResizablePane> {
   bool _hovered = false;
   bool _dragging = false;
+  double? _managedWidth;
+  String? _loadedKey;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final key = widget.persistenceKey;
+    if (key != null && widget.width == null && _loadedKey != key) {
+      _loadedKey = key;
+      _managedWidth =
+          PaneSizeScope.maybeOf(context)?.read(key, widget.defaultWidth) ??
+          widget.defaultWidth;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ResizablePane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.persistenceKey != oldWidget.persistenceKey &&
+        widget.width == null) {
+      _loadedKey = widget.persistenceKey;
+      final key = widget.persistenceKey;
+      _managedWidth = key != null
+          ? (PaneSizeScope.maybeOf(context)?.read(key, widget.defaultWidth) ??
+                widget.defaultWidth)
+          : null;
+    }
+  }
+
+  double get _currentWidth =>
+      widget.width ?? _managedWidth ?? widget.defaultWidth;
+
+  void _applyWidth(double next) {
+    final key = widget.persistenceKey;
+    if (key != null) {
+      PaneSizeScope.maybeOf(context)?.write(key, next);
+    }
+    if (widget.width == null && _managedWidth != next) {
+      setState(() => _managedWidth = next);
+    }
+    widget.onWidthChanged?.call(next);
+  }
 
   double _effectiveMaxFor(BuildContext context) {
     final cap = _PaneWidthCap.maybeOf(context);
-    final rawMax = cap != null ? math.min(widget.maxWidth, cap) : widget.maxWidth;
+    final rawMax = cap != null
+        ? math.min(widget.maxWidth, cap)
+        : widget.maxWidth;
     return rawMax < widget.minWidth ? widget.minWidth : rawMax;
   }
 
@@ -69,13 +129,13 @@ class _ResizablePaneState extends State<ResizablePane> {
       value.clamp(widget.minWidth, effectiveMax);
 
   void _onDragUpdate(DragUpdateDetails details, double effectiveMax) {
-    final current = _clamped(widget.width, effectiveMax);
+    final current = _clamped(_currentWidth, effectiveMax);
     final delta = widget.edge == PaneEdge.left
         ? details.delta.dx
         : -details.delta.dx;
     final next = _clamped(current + delta, effectiveMax);
     if (next != current) {
-      widget.onWidthChanged(next);
+      _applyWidth(next);
     }
   }
 
@@ -96,7 +156,7 @@ class _ResizablePaneState extends State<ResizablePane> {
           key: widget.handleKey,
           behavior: HitTestBehavior.opaque,
           onDoubleTap: () =>
-              widget.onWidthChanged(_clamped(widget.defaultWidth, effectiveMax)),
+              _applyWidth(_clamped(widget.defaultWidth, effectiveMax)),
           onHorizontalDragStart: (_) => setState(() => _dragging = true),
           onHorizontalDragUpdate: (details) =>
               _onDragUpdate(details, effectiveMax),
@@ -136,14 +196,11 @@ class _ResizablePaneState extends State<ResizablePane> {
     );
 
     return SizedBox(
-      width: _clamped(widget.width, effectiveMax),
+      width: _clamped(_currentWidth, effectiveMax),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Container(
-            color: Colors.transparent,
-            child: widget.child,
-          ),
+          Container(color: Colors.transparent, child: widget.child),
           Positioned(
             top: 0,
             bottom: 0,
@@ -180,8 +237,10 @@ class AdaptiveWorkbench extends StatelessWidget {
   double _paneWidthOf(Widget? pane, {required bool open}) {
     if (!open || pane == null) return 0;
     if (pane is ResizablePane) {
-      final effMax = pane.maxWidth < pane.minWidth ? pane.minWidth : pane.maxWidth;
-      return pane.width.clamp(pane.minWidth, effMax);
+      final effMax = pane.maxWidth < pane.minWidth
+          ? pane.minWidth
+          : pane.maxWidth;
+      return (pane.width ?? pane.defaultWidth).clamp(pane.minWidth, effMax);
     }
     return 0;
   }
@@ -200,14 +259,18 @@ class AdaptiveWorkbench extends StatelessWidget {
         final rawLeftWidth = _paneWidthOf(leftPane, open: leftOpen);
         final rawRightWidth = _paneWidthOf(rightPane, open: dockedRight);
         final maxLeftWidth =
-            (constraints.maxWidth - minCenterWidth - rawRightWidth)
-                .clamp(200.0, 480.0);
+            (constraints.maxWidth - minCenterWidth - rawRightWidth).clamp(
+              200.0,
+              480.0,
+            );
         final effectiveLeftWidth = leftOpen && leftPane != null
             ? math.min(rawLeftWidth, maxLeftWidth)
             : 0.0;
         final maxRightWidth =
-            (constraints.maxWidth - minCenterWidth - effectiveLeftWidth)
-                .clamp(320.0, 1400.0);
+            (constraints.maxWidth - minCenterWidth - effectiveLeftWidth).clamp(
+              320.0,
+              1400.0,
+            );
 
         final row = ColoredBox(
           color: colors.sidebar,
@@ -263,10 +326,7 @@ class AdaptiveWorkbench extends StatelessWidget {
               row,
               Offstage(
                 offstage: true,
-                child: TickerMode(
-                  enabled: false,
-                  child: rightPane!,
-                ),
+                child: TickerMode(enabled: false, child: rightPane!),
               ),
             ],
           );
@@ -284,7 +344,9 @@ class AdaptiveWorkbench extends StatelessWidget {
                   behavior: HitTestBehavior.opaque,
                   onTap: onDismissRightOverlay,
                   child: ColoredBox(
-                    color: Colors.black.withValues(alpha: isLight ? 0.16 : 0.42),
+                    color: Colors.black.withValues(
+                      alpha: isLight ? 0.16 : 0.42,
+                    ),
                   ),
                 ),
               ),

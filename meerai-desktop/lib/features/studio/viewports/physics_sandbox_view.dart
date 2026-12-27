@@ -24,8 +24,7 @@ class PhysicsSandboxView extends StatefulWidget {
 
 class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
   final TextEditingController _physCtrl = TextEditingController(
-    text:
-        '{"id":"arena","ground_y":0.0,"bodies":[{"id":"crate","position":[0.0,4.0,0.0],"collider":{"type":"box","half_extents":[0.5,0.5,0.5]}}]}',
+    text: '{"id":"arena","ground_y":0.0,"bodies":[{"id":"crate","position":[0.0,4.0,0.0],"collider":{"type":"box","half_extents":[0.5,0.5,0.5]}}]}',
   );
   String? _result;
   String? _error;
@@ -91,7 +90,9 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
             const StatusBadge(label: 'Deterministic Physics (120 ticks)'),
             FilledButton(
               key: const Key('physics-simulate-btn'),
-              onPressed: widget.client == null ? null : () => unawaited(_simulate()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_simulate()),
               child: const Text('Simulate 120 Ticks'),
             ),
             if (widget.client != null)
@@ -110,7 +111,10 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
           ],
         ),
         if (_error != null)
-          Text(_error!, style: TextStyle(fontSize: 12.5, color: colors.destructive)),
+          Text(
+            _error!,
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
+          ),
         const SizedBox(height: 10),
         Expanded(
           child: Row(
@@ -122,7 +126,10 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                   decoration: const InputDecoration(
                     labelText: '.physics.json',
                     border: OutlineInputBorder(),
@@ -180,7 +187,10 @@ class _PhysicsCanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF0A0C11));
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = const Color(0xFF0A0C11),
+    );
     final groundY = (spec?['ground_y'] as num?)?.toDouble() ?? 0.0;
     const scale = 30.0;
     final ox = size.width * 0.5;
@@ -198,7 +208,9 @@ class _PhysicsCanvasPainter extends CustomPainter {
         .whereType<Map<String, dynamic>>()
         .toList(growable: false);
     final stateById = <String, Map<String, dynamic>>{};
-    for (final st in (simResult?['bodies'] as List<dynamic>? ?? const []).whereType<Map<String, dynamic>>()) {
+    for (final st
+        in (simResult?['bodies'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()) {
       final id = st['id']?.toString();
       if (id != null) stateById[id] = st;
     }
@@ -206,10 +218,13 @@ class _PhysicsCanvasPainter extends CustomPainter {
     for (final b in specBodies) {
       final id = b['id']?.toString() ?? 'body';
       final st = stateById[id];
-      final pos = (st?['position'] ?? b['position']) as List<dynamic>? ?? const [0, 0, 0];
+      final pos =
+          (st?['position'] ?? b['position']) as List<dynamic>? ??
+          const [0, 0, 0];
       final px = (pos.isNotEmpty ? (pos[0] as num).toDouble() : 0.0);
       final py = (pos.length > 1 ? (pos[1] as num).toDouble() : 0.0);
-      final resting = (st?['resting'] as bool?) ?? (b['is_static'] as bool? ?? false);
+      final resting =
+          (st?['resting'] as bool?) ?? (b['is_static'] as bool? ?? false);
       final sx = ox + px * scale;
       final sy = oy - py * scale;
       final col = (b['collider'] as Map<String, dynamic>?) ?? const {};
@@ -229,21 +244,33 @@ class _PhysicsCanvasPainter extends CustomPainter {
         final r = ((col['radius'] as num?)?.toDouble() ?? 0.3) * scale;
         final hh = ((col['half_height'] as num?)?.toDouble() ?? 0.5) * scale;
         final rr = RRect.fromRectAndRadius(
-          Rect.fromCenter(center: Offset(sx, sy), width: r * 2, height: (hh + r) * 2),
+          Rect.fromCenter(
+            center: Offset(sx, sy),
+            width: r * 2,
+            height: (hh + r) * 2,
+          ),
           Radius.circular(r),
         );
         canvas.drawRRect(rr, fill);
         canvas.drawRRect(rr, stroke);
       } else {
-        final he = col['half_extents'] as List<dynamic>? ?? const [0.5, 0.5, 0.5];
+        final he =
+            col['half_extents'] as List<dynamic>? ?? const [0.5, 0.5, 0.5];
         final hw = (he.isNotEmpty ? (he[0] as num).toDouble() : 0.5) * scale;
         final hh = (he.length > 1 ? (he[1] as num).toDouble() : 0.5) * scale;
-        final rect = Rect.fromCenter(center: Offset(sx, sy), width: hw * 2, height: hh * 2);
+        final rect = Rect.fromCenter(
+          center: Offset(sx, sy),
+          width: hw * 2,
+          height: hh * 2,
+        );
         canvas.drawRect(rect, fill);
         canvas.drawRect(rect, stroke);
       }
       final tp = TextPainter(
-        text: TextSpan(text: id, style: TextStyle(fontSize: 12.0, color: textColor)),
+        text: TextSpan(
+          text: id,
+          style: TextStyle(fontSize: 12.0, color: textColor),
+        ),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 6, sy - 6));

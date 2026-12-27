@@ -107,25 +107,41 @@ class ThemeTokens {
     return ThemeTokens(
       background: pick('background', 'background', defaultTokens.background),
       surface: pick('surface', 'surface', defaultTokens.surface),
-      surfaceHigh:
-          pick('surfaceHigh', 'surface_high', defaultTokens.surfaceHigh),
+      surfaceHigh: pick(
+        'surfaceHigh',
+        'surface_high',
+        defaultTokens.surfaceHigh,
+      ),
       text: pick('text', 'text', defaultTokens.text),
       muted: pick('muted', 'muted', defaultTokens.muted),
       faint: pick('faint', 'faint', defaultTokens.faint),
       accent: pick('accent', 'accent', defaultTokens.accent),
-      interactive: pick('interactive', 'interactive', defaultTokens.interactive),
+      interactive: pick(
+        'interactive',
+        'interactive',
+        defaultTokens.interactive,
+      ),
       border: pick('border', 'border', defaultTokens.border),
       error: pick('error', 'error', defaultTokens.error),
       warning: pick('warning', 'warning', defaultTokens.warning),
       success: pick('success', 'success', defaultTokens.success),
       info: pick('info', 'info', defaultTokens.info),
       diffAdded: pick('diffAdded', 'diff_added', defaultTokens.diffAdded),
-      diffRemoved:
-          pick('diffRemoved', 'diff_removed', defaultTokens.diffRemoved),
-      diffContext:
-          pick('diffContext', 'diff_context', defaultTokens.diffContext),
-      codeFunction:
-          pick('codeFunction', 'code_function', defaultTokens.codeFunction),
+      diffRemoved: pick(
+        'diffRemoved',
+        'diff_removed',
+        defaultTokens.diffRemoved,
+      ),
+      diffContext: pick(
+        'diffContext',
+        'diff_context',
+        defaultTokens.diffContext,
+      ),
+      codeFunction: pick(
+        'codeFunction',
+        'code_function',
+        defaultTokens.codeFunction,
+      ),
     );
   }
 }
@@ -156,15 +172,19 @@ class ContextSettings {
   factory ContextSettings.fromJson(Map<String, dynamic> json) {
     final rawLevels = json['effortLevels'] ?? json['effort_levels'];
     return ContextSettings(
-      contextWindowTokens: (json['contextWindowTokens'] as num?)?.toInt() ??
+      contextWindowTokens:
+          (json['contextWindowTokens'] as num?)?.toInt() ??
           (json['context_window_tokens'] as num?)?.toInt(),
-      verbatimWindowTurns: (json['verbatimWindowTurns'] as num?)?.toInt() ??
+      verbatimWindowTurns:
+          (json['verbatimWindowTurns'] as num?)?.toInt() ??
           (json['verbatim_window_turns'] as num?)?.toInt(),
-      reasoningPruning: json['reasoningPruning'] != false &&
+      reasoningPruning:
+          json['reasoningPruning'] != false &&
           json['reasoning_pruning'] != false,
       promptCaching:
           json['promptCaching'] != false && json['prompt_caching'] != false,
-      serviceTier: json['serviceTier']?.toString() ??
+      serviceTier:
+          json['serviceTier']?.toString() ??
           json['service_tier']?.toString() ??
           'standard',
       effort: json['effort']?.toString(),
@@ -186,7 +206,8 @@ class SessionSettings {
   factory SessionSettings.fromJson(Map<String, dynamic> json) {
     return SessionSettings(
       keep: (json['keep'] as num?)?.toInt(),
-      autoPruneDays: (json['autoPruneDays'] as num?)?.toInt() ??
+      autoPruneDays:
+          (json['autoPruneDays'] as num?)?.toInt() ??
           (json['auto_prune_days'] as num?)?.toInt(),
     );
   }
@@ -203,9 +224,11 @@ class SandboxSettings {
 
   factory SandboxSettings.fromJson(Map<String, dynamic> json) {
     return SandboxSettings(
-      requireForShell: json['requireForShell'] != false &&
+      requireForShell:
+          json['requireForShell'] != false &&
           json['require_for_shell'] != false,
-      requireForScripts: json['requireForScripts'] != false &&
+      requireForScripts:
+          json['requireForScripts'] != false &&
           json['require_for_scripts'] != false,
     );
   }
@@ -320,25 +343,31 @@ class AgentTurnMetrics {
 
   factory AgentTurnMetrics.fromJson(Map<String, dynamic> json) {
     return AgentTurnMetrics(
-      turnCount: (json['turnCount'] as num?)?.toInt() ??
+      turnCount:
+          (json['turnCount'] as num?)?.toInt() ??
           (json['turn_count'] as num?)?.toInt() ??
           0,
-      toolCalls: (json['toolCalls'] as num?)?.toInt() ??
+      toolCalls:
+          (json['toolCalls'] as num?)?.toInt() ??
           (json['tool_calls'] as num?)?.toInt() ??
           0,
-      sessionPromptTokens: (json['sessionPromptTokens'] as num?)?.toInt() ??
+      sessionPromptTokens:
+          (json['sessionPromptTokens'] as num?)?.toInt() ??
           (json['session_prompt_tokens'] as num?)?.toInt() ??
           0,
       sessionCompletionTokens:
           (json['sessionCompletionTokens'] as num?)?.toInt() ??
-              (json['session_completion_tokens'] as num?)?.toInt() ??
-              0,
-      sessionTotalTokens: (json['sessionTotalTokens'] as num?)?.toInt() ??
+          (json['session_completion_tokens'] as num?)?.toInt() ??
+          0,
+      sessionTotalTokens:
+          (json['sessionTotalTokens'] as num?)?.toInt() ??
           (json['session_total_tokens'] as num?)?.toInt() ??
           0,
-      lastTurnMs: (json['lastTurnMs'] as num?)?.toInt() ??
+      lastTurnMs:
+          (json['lastTurnMs'] as num?)?.toInt() ??
           (json['last_turn_ms'] as num?)?.toInt(),
-      tokensPerSec: (json['tokensPerSec'] as num?)?.toDouble() ??
+      tokensPerSec:
+          (json['tokensPerSec'] as num?)?.toDouble() ??
           (json['tokens_per_sec'] as num?)?.toDouble(),
     );
   }
@@ -444,23 +473,27 @@ class AgentSessionSummary {
       model: json['model']?.toString(),
       provider: json['provider']?.toString(),
       cwd: json['cwd']?.toString(),
-      approvalMode: json['approvalMode']?.toString() ??
+      approvalMode:
+          json['approvalMode']?.toString() ??
           json['approval_mode']?.toString() ??
           'ask',
       status: statusStr ?? 'idle',
       effort: effortStr,
       temperature: (json['temperature'] as num?)?.toDouble(),
-      activeTool: json['activeTool']?.toString() ??
-          json['active_tool']?.toString(),
-      activeTurnId: json['activeTurnId']?.toString() ??
+      activeTool:
+          json['activeTool']?.toString() ?? json['active_tool']?.toString(),
+      activeTurnId:
+          json['activeTurnId']?.toString() ??
           json['active_turn_id']?.toString(),
-      turnStartedAtMs: (json['turnStartedAtMs'] as num?)?.toInt() ??
+      turnStartedAtMs:
+          (json['turnStartedAtMs'] as num?)?.toInt() ??
           (json['turn_started_at_ms'] as num?)?.toInt() ??
           0,
       transient: json['transient'] == true,
       backendType: backendType,
       acpPreset: acpPreset,
-      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ??
+      updatedAtMs:
+          (json['updatedAtMs'] as num?)?.toInt() ??
           (json['updated_at_ms'] as num?)?.toInt() ??
           0,
     );
@@ -468,10 +501,7 @@ class AgentSessionSummary {
 }
 
 class AgentUnifiedLine {
-  const AgentUnifiedLine({
-    required this.kind,
-    required this.text,
-  });
+  const AgentUnifiedLine({required this.kind, required this.text});
 
   final String kind;
   final String text;
@@ -534,8 +564,7 @@ class AgentTranscriptEntry {
   factory AgentTranscriptEntry.fromJson(Map<String, dynamic> json) {
     final type = json['type']?.toString() ?? 'system';
     final rawData = json['data'];
-    final data =
-        rawData is Map ? Map<String, dynamic>.from(rawData) : json;
+    final data = rawData is Map ? Map<String, dynamic>.from(rawData) : json;
     final rawDiff = data['editDiff'] ?? data['edit_diff'];
     final rawQuestions = data['questions'];
     final rawAnswers = data['answers'];
@@ -545,7 +574,8 @@ class AgentTranscriptEntry {
       turnId: data['turnId']?.toString() ?? data['turn_id']?.toString(),
       text: data['text']?.toString() ?? data['message']?.toString() ?? '',
       reasoning: data['reasoning']?.toString() ?? '',
-      name: data['name']?.toString() ??
+      name:
+          data['name']?.toString() ??
           data['agentType']?.toString() ??
           data['agent']?.toString(),
       args: data['args']?.toString() ?? '',
@@ -553,37 +583,42 @@ class AgentTranscriptEntry {
       output: data['output']?.toString(),
       editDiff: rawDiff is List
           ? rawDiff
-              .whereType<Map>()
-              .map(
-                (e) => AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
-      atMs: (data['atMs'] as num?)?.toInt() ??
+      atMs:
+          (data['atMs'] as num?)?.toInt() ??
           (data['at_ms'] as num?)?.toInt() ??
           0,
       agent: data['agent']?.toString(),
       report: data['report']?.toString(),
-      childSessionId: data['childSessionId']?.toString() ??
+      childSessionId:
+          data['childSessionId']?.toString() ??
           data['child_session_id']?.toString(),
       model: data['model']?.toString(),
-      stepsUsed: (data['stepsUsed'] as num?)?.toInt() ??
+      stepsUsed:
+          (data['stepsUsed'] as num?)?.toInt() ??
           (data['steps_used'] as num?)?.toInt(),
-      maxSteps: (data['maxSteps'] as num?)?.toInt() ??
+      maxSteps:
+          (data['maxSteps'] as num?)?.toInt() ??
           (data['max_steps'] as num?)?.toInt(),
       activeTool:
           data['activeTool']?.toString() ?? data['active_tool']?.toString(),
       questions: rawQuestions is List
           ? rawQuestions
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
           : const [],
       answers: rawAnswers is List
           ? rawAnswers
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
           : const [],
       resolved: data['resolved'] == true,
     );
@@ -609,9 +644,8 @@ class AgentApprovalRequest {
 
   factory AgentApprovalRequest.fromJson(Map<String, dynamic> json) {
     return AgentApprovalRequest(
-      requestId: json['requestId']?.toString() ??
-          json['request_id']?.toString() ??
-          '',
+      requestId:
+          json['requestId']?.toString() ?? json['request_id']?.toString() ?? '',
       turnId: json['turnId']?.toString() ?? json['turn_id']?.toString() ?? '',
       kind: json['kind']?.toString() ?? 'toolCall',
       title: json['title']?.toString() ?? 'Approval required',
@@ -635,17 +669,17 @@ class AgentQuestionRequest {
   factory AgentQuestionRequest.fromJson(Map<String, dynamic> json) {
     final rawQuestions = json['questions'];
     return AgentQuestionRequest(
-      requestId: json['requestId']?.toString() ??
-          json['request_id']?.toString() ??
-          '',
+      requestId:
+          json['requestId']?.toString() ?? json['request_id']?.toString() ?? '',
       turnId: json['turnId']?.toString() ?? json['turn_id']?.toString() ?? '',
       questions: rawQuestions is List
           ? rawQuestions
-              .whereType<Map>()
-              .map(
-                (e) => HubQuestionPrompt.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      HubQuestionPrompt.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
     );
   }
@@ -717,46 +751,47 @@ class AgentSessionDetail {
           : const AgentSessionSummary(id: ''),
       entries: rawEntries is List
           ? rawEntries
-              .whereType<Map>()
-              .map(
-                (e) => AgentTranscriptEntry.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentTranscriptEntry.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
-      streamingText: json['streamingText']?.toString() ??
+      streamingText:
+          json['streamingText']?.toString() ??
           json['streaming_text']?.toString() ??
           '',
-      streamingReasoning: json['streamingReasoning']?.toString() ??
+      streamingReasoning:
+          json['streamingReasoning']?.toString() ??
           json['streaming_reasoning']?.toString() ??
           '',
       pendingApprovals: rawApprovals is List
           ? rawApprovals
-              .whereType<Map>()
-              .map(
-                (e) => AgentApprovalRequest.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentApprovalRequest.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       pendingQuestions: rawQuestions is List
           ? rawQuestions
-              .whereType<Map>()
-              .map(
-                (e) => AgentQuestionRequest.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentQuestionRequest.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       usage: rawUsage is Map ? Map<String, dynamic>.from(rawUsage) : const {},
       metrics: rawMetrics is Map
           ? AgentTurnMetrics.fromJson(Map<String, dynamic>.from(rawMetrics))
           : const AgentTurnMetrics(),
-      context:
-          rawContext is Map ? Map<String, dynamic>.from(rawContext) : null,
+      context: rawContext is Map ? Map<String, dynamic>.from(rawContext) : null,
       loopState: rawLoop is Map ? Map<String, dynamic>.from(rawLoop) : null,
     );
   }
@@ -824,10 +859,12 @@ class AgentDiffRow {
     return AgentDiffRow(
       kind: kind,
       hunkText: hunkText,
-      leftLineNo: (left?['lineNo'] as num?)?.toInt() ??
+      leftLineNo:
+          (left?['lineNo'] as num?)?.toInt() ??
           (left?['line_no'] as num?)?.toInt(),
       leftText: left?['text']?.toString(),
-      rightLineNo: (right?['lineNo'] as num?)?.toInt() ??
+      rightLineNo:
+          (right?['lineNo'] as num?)?.toInt() ??
           (right?['line_no'] as num?)?.toInt(),
       rightText: right?['text']?.toString(),
     );
@@ -858,11 +895,9 @@ class AgentFileDiff {
       deletions: (json['deletions'] as num?)?.toInt() ?? 0,
       rows: rawRows is List
           ? rawRows
-              .whereType<Map>()
-              .map(
-                (e) => AgentDiffRow.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => AgentDiffRow.fromJson(Map<String, dynamic>.from(e)))
+                .toList(growable: false)
           : const [],
     );
   }
@@ -975,51 +1010,54 @@ class AgentHostInfo {
     final rawSkills = json['skills'];
     final rawSettings = json['settings'];
     return AgentHostInfo(
-      workspaceRoot: json['workspaceRoot']?.toString() ??
+      workspaceRoot:
+          json['workspaceRoot']?.toString() ??
           json['workspace_root']?.toString() ??
           '',
       gitBranch:
           json['gitBranch']?.toString() ?? json['git_branch']?.toString(),
       acpPresets: rawAcpPresets is List
           ? rawAcpPresets
-              .whereType<Map>()
-              .map(
-                (e) => AgentAcpPreset.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentAcpPreset.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       agents: rawAgents is List
           ? rawAgents
-              .whereType<Map>()
-              .map(
-                (e) => AgentDefinitionInfo.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentDefinitionInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       skills: rawSkills is List
           ? rawSkills
-              .whereType<Map>()
-              .map(
-                (e) => SkillDefinitionInfo.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => SkillDefinitionInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
       mcpServers: rawServers is List
           ? rawServers
-              .whereType<Map>()
-              .map(
-                (e) => AgentMcpServer.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentMcpServer.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
-      hooksCount: (json['hooksCount'] as num?)?.toInt() ??
+      hooksCount:
+          (json['hooksCount'] as num?)?.toInt() ??
           (json['hooks_count'] as num?)?.toInt() ??
           0,
-      updateAvailable: json['updateAvailable']?.toString() ??
+      updateAvailable:
+          json['updateAvailable']?.toString() ??
           json['update_available']?.toString(),
       settings: rawSettings is Map
           ? AgentSettingsSnapshot.fromJson(
@@ -1050,7 +1088,8 @@ class AgentMemory {
   factory AgentMemory.fromJson(Map<String, dynamic> json) {
     return AgentMemory(
       id: json['id']?.toString() ?? '',
-      projectRoot: json['projectRoot']?.toString() ??
+      projectRoot:
+          json['projectRoot']?.toString() ??
           json['project_root']?.toString() ??
           '',
       kind: json['kind']?.toString() ?? 'fact',
@@ -1085,7 +1124,8 @@ class AgentStoredSession {
       model: json['model']?.toString(),
       cwd: json['cwd']?.toString(),
       isOpen: json['isOpen'] == true || json['is_open'] == true,
-      updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ??
+      updatedAtMs:
+          (json['updatedAtMs'] as num?)?.toInt() ??
           (json['updated_at_ms'] as num?)?.toInt() ??
           0,
     );
@@ -1135,20 +1175,23 @@ class AgentSnapshot {
     final rawSessions = json['sessions'];
     final sessions = rawSessions is List
         ? rawSessions
-            .whereType<Map>()
-            .map(
-              (e) => AgentSessionSummary.fromJson(Map<String, dynamic>.from(e)),
-            )
-            .toList(growable: false)
+              .whereType<Map>()
+              .map(
+                (e) =>
+                    AgentSessionSummary.fromJson(Map<String, dynamic>.from(e)),
+              )
+              .toList(growable: false)
         : const <AgentSessionSummary>[];
     final rawActive = json['activeSession'] ?? json['active_session'];
     final rawChanges = json['fileChanges'] ?? json['file_changes'];
     final rawHost = json['hostInfo'] ?? json['host_info'];
     return AgentSnapshot(
-      eventId: (json['eventId'] as num?)?.toInt() ??
+      eventId:
+          (json['eventId'] as num?)?.toInt() ??
           (json['event_id'] as num?)?.toInt() ??
           0,
-      activeSessionId: json['activeSessionId']?.toString() ??
+      activeSessionId:
+          json['activeSessionId']?.toString() ??
           json['active_session_id']?.toString(),
       sessions: sessions,
       activeSession: rawActive is Map
@@ -1156,11 +1199,11 @@ class AgentSnapshot {
           : null,
       fileChanges: rawChanges is List
           ? rawChanges
-              .whereType<Map>()
-              .map(
-                (e) => AgentFileChange.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => AgentFileChange.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       hostInfo: rawHost is Map
           ? AgentHostInfo.fromJson(Map<String, dynamic>.from(rawHost))
@@ -1172,10 +1215,7 @@ class AgentSnapshot {
 
 String? normalizeEffortWire(String? raw) {
   if (raw == null) return null;
-  final compact = raw
-      .trim()
-      .toLowerCase()
-      .replaceAll(RegExp(r'[\s_-]+'), '');
+  final compact = raw.trim().toLowerCase().replaceAll(RegExp(r'[\s_-]+'), '');
   if (compact.isEmpty) return null;
   return switch (compact) {
     'minimal' || 'low' => 'low',
@@ -1273,10 +1313,7 @@ class HubWorkspaceSkill {
 }
 
 class HubWorkspaceDir {
-  const HubWorkspaceDir({
-    required this.path,
-    this.permission = 'read',
-  });
+  const HubWorkspaceDir({required this.path, this.permission = 'read'});
 
   final String path;
   final String permission;
@@ -1333,7 +1370,8 @@ class HubWorkspace {
   final HubWorkspaceDiscovery? discovery;
 
   factory HubWorkspace.fromJson(Map<String, dynamic> json) {
-    final path = json['workspace']?.toString() ?? json['path']?.toString() ?? '';
+    final path =
+        json['workspace']?.toString() ?? json['path']?.toString() ?? '';
     final explicitName = json['name']?.toString().trim();
     final derivedName = (explicitName != null && explicitName.isNotEmpty)
         ? explicitName
@@ -1345,9 +1383,11 @@ class HubWorkspace {
       workspace: path,
       name: derivedName.isEmpty ? path : derivedName,
       state: json['state']?.toString() ?? 'active',
-      defaultProvider: json['default_provider']?.toString() ??
+      defaultProvider:
+          json['default_provider']?.toString() ??
           json['orchestrator_provider']?.toString(),
-      defaultModel: json['default_model']?.toString() ??
+      defaultModel:
+          json['default_model']?.toString() ??
           json['orchestrator_model']?.toString(),
       defaultEffort: normalizeEffortWire(json['default_effort']?.toString()),
       defaultTemperature: (json['default_temperature'] as num?)?.toDouble(),
@@ -1355,9 +1395,9 @@ class HubWorkspace {
       costWindow: json['cost_window']?.toString() ?? 'lifetime',
       dirs: rawDirs is List
           ? rawDirs
-              .map(HubWorkspaceDir.fromJson)
-              .where((d) => d.path.isNotEmpty)
-              .toList(growable: false)
+                .map(HubWorkspaceDir.fromJson)
+                .where((d) => d.path.isNotEmpty)
+                .toList(growable: false)
           : const [],
       orchestrator: rawOrch is Map
           ? HubAgent.fromJson(Map<String, dynamic>.from(rawOrch))
@@ -1458,20 +1498,24 @@ class HubWorkspaceCatalog {
       List<Map<String, dynamic>> maps,
       String nameKey,
     ) {
-      return maps.map((map) {
-        return HubWorkspaceCatalogItem(
-          name: map[nameKey]?.toString() ??
-              map['id']?.toString() ??
-              map['name']?.toString() ??
-              '',
-          enabled: map['enabled'] == true,
-          detail: map['url']?.toString() ??
-              map['command']?.toString() ??
-              map['description']?.toString() ??
-              '',
-          trustState: map['trust_state']?.toString(),
-        );
-      }).toList(growable: false);
+      return maps
+          .map((map) {
+            return HubWorkspaceCatalogItem(
+              name:
+                  map[nameKey]?.toString() ??
+                  map['id']?.toString() ??
+                  map['name']?.toString() ??
+                  '',
+              enabled: map['enabled'] == true,
+              detail:
+                  map['url']?.toString() ??
+                  map['command']?.toString() ??
+                  map['description']?.toString() ??
+                  '',
+              trustState: map['trust_state']?.toString(),
+            );
+          })
+          .toList(growable: false);
     }
 
     final rawNet = json['network_policy'];
@@ -1480,9 +1524,9 @@ class HubWorkspaceCatalog {
     final rawDirs = json['external_dirs'] ?? json['dirs'];
     final dirList = rawDirs is List
         ? rawDirs
-            .map(HubWorkspaceDir.fromJson)
-            .where((d) => d.path.isNotEmpty)
-            .toList(growable: false)
+              .map(HubWorkspaceDir.fromJson)
+              .where((d) => d.path.isNotEmpty)
+              .toList(growable: false)
         : const <HubWorkspaceDir>[];
     final rawMcps = parseMaps(json['mcp_servers']);
     final rawConns = parseMaps(json['connectors']);
@@ -1622,6 +1666,10 @@ class WorkerTypeSummary {
     required this.approvalMode,
     this.workspaceIsolation = 'shared_lock',
     this.notifyManager = 'always',
+    this.provider,
+    this.model,
+    this.effort,
+    this.temperature,
     this.instructions = '',
     this.builtin = true,
     this.activeWorkers = 0,
@@ -1635,6 +1683,10 @@ class WorkerTypeSummary {
   final String approvalMode;
   final String workspaceIsolation;
   final String notifyManager;
+  final String? provider;
+  final String? model;
+  final String? effort;
+  final double? temperature;
   final String instructions;
   final bool builtin;
   final int activeWorkers;
@@ -1650,6 +1702,10 @@ class WorkerTypeSummary {
       workspaceIsolation:
           json['workspace_isolation']?.toString() ?? 'shared_lock',
       notifyManager: json['notify_manager']?.toString() ?? 'always',
+      provider: json['provider']?.toString(),
+      model: json['model']?.toString(),
+      effort: json['effort']?.toString(),
+      temperature: (json['temperature'] as num?)?.toDouble(),
       instructions: json['instructions']?.toString() ?? '',
       builtin: json['builtin'] != false,
       activeWorkers: (json['active_workers'] as num?)?.toInt() ?? 0,
@@ -1753,7 +1809,8 @@ class HubThreadSummary {
     return HubThreadSummary(
       sessionId:
           json['session_id']?.toString() ?? json['sessionId']?.toString() ?? '',
-      agentId: json['agent_id']?.toString() ?? json['agentId']?.toString() ?? '',
+      agentId:
+          json['agent_id']?.toString() ?? json['agentId']?.toString() ?? '',
       externalThreadKey:
           json['external_thread_key']?.toString() ??
           json['externalThreadKey']?.toString(),
@@ -1764,10 +1821,12 @@ class HubThreadSummary {
           json['approval_mode']?.toString() ?? json['approvalMode']?.toString(),
       effort: json['effort']?.toString(),
       temperature: (json['temperature'] as num?)?.toDouble(),
-      createdAtMs: (json['created_at_ms'] as num?)?.toInt() ??
+      createdAtMs:
+          (json['created_at_ms'] as num?)?.toInt() ??
           (json['createdAtMs'] as num?)?.toInt() ??
           0,
-      updatedAtMs: (json['updated_at_ms'] as num?)?.toInt() ??
+      updatedAtMs:
+          (json['updated_at_ms'] as num?)?.toInt() ??
           (json['updatedAtMs'] as num?)?.toInt() ??
           0,
     );
@@ -1826,8 +1885,7 @@ class HubTranscriptEntry {
   factory HubTranscriptEntry.fromJson(Map<String, dynamic> json) {
     final type = json['type']?.toString() ?? 'system';
     final rawData = json['data'];
-    final data =
-        rawData is Map ? Map<String, dynamic>.from(rawData) : json;
+    final data = rawData is Map ? Map<String, dynamic>.from(rawData) : json;
     final rawDiff = data['editDiff'] ?? data['edit_diff'];
     final rawQuestions = data['questions'];
     final rawAnswers = data['answers'];
@@ -1836,7 +1894,8 @@ class HubTranscriptEntry {
       id: data['id']?.toString() ?? '',
       text: data['text']?.toString() ?? data['message']?.toString() ?? '',
       reasoning: data['reasoning']?.toString() ?? '',
-      name: data['name']?.toString() ??
+      name:
+          data['name']?.toString() ??
           data['agentType']?.toString() ??
           data['agent']?.toString(),
       args: data['args']?.toString() ?? '',
@@ -1844,39 +1903,44 @@ class HubTranscriptEntry {
       output: data['output']?.toString(),
       editDiff: rawDiff is List
           ? rawDiff
-              .whereType<Map>()
-              .map(
-                (e) => AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      AgentUnifiedLine.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       turnId: data['turnId']?.toString() ?? data['turn_id']?.toString(),
       source: data['source']?.toString(),
-      atMs: (data['atMs'] as num?)?.toInt() ??
+      atMs:
+          (data['atMs'] as num?)?.toInt() ??
           (data['at_ms'] as num?)?.toInt() ??
           0,
       agent: data['agent']?.toString(),
       report: data['report']?.toString(),
-      childSessionId: data['childSessionId']?.toString() ??
+      childSessionId:
+          data['childSessionId']?.toString() ??
           data['child_session_id']?.toString(),
       model: data['model']?.toString(),
-      stepsUsed: (data['stepsUsed'] as num?)?.toInt() ??
+      stepsUsed:
+          (data['stepsUsed'] as num?)?.toInt() ??
           (data['steps_used'] as num?)?.toInt(),
-      maxSteps: (data['maxSteps'] as num?)?.toInt() ??
+      maxSteps:
+          (data['maxSteps'] as num?)?.toInt() ??
           (data['max_steps'] as num?)?.toInt(),
       activeTool:
           data['activeTool']?.toString() ?? data['active_tool']?.toString(),
       questions: rawQuestions is List
           ? rawQuestions
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
           : const [],
       answers: rawAnswers is List
           ? rawAnswers
-              .whereType<Map>()
-              .map((e) => Map<String, dynamic>.from(e))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList(growable: false)
           : const [],
       resolved: data['resolved'] == true,
     );
@@ -1932,51 +1996,50 @@ class HubSessionEvents {
     final statusStr = rawStatus is String
         ? rawStatus
         : (rawStatus is Map
-            ? (rawStatus['type']?.toString() ??
-                rawStatus['state']?.toString() ??
-                'idle')
-            : 'idle');
+              ? (rawStatus['type']?.toString() ??
+                    rawStatus['state']?.toString() ??
+                    'idle')
+              : 'idle');
     final rawUsage = json['usage'];
     final rawContext = json['context'];
     final rawMetrics = json['metrics'];
     final rawLoop = json['loop_state'] ?? json['loopState'];
     return HubSessionEvents(
-      sessionId: json['session_id']?.toString() ??
-          json['sessionId']?.toString() ??
-          '',
+      sessionId:
+          json['session_id']?.toString() ?? json['sessionId']?.toString() ?? '',
       live: json['live'] == true,
       status: statusStr,
       provider: json['provider']?.toString(),
       model: json['model']?.toString(),
       effort: normalizeEffortWire(json['effort']?.toString()),
       temperature: (json['temperature'] as num?)?.toDouble(),
-      approvalMode: json['approval_mode']?.toString() ??
-          json['approvalMode']?.toString(),
+      approvalMode:
+          json['approval_mode']?.toString() ?? json['approvalMode']?.toString(),
       entries: rawEntries is List
           ? rawEntries
-              .whereType<Map>()
-              .map(
-                (e) => HubTranscriptEntry.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      HubTranscriptEntry.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
-      streamingText: json['streaming_text']?.toString() ??
+      streamingText:
+          json['streaming_text']?.toString() ??
           json['streamingText']?.toString() ??
           '',
-      streamingReasoning: json['streaming_reasoning']?.toString() ??
+      streamingReasoning:
+          json['streaming_reasoning']?.toString() ??
           json['streamingReasoning']?.toString() ??
           '',
-      activeTool: json['active_tool']?.toString() ??
-          json['activeTool']?.toString(),
+      activeTool:
+          json['active_tool']?.toString() ?? json['activeTool']?.toString(),
       totalEntries: (json['total_entries'] as num?)?.toInt() ?? 0,
       hasMore: json['has_more'] == true,
       nextBefore: (json['next_before'] as num?)?.toInt(),
       loopState: rawLoop is Map ? Map<String, dynamic>.from(rawLoop) : null,
       usage: rawUsage is Map ? Map<String, dynamic>.from(rawUsage) : const {},
-      context:
-          rawContext is Map ? Map<String, dynamic>.from(rawContext) : null,
+      context: rawContext is Map ? Map<String, dynamic>.from(rawContext) : null,
       metrics: rawMetrics is Map
           ? AgentTurnMetrics.fromJson(Map<String, dynamic>.from(rawMetrics))
           : const AgentTurnMetrics(),
@@ -1985,10 +2048,7 @@ class HubSessionEvents {
 }
 
 class HubQuestionOption {
-  const HubQuestionOption({
-    required this.label,
-    this.description,
-  });
+  const HubQuestionOption({required this.label, this.description});
 
   final String label;
   final String? description;
@@ -2021,11 +2081,12 @@ class HubQuestionPrompt {
       question: json['question']?.toString() ?? '',
       options: rawOptions is List
           ? rawOptions
-              .whereType<Map>()
-              .map(
-                (e) => HubQuestionOption.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      HubQuestionOption.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       multiple: json['multiple'] == true || json['multiSelect'] == true,
     );
@@ -2090,11 +2151,12 @@ class HubInboxItem {
       approvalKind: json['approval_kind']?.toString(),
       questions: rawQuestions is List
           ? rawQuestions
-              .whereType<Map>()
-              .map(
-                (e) => HubQuestionPrompt.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) =>
+                      HubQuestionPrompt.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       raw: json,
     );
@@ -2411,7 +2473,8 @@ class HubAuditEntry {
       targetKind: json['target_kind']?.toString(),
       targetId: json['target_id']?.toString(),
       detail: json['detail']?.toString(),
-      tsMs: (json['ts_ms'] as num?)?.toInt() ??
+      tsMs:
+          (json['ts_ms'] as num?)?.toInt() ??
           (json['created_at_ms'] as num?)?.toInt() ??
           0,
     );
@@ -2454,10 +2517,7 @@ class HubAgentActivity {
 }
 
 class HubBlueprintPreview {
-  const HubBlueprintPreview({
-    required this.yaml,
-    this.existingSha256,
-  });
+  const HubBlueprintPreview({required this.yaml, this.existingSha256});
 
   final String yaml;
   final String? existingSha256;
@@ -2500,12 +2560,14 @@ class ProviderSummary {
 
   factory ProviderSummary.fromJson(Map<String, dynamic> json) {
     final id = json['id']?.toString() ?? '';
-    final display = json['displayName']?.toString() ??
+    final display =
+        json['displayName']?.toString() ??
         json['display_name']?.toString() ??
         json['label']?.toString() ??
         id;
     final configured = json['configured'] == true || json['hasKey'] == true;
-    final rawBadge = json['statusBadge']?.toString() ??
+    final rawBadge =
+        json['statusBadge']?.toString() ??
         json['status_badge']?.toString() ??
         '';
     final rawEnv = json['envVars'] ?? json['env_vars'];
@@ -2513,17 +2575,19 @@ class ProviderSummary {
       id: id,
       displayName: display,
       adapter: json['adapter']?.toString() ?? '',
-      authKind: json['authKind']?.toString() ??
+      authKind:
+          json['authKind']?.toString() ??
           json['auth_kind']?.toString() ??
           'apiKey',
       configured: configured,
-      statusBadge:
-          rawBadge.isNotEmpty ? rawBadge : (configured ? 'configured' : 'unset'),
+      statusBadge: rawBadge.isNotEmpty
+          ? rawBadge
+          : (configured ? 'configured' : 'unset'),
       envVars: rawEnv is List
           ? rawEnv.map((e) => e.toString()).toList(growable: false)
           : const [],
-      defaultModel: json['defaultModel']?.toString() ??
-          json['default_model']?.toString(),
+      defaultModel:
+          json['defaultModel']?.toString() ?? json['default_model']?.toString(),
       baseUrl: json['baseUrl']?.toString() ?? json['base_url']?.toString(),
       isCustom: json['isCustom'] == true || json['is_custom'] == true,
     );
@@ -2568,15 +2632,19 @@ class ModelItem {
     return ModelItem(
       id: id,
       provider: json['provider']?.toString() ?? '',
-      displayName: json['displayName']?.toString() ??
+      displayName:
+          json['displayName']?.toString() ??
           json['display_name']?.toString() ??
           id,
-      contextWindowTokens: (json['contextWindowTokens'] as num?)?.toInt() ??
+      contextWindowTokens:
+          (json['contextWindowTokens'] as num?)?.toInt() ??
           (json['context_window_tokens'] as num?)?.toInt(),
-      maxOutputTokens: (json['maxOutputTokens'] as num?)?.toInt() ??
+      maxOutputTokens:
+          (json['maxOutputTokens'] as num?)?.toInt() ??
           (json['max_output_tokens'] as num?)?.toInt(),
       supportsReasoning:
-          json['supportsReasoning'] == true || json['supports_reasoning'] == true,
+          json['supportsReasoning'] == true ||
+          json['supports_reasoning'] == true,
       supportsVision:
           json['supportsVision'] == true || json['supports_vision'] == true,
       supportsTools:
@@ -2617,15 +2685,19 @@ class ProbedModel {
     final rawLevels = json['effortLevels'] ?? json['effort_levels'];
     return ProbedModel(
       id: json['id']?.toString() ?? '',
-      loadState: json['loadState']?.toString() ?? json['load_state']?.toString(),
-      contextWindow: (json['contextWindow'] as num?)?.toInt() ??
+      loadState:
+          json['loadState']?.toString() ?? json['load_state']?.toString(),
+      contextWindow:
+          (json['contextWindow'] as num?)?.toInt() ??
           (json['context_window'] as num?)?.toInt(),
-      nCtxTrain: (json['nCtxTrain'] as num?)?.toInt() ??
+      nCtxTrain:
+          (json['nCtxTrain'] as num?)?.toInt() ??
           (json['n_ctx_train'] as num?)?.toInt(),
       effortLevels: rawLevels is List
           ? rawLevels.map((e) => e.toString()).toList(growable: false)
           : const [],
-      supportsVision: (json['supportsVision'] ?? json['supports_vision']) is bool
+      supportsVision:
+          (json['supportsVision'] ?? json['supports_vision']) is bool
           ? (json['supportsVision'] ?? json['supports_vision']) as bool
           : null,
       supportsTools: (json['supportsTools'] ?? json['supports_tools']) is bool
@@ -2634,10 +2706,10 @@ class ProbedModel {
       defaultTemperature:
           ((json['defaultTemperature'] ?? json['default_temperature']) as num?)
               ?.toDouble(),
-      defaultTopP:
-          ((json['defaultTopP'] ?? json['default_top_p']) as num?)?.toDouble(),
-      defaultTopK:
-          ((json['defaultTopK'] ?? json['default_top_k']) as num?)?.toInt(),
+      defaultTopP: ((json['defaultTopP'] ?? json['default_top_p']) as num?)
+          ?.toDouble(),
+      defaultTopK: ((json['defaultTopK'] ?? json['default_top_k']) as num?)
+          ?.toInt(),
     );
   }
 }
@@ -2661,15 +2733,16 @@ class ProviderProbeResult {
     final rawModels = json['models'];
     final rawProviders = json['providers'];
     return ProviderProbeResult(
-      providerId: json['providerId']?.toString() ??
+      providerId:
+          json['providerId']?.toString() ??
           json['provider_id']?.toString() ??
           '',
       reachable: json['reachable'] == true,
       models: rawModels is List
           ? rawModels
-              .whereType<Map>()
-              .map((e) => ProbedModel.fromJson(Map<String, dynamic>.from(e)))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => ProbedModel.fromJson(Map<String, dynamic>.from(e)))
+                .toList(growable: false)
           : const [],
       error: json['error']?.toString(),
       providers: rawProviders is Map
@@ -2714,7 +2787,8 @@ class LlamaServerStatus {
     final rawLogs = json['recentLogs'] ?? json['recent_logs'];
     return LlamaServerStatus(
       state: json['state']?.toString() ?? 'stopped',
-      baseUrl: json['baseUrl']?.toString() ??
+      baseUrl:
+          json['baseUrl']?.toString() ??
           json['base_url']?.toString() ??
           'http://127.0.0.1:9931/v1/',
       configPath:
@@ -2731,7 +2805,8 @@ class LlamaServerStatus {
       cacheDir: json['cacheDir']?.toString() ?? json['cache_dir']?.toString(),
       cacheSource:
           json['cacheSource']?.toString() ?? json['cache_source']?.toString(),
-      cacheDirOverride: json['cacheDirOverride']?.toString() ??
+      cacheDirOverride:
+          json['cacheDirOverride']?.toString() ??
           json['cache_dir_override']?.toString(),
     );
   }
@@ -2767,7 +2842,8 @@ class MlxServerStatus {
     final rawLogs = json['recentLogs'] ?? json['recent_logs'];
     return MlxServerStatus(
       state: json['state']?.toString() ?? 'stopped',
-      baseUrl: json['baseUrl']?.toString() ??
+      baseUrl:
+          json['baseUrl']?.toString() ??
           json['base_url']?.toString() ??
           'http://127.0.0.1:8080/v1/',
       binaryFound: json['binaryFound'] == true || json['binary_found'] == true,
@@ -2784,10 +2860,7 @@ class MlxServerStatus {
 }
 
 class MlxServerActionResult {
-  const MlxServerActionResult({
-    required this.status,
-    this.providers,
-  });
+  const MlxServerActionResult({required this.status, this.providers});
 
   final MlxServerStatus status;
   final ProvidersCatalog? providers;
@@ -3008,7 +3081,8 @@ class HfLocalModel {
           : const [],
       draftPath: (json['draftPath'] ?? json['draft_path'])?.toString(),
       mmprojPath: (json['mmprojPath'] ?? json['mmproj_path'])?.toString(),
-      sizeBytes: ((json['sizeBytes'] ?? json['size_bytes']) as num?)?.toInt() ?? 0,
+      sizeBytes:
+          ((json['sizeBytes'] ?? json['size_bytes']) as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -3090,8 +3164,7 @@ class HfDownloadStatus {
     final rawLogs = json['recentLogs'] ?? json['recent_logs'];
     final rawDetected = json['detected'];
     final rawProgress = json['progress'];
-    final rawDiscovered =
-        json['discoveredModels'] ?? json['discovered_models'];
+    final rawDiscovered = json['discoveredModels'] ?? json['discovered_models'];
     return HfDownloadStatus(
       state: json['state']?.toString() ?? 'idle',
       binaryFound: (json['binaryFound'] ?? json['binary_found']) == true,
@@ -3118,9 +3191,7 @@ class HfDownloadStatus {
       registeredPreset:
           (json['registeredPreset'] ?? json['registered_preset']) == true,
       progress: rawProgress is Map
-          ? HfDownloadProgress.fromJson(
-              Map<String, dynamic>.from(rawProgress),
-            )
+          ? HfDownloadProgress.fromJson(Map<String, dynamic>.from(rawProgress))
           : null,
       discoveredModels: rawDiscovered is List
           ? rawDiscovered
@@ -3153,23 +3224,20 @@ class LlamaServerConfig {
       content: json['content']?.toString() ?? '',
       models: rawModels is List
           ? rawModels
-              .whereType<Map>()
-              .map(
-                (e) => LlamaServerPresetModel.fromJson(
-                  Map<String, dynamic>.from(e),
-                ),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => LlamaServerPresetModel.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
           : const [],
     );
   }
 }
 
 class LlamaServerActionResult {
-  const LlamaServerActionResult({
-    required this.status,
-    this.providers,
-  });
+  const LlamaServerActionResult({required this.status, this.providers});
 
   final LlamaServerStatus status;
   final ProvidersCatalog? providers;
@@ -3192,6 +3260,8 @@ class ProvidersCatalog {
   const ProvidersCatalog({
     this.defaultProvider,
     this.defaultModel,
+    this.defaultEffort,
+    this.defaultTemperature,
     this.providers = const [],
     this.models = const [],
     this.recentModels = const {},
@@ -3199,6 +3269,8 @@ class ProvidersCatalog {
 
   final String? defaultProvider;
   final String? defaultModel;
+  final String? defaultEffort;
+  final double? defaultTemperature;
   final List<ProviderSummary> providers;
   final List<ModelItem> models;
   final Map<String, List<String>> recentModels;
@@ -3218,23 +3290,30 @@ class ProvidersCatalog {
       }
     }
     return ProvidersCatalog(
-      defaultProvider: json['defaultProvider']?.toString() ??
+      defaultProvider:
+          json['defaultProvider']?.toString() ??
           json['default_provider']?.toString(),
-      defaultModel: json['defaultModel']?.toString() ??
-          json['default_model']?.toString(),
+      defaultModel:
+          json['defaultModel']?.toString() ?? json['default_model']?.toString(),
+      defaultEffort:
+          json['defaultEffort']?.toString() ??
+          json['default_effort']?.toString(),
+      defaultTemperature:
+          (json['defaultTemperature'] as num?)?.toDouble() ??
+          (json['default_temperature'] as num?)?.toDouble(),
       providers: rawProviders is List
           ? rawProviders
-              .whereType<Map>()
-              .map(
-                (e) => ProviderSummary.fromJson(Map<String, dynamic>.from(e)),
-              )
-              .toList(growable: false)
+                .whereType<Map>()
+                .map(
+                  (e) => ProviderSummary.fromJson(Map<String, dynamic>.from(e)),
+                )
+                .toList(growable: false)
           : const [],
       models: rawModels is List
           ? rawModels
-              .whereType<Map>()
-              .map((e) => ModelItem.fromJson(Map<String, dynamic>.from(e)))
-              .toList(growable: false)
+                .whereType<Map>()
+                .map((e) => ModelItem.fromJson(Map<String, dynamic>.from(e)))
+                .toList(growable: false)
           : const [],
       recentModels: recent,
     );
@@ -3254,10 +3333,10 @@ class ChatGptLoginAttempt {
 
   factory ChatGptLoginAttempt.fromJson(Map<String, dynamic> json) {
     return ChatGptLoginAttempt(
-      attemptId: json['attemptId']?.toString() ??
-          json['attempt_id']?.toString() ??
-          '',
-      providerId: json['providerId']?.toString() ??
+      attemptId:
+          json['attemptId']?.toString() ?? json['attempt_id']?.toString() ?? '',
+      providerId:
+          json['providerId']?.toString() ??
           json['provider_id']?.toString() ??
           '',
       url: json['url']?.toString() ?? '',

@@ -82,10 +82,7 @@ class _PulsingDotState extends State<PulsingDot>
       child: Container(
         width: widget.size,
         height: widget.size,
-        decoration: BoxDecoration(
-          color: widget.color,
-          shape: BoxShape.circle,
-        ),
+        decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
       ),
     );
   }
@@ -97,6 +94,7 @@ class CopyButton extends StatefulWidget {
     required this.text,
     this.tooltip = 'Copy',
     this.compactLabel,
+    this.height,
     this.iconSize = 13.5,
     this.buttonKey,
     this.color,
@@ -107,6 +105,7 @@ class CopyButton extends StatefulWidget {
   final String text;
   final String tooltip;
   final String? compactLabel;
+  final double? height;
   final double iconSize;
   final Key? buttonKey;
   final Color? color;
@@ -153,6 +152,8 @@ class _CopyButtonState extends State<CopyButton> {
     final label = _copied ? 'Copied' : widget.tooltip;
 
     if (widget.compactLabel != null) {
+      final hasHeight = widget.height != null;
+      final radius = hasHeight ? AppRadii.radiusMd : AppRadii.radiusSm;
       return SelectionContainer.disabled(
         child: Semantics(
           button: true,
@@ -176,36 +177,50 @@ class _CopyButtonState extends State<CopyButton> {
                 onExit: (_) => setState(() => _hovered = false),
                 child: Material(
                   color: Colors.transparent,
-                  borderRadius: AppRadii.radiusSm,
+                  borderRadius: radius,
                   child: InkWell(
                     key: widget.buttonKey,
                     onTap: _copy,
                     hoverColor: Colors.transparent,
-                    borderRadius: AppRadii.radiusSm,
+                    borderRadius: radius,
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 120),
                       curve: Curves.easeOut,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 3,
-                      ),
+                      height: widget.height,
+                      alignment: hasHeight ? Alignment.center : null,
+                      padding: hasHeight
+                          ? const EdgeInsets.symmetric(horizontal: 10)
+                          : const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
                       decoration: BoxDecoration(
-                        color:
-                            _hovered ? colors.hoverSurface : Colors.transparent,
-                        borderRadius: AppRadii.radiusSm,
-                        border: _focused
-                            ? Border.all(color: colors.focusRing, width: 1.5)
-                            : null,
+                        color: _hovered
+                            ? colors.hoverSurface
+                            : (hasHeight
+                                  ? colors.secondary
+                                  : Colors.transparent),
+                        borderRadius: radius,
                       ),
+                      foregroundDecoration: _focused
+                          ? BoxDecoration(
+                              borderRadius: radius,
+                              border: Border.all(
+                                color: colors.focusRing,
+                                width: 1.5,
+                              ),
+                            )
+                          : null,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(icon, size: widget.iconSize, color: activeColor),
-                          const SizedBox(width: 4),
+                          const SizedBox(width: 6),
                           Text(
                             _copied ? 'Copied' : widget.compactLabel!,
                             style: TextStyle(
                               fontSize: 13.0,
+                              height: hasHeight ? 1.0 : null,
                               fontWeight: FontWeight.w500,
                               color: activeColor,
                             ),

@@ -43,18 +43,13 @@ class ContextStats {
     String camelKey,
     String snakeKey,
   ) {
-    return (ctx[camelKey] as num?)?.toInt() ??
-        (ctx[snakeKey] as num?)?.toInt();
+    return (ctx[camelKey] as num?)?.toInt() ?? (ctx[snakeKey] as num?)?.toInt();
   }
 
   static ContextStats fromBreakdown(Map<String, dynamic>? breakdown) {
     final ctx = breakdown ?? const <String, dynamic>{};
     final win = _readInt(ctx, 'contextWindowTokens', 'context_window_tokens');
-    final est = _readInt(
-      ctx,
-      'estimatedTotalTokens',
-      'estimated_total_tokens',
-    );
+    final est = _readInt(ctx, 'estimatedTotalTokens', 'estimated_total_tokens');
     final instructions =
         (_readInt(ctx, 'systemPromptTokens', 'system_prompt_tokens') ?? 0) +
         (_readInt(ctx, 'toolSchemasTokens', 'tool_schemas_tokens') ?? 0) +
@@ -125,12 +120,10 @@ class ContextPopoverButton extends StatefulWidget {
   final VoidCallback? onOpenFullDiagnostics;
 
   @override
-  State<ContextPopoverButton> createState() =>
-      _ContextPopoverButtonState();
+  State<ContextPopoverButton> createState() => _ContextPopoverButtonState();
 }
 
-class _ContextPopoverButtonState
-    extends State<ContextPopoverButton> {
+class _ContextPopoverButtonState extends State<ContextPopoverButton> {
   static const double _popoverWidth = 292.0;
   static const double _popoverGap = 10.0;
   static const double _viewportMargin = 8.0;
@@ -344,9 +337,7 @@ class _ContextPopoverCard extends StatelessWidget {
     final frac = stats.fraction;
     if (win != null && win > 0 && est != null && frac != null) {
       buf
-        ..writeln(
-          'context: ${(frac * 100).round()}% ($est / $win tokens)',
-        )
+        ..writeln('context: ${(frac * 100).round()}% ($est / $win tokens)')
         ..writeln('instructions_and_tools: ${stats.instructionsTokens}')
         ..writeln('conversation: ${stats.conversationTokens}')
         ..writeln('free: ${stats.freeTokens}');
@@ -555,9 +546,7 @@ class _ContextPopoverCard extends StatelessWidget {
                 const SizedBox(height: 6),
                 _PopoverLegendRow(
                   label: 'Free',
-                  value: ContextStats.formatCompactTokens(
-                    stats.freeTokens,
-                  ),
+                  value: ContextStats.formatCompactTokens(stats.freeTokens),
                   dotColor: colors.foreground.withValues(alpha: 0.32),
                   hollow: true,
                   mutedValue: true,
@@ -597,10 +586,7 @@ class _ContextPopoverCard extends StatelessWidget {
                   ],
                   if (lastMs != null) ...[
                     const SizedBox(height: 5),
-                    _PopoverMetricRow(
-                      label: 'Last turn',
-                      value: '$lastMs ms',
-                    ),
+                    _PopoverMetricRow(label: 'Last turn', value: '$lastMs ms'),
                   ],
                   const SizedBox(height: 5),
                   _PopoverMetricRow(
@@ -721,10 +707,7 @@ class _PopoverLegendRow extends StatelessWidget {
 }
 
 class _PopoverMetricRow extends StatelessWidget {
-  const _PopoverMetricRow({
-    required this.label,
-    required this.value,
-  });
+  const _PopoverMetricRow({required this.label, required this.value});
 
   final String label;
   final String value;
@@ -739,10 +722,7 @@ class _PopoverMetricRow extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 13.0,
-              color: colors.mutedForeground,
-            ),
+            style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
           ),
         ),
         const SizedBox(width: 8),

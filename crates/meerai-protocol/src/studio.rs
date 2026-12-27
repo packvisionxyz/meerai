@@ -1890,6 +1890,8 @@ pub struct StudioAutomationPolicyDto {
     pub auto_commit: bool,
     pub max_review_rounds: u32,
     pub reviewer_role: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_commands: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1902,6 +1904,8 @@ pub struct UpdateStudioAutomationPolicyRequest {
     pub max_review_rounds: u32,
     #[serde(default = "default_reviewer_role_dto")]
     pub reviewer_role: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_commands: Vec<String>,
 }
 
 fn default_max_review_rounds_dto() -> u32 {
@@ -2515,6 +2519,18 @@ pub struct RetryStudioCrSubtaskRequest {
 pub struct RetryStudioCrSubtaskResponse {
     pub change_request: StudioChangeRequestDto,
     pub subtask: StudioCrSubtaskDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioBlockerReviewResponse {
+    pub change_request: StudioChangeRequestDto,
+    #[serde(default)]
+    pub linked_blockers: Vec<String>,
+    #[serde(default)]
+    pub suggested_paths: Vec<String>,
+    pub reviewed_by: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ mod cli;
 mod config_cmd;
 #[cfg(feature = "daemon")]
 mod daemon_cmd;
+mod dotenv;
 mod headless;
 mod hooks_cmd;
 #[cfg(feature = "daemon")]
@@ -310,13 +311,13 @@ fn load_dotenv(explicit: Option<&Path>) -> Result<()> {
         if !path.is_file() {
             bail!("env file not found: {}", path.display());
         }
-        dotenvy::from_path(path)
+        dotenv::load_path(path)
             .map_err(|err| anyhow::anyhow!("failed to load env file {}: {err}", path.display()))?;
         return Ok(());
     }
     let value = std::env::var("MEERAI_LOAD_DOTENV").ok();
     if dotenv_flag_enabled(value.as_deref()) {
-        dotenvy::dotenv().ok();
+        let _ = dotenv::load_default();
     }
     Ok(())
 }

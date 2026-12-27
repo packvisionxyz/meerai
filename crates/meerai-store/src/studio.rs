@@ -246,6 +246,8 @@ pub struct StudioAutomationPolicy {
     pub max_review_rounds: u32,
     #[serde(default = "default_reviewer_role")]
     pub reviewer_role: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_commands: Vec<String>,
 }
 
 fn default_review_automation_mode() -> StudioReviewAutomationMode {
@@ -271,6 +273,7 @@ impl Default for StudioAutomationPolicy {
             auto_commit: true,
             max_review_rounds: default_max_review_rounds(),
             reviewer_role: default_reviewer_role(),
+            verify_commands: Vec::new(),
         }
     }
 }
@@ -284,6 +287,21 @@ impl StudioAutomationPolicy {
         } else {
             trimmed.to_string()
         };
+        let mut deduped = Vec::new();
+        for cmd in self.verify_commands {
+            let trimmed = cmd.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let capped: String = trimmed.chars().take(512).collect();
+            if !deduped.iter().any(|existing| existing == &capped) {
+                deduped.push(capped);
+            }
+            if deduped.len() >= 8 {
+                break;
+            }
+        }
+        self.verify_commands = deduped;
         self
     }
 }

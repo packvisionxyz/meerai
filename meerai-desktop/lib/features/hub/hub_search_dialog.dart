@@ -32,7 +32,11 @@ class HubSearchDialog extends StatelessWidget {
 
     final entries = <PaletteEntry<VoidCallback>>[
       for (final ws in controller.workspaces)
-        for (var i = 0; i < controller.threadsForWorkspace(ws.workspace).length; i++)
+        for (
+          var i = 0;
+          i < controller.threadsForWorkspace(ws.workspace).length;
+          i++
+        )
           PaletteEntry<VoidCallback>(
             group: 'CHATS',
             label:
@@ -87,9 +91,9 @@ class HubSearchDialog extends StatelessWidget {
         ),
         PaletteEntry<VoidCallback>(
           group: 'ACTIONS',
-          label: 'Workspace & Team',
-          subtitle: 'Configure workspace and helpers',
-          icon: Icons.group_outlined,
+          label: 'Workspace Settings',
+          subtitle: 'Configure workspace, models, and worker roles',
+          icon: Icons.tune_outlined,
           value: () => onOpenWorkspaceSettings(null),
         ),
         PaletteEntry<VoidCallback>(
@@ -97,8 +101,7 @@ class HubSearchDialog extends StatelessWidget {
           label: 'Automations',
           subtitle: 'Manage scheduled runs and triggers',
           icon: Icons.schedule_outlined,
-          value: () =>
-              onOpenWorkspaceSettings(HubWorkspaceSection.automations),
+          value: () => onOpenWorkspaceSettings(HubWorkspaceSection.automations),
         ),
       ],
       PaletteEntry<VoidCallback>(

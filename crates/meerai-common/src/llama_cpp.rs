@@ -453,6 +453,85 @@ fn format_float(value: f32) -> String {
     }
 }
 
+fn strip_load_on_startup_except(text: &str, keep_section: Option<&str>) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut current: Option<&str> = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(section) = parse_section_header(trimmed) {
+            current = Some(section);
+            out.push(line);
+            continue;
+        }
+        let is_comment = trimmed.starts_with('#') || trimmed.starts_with(';');
+        if !is_comment
+            && current != Some("*")
+            && current != keep_section
+            && let Some((key, value)) = parse_kv(trimmed)
+            && key.eq_ignore_ascii_case("load-on-startup")
+            && parse_ini_bool(value) == Some(true)
+        {
+            continue;
+        }
+        out.push(line);
+    }
+    let mut result = out.join("\n");
+    result.push('\n');
+    result
+}
+
+pub fn set_load_on_startup_model(existing: &str, model_id: &str) -> Result<String> {
+    let id = model_id.trim();
+    validate_preset_id(id)?;
+    let parsed = parse_models_ini(existing);
+    if !parsed.models.iter().any(|model| model.id == id) {
+        return Ok(existing.to_string());
+    }
+    let stripped = strip_load_on_startup_except(existing, Some(id));
+    upsert_model_section(
+        &stripped,
+        &LlamaCppModelPreset {
+            id: id.to_string(),
+            load_on_startup: Some(true),
+            ..LlamaCppModelPreset::default()
+        },
+    )
+}
+
+pub fn mark_model_load_on_startup(config_dir: &std::path::Path, model_id: &str) -> Result<()> {
+    let path = models_ini_path_for_dir(config_dir);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let existing = std::fs::read_to_string(&path)
+        .map_err(|err| anyhow::anyhow!("failed to read {}: {err}", path.display()))?;
+    let updated = set_load_on_startup_model(&existing, model_id)?;
+    if updated == existing {
+        return Ok(());
+    }
+    write_models_ini_private(&path, &updated)
+}
+
+pub fn write_models_ini_private(path: &std::path::Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| anyhow::anyhow!("failed to create {}: {err}", parent.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    std::fs::write(path, content)
+        .map_err(|err| anyhow::anyhow!("failed to write {}: {err}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Result<String> {
     let id = preset.id.trim();
     validate_preset_id(id)?;
@@ -486,6 +565,11 @@ pub fn upsert_model_section(existing: &str, preset: &LlamaCppModelPreset) -> Res
         default_models_ini()
     } else {
         existing.to_string()
+    };
+    let base = if preset.load_on_startup == Some(true) {
+        strip_load_on_startup_except(&base, Some(id))
+    } else {
+        base
     };
     let updates = preset_entries(preset);
     let sets_local_model = preset
@@ -614,4 +698,37 @@ pub fn remove_model_section(existing: &str, section_id: &str) -> Result<String> 
     let mut out = cleaned.join("\n");
     out.push('\n');
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_a_model_marks_only_that_section_load_on_startup() {
+        let existing = "[*]\nngl = 99\nload-on-startup = true\n\n[a]\nmodel = /models/a.gguf\nload-on-startup = true\n\n[b]\nmodel = /models/b.gguf\nload-on-startup = false\n\n[c]\nmodel = /models/c.gguf\nload-on-startup = false\n";
+        let updated = set_load_on_startup_model(existing, "b").unwrap();
+        let parsed = parse_models_ini(&updated);
+        let a = parsed.models.iter().find(|m| m.id == "a").unwrap();
+        let b = parsed.models.iter().find(|m| m.id == "b").unwrap();
+        let c = parsed.models.iter().find(|m| m.id == "c").unwrap();
+        assert_eq!(a.load_on_startup, None);
+        assert_eq!(b.load_on_startup, Some(true));
+        assert_eq!(c.load_on_startup, Some(false));
+        assert_eq!(
+            parsed.defaults.get("load-on-startup").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(parsed.defaults.get("ngl").map(String::as_str), Some("99"));
+        assert_eq!(updated.matches("load-on-startup = true").count(), 2);
+    }
+
+    #[test]
+    fn unknown_model_leaves_content_unchanged() {
+        let existing = "[a]\nmodel = /models/a.gguf\n";
+        assert_eq!(
+            set_load_on_startup_model(existing, "missing").unwrap(),
+            existing
+        );
+    }
 }

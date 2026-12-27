@@ -189,8 +189,10 @@ class _RailSessionRowState extends State<RailSessionRow> {
         ? anchorRect.right + gap
         : (anchorRect.left - gap - maxCardWidth).clamp(
             edgePadding,
-            (viewport.width - edgePadding - maxCardWidth)
-                .clamp(edgePadding, double.infinity),
+            (viewport.width - edgePadding - maxCardWidth).clamp(
+              edgePadding,
+              double.infinity,
+            ),
           );
     final top = anchorRect.top.clamp(
       edgePadding,
@@ -220,7 +222,10 @@ class _RailSessionRowState extends State<RailSessionRow> {
     }
 
     final rowWidget = Padding(
-      padding: EdgeInsets.only(left: widget.indent, bottom: widget.bottomSpacing),
+      padding: EdgeInsets.only(
+        left: widget.indent,
+        bottom: widget.bottomSpacing,
+      ),
       child: KeyedSubtree(
         key: _rowAnchorKey,
         child: RailRow(
@@ -240,7 +245,6 @@ class _RailSessionRowState extends State<RailSessionRow> {
           revealTrailingOnHover: true,
           overlayTrailingOnHover: true,
           forceShowTrailing: _menuOpen,
-          showBorderOnHighlight: true,
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -432,127 +436,127 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
         height: 28,
         padding: const EdgeInsets.fromLTRB(4, 0, 2, 0),
         child: Row(
+          children: [
+            ChevronIcon.disclosure(
+              expanded: !widget.collapsed,
+              size: 13,
+              color: colors.mutedForeground,
+            ),
+            const SizedBox(width: 2),
+            FolderIcon(
+              size: 13.5,
+              color: widget.isActive
+                  ? colors.foreground
+                  : colors.mutedForeground,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Row(
                 children: [
-                  ChevronIcon.disclosure(
-                    expanded: !widget.collapsed,
-                    size: 13,
-                    color: colors.mutedForeground,
+                  Flexible(
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w500,
+                        color: widget.isActive
+                            ? colors.foreground
+                            : colors.mutedForeground,
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 2),
-                  FolderIcon(
-                    size: 13.5,
-                    color: widget.isActive
-                        ? colors.foreground
-                        : colors.mutedForeground,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            widget.label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w500,
-                              color: widget.isActive
-                                  ? colors.foreground
-                                  : colors.mutedForeground,
-                            ),
-                          ),
-                        ),
-                        if (widget.branch != null &&
-                            widget.branch!.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Tooltip(
-                            message: 'Git branch: ${widget.branch!}',
-                            waitDuration: const Duration(milliseconds: 350),
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 76),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  BranchIcon(
-                                    size: 11.0,
-                                    color: colors.mutedForeground.withValues(
-                                      alpha: 0.72,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 3),
-                                  Flexible(
-                                    child: Text(
-                                      widget.branch!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.monoStyle(
-                                        12.0,
-                                        color: colors.mutedForeground
-                                            .withValues(alpha: 0.72),
-                                        height: 1.1,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                  if (widget.branch != null && widget.branch!.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: 'Git branch: ${widget.branch!}',
+                      waitDuration: const Duration(milliseconds: 350),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 76),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            BranchIcon(
+                              size: 11.0,
+                              color: colors.mutedForeground.withValues(
+                                alpha: 0.72,
                               ),
                             ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  if (widget.onAdd != null)
-                    IgnorePointer(
-                      ignoring: !_hovered,
-                      child: AnimatedOpacity(
-                        duration: const Duration(milliseconds: 110),
-                        opacity: _hovered ? 1.0 : 0.0,
-                        child: IconButton(
-                          key: widget.addButtonKey,
-                          tooltip: widget.addTooltip ?? 'New in ${widget.label}',
-                          onPressed: widget.onAdd,
-                          icon: Icon(
-                            Icons.add,
-                            size: 14,
-                            color: colors.mutedForeground,
-                          ),
-                          style: const ButtonStyle(
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          constraints: const BoxConstraints.tightFor(
-                            width: 22,
-                            height: 22,
-                          ),
-                          padding: EdgeInsets.zero,
+                            const SizedBox(width: 3),
+                            Flexible(
+                              child: Text(
+                                widget.branch!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.monoStyle(
+                                  12.0,
+                                  color: colors.mutedForeground.withValues(
+                                    alpha: 0.72,
+                                  ),
+                                  height: 1.1,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  IgnorePointer(
-                    ignoring: !_hovered,
-                    child: AnimatedOpacity(
-                      duration: const Duration(milliseconds: 110),
-                      opacity: _hovered ? 1.0 : 0.0,
-                      child: PopupMenu<String>(
-                        key: widget.menuKey,
-                        tooltip: widget.menuTooltip,
-                        onSelected: widget.onMenuSelected,
-                        items: widget.menuItems,
-                        child: SizedBox(
-                          width: 20,
-                          height: 22,
-                          child: Icon(
-                            Icons.more_horiz,
-                            size: 13.5,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
+                  ],
                 ],
               ),
             ),
-          );
+            if (widget.onAdd != null)
+              IgnorePointer(
+                ignoring: !_hovered,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 110),
+                  opacity: _hovered ? 1.0 : 0.0,
+                  child: IconButton(
+                    key: widget.addButtonKey,
+                    tooltip: widget.addTooltip ?? 'New in ${widget.label}',
+                    onPressed: widget.onAdd,
+                    icon: Icon(
+                      Icons.add,
+                      size: 14,
+                      color: colors.mutedForeground,
+                    ),
+                    style: const ButtonStyle(
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    constraints: const BoxConstraints.tightFor(
+                      width: 22,
+                      height: 22,
+                    ),
+                    padding: EdgeInsets.zero,
+                  ),
+                ),
+              ),
+            IgnorePointer(
+              ignoring: !_hovered,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 110),
+                opacity: _hovered ? 1.0 : 0.0,
+                child: PopupMenu<String>(
+                  key: widget.menuKey,
+                  tooltip: widget.menuTooltip,
+                  onSelected: widget.onMenuSelected,
+                  items: widget.menuItems,
+                  child: SizedBox(
+                    width: 20,
+                    height: 22,
+                    child: Icon(
+                      Icons.more_horiz,
+                      size: 13.5,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

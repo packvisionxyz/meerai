@@ -33,10 +33,7 @@ String? validateWorkspaceEntryName(String rawName) {
   }
   final normalized = trimmed.replaceAll('\\', '/');
   if (normalized.startsWith('/') || normalized.endsWith('/')) {
-    return (
-      segments: null,
-      error: 'Path cannot start or end with a slash.',
-    );
+    return (segments: null, error: 'Path cannot start or end with a slash.');
   }
   if (p.isAbsolute(trimmed)) {
     return (segments: null, error: 'Enter a relative name or path.');
@@ -73,10 +70,12 @@ Future<String?> resolveSafeMutationPath(
       : p.normalize(p.join(canonicalRoot, parentSegments.join(p.separator)));
   if (!_isInsideRoot(canonicalRoot, parentCandidate)) return null;
   try {
-    final parentResolved = await Directory(parentCandidate).resolveSymbolicLinks();
+    final parentResolved = await Directory(parentCandidate)
+        .resolveSymbolicLinks();
     if (!_isInsideRoot(canonicalRoot, parentResolved)) return null;
     final full = p.normalize(p.join(parentResolved, baseName));
-    if (!_isInsideRoot(canonicalRoot, full) || full == p.normalize(canonicalRoot)) {
+    if (!_isInsideRoot(canonicalRoot, full) ||
+        full == p.normalize(canonicalRoot)) {
       return null;
     }
     return full;
@@ -96,10 +95,7 @@ Future<String?> resolveSafeMutationPath(
   if (dot <= 0) {
     return (stem: baseName, extension: '');
   }
-  return (
-    stem: baseName.substring(0, dot),
-    extension: baseName.substring(dot),
-  );
+  return (stem: baseName.substring(0, dot), extension: baseName.substring(dot));
 }
 
 String computeNonCollidingCopyName(
@@ -132,10 +128,14 @@ Future<bool> isSameOrDescendantDir(
   String normSrc = p.normalize(sourceDirPath);
   String normTarget = p.normalize(targetDirPath);
   try {
-    normSrc = p.normalize(await Directory(sourceDirPath).resolveSymbolicLinks());
+    normSrc = p.normalize(
+      await Directory(sourceDirPath).resolveSymbolicLinks(),
+    );
   } catch (_) {}
   try {
-    normTarget = p.normalize(await Directory(targetDirPath).resolveSymbolicLinks());
+    normTarget = p.normalize(
+      await Directory(targetDirPath).resolveSymbolicLinks(),
+    );
   } catch (_) {}
   return normTarget == normSrc || p.isWithin(normSrc, normTarget);
 }
@@ -150,10 +150,9 @@ Future<void> copyEntityRecursively(String sourcePath, String destPath) async {
       await File(sourcePath).copy(destPath);
     case FileSystemEntityType.directory:
       await Directory(destPath).create(recursive: true);
-      await for (final child in Directory(sourcePath).list(
-        recursive: false,
-        followLinks: false,
-      )) {
+      await for (final child in Directory(
+        sourcePath,
+      ).list(recursive: false, followLinks: false)) {
         final name = p.basename(child.path);
         if (name.isEmpty) continue;
         await copyEntityRecursively(child.path, p.join(destPath, name));
@@ -212,10 +211,7 @@ Future<void> deleteEntitySafely(
   }
 }
 
-TextSelection renameSelectionForName(
-  String name, {
-  required bool isDirectory,
-}) {
+TextSelection renameSelectionForName(String name, {required bool isDirectory}) {
   if (isDirectory) {
     return TextSelection(baseOffset: 0, extentOffset: name.length);
   }

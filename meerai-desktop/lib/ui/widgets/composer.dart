@@ -593,9 +593,7 @@ class _ComposerState extends State<Composer> {
                             minWidth: 18,
                             minHeight: 18,
                           ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: colors.secondary,
@@ -1054,9 +1052,9 @@ class _ComposerState extends State<Composer> {
                                               item.subtitle,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              style: Theme.of(
-                                                context,
-                                              ).textTheme.bodySmall,
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .bodySmall,
                                             ),
                                           ),
                                         ] else if (hasBadge) ...[
@@ -1160,8 +1158,7 @@ class _ComposerState extends State<Composer> {
               ),
             ),
           ),
-        if (widget.queue.prompts.isNotEmpty)
-          _buildQueuedMessagesPanel(colors),
+        if (widget.queue.prompts.isNotEmpty) _buildQueuedMessagesPanel(colors),
         composerShell,
       ],
     );
@@ -1301,10 +1298,7 @@ class _FileAttachmentChip extends StatelessWidget {
                 label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: AppTypography.monoStyle(
-                  12.5,
-                  color: colors.foreground,
-                ),
+                style: AppTypography.monoStyle(12.5, color: colors.foreground),
               ),
             ),
             if (onRemove != null) ...[
@@ -1499,7 +1493,8 @@ class _ComposerChipState extends State<ComposerChip> {
     final enabled = widget.onTap != null;
     final baseBg = switch (widget.tone) {
       ComposerChipTone.filled => colors.secondary,
-      ComposerChipTone.muted || ComposerChipTone.prominent => Colors.transparent,
+      ComposerChipTone.muted ||
+      ComposerChipTone.prominent => Colors.transparent,
     };
     final bg = (_hovered && enabled)
         ? Color.alphaBlend(colors.hoverSurface, baseBg)
@@ -1516,10 +1511,7 @@ class _ComposerChipState extends State<ComposerChip> {
       curve: Curves.easeOut,
       height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: AppRadii.radiusMd,
-      ),
+      decoration: BoxDecoration(color: bg, borderRadius: AppRadii.radiusMd),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [

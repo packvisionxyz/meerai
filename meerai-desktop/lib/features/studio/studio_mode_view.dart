@@ -215,9 +215,8 @@ class _StudioModeViewState extends State<StudioModeView> {
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to create file: $err')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Failed to create file: $err')));
     }
   }
 
@@ -304,9 +303,8 @@ class _StudioModeViewState extends State<StudioModeView> {
             .toList(growable: false);
       });
       _controller.bumpBoardRevision();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Continuing "${cr.title}"')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Continuing "${cr.title}"')));
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -396,9 +394,9 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to create session: $err')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to create session: $err')));
     }
   }
 
@@ -423,8 +421,7 @@ class _StudioModeViewState extends State<StudioModeView> {
     final focus = await showTextPromptDialog(
       context,
       title: 'Compact & new session',
-      message:
-          'Summarize "$label" into saved memory and open a fresh session.',
+      message: 'Summarize "$label" into saved memory and open a fresh session.',
       label: 'Focus (optional)',
       hintText: 'Preserve decisions, asset notes, or open tasks…',
       confirmLabel: 'Compact & New',
@@ -478,8 +475,7 @@ class _StudioModeViewState extends State<StudioModeView> {
     final action = await showDeleteSessionDialog(
       context,
       title: 'Delete session "$label"?',
-      message:
-          'Delete this session and its saved history, or compact its memory into a new session.',
+      message: 'Delete this session and its saved history, or compact its memory into a new session.',
       deleteLabel: 'Delete',
       compactLabel: 'Compact & New Session',
       deleteKey: const Key('studio-confirm-delete-session-btn'),
@@ -530,9 +526,9 @@ class _StudioModeViewState extends State<StudioModeView> {
       });
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to delete session: $err')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to delete session: $err')));
     }
   }
 
@@ -686,8 +682,7 @@ class _StudioModeViewState extends State<StudioModeView> {
         _openDrawerTab(StudioDrawerTab.files);
     widget.chrome.onStudioOpenWorkers = () =>
         _openDrawerTab(StudioDrawerTab.workers);
-    widget.chrome.onStudioOpenRuns = () =>
-        _openDrawerTab(StudioDrawerTab.runs);
+    widget.chrome.onStudioOpenRuns = () => _openDrawerTab(StudioDrawerTab.runs);
     widget.chrome.onStudioOpenProjectTab = () =>
         _openDrawerTab(StudioDrawerTab.project);
     widget.chrome.onStudioNavigateTo = (projectId, {tab}) async {
@@ -715,14 +710,14 @@ class _StudioModeViewState extends State<StudioModeView> {
     try {
       await _controller.renameProject(item.id, trimmed);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Renamed project to "$trimmed".')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Renamed project to "$trimmed".')));
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to rename project: $err')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Failed to rename project: $err')));
     }
   }
 
@@ -811,7 +806,9 @@ class _StudioModeViewState extends State<StudioModeView> {
     final running = widget.daemonController.isRunning;
     final target = widget.daemonController.validServerTarget;
     if (!running || target == null) {
-      if (_backendInitialized || _lastTargetKey != null || _ownedClient != null) {
+      if (_backendInitialized ||
+          _lastTargetKey != null ||
+          _ownedClient != null) {
         _lastTargetKey = null;
         _backendInitialized = false;
         _controller.setClient(null);
@@ -897,9 +894,8 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not open folder: $err')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not open folder: $err')));
     }
   }
 
@@ -921,8 +917,7 @@ class _StudioModeViewState extends State<StudioModeView> {
         await _openTemplateGallery(
           initialRootPath: res.rootPath,
           initialName: res.suggestedName,
-          bannerMessage:
-              'No studio.jsonc found in this folder. Choose a studio template and modules to set up this project.',
+          bannerMessage: 'No studio.jsonc found in this folder. Choose a studio template and modules to set up this project.',
         );
       }
     } catch (err) {
@@ -1022,8 +1017,7 @@ class _StudioModeViewState extends State<StudioModeView> {
             onRenameProject: (item) => unawaited(_renameProjectDialog(item)),
             onConfirmRemoveProject: (item) =>
                 unawaited(_confirmUnregister(item)),
-            onCreateSession: (scope) =>
-                unawaited(_createSidebarSession(scope)),
+            onCreateSession: (scope) => unawaited(_createSidebarSession(scope)),
             onSelectSession: _selectSidebarSession,
             onDeleteSession: (scope, thread) =>
                 unawaited(_deleteSidebarSession(scope, thread)),
@@ -1132,15 +1126,15 @@ class _StudioModeViewState extends State<StudioModeView> {
                     StudioDrawerTab.terminal,
                     allowDuplicate: true,
                   ),
+                  onOpenFileInDrawer: (path) =>
+                      _handleTranscriptFileTap(path, null),
                   fileOpenRequest: _drawerCtrl.fileOpenRequest,
                   onOpenChanges: () => _controller.selectTab('changes'),
                   onOpenBoard: () => _controller.selectTab('board'),
                   ideLauncher: widget.ideLauncher,
                   refreshRevision: _controller.needsReviewRevision,
-                  onNeedsReviewCountChanged: (count) =>
-                      widget.chrome.updateStudioRuntimeState(
-                        needsReviewCount: count,
-                      ),
+                  onNeedsReviewCountChanged: (count) => widget.chrome
+                      .updateStudioRuntimeState(needsReviewCount: count),
                   onToggleModule: (moduleId) =>
                       unawaited(_controller.toggleModule(moduleId)),
                   onSaveDefaults: ({provider, model, effort}) =>

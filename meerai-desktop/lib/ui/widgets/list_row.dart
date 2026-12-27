@@ -53,8 +53,7 @@ class ListRow extends StatelessWidget {
     final theme = Theme.of(context);
     final badge = this.badge;
     final hasRightControls = badge != null || trailing != null;
-    final stackBreakpoint =
-        (badge != null && trailing != null) ? 540.0 : 460.0;
+    final stackBreakpoint = (badge != null && trailing != null) ? 540.0 : 460.0;
     final baseBg = elevated ? colors.surfaceElevated : colors.card;
 
     final mainText = Column(
@@ -87,10 +86,7 @@ class ListRow extends StatelessWidget {
             meta!,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: AppTypography.monoStyle(
-              13.5,
-              color: colors.mutedForeground,
-            ),
+            style: AppTypography.monoStyle(13.5, color: colors.mutedForeground),
           ),
         ],
       ],
@@ -98,37 +94,30 @@ class ListRow extends StatelessWidget {
 
     final badgePill = badge == null
         ? null
-        : StatusBadge(
-            label: badge.label,
-            tone: badge.tone,
-            pulse: badge.pulse,
-          );
+        : StatusBadge(label: badge.label, tone: badge.tone, pulse: badge.pulse);
 
     final wideBadge = badge == null
         ? null
         : badge.width != null
-            ? SizedBox(
-                width: badge.width,
-                child: Align(
-                  alignment: trailing != null
-                      ? Alignment.centerLeft
-                      : Alignment.centerRight,
-                  child: badgePill,
-                ),
-              )
-            : badgePill;
+        ? SizedBox(
+            width: badge.width,
+            child: Align(
+              alignment: trailing != null
+                  ? Alignment.centerLeft
+                  : Alignment.centerRight,
+              child: badgePill,
+            ),
+          )
+        : badgePill;
 
     final wideTrailing = trailing == null
         ? null
         : trailingWidth != null
-            ? SizedBox(
-                width: trailingWidth,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: trailing!,
-                ),
-              )
-            : trailing!;
+        ? SizedBox(
+            width: trailingWidth,
+            child: Align(alignment: Alignment.centerRight, child: trailing!),
+          )
+        : trailing!;
 
     final content = LayoutBuilder(
       builder: (context, constraints) {
@@ -184,10 +173,7 @@ class ListRow extends StatelessWidget {
                         ),
                       )
                     else if (badgePill != null)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: badgePill,
-                      ),
+                      Align(alignment: Alignment.centerLeft, child: badgePill),
                   ],
                 )
               : Row(
@@ -245,7 +231,6 @@ class RailRow extends StatefulWidget {
     this.revealTrailingOnHover = false,
     this.overlayTrailingOnHover = false,
     this.forceShowTrailing = false,
-    this.showBorderOnHighlight = false,
     this.onHoverChanged,
   });
 
@@ -261,7 +246,6 @@ class RailRow extends StatefulWidget {
   final bool revealTrailingOnHover;
   final bool overlayTrailingOnHover;
   final bool forceShowTrailing;
-  final bool showBorderOnHighlight;
   final ValueChanged<bool>? onHoverChanged;
 
   @override
@@ -278,7 +262,8 @@ class _RailRowState extends State<RailRow> {
     final colors = AppColors.of(context);
     final selected = widget.selected;
     final hasMetaText = widget.metaText != null && widget.metaText!.isNotEmpty;
-    final Widget? metaContent = widget.metaWidget ??
+    final Widget? metaContent =
+        widget.metaWidget ??
         (hasMetaText
             ? Text(
                 widget.metaText!,
@@ -291,8 +276,6 @@ class _RailRowState extends State<RailRow> {
             : null);
     final showTrailing =
         widget.forceShowTrailing || _hovered || _focused || _trailingHasFocus;
-    final highlightBorder = widget.showBorderOnHighlight &&
-        (selected || _hovered || widget.forceShowTrailing);
 
     final trailingWidget = widget.trailing == null
         ? null
@@ -315,8 +298,9 @@ class _RailRowState extends State<RailRow> {
           Text(
             widget.title,
             maxLines: 1,
-            overflow:
-                fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
+            overflow: fadeForTrailing
+                ? TextOverflow.clip
+                : TextOverflow.ellipsis,
             softWrap: false,
             style: TextStyle(
               fontSize: 13.5,
@@ -330,13 +314,11 @@ class _RailRowState extends State<RailRow> {
             Text(
               widget.subtitle!,
               maxLines: 1,
-              overflow:
-                  fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
+              overflow: fadeForTrailing
+                  ? TextOverflow.clip
+                  : TextOverflow.ellipsis,
               softWrap: false,
-              style: TextStyle(
-                fontSize: 13.0,
-                color: colors.mutedForeground,
-              ),
+              style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
             ),
         ],
       );
@@ -346,9 +328,8 @@ class _RailRowState extends State<RailRow> {
         shaderCallback: (bounds) {
           final width = bounds.width;
           if (width <= 0) {
-            return const LinearGradient(
-              colors: [Colors.white, Colors.white],
-            ).createShader(bounds);
+            return const LinearGradient(colors: [Colors.white, Colors.white])
+                .createShader(bounds);
           }
           final fadeStart = ((width - 76.0) / width).clamp(0.0, 1.0);
           final fadeEnd = ((width - 46.0) / width).clamp(fadeStart, 1.0);
@@ -377,16 +358,6 @@ class _RailRowState extends State<RailRow> {
           Container(
             height: widget.subtitle == null ? 30 : 42,
             padding: const EdgeInsets.symmetric(horizontal: 10),
-            decoration: highlightBorder
-                ? BoxDecoration(
-                    borderRadius: AppRadii.radiusMd,
-                    border: Border.all(
-                      color: colors.border.withValues(
-                        alpha: selected ? 0.85 : 0.65,
-                      ),
-                    ),
-                  )
-                : null,
             child: Row(
               children: [
                 if (widget.leading != null) ...[
@@ -396,7 +367,9 @@ class _RailRowState extends State<RailRow> {
                   Icon(
                     widget.icon,
                     size: 15,
-                    color: selected ? colors.foreground : colors.mutedForeground,
+                    color: selected
+                        ? colors.foreground
+                        : colors.mutedForeground,
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -474,16 +447,6 @@ class _RailRowState extends State<RailRow> {
       content = Container(
         height: widget.subtitle == null ? 30 : 42,
         padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: highlightBorder
-            ? BoxDecoration(
-                borderRadius: AppRadii.radiusMd,
-                border: Border.all(
-                  color: colors.border.withValues(
-                    alpha: selected ? 0.85 : 0.65,
-                  ),
-                ),
-              )
-            : null,
         child: Row(
           children: [
             if (widget.leading != null) ...[
@@ -547,15 +510,12 @@ class RailPrimaryAction extends StatelessWidget {
     return TapSurface(
       tooltip: tooltip,
       semanticLabel: label,
+      borderRadius: AppRadii.radiusMd,
       onTap: onTap,
       color: enabled ? colors.surfaceElevated : null,
       child: Container(
         height: height,
         padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          borderRadius: AppRadii.radiusMd,
-          border: Border.all(color: colors.border),
-        ),
         child: Row(
           children: [
             Icon(
@@ -784,8 +744,9 @@ class CollapsibleOverflow extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 ChevronIcon(
-                  direction:
-                      expanded ? ChevronDirection.up : ChevronDirection.down,
+                  direction: expanded
+                      ? ChevronDirection.up
+                      : ChevronDirection.down,
                   size: 14,
                   color: colors.mutedForeground,
                 ),

@@ -134,10 +134,7 @@ class ParsedAtlasPage {
 }
 
 class ParsedTextureAtlas {
-  const ParsedTextureAtlas({
-    required this.pages,
-    this.rawError,
-  });
+  const ParsedTextureAtlas({required this.pages, this.rawError});
 
   final List<ParsedAtlasPage> pages;
   final String? rawError;
@@ -482,7 +479,10 @@ ParsedSpriteSheet parseSpriteSheetJson(String raw) {
       ? decoded['meta'] as Map<String, dynamic>
       : const <String, dynamic>{};
   final imageRaw =
-      meta['image'] ?? decoded['image'] ?? decoded['sheet'] ?? decoded['texture'];
+      meta['image'] ??
+      decoded['image'] ??
+      decoded['sheet'] ??
+      decoded['texture'];
   final imageFile = imageRaw?.toString().trim();
   final sizeMap = meta['size'] is Map ? meta['size'] as Map : null;
   final width = sizeMap != null
@@ -598,10 +598,7 @@ bool _stemMatchesImage(String stem, String imageRelPath) {
   return RegExp(r'^[-_]?\d+$').hasMatch(suffix);
 }
 
-String? _refToSiblingPath(
-  String rawRef,
-  Map<String, String> byBaseLower,
-) {
+String? _refToSiblingPath(String rawRef, Map<String, String> byBaseLower) {
   final trimmed = rawRef.trim().replaceAll('\\', '/');
   if (trimmed.isEmpty ||
       trimmed.startsWith('data:') ||
@@ -645,10 +642,7 @@ String? pickBundlePackageEntry(List<String> memberRelPaths) {
   return sorted.first;
 }
 
-List<String> _extractGltfRefs(
-  String raw,
-  Map<String, String> byBaseLower,
-) {
+List<String> _extractGltfRefs(String raw, Map<String, String> byBaseLower) {
   final out = <String>[];
   try {
     final decoded = jsonDecode(raw);
@@ -660,7 +654,10 @@ List<String> _extractGltfRefs(
         if (item is! Map) continue;
         final uri = item['uri']?.toString();
         if (uri == null) continue;
-        final resolved = _refToSiblingPath(Uri.decodeComponent(uri), byBaseLower);
+        final resolved = _refToSiblingPath(
+          Uri.decodeComponent(uri),
+          byBaseLower,
+        );
         if (resolved != null) out.add(resolved);
       }
     }
@@ -668,10 +665,7 @@ List<String> _extractGltfRefs(
   return out;
 }
 
-List<String> _extractMtlRefs(
-  String raw,
-  Map<String, String> byBaseLower,
-) {
+List<String> _extractMtlRefs(String raw, Map<String, String> byBaseLower) {
   final out = <String>[];
   for (final line in raw.split(RegExp(r'\r?\n'))) {
     final trimmed = line.trim();
@@ -686,10 +680,7 @@ List<String> _extractMtlRefs(
   return out;
 }
 
-List<String> _extractTilemapRefs(
-  String raw,
-  Map<String, String> byBaseLower,
-) {
+List<String> _extractTilemapRefs(String raw, Map<String, String> byBaseLower) {
   final out = <String>[];
   try {
     final decoded = jsonDecode(raw);
@@ -730,11 +721,12 @@ detectSiblingBundles(
   List<String> siblingRelPaths, {
   String? Function(String relPath)? readSmallTextSync,
 }) {
-  final normalized = siblingRelPaths
-      .map(_normalizeBundlePath)
-      .where((s) => s.isNotEmpty)
-      .toList()
-    ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  final normalized =
+      siblingRelPaths
+          .map(_normalizeBundlePath)
+          .where((s) => s.isNotEmpty)
+          .toList()
+        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
 
   final byBaseLower = <String, String>{
     for (final path in normalized) _basenameLower(path): path,
@@ -1016,10 +1008,8 @@ WorkspaceAssetBundle? findBundleForFile({
     final packageDirAbs = p.normalize(p.join(canonicalRoot, packageDirRel));
     if (!_isInsideBundleRoot(canonicalRoot, packageDirAbs)) return null;
     try {
-      final entities = Directory(packageDirAbs).listSync(
-        recursive: false,
-        followLinks: false,
-      );
+      final entities = Directory(packageDirAbs)
+          .listSync(recursive: false, followLinks: false);
       final files = <String>[];
       for (final entity in entities) {
         if (entity is File) {
@@ -1054,10 +1044,9 @@ WorkspaceAssetBundle? findBundleForFile({
     final dirType = FileSystemEntity.typeSync(parentAbs, followLinks: false);
     if (dirType != FileSystemEntityType.directory) return null;
     final siblings = <String>[];
-    for (final entity in Directory(parentAbs).listSync(
-      recursive: false,
-      followLinks: false,
-    )) {
+    for (final entity in Directory(
+      parentAbs,
+    ).listSync(recursive: false, followLinks: false)) {
       if (entity is File) {
         final name = p.basename(entity.path);
         final rel = parentRel == '.' || parentRel.isEmpty
@@ -1299,10 +1288,9 @@ String? findSiblingPixelSourceRelPath({
   try {
     final dirType = FileSystemEntity.typeSync(parentAbs, followLinks: false);
     if (dirType != FileSystemEntityType.directory) return null;
-    for (final entity in Directory(parentAbs).listSync(
-      recursive: false,
-      followLinks: false,
-    )) {
+    for (final entity in Directory(
+      parentAbs,
+    ).listSync(recursive: false, followLinks: false)) {
       if (entity is! File) continue;
       final name = p.basename(entity.path);
       if (!name.toLowerCase().endsWith('.source.json')) continue;
@@ -1313,9 +1301,7 @@ String? findSiblingPixelSourceRelPath({
       if (type != FileSystemEntityType.file) continue;
       final stat = entity.statSync();
       if (stat.size <= 0 || stat.size > maxPixelSourceReadBytes) continue;
-      return parentRel == '.' || parentRel.isEmpty
-          ? name
-          : '$parentRel/$name';
+      return parentRel == '.' || parentRel.isEmpty ? name : '$parentRel/$name';
     }
   } catch (_) {}
   return null;

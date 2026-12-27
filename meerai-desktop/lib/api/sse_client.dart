@@ -5,11 +5,7 @@ import 'dart:io';
 import 'server_target.dart';
 
 class SseEvent {
-  const SseEvent({
-    required this.data,
-    this.id,
-    this.event,
-  });
+  const SseEvent({required this.data, this.id, this.event});
 
   final String? id;
   final String? event;
@@ -35,7 +31,9 @@ class SseParser {
   String _carry = '';
 
   List<SseEvent> addChunk(String chunk) {
-    final normalized = (_carry + chunk).replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final normalized = (_carry + chunk)
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n');
     final lines = normalized.split('\n');
     _carry = lines.removeLast();
 
@@ -81,11 +79,7 @@ class SseParser {
       return null;
     }
     final data = _dataLines.join('\n');
-    final event = SseEvent(
-      id: _eventId,
-      event: _eventName,
-      data: data,
-    );
+    final event = SseEvent(id: _eventId, event: _eventName, data: data);
     _dataLines.clear();
     _eventName = null;
     return event;
@@ -171,7 +165,10 @@ class SseClient {
             unauthorizedHandler?.call(resp.statusCode);
             if (!controller.isClosed) {
               controller.addError(
-                HttpException('SSE unauthorized (${resp.statusCode})', uri: uri),
+                HttpException(
+                  'SSE unauthorized (${resp.statusCode})',
+                  uri: uri,
+                ),
               );
               await controller.close();
             }
@@ -205,29 +202,31 @@ class SseClient {
           }
 
           resetWatchdog();
-          activeSub = resp.transform(utf8.decoder).listen(
-            (chunk) {
-              resetWatchdog();
-              for (final event in parser.addChunk(chunk)) {
-                attempt = 0;
-                final id = event.id;
-                if (id != null && id.isNotEmpty) {
-                  lastEventId = id;
-                  onLastEventId?.call(id);
-                }
-                if (!cancelled && !controller.isClosed) {
-                  controller.add(event);
-                }
-              }
-            },
-            onError: (Object _) {
-              if (!done.isCompleted) done.complete();
-            },
-            onDone: () {
-              if (!done.isCompleted) done.complete();
-            },
-            cancelOnError: true,
-          );
+          activeSub = resp
+              .transform(utf8.decoder)
+              .listen(
+                (chunk) {
+                  resetWatchdog();
+                  for (final event in parser.addChunk(chunk)) {
+                    attempt = 0;
+                    final id = event.id;
+                    if (id != null && id.isNotEmpty) {
+                      lastEventId = id;
+                      onLastEventId?.call(id);
+                    }
+                    if (!cancelled && !controller.isClosed) {
+                      controller.add(event);
+                    }
+                  }
+                },
+                onError: (Object _) {
+                  if (!done.isCompleted) done.complete();
+                },
+                onDone: () {
+                  if (!done.isCompleted) done.complete();
+                },
+                cancelOnError: true,
+              );
           await done.future;
         } catch (_) {
         } finally {
@@ -239,8 +238,10 @@ class SseClient {
 
         if (unauthorized || cancelled || controller.isClosed) break;
         final factor = 1 << attempt.clamp(0, 8);
-        final delayMs = (initialBackoff.inMilliseconds * factor)
-            .clamp(initialBackoff.inMilliseconds, maxBackoff.inMilliseconds);
+        final delayMs = (initialBackoff.inMilliseconds * factor).clamp(
+          initialBackoff.inMilliseconds,
+          maxBackoff.inMilliseconds,
+        );
         attempt++;
         final wait = Completer<void>();
         retryWait = wait;

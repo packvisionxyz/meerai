@@ -945,6 +945,8 @@ pub fn map_providers(snapshot: HostProvidersSnapshot) -> ProvidersResponse {
     ProvidersResponse {
         default_provider: snapshot.default_provider,
         default_model: snapshot.default_model,
+        default_effort: snapshot.default_effort.map(map_effort),
+        default_temperature: snapshot.default_temperature,
         providers: snapshot
             .providers
             .into_iter()

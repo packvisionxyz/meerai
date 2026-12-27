@@ -25,11 +25,8 @@ class StudioProjectDrawerTab extends StatefulWidget {
   final StudioProjectInfo project;
   final StudioManifestDoc? manifest;
   final ValueChanged<String> onToggleModule;
-  final Future<void> Function({
-    String? provider,
-    String? model,
-    String? effort,
-  }) onSaveDefaults;
+  final Future<void> Function({String? provider, String? model, String? effort})
+  onSaveDefaults;
   final VoidCallback? onOpenProjectSettings;
 
   @override

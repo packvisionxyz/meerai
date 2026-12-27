@@ -163,7 +163,10 @@ void main() {
       expect(modeDec.border, isNull);
       expect(find.byKey(const Key('shell-nav-back')), findsOneWidget);
       expect(find.byKey(const Key('shell-nav-forward')), findsOneWidget);
-      expect(find.byKey(const Key('shell-notifications-button')), findsOneWidget);
+      expect(
+        find.byKey(const Key('shell-notifications-button')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('shell-search-button')), findsOneWidget);
       expect(find.byKey(const Key('agent-composer-input')), findsOneWidget);
       expect(find.byKey(const Key('shell-status-bar')), findsNothing);
@@ -181,7 +184,10 @@ void main() {
         toggleBefore,
       );
       expect(find.byKey(const Key('mode-switcher')), findsOneWidget);
-      expect(find.byKey(const Key('shell-notifications-button')), findsOneWidget);
+      expect(
+        find.byKey(const Key('shell-notifications-button')),
+        findsOneWidget,
+      );
       expect(find.byKey(const Key('shell-search-button')), findsOneWidget);
       await tester.tap(find.byKey(const Key('shell-toggle-left-rail')));
       await tester.pump();
@@ -342,18 +348,12 @@ void main() {
         120,
         scrollable: settingsScrollable,
       );
-      expect(
-        find.byKey(const Key('settings-nav-hf-models')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('settings-nav-hf-models')), findsOneWidget);
       expect(
         find.byKey(const Key('settings-nav-agent-hf-models')),
         findsNothing,
       );
-      expect(
-        find.byKey(const Key('settings-nav-hub-hf-models')),
-        findsNothing,
-      );
+      expect(find.byKey(const Key('settings-nav-hub-hf-models')), findsNothing);
       await tester.scrollUntilVisible(
         find.byKey(const Key('settings-nav-access')),
         120,
@@ -391,7 +391,10 @@ void main() {
         'palette',
       );
       await tester.pump();
-      expect(find.text('Switch task / Command Palette / Search'), findsOneWidget);
+      expect(
+        find.text('Switch task / Command Palette / Search'),
+        findsOneWidget,
+      );
       expect(find.text('Insert new line'), findsNothing);
 
       await tester.tap(find.byKey(const Key('close-settings-button')));
@@ -541,10 +544,7 @@ void main() {
       );
       await tester.tap(find.byKey(const Key('agent-send-button')));
       await tester.pump();
-      expect(
-        createdAgents.expand((c) => c.promptsSent).toList(),
-        isEmpty,
-      );
+      expect(createdAgents.expand((c) => c.promptsSent).toList(), isEmpty);
 
       api.health = const HealthInfo(
         status: 'ok',
@@ -569,129 +569,136 @@ void main() {
         find.byKey(const Key('shell-toggle-right-rail')),
       );
       expect(rightToggleOnline.onPressed, isNotNull);
-      expect(
-        createdAgents.any((c) => c.target.baseUri.port == 29910),
-        isTrue,
-      );
+      expect(createdAgents.any((c) => c.target.baseUri.port == 29910), isTrue);
       expect(find.byKey(const Key('shell-reconnect-button')), findsNothing);
       await tester.tap(find.byKey(const Key('agent-send-button')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
-      expect(
-        createdAgents.expand((c) => c.promptsSent).toList(),
-        ['Draft while connecting'],
-      );
+      expect(createdAgents.expand((c) => c.promptsSent).toList(), [
+        'Draft while connecting',
+      ]);
       expect(find.textContaining('failed (400)'), findsNothing);
     },
   );
 
-  testWidgets('Open IDE button in top bar disables when none detected and opens when installed', (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1200, 780));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+  testWidgets(
+    'Open IDE button in top bar disables when none detected and opens when installed',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1200, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    late Directory tempDir;
-    late DaemonController controller;
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('meerai_shell_ide_');
-      final paths = MeeraiPaths(
-        configDir: '${tempDir.path}/config/meerai',
-        dataDir: '${tempDir.path}/data/meerai',
-      );
-      final api = FakeDaemonApiClient()
-        ..health = const HealthInfo(
-          status: 'ok',
-          port: 29911,
-          exposure: 'local_only',
-          hubEnabled: true,
-        )
-        ..pendingCount = 0;
-      controller = DaemonController(
-        paths: paths,
-        apiClient: api,
-        secretStore: FakeSecretStore(),
-        lockReader: FakeDaemonLockReader()
-          ..nextLock = const DaemonLockInfo(pid: 99, port: 29911, startedAtMs: 1),
-        processStarter: FakeProcessStarter(),
-        binaryResolver: () async => '/usr/local/bin/meerai',
-        healthPollInterval: const Duration(milliseconds: 5),
-      );
-      await controller.initialize();
-    });
-    final requestedTab = ValueNotifier<int>(0);
-    addTearDown(() async {
-      requestedTab.dispose();
+      late Directory tempDir;
+      late DaemonController controller;
       await tester.runAsync(() async {
-        controller.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        tempDir = await Directory.systemTemp.createTemp('meerai_shell_ide_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 29911,
+            exposure: 'local_only',
+            hubEnabled: true,
+          )
+          ..pendingCount = 0;
+        controller = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 99,
+              port: 29911,
+              startedAtMs: 1,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await controller.initialize();
       });
-    });
+      final requestedTab = ValueNotifier<int>(0);
+      addTearDown(() async {
+        requestedTab.dispose();
+        await tester.runAsync(() async {
+          controller.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
 
-    final emptyLauncher = IdeLauncher(initialInstalled: const <InstalledIde>[]);
-    addTearDown(emptyLauncher.dispose);
+      final emptyLauncher = IdeLauncher(
+        initialInstalled: const <InstalledIde>[],
+      );
+      addTearDown(emptyLauncher.dispose);
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: MeeraiShell(
-          controller: controller,
-          requestedTabIndex: requestedTab,
-          ideLauncher: emptyLauncher,
-          agentClientFactory: (t) => FakeAgentApiClient(target: t),
-          hubClientFactory: (t) => FakeHubApiClient(target: t),
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: MeeraiShell(
+            controller: controller,
+            requestedTabIndex: requestedTab,
+            ideLauncher: emptyLauncher,
+            agentClientFactory: (t) => FakeAgentApiClient(target: t),
+            hubClientFactory: (t) => FakeHubApiClient(target: t),
+          ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-    expect(find.byKey(const Key('shell-open-ide-button')), findsOneWidget);
-    final disabledSemantics = tester.widget<Semantics>(
-      find.ancestor(
-        of: find.byKey(const Key('shell-open-ide-button')),
-        matching: find.byType(Semantics),
-      ).first,
-    );
-    expect(disabledSemantics.properties.enabled, isFalse);
+      expect(find.byKey(const Key('shell-open-ide-button')), findsOneWidget);
+      final disabledSemantics = tester.widget<Semantics>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('shell-open-ide-button')),
+              matching: find.byType(Semantics),
+            )
+            .first,
+      );
+      expect(disabledSemantics.properties.enabled, isFalse);
 
-    final launched = <(String, List<String>)>[];
-    final singleLauncher = IdeLauncher(
-      initialInstalled: const <InstalledIde>[
-        InstalledIde(
-          kind: IdeKind.vscode,
-          label: 'VS Code',
-          executable: '/usr/bin/code',
-          supportsGotoLine: true,
+      final launched = <(String, List<String>)>[];
+      final singleLauncher = IdeLauncher(
+        initialInstalled: const <InstalledIde>[
+          InstalledIde(
+            kind: IdeKind.vscode,
+            label: 'VS Code',
+            executable: '/usr/bin/code',
+            supportsGotoLine: true,
+          ),
+        ],
+        runner: (exe, args) async {
+          launched.add((exe, args));
+          return true;
+        },
+      );
+      addTearDown(singleLauncher.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: MeeraiShell(
+            controller: controller,
+            requestedTabIndex: requestedTab,
+            ideLauncher: singleLauncher,
+            agentClientFactory: (t) => FakeAgentApiClient(target: t),
+            hubClientFactory: (t) => FakeHubApiClient(target: t),
+          ),
         ),
-      ],
-      runner: (exe, args) async {
-        launched.add((exe, args));
-        return true;
-      },
-    );
-    addTearDown(singleLauncher.dispose);
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: MeeraiShell(
-          controller: controller,
-          requestedTabIndex: requestedTab,
-          ideLauncher: singleLauncher,
-          agentClientFactory: (t) => FakeAgentApiClient(target: t),
-          hubClientFactory: (t) => FakeHubApiClient(target: t),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-
-    await tester.tap(find.byKey(const Key('shell-open-ide-button')));
-    await tester.pump();
-    expect(launched, hasLength(1));
-    expect(launched.first.$1, '/usr/bin/code');
-  });
+      await tester.tap(find.byKey(const Key('shell-open-ide-button')));
+      await tester.pump();
+      expect(launched, hasLength(1));
+      expect(launched.first.$1, '/usr/bin/code');
+    },
+  );
 
   testWidgets(
     'MeeraiShell preserves independent drafts across Agent, Hub, and Studio modes',

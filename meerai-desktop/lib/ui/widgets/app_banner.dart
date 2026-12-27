@@ -66,8 +66,9 @@ class AppBanner extends StatelessWidget {
         border: Border.all(color: colors.tintBorder(semantic)),
       ),
       child: Row(
-        crossAxisAlignment:
-            isSingleLine ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+        crossAxisAlignment: isSingleLine
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
           Padding(
             padding: EdgeInsets.only(top: isSingleLine ? 0 : 1),
@@ -97,10 +98,7 @@ class AppBanner extends StatelessWidget {
               ],
             ),
           ),
-          if (trailing != null) ...[
-            const SizedBox(width: 12),
-            trailing!,
-          ],
+          if (trailing != null) ...[const SizedBox(width: 12), trailing!],
         ],
       ),
     );

@@ -70,6 +70,42 @@ pub struct WorkspaceCronConfig {
     pub enabled: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkerTypeOverrideConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub tool_profile: Option<meerai_store::HubToolProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub workspace_isolation: Option<meerai_store::HubWorkspaceIsolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub notify_manager: Option<meerai_store::HubNotifyMode>,
+}
+
+impl WorkerTypeOverrideConfig {
+    pub fn is_empty(&self) -> bool {
+        self.provider.is_none()
+            && self.model.is_none()
+            && self.effort.is_none()
+            && self.temperature.is_none()
+            && self.tool_profile.is_none()
+            && self.approval_mode.is_none()
+            && self.workspace_isolation.is_none()
+            && self.notify_manager.is_none()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceConfigFile {
     #[serde(rename = "$schema", default = "default_schema_url")]
@@ -84,6 +120,8 @@ pub struct WorkspaceConfigFile {
     pub default_temperature: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<WorkspaceBudgetConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub worker_types: BTreeMap<String, WorkerTypeOverrideConfig>,
     #[serde(default)]
     pub crons: Vec<WorkspaceCronConfig>,
 }
@@ -97,6 +135,7 @@ impl Default for WorkspaceConfigFile {
             default_effort: None,
             default_temperature: None,
             budget: None,
+            worker_types: BTreeMap::new(),
             crons: Vec::new(),
         }
     }
@@ -132,6 +171,7 @@ pub fn render_starter_workspace_config(
         default_effort: None,
         default_temperature: None,
         budget: Some(WorkspaceBudgetConfig::default()),
+        worker_types: BTreeMap::new(),
         crons: Vec::new(),
     };
     render_workspace_config_jsonc(&cfg, true)
@@ -162,8 +202,16 @@ pub fn render_workspace_config_jsonc(
         ""
     };
 
+    let worker_types_block = if normalized.worker_types.is_empty() {
+        String::new()
+    } else {
+        let wt_json = serde_json::to_string_pretty(&normalized.worker_types)?;
+        let wt_indented = indent_tail(&wt_json, "  ");
+        format!("  \"worker_types\": {wt_indented},\n")
+    };
+
     Ok(format!(
-        "{{\n  \"$schema\": {schema},\n  // Workspace defaults (override Hub default when set)\n  \"default_provider\": {provider_json},\n  \"default_model\": {model_json},\n  \"default_effort\": {effort_json},\n  \"default_temperature\": {temp_json},\n  // Workspace rolling spend ceiling across all runs\n  \"budget\": {budget_indented},\n  // Scheduled cron triggers for workspace agents (managed in Hub -> Triggers or edited here)\n{example_block}  \"crons\": {crons_indented}\n}}\n",
+        "{{\n  \"$schema\": {schema},\n  // Workspace defaults (override Hub default when set)\n  \"default_provider\": {provider_json},\n  \"default_model\": {model_json},\n  \"default_effort\": {effort_json},\n  \"default_temperature\": {temp_json},\n  // Workspace rolling spend ceiling across all runs\n  \"budget\": {budget_indented},\n{worker_types_block}  // Scheduled cron triggers for workspace agents (managed in Hub -> Triggers or edited here)\n{example_block}  \"crons\": {crons_indented}\n}}\n",
         schema = serde_json::to_string(&normalized.schema)?,
     ))
 }

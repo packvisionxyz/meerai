@@ -55,8 +55,8 @@ class RailSessionSummary {
 
   String get effectiveStatusLabel =>
       (statusDetail != null && statusDetail!.trim().isNotEmpty)
-          ? statusDetail!.trim()
-          : status.label;
+      ? statusDetail!.trim()
+      : status.label;
 
   String? get workspaceDisplay {
     final parts = <String>[
@@ -78,10 +78,7 @@ class RailSessionSummary {
 }
 
 class RailSessionHoverCard extends StatelessWidget {
-  const RailSessionHoverCard({
-    super.key,
-    required this.summary,
-  });
+  const RailSessionHoverCard({super.key, required this.summary});
 
   final RailSessionSummary summary;
 
@@ -326,12 +323,7 @@ Future<void> showRailSessionSummaryDialog(
       if (createdFull.isNotEmpty) {
         addRow('Created', createdFull);
       }
-      addRow(
-        'Session ID',
-        summary.id,
-        monospace: true,
-        copyText: summary.id,
-      );
+      addRow('Session ID', summary.id, monospace: true, copyText: summary.id);
 
       final summaryText = summary.summaryText?.trim();
 
@@ -454,10 +446,7 @@ class _SummaryMetaRow extends StatelessWidget {
             width: 96,
             child: Text(
               label,
-              style: TextStyle(
-                fontSize: 13.5,
-                color: colors.mutedForeground,
-              ),
+              style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
             ),
           ),
           Expanded(
@@ -474,11 +463,7 @@ class _SummaryMetaRow extends StatelessWidget {
           ),
           if (copyText != null) ...[
             const SizedBox(width: 6),
-            CopyButton(
-              text: copyText!,
-              tooltip: 'Copy $label',
-              iconSize: 13,
-            ),
+            CopyButton(text: copyText!, tooltip: 'Copy $label', iconSize: 13),
           ],
         ],
       ),

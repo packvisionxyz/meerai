@@ -171,14 +171,17 @@ class _RailOrganizeButtonState extends State<RailOrganizeButton> {
       waitDuration: const Duration(milliseconds: 400),
       child: Builder(
         builder: (btnContext) => MouseRegion(
-          cursor:
-              widget.enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+          cursor: widget.enabled
+              ? SystemMouseCursors.click
+              : SystemMouseCursors.basic,
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
           child: GestureDetector(
             key: widget.buttonKey,
             behavior: HitTestBehavior.opaque,
-            onTap: widget.enabled ? () => unawaited(_openMenu(btnContext)) : null,
+            onTap: widget.enabled
+                ? () => unawaited(_openMenu(btnContext))
+                : null,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 120),
               curve: Curves.easeOut,
@@ -224,10 +227,7 @@ class _RailOrganizeButtonState extends State<RailOrganizeButton> {
 }
 
 class _RailOrganizeMenuContent extends StatefulWidget {
-  const _RailOrganizeMenuContent({
-    required this.state,
-    required this.actions,
-  });
+  const _RailOrganizeMenuContent({required this.state, required this.actions});
 
   final RailOrganizeState state;
   final RailOrganizeActions actions;
@@ -239,8 +239,7 @@ class _RailOrganizeMenuContent extends StatefulWidget {
 
 enum _ExpandedMenuSection { groupBy, sortBy, filters }
 
-class _RailOrganizeMenuContentState
-    extends State<_RailOrganizeMenuContent> {
+class _RailOrganizeMenuContentState extends State<_RailOrganizeMenuContent> {
   late RailGroupBy _groupBy = widget.state.groupBy;
   late RailSortBy _sortBy = widget.state.sortBy;
   late RailFilter _filter = widget.state.filter;
@@ -351,8 +350,7 @@ class _RailOrganizeMenuContentState
                 ),
               ),
             ),
-            if (selected)
-              Icon(Icons.check, size: 14, color: colors.foreground),
+            if (selected) Icon(Icons.check, size: 14, color: colors.foreground),
           ],
         ),
       ),
@@ -676,8 +674,7 @@ class _ManageDirectoriesDialog extends StatefulWidget {
       _ManageDirectoriesDialogState();
 }
 
-class _ManageDirectoriesDialogState
-    extends State<_ManageDirectoriesDialog> {
+class _ManageDirectoriesDialogState extends State<_ManageDirectoriesDialog> {
   void _onChanged() {
     if (mounted) setState(() {});
   }
@@ -772,105 +769,80 @@ class _ManageDirectoriesDialogState
               ),
             )
           : ListView.separated(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 10,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               itemCount: items.length,
               separatorBuilder: (_, _) => const SizedBox(height: 6),
               itemBuilder: (context, index) {
-                        final item = items[index];
-                        final countLabel = item.sessionCount == 1
-                            ? '1 ${widget.countUnitSingular}'
-                            : '${item.sessionCount} ${widget.countUnitPlural}';
-                        return Container(
-                          key: Key('managed-dir-row-${item.label}'),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.card,
-                            borderRadius: AppRadii.radiusMd,
-                            border: Border.all(color: colors.hairline),
-                          ),
-                          child: Row(
-                            children: [
-                              FolderIcon(
-                                size: 16,
-                                color: item.isActive
-                                    ? colors.foreground
-                                    : colors.mutedForeground,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            item.label,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 13.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: item.isHidden
-                                                  ? colors.mutedForeground
-                                                  : colors.foreground,
-                                            ),
-                                          ),
-                                        ),
-                                        if (item.isActive) ...[
-                                          const SizedBox(width: 6),
-                                          const StatusBadge(
-                                            label: 'Active',
-                                            tone: AppTone.success,
-                                          ),
-                                        ],
-                                        if (item.isHidden) ...[
-                                          const SizedBox(width: 6),
-                                          const StatusBadge(
-                                            label: 'Hidden',
-                                            tone: AppTone.neutral,
-                                          ),
-                                        ],
-                                        if (item.branch != null &&
-                                            item.branch!.isNotEmpty) ...[
-                                          const SizedBox(width: 6),
-                                          BranchIcon(
-                                            size: 11,
-                                            color: colors.mutedForeground,
-                                          ),
-                                          const SizedBox(width: 2),
-                                          Flexible(
-                                            child: Text(
-                                              item.branch!,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: AppTypography.monoStyle(
-                                                12.0,
-                                                color: colors.mutedForeground,
-                                              ),
-                                            ),
-                                          ),
-                                        ],
-                                        if (item.runningCount > 0) ...[
-                                          const SizedBox(width: 8),
-                                          const WorkingDotsIndicator(
-                                            size: 10,
-                                          ),
-                                        ],
-                                      ],
+                final item = items[index];
+                final countLabel = item.sessionCount == 1
+                    ? '1 ${widget.countUnitSingular}'
+                    : '${item.sessionCount} ${widget.countUnitPlural}';
+                return Container(
+                  key: Key('managed-dir-row-${item.label}'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.card,
+                    borderRadius: AppRadii.radiusMd,
+                    border: Border.all(color: colors.hairline),
+                  ),
+                  child: Row(
+                    children: [
+                      FolderIcon(
+                        size: 16,
+                        color: item.isActive
+                            ? colors.foreground
+                            : colors.mutedForeground,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    item.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: item.isHidden
+                                          ? colors.mutedForeground
+                                          : colors.foreground,
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      item.path.isEmpty
-                                          ? 'No folder path'
-                                          : item.path,
+                                  ),
+                                ),
+                                if (item.isActive) ...[
+                                  const SizedBox(width: 6),
+                                  const StatusBadge(
+                                    label: 'Active',
+                                    tone: AppTone.success,
+                                  ),
+                                ],
+                                if (item.isHidden) ...[
+                                  const SizedBox(width: 6),
+                                  const StatusBadge(
+                                    label: 'Hidden',
+                                    tone: AppTone.neutral,
+                                  ),
+                                ],
+                                if (item.branch != null &&
+                                    item.branch!.isNotEmpty) ...[
+                                  const SizedBox(width: 6),
+                                  BranchIcon(
+                                    size: 11,
+                                    color: colors.mutedForeground,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Flexible(
+                                    child: Text(
+                                      item.branch!,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTypography.monoStyle(
@@ -878,103 +850,120 @@ class _ManageDirectoriesDialogState
                                         color: colors.mutedForeground,
                                       ),
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      countLabel,
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        color: colors.secondaryForeground,
-                                      ),
-                                    ),
-                                  ],
-                                ),
+                                  ),
+                                ],
+                                if (item.runningCount > 0) ...[
+                                  const SizedBox(width: 8),
+                                  const WorkingDotsIndicator(size: 10),
+                                ],
+                              ],
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              item.path.isEmpty ? 'No folder path' : item.path,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTypography.monoStyle(
+                                12.0,
+                                color: colors.mutedForeground,
                               ),
-                              const SizedBox(width: 8),
-                              IconButton(
-                                tooltip: item.isActive
-                                    ? 'Current folder'
-                                    : 'Switch to folder',
-                                onPressed: () async {
-                                  await widget.onOpen(item);
-                                  if (mounted) setState(() {});
-                                },
-                                icon: Icon(
-                                  Icons.open_in_new,
-                                  size: 15,
-                                  color: colors.mutedForeground,
-                                ),
-                                constraints: const BoxConstraints.tightFor(
-                                  width: 28,
-                                  height: 28,
-                                ),
-                                padding: EdgeInsets.zero,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              countLabel,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.secondaryForeground,
                               ),
-                              if (widget.onSettings != null)
-                                IconButton(
-                                  tooltip: 'Workspace settings',
-                                  onPressed: () async {
-                                    await widget.onSettings!(item);
-                                    if (mounted) setState(() {});
-                                  },
-                                  icon: Icon(
-                                    Icons.settings_outlined,
-                                    size: 15,
-                                    color: colors.mutedForeground,
-                                  ),
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 28,
-                                    height: 28,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                ),
-                              if (widget.onToggleHidden != null &&
-                                  !item.isActive)
-                                IconButton(
-                                  key: Key('toggle-hide-dir-${item.label}'),
-                                  tooltip: item.isHidden
-                                      ? 'Show in sidebar'
-                                      : 'Hide from sidebar',
-                                  onPressed: () async {
-                                    await widget.onToggleHidden!(item);
-                                    if (mounted) setState(() {});
-                                  },
-                                  icon: Icon(
-                                    item.isHidden
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 15,
-                                    color: colors.mutedForeground,
-                                  ),
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 28,
-                                    height: 28,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                ),
-                              if (widget.onRemove != null)
-                                IconButton(
-                                  key: Key('remove-dir-${item.label}'),
-                                  tooltip: widget.removeTooltip,
-                                  onPressed: () async {
-                                    await widget.onRemove!(item);
-                                    if (mounted) setState(() {});
-                                  },
-                                  icon: Icon(
-                                    Icons.delete_outline,
-                                    size: 15,
-                                    color: colors.destructiveText,
-                                  ),
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 28,
-                                    height: 28,
-                                  ),
-                                  padding: EdgeInsets.zero,
-                                ),
-                            ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: item.isActive
+                            ? 'Current folder'
+                            : 'Switch to folder',
+                        onPressed: () async {
+                          await widget.onOpen(item);
+                          if (mounted) setState(() {});
+                        },
+                        icon: Icon(
+                          Icons.open_in_new,
+                          size: 15,
+                          color: colors.mutedForeground,
+                        ),
+                        constraints: const BoxConstraints.tightFor(
+                          width: 28,
+                          height: 28,
+                        ),
+                        padding: EdgeInsets.zero,
+                      ),
+                      if (widget.onSettings != null)
+                        IconButton(
+                          tooltip: 'Workspace settings',
+                          onPressed: () async {
+                            await widget.onSettings!(item);
+                            if (mounted) setState(() {});
+                          },
+                          icon: Icon(
+                            Icons.settings_outlined,
+                            size: 15,
+                            color: colors.mutedForeground,
                           ),
-                        );
-                      },
-                    ),
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                      if (widget.onToggleHidden != null && !item.isActive)
+                        IconButton(
+                          key: Key('toggle-hide-dir-${item.label}'),
+                          tooltip: item.isHidden
+                              ? 'Show in sidebar'
+                              : 'Hide from sidebar',
+                          onPressed: () async {
+                            await widget.onToggleHidden!(item);
+                            if (mounted) setState(() {});
+                          },
+                          icon: Icon(
+                            item.isHidden
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            size: 15,
+                            color: colors.mutedForeground,
+                          ),
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                      if (widget.onRemove != null)
+                        IconButton(
+                          key: Key('remove-dir-${item.label}'),
+                          tooltip: widget.removeTooltip,
+                          onPressed: () async {
+                            await widget.onRemove!(item);
+                            if (mounted) setState(() {});
+                          },
+                          icon: Icon(
+                            Icons.delete_outline,
+                            size: 15,
+                            color: colors.destructiveText,
+                          ),
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
     );
   }
 }

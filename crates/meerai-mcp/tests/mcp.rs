@@ -1,3 +1,5 @@
+#[path = "mcp/client_tests.rs"]
+mod client_tests;
 #[path = "mcp/config_tests.rs"]
 mod config_tests;
 #[path = "mcp/disclosure_tests.rs"]

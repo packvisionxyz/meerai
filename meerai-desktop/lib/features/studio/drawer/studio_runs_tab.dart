@@ -95,7 +95,9 @@ String _stripInjectedPromptBlocks(String raw) {
 }
 
 String? _formatDuration(int createdAtMs, int? completedAtMs) {
-  if (completedAtMs == null || createdAtMs <= 0 || completedAtMs < createdAtMs) {
+  if (completedAtMs == null ||
+      createdAtMs <= 0 ||
+      completedAtMs < createdAtMs) {
     return null;
   }
   final totalSeconds = ((completedAtMs - createdAtMs) / 1000).round();
@@ -189,10 +191,7 @@ class StudioRunPresentation {
       job.errorMessage != null && job.errorMessage!.trim().isNotEmpty;
 
   String get timingLabel {
-    final parts = <String>[
-      ?durationLabel,
-      ?relativeTimeLabel,
-    ];
+    final parts = <String>[?durationLabel, ?relativeTimeLabel];
     return parts.join(' · ');
   }
 }
@@ -245,7 +244,9 @@ StudioRunPresentation resolveStudioRunPresentation(
   };
 
   String title = '';
-  String? contextBadge = (issueKey != null && issueKey.isNotEmpty) ? issueKey : null;
+  String? contextBadge = (issueKey != null && issueKey.isNotEmpty)
+      ? issueKey
+      : null;
   String? contextTitle;
 
   if (subtaskTitle != null && subtaskTitle.isNotEmpty) {
@@ -294,7 +295,9 @@ StudioRunPresentation resolveStudioRunPresentation(
         firstUseful = line;
         break;
       }
-      title = firstUseful ?? (lines.isNotEmpty ? lines.first : '$workerLabel · $kindLabel');
+      title =
+          firstUseful ??
+          (lines.isNotEmpty ? lines.first : '$workerLabel · $kindLabel');
     }
   }
 
@@ -427,7 +430,11 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
       child: Text(
         text,
         style: mono
-            ? AppTypography.monoStyle(12.0, color: colors.foreground, height: 1.2)
+            ? AppTypography.monoStyle(
+                12.0,
+                color: colors.foreground,
+                height: 1.2,
+              )
             : TextStyle(fontSize: 12.0, color: colors.foreground, height: 1.2),
       ),
     );
@@ -457,7 +464,9 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
               decoration: BoxDecoration(
                 color: colors.tintFill(colors.destructive),
                 borderRadius: AppRadii.radiusMd,
-                border: Border.all(color: colors.tintBorder(colors.destructive)),
+                border: Border.all(
+                  color: colors.tintBorder(colors.destructive),
+                ),
               ),
               child: SelectableText(
                 err,
@@ -498,12 +507,15 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
               child: Align(
                 alignment: Alignment.centerRight,
                 child: TextButton.icon(
-                  onPressed: () => setState(() => _showRawPrompt = !_showRawPrompt),
+                  onPressed: () =>
+                      setState(() => _showRawPrompt = !_showRawPrompt),
                   icon: Icon(
                     _showRawPrompt ? Icons.visibility_off_outlined : Icons.code,
                     size: 13.5,
                   ),
-                  label: Text(_showRawPrompt ? 'Show cleaned prompt' : 'Show raw prompt'),
+                  label: Text(
+                    _showRawPrompt ? 'Show cleaned prompt' : 'Show raw prompt',
+                  ),
                 ),
               ),
             ),
@@ -578,7 +590,10 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
                 ),
               TextSpan(
                 text: '[${entry.level.toUpperCase()}] ',
-                style: TextStyle(color: levelColor, fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  color: levelColor,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
               if (entry.source.isNotEmpty)
                 TextSpan(
@@ -604,9 +619,10 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
     final copyText = switch (_section) {
       _RunDetailSection.output => p.assistantOutput ?? p.job.errorMessage ?? '',
       _RunDetailSection.prompt => p.cleanedPrompt,
-      _RunDetailSection.logs => p.embeddedLogs
-          .map((e) => '[${e.level}] ${e.source}: ${e.message}')
-          .join('\n'),
+      _RunDetailSection.logs =>
+        p.embeddedLogs
+            .map((e) => '[${e.level}] ${e.source}: ${e.message}')
+            .join('\n'),
     };
     final copyLabel = switch (_section) {
       _RunDetailSection.output => 'Copy Output',
@@ -628,20 +644,19 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
       footer: Row(
         children: [
           if (p.isActive && widget.onCancel != null)
-            TextButton(
+            OutlinedButton(
               onPressed: _cancelling ? null : () => unawaited(_handleCancel()),
-              style: TextButton.styleFrom(foregroundColor: colors.destructive),
+              style: AppButtonStyles.toolbarDestructive(context),
               child: Text(_cancelling ? 'Cancelling…' : 'Cancel Run'),
             ),
           if (p.isCrLinked && widget.onOpenBoard != null) ...[
             if (p.isActive && widget.onCancel != null) const SizedBox(width: 6),
             OutlinedButton.icon(
-              style: AppButtonStyles.compactOutlined(context),
               onPressed: () {
                 Navigator.of(context).pop();
                 widget.onOpenBoard!();
               },
-              icon: const Icon(Icons.view_kanban_outlined, size: 14),
+              icon: const Icon(Icons.view_kanban_outlined, size: 15),
               label: const Text('Open Board'),
             ),
           ],
@@ -651,6 +666,7 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
               text: copyText,
               compactLabel: copyLabel,
               tooltip: copyLabel,
+              height: AppControlSize.toolbar,
             ),
             const SizedBox(width: 8),
           ],
@@ -799,8 +815,10 @@ class StudioRunCard extends StatelessWidget {
       if (job.seed != null && job.seed!.isNotEmpty) 'seed ${job.seed}',
     ];
 
-    final hasOutput = p.assistantOutput != null && p.assistantOutput!.isNotEmpty;
-    final hasError = job.errorMessage != null && job.errorMessage!.trim().isNotEmpty;
+    final hasOutput =
+        p.assistantOutput != null && p.assistantOutput!.isNotEmpty;
+    final hasError =
+        job.errorMessage != null && job.errorMessage!.trim().isNotEmpty;
     final showPromptInExpanded =
         p.cleanedPrompt.isNotEmpty &&
         p.cleanedPrompt.trim().toLowerCase() != p.title.trim().toLowerCase();
@@ -1071,7 +1089,8 @@ class StudioRunCard extends StatelessWidget {
                                     '[${entry.level.toUpperCase()}] ${entry.source}: ${entry.message}',
                                     style: AppTypography.monoStyle(
                                       12.5,
-                                      color: entry.level.toLowerCase() == 'error'
+                                      color:
+                                          entry.level.toLowerCase() == 'error'
                                           ? colors.destructive
                                           : colors.foreground,
                                       height: 1.35,
@@ -1100,18 +1119,16 @@ class StudioRunCard extends StatelessWidget {
                         OutlinedButton.icon(
                           style: AppButtonStyles.compactOutlined(context),
                           onPressed: onOpenBoard,
-                          icon: const Icon(Icons.view_kanban_outlined, size: 13),
+                          icon: const Icon(
+                            Icons.view_kanban_outlined,
+                            size: 13,
+                          ),
                           label: const Text('Board'),
                         ),
                       if (p.isActive && onCancel != null)
-                        TextButton(
+                        OutlinedButton(
                           onPressed: () => unawaited(onCancel!()),
-                          style: TextButton.styleFrom(
-                            foregroundColor: colors.destructive,
-                            minimumSize: const Size(0, AppControlSize.compact),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
+                          style: AppButtonStyles.compactDestructive(context),
                           child: const Text('Cancel'),
                         ),
                     ],
@@ -1476,7 +1493,10 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
                   size: 15,
                   color: colors.mutedForeground,
                 ),
-                constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+                constraints: const BoxConstraints.tightFor(
+                  width: 26,
+                  height: 26,
+                ),
                 padding: EdgeInsets.zero,
               ),
             ],

@@ -133,8 +133,7 @@ class JsonApiTransport {
       path,
       initialLastEventId: lastEventId,
       onOpen: onOpen,
-      onUnauthorized:
-          onUnauthorized ?? (code) => onSseUnauthorized?.call(code),
+      onUnauthorized: onUnauthorized ?? (code) => onSseUnauthorized?.call(code),
     );
   }
 

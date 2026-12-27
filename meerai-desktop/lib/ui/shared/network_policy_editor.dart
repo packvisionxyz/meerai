@@ -189,9 +189,8 @@ String formatNetworkAllowlistEntryForDisplay(String pattern) {
     final port = wildcard.group(2);
     return port != null ? '*.$domain:$port' : '*.$domain';
   }
-  final exact = RegExp(
-    r'^\^([a-zA-Z0-9_\\.\-]+)(?::(\d+))?\$$',
-  ).firstMatch(trimmed);
+  final exact = RegExp(r'^\^([a-zA-Z0-9_\\.\-]+)(?::(\d+))?\$$')
+      .firstMatch(trimmed);
   if (exact != null) {
     final candidate = exact.group(1)!;
     if (!RegExp(r'\\[^.]').hasMatch(candidate)) {
@@ -678,7 +677,8 @@ class _NetworkPolicyEditorState extends State<NetworkPolicyEditor> {
             const Spacer(),
             TextButton(
               style: AppButtonStyles.compactText(context),
-              onPressed: _selectedPresetIds.length == trustedNetworkPresets.length
+              onPressed:
+                  _selectedPresetIds.length == trustedNetworkPresets.length
                   ? null
                   : _selectAllPresets,
               child: const Text('Select all'),

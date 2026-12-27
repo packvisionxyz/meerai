@@ -32,6 +32,7 @@ class HubWorkspaceRail extends StatefulWidget {
     required this.controller,
     required this.onOpenSettings,
     this.onOpenFiles,
+    this.onRevealFolder,
     this.header,
     this.enabled = true,
     this.onOpenGlobalSettings,
@@ -43,6 +44,7 @@ class HubWorkspaceRail extends StatefulWidget {
   final HubController controller;
   final ValueChanged<HubWorkspaceSection?> onOpenSettings;
   final VoidCallback? onOpenFiles;
+  final ValueChanged<String>? onRevealFolder;
   final Widget? header;
   final bool enabled;
   final VoidCallback? onOpenGlobalSettings;
@@ -62,6 +64,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
   final Set<String> _expandedWorkerIds = {};
   final Set<String> _expandedWorkerOverflowIds = {};
   bool _showStoppedWorkers = false;
+  bool _clearingStoppedWorkers = false;
   bool _flatExpanded = false;
   final Map<String, List<String>> _localOrderOverrides = {};
   final Map<String, GlobalKey> _groupHeaderKeys = {};
@@ -123,8 +126,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     await showManageDirectoriesDialog(
       context,
       title: 'Manage Workspaces',
-      description:
-          'Select active Hub workspaces, open workspace settings, or remove them from Hub.',
+      description: 'Select active Hub workspaces, open workspace settings, or remove them from Hub.',
       emptyTitle: 'No workspaces yet',
       emptyDescription: 'Create a workspace or add an existing folder.',
       countUnitSingular: 'chat',
@@ -144,8 +146,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
               path: ws.workspace,
               label: ws.name,
               sessionCount: wsThreads.length,
-              runningCount:
-                  runningCount > 0 ? runningCount : ws.runningRuns,
+              runningCount: runningCount > 0 ? runningCount : ws.runningRuns,
               isActive: ws.workspace == selected,
             ),
           );
@@ -287,10 +288,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       context,
       targets: [
         for (final target in targets)
-          MergeContextTarget(
-            id: target.sessionId,
-            label: _labelFor(target),
-          ),
+          MergeContextTarget(id: target.sessionId, label: _labelFor(target)),
       ],
       targetLabel: 'Target chat',
       description:
@@ -318,7 +316,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       context,
       title: 'Remove workspace from Hub?',
       message:
-          'Remove "${ws.name}" (${ws.workspace}) from Hub? Active helpers will stop and Hub history for this workspace will be deleted. Files on disk are kept.',
+          'Remove "${ws.name}" (${ws.workspace}) from Hub? Active workers will stop and Hub history for this workspace will be deleted. Files on disk are kept.',
       confirmLabel: 'Remove',
       confirmKey: const Key('confirm-delete-workspace-button'),
     );
@@ -331,8 +329,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     if (_statusBadgeFor(ws) != null) return true;
     final path = ws.workspace;
     return widget.controller.allInboxItems.any((i) => i.workspace == path) ||
-        widget.controller.allPermissionRequests
-            .any((r) => r.workspace == path) ||
+        widget.controller.allPermissionRequests.any(
+          (r) => r.workspace == path,
+        ) ||
         widget.controller.allEnvRequests.any((r) => r.workspace == path);
   }
 
@@ -365,7 +364,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     }
     if (ws.runningRuns > 0) {
       return (
-        '${ws.runningRuns} ${ws.runningRuns == 1 ? "helper working" : "helpers working"}',
+        '${ws.runningRuns} ${ws.runningRuns == 1 ? "worker working" : "workers working"}',
         AppTone.info,
         HubWorkspaceSection.team,
         true,
@@ -396,9 +395,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     final hasAttention = _hasPendingAttention(thread.sessionId);
     final summaryStatus = isWorking
         ? RailSessionStatus.working
-        : (hasAttention
-            ? RailSessionStatus.attention
-            : RailSessionStatus.idle);
+        : (hasAttention ? RailSessionStatus.attention : RailSessionStatus.idle);
     final mergeTargets = wsThreads
         .where((t) => t.sessionId != thread.sessionId)
         .toList(growable: false);
@@ -462,9 +459,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
               );
             }
           case 'copy_id':
-            unawaited(
-              Clipboard.setData(ClipboardData(text: thread.sessionId)),
-            );
+            unawaited(Clipboard.setData(ClipboardData(text: thread.sessionId)));
           case 'remove':
             if (widget.enabled) {
               unawaited(
@@ -658,7 +653,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         case 'stop':
                           final ok = await showConfirmDialog(
                             context,
-                            title: 'Stop helper?',
+                            title: 'Stop worker?',
                             message:
                                 'Stop "${worker.name}" and end active tasks?',
                             confirmLabel: 'Stop',
@@ -669,7 +664,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         case 'delete':
                           final ok = await showConfirmDialog(
                             context,
-                            title: 'Delete stopped helper?',
+                            title: 'Delete stopped worker?',
                             message:
                                 'Delete "${worker.name}" and its saved sessions?',
                             confirmLabel: 'Delete',
@@ -685,18 +680,18 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         const MenuItem(value: 'resume', label: 'Resume'),
                       if (!worker.isTerminated && !worker.isPaused)
                         const MenuItem(value: 'pause', label: 'Pause'),
-                      const MenuItem(value: 'copy_id', label: 'Copy helper ID'),
+                      const MenuItem(value: 'copy_id', label: 'Copy worker ID'),
                       if (!worker.isTerminated)
                         const MenuItem(
                           value: 'stop',
-                          label: 'Stop helper',
+                          label: 'Stop worker',
                           destructive: true,
                           dividerBefore: true,
                         )
                       else
                         const MenuItem(
                           value: 'delete',
-                          label: 'Delete helper',
+                          label: 'Delete worker',
                           destructive: true,
                           dividerBefore: true,
                         ),
@@ -785,19 +780,39 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       );
     }
 
-    final wsName = controller.currentWorkspace?.name;
+    Future<void> clearAllStopped() async {
+      if (_clearingStoppedWorkers || stoppedWorkers.isEmpty) return;
+      final ok = await showConfirmDialog(
+        context,
+        title: 'Clear all stopped workers?',
+        message:
+            'Delete ${stoppedWorkers.length} stopped ${stoppedWorkers.length == 1 ? "worker" : "workers"} and their saved sessions?',
+        confirmLabel: 'Clear all',
+      );
+      if (!ok || !mounted) return;
+      setState(() => _clearingStoppedWorkers = true);
+      try {
+        for (final w in stoppedWorkers) {
+          await controller.deleteAgent(w.id);
+        }
+        if (mounted) {
+          setState(() => _showStoppedWorkers = false);
+        }
+      } finally {
+        if (mounted) setState(() => _clearingStoppedWorkers = false);
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(6, 14, 2, 2),
+          padding: const EdgeInsets.fromLTRB(10, 10, 4, 2),
           child: Row(
             children: [
               Expanded(
                 child: Text(
-                  wsName != null && wsName.isNotEmpty
-                      ? 'Workers · $wsName'
-                      : 'Workers',
+                  'Workers',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -819,11 +834,11 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                       MenuItem(value: wt.id, label: wt.title),
                   ],
                   child: SizedBox(
-                    width: 24,
-                    height: 24,
+                    width: 22,
+                    height: 22,
                     child: Icon(
                       Icons.add,
-                      size: 15,
+                      size: 14,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -845,23 +860,50 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
         for (final worker in liveWorkers) buildWorkerRow(worker),
         if (stoppedWorkers.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 2, 8, 2),
-            child: TapSurface(
-              borderRadius: AppRadii.radiusSm,
-              onTap: () =>
-                  setState(() => _showStoppedWorkers = !_showStoppedWorkers),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Text(
-                  _showStoppedWorkers
-                      ? 'Hide stopped (${stoppedWorkers.length})'
-                      : 'Show stopped (${stoppedWorkers.length})',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: colors.mutedForeground,
+            padding: const EdgeInsets.fromLTRB(6, 2, 4, 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TapSurface(
+                    borderRadius: AppRadii.radiusSm,
+                    onTap: () => setState(
+                      () => _showStoppedWorkers = !_showStoppedWorkers,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 3,
+                      ),
+                      child: Text(
+                        _showStoppedWorkers
+                            ? 'Hide stopped (${stoppedWorkers.length})'
+                            : 'Show stopped (${stoppedWorkers.length})',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
-              ),
+                TapSurface(
+                  key: const Key('hub-rail-clear-stopped-btn'),
+                  borderRadius: AppRadii.radiusSm,
+                  tooltip: 'Clear all stopped workers',
+                  onTap: (!widget.enabled || _clearingStoppedWorkers)
+                      ? null
+                      : () => unawaited(clearAllStopped()),
+                  child: SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: Icon(
+                      Icons.delete_sweep_outlined,
+                      size: 13.5,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           if (_showStoppedWorkers)
@@ -914,6 +956,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
           orderKey: orderKey,
           onReorder: handleReorder,
           fallbackAgentId: ws.orchestrator?.id,
+          indent: 23,
         );
 
     return Column(
@@ -993,7 +1036,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                   }());
                 case 'copy_path':
                   if (ws.workspace.isNotEmpty) {
-                    unawaited(Clipboard.setData(ClipboardData(text: ws.workspace)));
+                    unawaited(
+                      Clipboard.setData(ClipboardData(text: ws.workspace)),
+                    );
                   }
                 case 'remove_workspace':
                   unawaited(_confirmDeleteWorkspace(context, ws));
@@ -1078,10 +1123,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                 },
                 children: [
                   for (var j = 0; j < overflowThreads.length; j++)
-                    buildThreadRow(
-                      overflowThreads[j],
-                      kRailVisibleLimit + j,
-                    ),
+                    buildThreadRow(overflowThreads[j], kRailVisibleLimit + j),
                 ],
               ),
           ],
@@ -1099,18 +1141,22 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     final allCollapsed =
         workspaces.isNotEmpty &&
         workspaces.every((ws) => _collapsedWorkspaces.contains(ws.workspace));
-    final visibleWorkspaces = workspaces.where((ws) {
-      if (_filter == RailFilter.all) return true;
-      if (_filter == RailFilter.attention) {
-        return _workspaceNeedsAttention(ws);
-      }
-      return ws.runningRuns > 0 ||
-          controller
-              .threadsForWorkspace(ws.workspace)
-              .any((t) => controller.isSessionRunning(t.sessionId));
-    }).toList(growable: false);
+    final visibleWorkspaces = workspaces
+        .where((ws) {
+          if (_filter == RailFilter.all) return true;
+          if (_filter == RailFilter.attention) {
+            return _workspaceNeedsAttention(ws);
+          }
+          return ws.runningRuns > 0 ||
+              controller
+                  .threadsForWorkspace(ws.workspace)
+                  .any((t) => controller.isSessionRunning(t.sessionId));
+        })
+        .toList(growable: false);
     final flatEntries =
-        <({String workspace, HubThreadSummary thread, String? fallbackAgentId})>[];
+        <
+          ({String workspace, HubThreadSummary thread, String? fallbackAgentId})
+        >[];
     for (final ws in workspaces) {
       for (final thread in controller.threadsForWorkspace(ws.workspace)) {
         if (!_threadMatchesFilter(thread)) continue;
@@ -1123,9 +1169,10 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
     }
     if (_sortBy == RailSortBy.name) {
       flatEntries.sort(
-        (a, b) => _labelFor(
-          a.thread,
-        ).toLowerCase().compareTo(_labelFor(b.thread).toLowerCase()),
+        (a, b) =>
+            _labelFor(a.thread)
+                .toLowerCase()
+                .compareTo(_labelFor(b.thread).toLowerCase()),
       );
     } else {
       flatEntries.sort(
@@ -1133,253 +1180,375 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
       );
     }
 
-    return Container(
-      color: Colors.transparent,
-      padding: const EdgeInsets.only(top: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (widget.header != null) ...[
-                  widget.header!,
-                  const SizedBox(height: 6),
-                ],
-                RailPrimaryAction(
-                  key: const Key('hub-new-chat-button'),
-                  label: 'New chat',
-                  icon: Icons.add,
-                  height: 32,
-                  tooltip: 'Start a new chat with your Assistant',
-                  onTap: !widget.enabled || selected == null
-                      ? null
-                      : () => controller.startNewChat(forOrchestrator: true),
-                ),
-                const SizedBox(height: 6),
-                if (widget.onOpenFiles != null)
-                  RailRow(
-                    key: const Key('hub-open-files-button'),
-                    title: 'Files',
-                    icon: Icons.folder_outlined,
+    final currentWs = controller.currentWorkspace;
+    return ColoredBox(
+      color: colors.sidebar,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.header != null) ...[
+                    widget.header!,
+                    const SizedBox(height: 6),
+                  ],
+                  RailPrimaryAction(
+                    key: const Key('hub-new-chat-button'),
+                    label: 'New chat',
+                    icon: Icons.add,
+                    height: 32,
+                    tooltip: 'Start a new chat with your Assistant',
                     onTap: !widget.enabled || selected == null
                         ? null
-                        : widget.onOpenFiles,
+                        : () => controller.startNewChat(forOrchestrator: true),
                   ),
-                RailRow(
-                  key: const Key('hub-workspace-settings-button'),
-                  title: 'Workspace & Team',
-                  icon: Icons.group_outlined,
-                  onTap: !widget.enabled || selected == null
-                      ? null
-                      : () => widget.onOpenSettings(null),
-                ),
-                RailRow(
-                  title: 'Automations',
-                  icon: Icons.schedule_outlined,
-                  onTap: !widget.enabled || selected == null
-                      ? null
-                      : () => widget.onOpenSettings(
-                          HubWorkspaceSection.automations,
-                        ),
-                ),
-                const SizedBox(height: 14),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(6, 0, 2, 2),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Workspaces',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: colors.mutedForeground,
+                  const SizedBox(height: 14),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 4, 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Workspaces',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: colors.mutedForeground,
+                            ),
                           ),
                         ),
-                      ),
-                      RailOrganizeButton(
-                        buttonKey: const Key('hub-workspaces-manage-button'),
-                        state: RailOrganizeState(
-                          directoryGroupLabel: 'Workspace',
-                          flatGroupLabel: 'All chats',
-                          groupBy: _groupBy,
-                          sortBy: _sortBy,
-                          filter: _filter,
-                          toggleLabel: 'Show Stopped Helpers',
-                          toggleValue: _showStoppedWorkers,
-                          addDirectoryLabel: 'Create workspace…',
-                          secondaryAddDirectoryLabel: 'Add existing folder…',
-                          allCollapsed: allCollapsed,
+                        RailOrganizeButton(
+                          buttonKey: const Key('hub-workspaces-manage-button'),
+                          state: RailOrganizeState(
+                            directoryGroupLabel: 'Workspace',
+                            flatGroupLabel: 'All chats',
+                            groupBy: _groupBy,
+                            sortBy: _sortBy,
+                            filter: _filter,
+                            toggleLabel: 'Show Stopped Workers',
+                            toggleValue: _showStoppedWorkers,
+                            addDirectoryLabel: 'Create workspace…',
+                            secondaryAddDirectoryLabel: 'Add existing folder…',
+                            allCollapsed: allCollapsed,
+                          ),
+                          actions: RailOrganizeActions(
+                            onGroupByChanged: (next) =>
+                                setState(() => _groupBy = next),
+                            onSortByChanged: (next) =>
+                                setState(() => _sortBy = next),
+                            onFilterChanged: (next) =>
+                                setState(() => _filter = next),
+                            onToggleChanged: (next) =>
+                                setState(() => _showStoppedWorkers = next),
+                            onManageDirectories: () =>
+                                unawaited(_showManageWorkspacesDialog(context)),
+                            onAddDirectory: () =>
+                                unawaited(_showCreateWorkspaceDialog(context)),
+                            onSecondaryAddDirectory: () =>
+                                unawaited(_showAddWorkspaceDialog(context)),
+                            onToggleCollapseAll: () {
+                              setState(() {
+                                if (allCollapsed) {
+                                  _collapsedWorkspaces.clear();
+                                } else {
+                                  _collapsedWorkspaces.addAll(
+                                    workspaces.map((ws) => ws.workspace),
+                                  );
+                                }
+                              });
+                            },
+                          ),
+                          enabled: widget.enabled,
                         ),
-                        actions: RailOrganizeActions(
-                          onGroupByChanged: (next) =>
-                              setState(() => _groupBy = next),
-                          onSortByChanged: (next) =>
-                              setState(() => _sortBy = next),
-                          onFilterChanged: (next) =>
-                              setState(() => _filter = next),
-                          onToggleChanged: (next) =>
-                              setState(() => _showStoppedWorkers = next),
-                          onManageDirectories: () =>
-                              unawaited(_showManageWorkspacesDialog(context)),
-                          onAddDirectory: () =>
-                              unawaited(_showCreateWorkspaceDialog(context)),
-                          onSecondaryAddDirectory: () =>
-                              unawaited(_showAddWorkspaceDialog(context)),
-                          onToggleCollapseAll: () {
-                            setState(() {
-                              if (allCollapsed) {
-                                _collapsedWorkspaces.clear();
-                              } else {
-                                _collapsedWorkspaces.addAll(
-                                  workspaces.map((ws) => ws.workspace),
-                                );
-                              }
-                            });
+                        const SizedBox(width: 2),
+                        PopupMenu<String>(
+                          key: const Key('hub-add-workspace-button'),
+                          enabled: widget.enabled,
+                          tooltip: 'Add or create workspace',
+                          onSelected: (choice) {
+                            if (choice == 'create') {
+                              _showCreateWorkspaceDialog(context);
+                            } else {
+                              _showAddWorkspaceDialog(context);
+                            }
                           },
+                          items: const [
+                            MenuItem(
+                              value: 'create',
+                              label: 'Create workspace…',
+                            ),
+                            MenuItem(
+                              value: 'register',
+                              label: 'Add existing folder…',
+                            ),
+                          ],
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Icon(
+                              Icons.add,
+                              size: 14,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
                         ),
-                        enabled: widget.enabled,
-                      ),
-                      const SizedBox(width: 2),
-                      PopupMenu<String>(
-                        key: const Key('hub-add-workspace-button'),
-                        enabled: widget.enabled,
-                        tooltip: 'Add or create workspace',
-                        onSelected: (choice) {
-                          if (choice == 'create') {
-                            _showCreateWorkspaceDialog(context);
-                          } else {
-                            _showAddWorkspaceDialog(context);
-                          }
-                        },
-                        items: const [
-                          MenuItem(
-                            value: 'create',
-                            label: 'Create workspace…',
-                          ),
-                          MenuItem(
-                            value: 'register',
-                            label: 'Add existing folder…',
-                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 4),
+            if (_groupBy == RailGroupBy.flat)
+              Expanded(
+                child: flatEntries.isEmpty
+                    ? SidebarEmptyState(
+                        icon: Icons.hub_outlined,
+                        title: _filter == RailFilter.all
+                            ? 'No chats yet'
+                            : 'No matching chats',
+                        description: _filter == RailFilter.all
+                            ? 'Start a new chat in any workspace.'
+                            : 'Try changing the active sidebar filter.',
+                        margin: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: AppSpacing.sm,
+                        ),
+                      )
+                    : ListView(
+                        controller: _railScrollCtrl,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        children: [
+                          for (
+                            var i = 0;
+                            i < flatEntries.length &&
+                                i <
+                                    (_flatExpanded
+                                        ? flatEntries.length
+                                        : kRailVisibleLimit * 2);
+                            i++
+                          )
+                            _buildThreadRow(
+                              context,
+                              flatEntries[i].workspace,
+                              controller.threadsForWorkspace(
+                                flatEntries[i].workspace,
+                              ),
+                              flatEntries[i].thread,
+                              i,
+                              fallbackAgentId: flatEntries[i].fallbackAgentId,
+                              indent: 10,
+                            ),
+                          if (flatEntries.length > kRailVisibleLimit * 2)
+                            CollapsibleOverflow(
+                              toggleKey: const Key('hub-flat-show-more'),
+                              expanded: _flatExpanded,
+                              hiddenCount:
+                                  flatEntries.length - kRailVisibleLimit * 2,
+                              hasActiveHidden: flatEntries
+                                  .skip(kRailVisibleLimit * 2)
+                                  .any(
+                                    (e) =>
+                                        e.thread.sessionId ==
+                                            controller.activeSessionId ||
+                                        controller.isSessionRunning(
+                                          e.thread.sessionId,
+                                        ) ||
+                                        _hasPendingAttention(
+                                          e.thread.sessionId,
+                                        ),
+                                  ),
+                              onToggle: () => setState(
+                                () => _flatExpanded = !_flatExpanded,
+                              ),
+                              children: const [],
+                            ),
                         ],
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: Icon(
-                            Icons.add,
-                            size: 15,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
                       ),
+              )
+            else ...[
+              if (visibleWorkspaces.isEmpty)
+                Expanded(
+                  child: SidebarEmptyState(
+                    icon: Icons.hub_outlined,
+                    title: workspaces.isEmpty
+                        ? 'No workspaces yet'
+                        : 'No matching workspaces',
+                    description: workspaces.isEmpty
+                        ? 'Create a workspace or add an existing folder.'
+                        : 'Try changing the active sidebar filter.',
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: AppSpacing.sm,
+                    ),
+                  ),
+                )
+              else ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: ListView(
+                    controller: _railScrollCtrl,
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    children: [
+                      for (var i = 0; i < visibleWorkspaces.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 6),
+                        _buildWorkspaceSection(context, visibleWorkspaces[i]),
+                      ],
                     ],
                   ),
                 ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 4),
-          Expanded(
-            child: _groupBy == RailGroupBy.flat
-                ? (flatEntries.isEmpty
-                      ? SidebarEmptyState(
-                          icon: Icons.hub_outlined,
-                          title: _filter == RailFilter.all
-                              ? 'No chats yet'
-                              : 'No matching chats',
-                          description: _filter == RailFilter.all
-                              ? 'Start a new chat in any workspace.'
-                              : 'Try changing the active sidebar filter.',
-                          margin: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: AppSpacing.sm,
+                if (currentWs != null && selected != null) ...[
+                  const SizedBox(height: 12),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 14, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            currentWs.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
+                              color: colors.mutedForeground,
+                            ),
                           ),
-                        )
-                      : ListView(
-                          controller: _railScrollCtrl,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          children: [
-                            for (
-                              var i = 0;
-                              i < flatEntries.length &&
-                                  i <
-                                      (_flatExpanded
-                                          ? flatEntries.length
-                                          : kRailVisibleLimit * 2);
-                              i++
-                            )
-                              _buildThreadRow(
-                                context,
-                                flatEntries[i].workspace,
-                                controller.threadsForWorkspace(
-                                  flatEntries[i].workspace,
-                                ),
-                                flatEntries[i].thread,
-                                i,
-                                fallbackAgentId: flatEntries[i].fallbackAgentId,
-                                indent: 10,
+                        ),
+                        if (widget.onRevealFolder != null &&
+                            currentWs.workspace.isNotEmpty)
+                          TapSurface(
+                            key: const Key('hub-open-folder-btn'),
+                            borderRadius: AppRadii.radiusSm,
+                            tooltip: 'Open workspace folder',
+                            onTap: widget.enabled
+                                ? () => widget.onRevealFolder!(
+                                    currentWs.workspace,
+                                  )
+                                : null,
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: Icon(
+                                Icons.folder_open_outlined,
+                                size: 13.5,
+                                color: colors.mutedForeground,
                               ),
-                            if (flatEntries.length > kRailVisibleLimit * 2)
-                              CollapsibleOverflow(
-                                toggleKey: const Key('hub-flat-show-more'),
-                                expanded: _flatExpanded,
-                                hiddenCount:
-                                    flatEntries.length - kRailVisibleLimit * 2,
-                                hasActiveHidden: flatEntries
-                                    .skip(kRailVisibleLimit * 2)
-                                    .any(
-                                      (e) =>
-                                          e.thread.sessionId ==
-                                              controller.activeSessionId ||
-                                          controller.isSessionRunning(
-                                            e.thread.sessionId,
-                                          ) ||
-                                          _hasPendingAttention(
-                                            e.thread.sessionId,
-                                          ),
+                            ),
+                          ),
+                        TapSurface(
+                          key: const Key('hub-copy-path-btn'),
+                          borderRadius: AppRadii.radiusSm,
+                          tooltip: 'Copy workspace path',
+                          onTap: currentWs.workspace.isNotEmpty
+                              ? () {
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: currentWs.workspace),
                                     ),
-                                onToggle: () => setState(
-                                  () => _flatExpanded = !_flatExpanded,
-                                ),
-                                children: const [],
-                              ),
-                          ],
-                        ))
-                : (visibleWorkspaces.isEmpty
-                      ? SidebarEmptyState(
-                          icon: Icons.hub_outlined,
-                          title: workspaces.isEmpty
-                              ? 'No workspaces yet'
-                              : 'No matching workspaces',
-                          description: workspaces.isEmpty
-                              ? 'Create a workspace or add an existing folder.'
-                              : 'Try changing the active sidebar filter.',
-                          margin: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: AppSpacing.sm,
+                                  );
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Copied workspace path.'),
+                                    ),
+                                  );
+                                }
+                              : null,
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Icon(
+                              Icons.copy_outlined,
+                              size: 13,
+                              color: colors.mutedForeground,
+                            ),
                           ),
-                        )
-                      : ListView(
-                          controller: _railScrollCtrl,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          children: [
-                            for (var i = 0; i < visibleWorkspaces.length; i++) ...[
-                              if (i > 0) const SizedBox(height: 8),
-                              _buildWorkspaceSection(
-                                context,
-                                visibleWorkspaces[i],
-                              ),
-                            ],
-                            if (selected != null)
-                              _buildWorkersSection(context, selected),
-                          ],
-                        )),
-          ),
-          RailSettingsFooter(onTap: widget.onOpenGlobalSettings),
-        ],
+                        ),
+                        TapSurface(
+                          key: const Key('hub-active-ws-new-chat-btn'),
+                          borderRadius: AppRadii.radiusSm,
+                          tooltip: 'New chat in ${currentWs.name}',
+                          onTap: widget.enabled
+                              ? () => controller.startNewChatInWorkspace(
+                                  currentWs.workspace,
+                                )
+                              : null,
+                          child: SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: Icon(
+                              Icons.add,
+                              size: 14,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (widget.onOpenFiles != null)
+                          RailRow(
+                            key: const Key('hub-open-files-button'),
+                            title: 'Files',
+                            icon: Icons.folder_outlined,
+                            onTap: !widget.enabled ? null : widget.onOpenFiles,
+                          ),
+                        RailRow(
+                          title: 'Team & Roles',
+                          icon: Icons.group_outlined,
+                          onTap: !widget.enabled
+                              ? null
+                              : () => widget.onOpenSettings(
+                                  HubWorkspaceSection.team,
+                                ),
+                        ),
+                        RailRow(
+                          title: 'Automations',
+                          icon: Icons.schedule_outlined,
+                          onTap: !widget.enabled
+                              ? null
+                              : () => widget.onOpenSettings(
+                                  HubWorkspaceSection.automations,
+                                ),
+                        ),
+                        Tooltip(
+                          message: 'General, model, instructions, budget, and safety',
+                          child: RailRow(
+                            key: const Key('hub-workspace-settings-button'),
+                            title: 'Workspace Settings',
+                            icon: Icons.tune_outlined,
+                            onTap: !widget.enabled
+                                ? null
+                                : () => widget.onOpenSettings(null),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      children: [_buildWorkersSection(context, selected)],
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+              ],
+            ],
+            RailSettingsFooter(onTap: widget.onOpenGlobalSettings),
+          ],
+        ),
       ),
     );
   }

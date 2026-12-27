@@ -89,25 +89,21 @@ String studioModuleLabel(String id) {
 
 String studioModuleDescription(String id) {
   return switch (id) {
-    'game' =>
-      'Three.js 3D/2D scenes, sprites, Spine rigs, physics, VFX, maps, and narrative.',
+    'game' => 'Three.js 3D/2D scenes, sprites, Spine rigs, physics, VFX, maps, and narrative.',
     'video' => 'Timeline NLE, captions, OTIO/MP4 export, and shot workflows.',
     'audio' => 'DAW multitrack mixing, SFX bank, Foley, and LUFS mastering.',
     'design' => 'Design Canvas artboards, WCAG audits, and DTCG tokens.',
-    'dev' =>
-      'Frontend, backend, APIs, tests, plus optional Prompt Arena, Evals, Traces, and MCP Lab.',
+    'dev' => 'Frontend, backend, APIs, tests, plus optional Prompt Arena, Evals, Traces, and MCP Lab.',
     'motion' => 'Motion Canvas kinetic typography and dotLottie animation.',
-    'spatial_3d' => 'Spatial 3D staging, lighting rigs, and product turntables.',
-    'comic_story' => 'Comic panels, gutters, speech balloons, and story sheets.',
+    'spatial_3d' =>
+      'Spatial 3D staging, lighting rigs, and product turntables.',
+    'comic_story' =>
+      'Comic panels, gutters, speech balloons, and story sheets.',
     'course_docs' => 'Lessons, quizzes, decks, and narrated course docs.',
-    'architecture' =>
-      'IFC models, DXF drawings, 3D massing, BOQ schedules, and code compliance checks.',
-    'civil' =>
-      'GeoJSON site parcels, CAD plans, structural calculation sheets, and civil BOQ takeoffs.',
-    'eda' =>
-      'KiCad schematics, PCB layouts, Gerber previews, SPICE netlists, and BOM schedules.',
-    'hdl' =>
-      'Verilog/SystemVerilog RTL, SDC timing constraints, VCD waveforms, and LEF/DEF layouts.',
+    'architecture' => 'IFC models, DXF drawings, 3D massing, BOQ schedules, and code compliance checks.',
+    'civil' => 'GeoJSON site parcels, CAD plans, structural calculation sheets, and civil BOQ takeoffs.',
+    'eda' => 'KiCad schematics, PCB layouts, Gerber previews, SPICE netlists, and BOM schedules.',
+    'hdl' => 'Verilog/SystemVerilog RTL, SDC timing constraints, VCD waveforms, and LEF/DEF layouts.',
     _ => 'Domain tools, viewports, and specialist workers.',
   };
 }
@@ -119,21 +115,13 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
       label: 'Studio Chat',
       section: 'Workspace',
     ),
-    const StudioNavCategory(
-      id: 'board',
-      label: 'Board',
-      section: 'Workspace',
-    ),
+    const StudioNavCategory(id: 'board', label: 'Board', section: 'Workspace'),
     const StudioNavCategory(
       id: 'overview',
       label: 'Overview & Workers',
       section: 'Workspace',
     ),
-    const StudioNavCategory(
-      id: 'files',
-      label: 'Files',
-      section: 'Workspace',
-    ),
+    const StudioNavCategory(id: 'files', label: 'Files', section: 'Workspace'),
     const StudioNavCategory(
       id: 'changes',
       label: 'Git Changes',
@@ -402,6 +390,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     crDetailRevision++;
     safeNotify();
   }
+
   bool loading = false;
   set error(String? value) => setError(value, notify: false);
   List<StudioTemplateInfo> templates = const [];
@@ -451,6 +440,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         : _dirtyFilePaths.remove(normalized);
     if (changed) safeNotify();
   }
+
   String currentDir = '';
   String? parentDir;
   List<StudioFileEntry> dirEntries = const [];
@@ -592,10 +582,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
             }
           },
         )
-        .listen(
-          _handleSseEvent,
-          onError: (_) {},
-        );
+        .listen(_handleSseEvent, onError: (_) {});
   }
 
   void _handleSseEvent(SseEvent event) {
@@ -872,10 +859,12 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     if (written == null &&
         project.rootPath.trim().isNotEmpty &&
         Directory(project.rootPath).existsSync()) {
-      final canonicalRoot = await Directory(
-        project.rootPath,
-      ).resolveSymbolicLinks();
-      final targetPath = await resolveSafeMutationPath(canonicalRoot, normalized);
+      final canonicalRoot = await Directory(project.rootPath)
+          .resolveSymbolicLinks();
+      final targetPath = await resolveSafeMutationPath(
+        canonicalRoot,
+        normalized,
+      );
       if (targetPath == null) {
         throw StateError('Invalid or unsafe path: $normalized');
       }

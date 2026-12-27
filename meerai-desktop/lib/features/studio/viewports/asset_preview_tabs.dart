@@ -13,10 +13,7 @@ import '../../../ui/widgets/tap_surface.dart';
 import 'studio_preview_launcher.dart';
 
 class StudioAssetTab {
-  StudioAssetTab({
-    required this.asset,
-    this.pinned = false,
-  });
+  StudioAssetTab({required this.asset, this.pinned = false});
 
   final StudioAssetInfo asset;
   bool pinned;
@@ -55,7 +52,6 @@ class AssetPreviewTabs extends StatefulWidget {
 class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
   bool _splitPreview = false;
   bool _svgPreviewMode = true;
-  double? _sourcePaneWidth;
   final Map<String, TextEditingController> _editors = {};
   final Map<String, String> _baseShas = {};
   final Set<String> _loadingIds = {};
@@ -308,10 +304,10 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         ResizablePane(
+                          persistenceKey: 'studio.asset_preview.split',
                           handleKey: const Key(
                             'studio-asset-split-resize-handle',
                           ),
-                          width: _sourcePaneWidth ?? defaultSourceWidth,
                           minWidth: 200,
                           maxWidth: (constraints.maxWidth - 200).clamp(
                             200.0,
@@ -320,8 +316,6 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
                           defaultWidth: defaultSourceWidth,
                           edge: PaneEdge.left,
                           showDivider: true,
-                          onWidthChanged: (w) =>
-                              setState(() => _sourcePaneWidth = w),
                           child: KeyedSubtree(
                             key: const Key('studio-split-source-pane'),
                             child: _buildSourcePane(active, colors),
@@ -407,9 +401,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
             style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
           ),
           const SizedBox(height: 12),
-          Expanded(
-            child: _buildPreviewContent(tab, colors),
-          ),
+          Expanded(child: _buildPreviewContent(tab, colors)),
         ],
       ),
     );
@@ -442,18 +434,14 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         return InteractiveViewer(
           minScale: 0.25,
           maxScale: 4.0,
-          child: Center(
-            child: SvgPicture.string(loaded, fit: BoxFit.contain),
-          ),
+          child: Center(child: SvgPicture.string(loaded, fit: BoxFit.contain)),
         );
       }
       if (file != null) {
         return InteractiveViewer(
           minScale: 0.25,
           maxScale: 4.0,
-          child: Center(
-            child: SvgPicture.file(file, fit: BoxFit.contain),
-          ),
+          child: Center(child: SvgPicture.file(file, fit: BoxFit.contain)),
         );
       }
     }

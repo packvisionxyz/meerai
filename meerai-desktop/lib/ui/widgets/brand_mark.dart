@@ -3,11 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 
 class BrandMark extends StatelessWidget {
-  const BrandMark({
-    super.key,
-    this.size = 26,
-    this.subtle = false,
-  });
+  const BrandMark({super.key, this.size = 26, this.subtle = false});
 
   final double size;
   final bool subtle;
@@ -58,11 +54,26 @@ class _BrandMarkPainter extends CustomPainter {
       ..color = color
       ..style = PaintingStyle.fill;
 
-    canvas.drawRect(Rect.fromLTWH(5.0 * sx, 6.5 * sy, 2.6 * sx, 11.0 * sy), paint);
-    canvas.drawRect(Rect.fromLTWH(16.4 * sx, 6.5 * sy, 2.6 * sx, 11.0 * sy), paint);
-    canvas.drawRect(Rect.fromLTWH(7.6 * sx, 9.2 * sy, 2.6 * sx, 2.6 * sy), paint);
-    canvas.drawRect(Rect.fromLTWH(13.8 * sx, 9.2 * sy, 2.6 * sx, 2.6 * sy), paint);
-    canvas.drawRect(Rect.fromLTWH(10.2 * sx, 11.8 * sy, 3.6 * sx, 2.6 * sy), paint);
+    canvas.drawRect(
+      Rect.fromLTWH(5.0 * sx, 6.5 * sy, 2.6 * sx, 11.0 * sy),
+      paint,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(16.4 * sx, 6.5 * sy, 2.6 * sx, 11.0 * sy),
+      paint,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(7.6 * sx, 9.2 * sy, 2.6 * sx, 2.6 * sy),
+      paint,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(13.8 * sx, 9.2 * sy, 2.6 * sx, 2.6 * sy),
+      paint,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(10.2 * sx, 11.8 * sy, 3.6 * sx, 2.6 * sy),
+      paint,
+    );
   }
 
   @override

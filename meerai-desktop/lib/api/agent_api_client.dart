@@ -359,8 +359,9 @@ class AgentApiClient
     String? reason,
   }) async {
     final hasReason = reason != null && reason.isNotEmpty;
-    final resolvedType =
-        (decisionType == 'decline' && hasReason) ? 'declineWithReason' : decisionType;
+    final resolvedType = (decisionType == 'decline' && hasReason)
+        ? 'declineWithReason'
+        : decisionType;
     final decision = <String, dynamic>{
       'type': resolvedType,
       if (resolvedType == 'declineWithReason' && hasReason)
@@ -369,10 +370,7 @@ class AgentApiClient
     await _request(
       'POST',
       '/api/sessions/$sessionId/approvals/$requestId',
-      body: {
-        'decision': decision,
-        'scope': ?scope,
-      },
+      body: {'decision': decision, 'scope': ?scope},
     );
   }
 
@@ -385,10 +383,7 @@ class AgentApiClient
     await _request(
       'POST',
       '/api/sessions/$sessionId/questions/$requestId',
-      body: {
-        'answers': answers,
-        'cancel': cancel,
-      },
+      body: {'answers': answers, 'cancel': cancel},
     );
   }
 
@@ -400,10 +395,7 @@ class AgentApiClient
     final json = await _request(
       'POST',
       '/api/sessions/$sessionId/rewind',
-      body: {
-        'turnId': turnId,
-        'scope': scope,
-      },
+      body: {'turnId': turnId, 'scope': scope},
     );
     if (json is Map) {
       return json['restoredPrompt']?.toString() ??
@@ -436,10 +428,7 @@ class AgentApiClient
     final json = await _request(
       'POST',
       '/api/sessions/$sessionId/sampling',
-      body: {
-        'effort': ?effort,
-        'temperature': ?temperature,
-      },
+      body: {'effort': ?effort, 'temperature': ?temperature},
     ) as Map<String, dynamic>;
     final session = json['session'];
     return AgentSessionSummary.fromJson(
@@ -497,9 +486,7 @@ class AgentApiClient
     if (raw is! List) return const [];
     return raw
         .whereType<Map>()
-        .map(
-          (e) => WorkspaceSearchMatch.fromJson(Map<String, dynamic>.from(e)),
-        )
+        .map((e) => WorkspaceSearchMatch.fromJson(Map<String, dynamic>.from(e)))
         .toList(growable: false);
   }
 
@@ -507,9 +494,7 @@ class AgentApiClient
     await _request('GET', '/api/workspace/reveal');
   }
 
-  Future<List<AgentMcpServer>> fetchMcpAuthStatus({
-    bool refresh = true,
-  }) async {
+  Future<List<AgentMcpServer>> fetchMcpAuthStatus({bool refresh = true}) async {
     final json = await _request(
       'GET',
       '/api/mcp/auth/status',
@@ -637,10 +622,7 @@ class AgentApiClient
   }
 
   Stream<SseEvent> subscribeEvents({String? lastEventId}) {
-    return _transport.subscribeEvents(
-      '/api/events',
-      lastEventId: lastEventId,
-    );
+    return _transport.subscribeEvents('/api/events', lastEventId: lastEventId);
   }
 
   void close() {

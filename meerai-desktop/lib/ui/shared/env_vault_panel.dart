@@ -16,8 +16,7 @@ class EnvVaultPanel extends StatefulWidget {
     required this.onSet,
     required this.onDelete,
     this.title = 'Environment & secrets',
-    this.description =
-        'Encrypted secrets and plain variables injected into worker runs. Provider credentials live in Providers, not here.',
+    this.description = 'Encrypted secrets and plain variables injected into worker runs. Provider credentials live in Providers, not here.',
     this.secretDescription =
         'Stored encrypted in the Hub vault when marked secret.',
     this.showHeader = true,
@@ -125,10 +124,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (widget.showHeader) ...[
-          SectionHeader(
-            title: widget.title,
-            description: widget.description,
-          ),
+          SectionHeader(title: widget.title, description: widget.description),
           const SizedBox(height: AppSpacing.lg),
         ],
         LayoutBuilder(
@@ -207,13 +203,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
                   const SizedBox(height: AppSpacing.sm),
                   valueField,
                   const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: [
-                      secretToggle,
-                      const Spacer(),
-                      submitButton,
-                    ],
-                  ),
+                  Row(children: [secretToggle, const Spacer(), submitButton]),
                 ],
               );
             }
@@ -236,16 +226,11 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
         TextField(
           key: const Key('env-vault-desc-input'),
           controller: _descCtrl,
-          decoration: const InputDecoration(
-            hintText: 'Optional description',
-          ),
+          decoration: const InputDecoration(hintText: 'Optional description'),
         ),
         if (_error != null) ...[
           const SizedBox(height: 8),
-          AppBanner(
-            tone: AppTone.destructive,
-            message: _error!,
-          ),
+          AppBanner(tone: AppTone.destructive, message: _error!),
         ],
         const SizedBox(height: 6),
         Text(

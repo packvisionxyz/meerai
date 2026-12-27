@@ -349,10 +349,7 @@ class TrayBridge {
         menu.addSeparator();
         if (controller.ownership == DaemonOwnership.managed) {
           add('Restart', onClick: () => unawaited(controller.restartServer()));
-          add(
-            'Stop Server',
-            onClick: () => unawaited(_requestStopServer()),
-          );
+          add('Stop Server', onClick: () => unawaited(_requestStopServer()));
         } else if (controller.ownership == DaemonOwnership.external) {
           add(
             'Stop External Server',

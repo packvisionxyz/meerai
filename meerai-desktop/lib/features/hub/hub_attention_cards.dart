@@ -43,6 +43,7 @@ class InlineApprovalCard extends StatelessWidget {
         const StatusBadge(label: 'May be outdated', tone: AppTone.neutral),
     ];
 
+    final busy = controller.isInboxItemBusy(item);
     if (item.isQuestion) {
       final specs = item.questions.isNotEmpty
           ? [
@@ -74,12 +75,10 @@ class InlineApprovalCard extends StatelessWidget {
         questions: specs,
         submitLabel: item.interrupted ? 'Resume & Reply' : 'Reply',
         cancelLabel: 'Cancel',
+        externalBusy: busy,
         requireAllAnswers: true,
-        onSubmit: (answers) => controller.answerQuestion(
-          item,
-          answers,
-          rerun: item.interrupted,
-        ),
+        onSubmit: (answers) =>
+            controller.answerQuestion(item, answers, rerun: item.interrupted),
         onCancel: () => controller.answerQuestion(item, null),
       );
     }
@@ -93,6 +92,7 @@ class InlineApprovalCard extends StatelessWidget {
       title: heading,
       detail: item.detail,
       headerTrailing: agentBadge,
+      externalBusy: busy,
       extraBody: extraBadges.isEmpty
           ? null
           : Wrap(spacing: 6, runSpacing: 6, children: extraBadges),
@@ -108,7 +108,7 @@ class InlineApprovalCard extends StatelessWidget {
           controller.decideApproval(item, 'accept', rerun: item.interrupted),
       onAllowTurn: () => controller.decideApproval(
         item,
-        'accept_for_session',
+        'accept',
         scope: 'turn',
         rerun: item.interrupted,
       ),
@@ -168,8 +168,11 @@ class InlinePermissionCard extends StatelessWidget {
       editableTarget: isNetworkPattern ? suggestedPattern : null,
       editableTargetLabel: isNetworkPattern ? 'URL pattern to whitelist' : null,
       onApproveWithTarget: isNetworkPattern
-          ? (pattern) =>
-                controller.decidePermission(request, approve: true, target: pattern)
+          ? (pattern) => controller.decidePermission(
+              request,
+              approve: true,
+              target: pattern,
+            )
           : null,
       onApprove: () async {
         if (request.kind == 'network' &&
@@ -324,11 +327,7 @@ class _InlineEnvCardState extends State<InlineEnvCard> {
                       const SizedBox(height: 8),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          saveBtn,
-                          const SizedBox(width: 6),
-                          skipBtn,
-                        ],
+                        children: [saveBtn, const SizedBox(width: 6), skipBtn],
                       ),
                     ],
                   );

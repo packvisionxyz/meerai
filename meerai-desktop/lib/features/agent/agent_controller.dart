@@ -97,6 +97,7 @@ class AgentController extends ChangeNotifier {
     if (sid == null) return const [];
     return List.unmodifiable(_queuedPrompts[sid] ?? const []);
   }
+
   List<String> get attachments => List.unmodifiable(_attachments);
   List<String> get terminalLines => List.unmodifiable(_terminalLines);
   AgentFileDiff? cachedDiff(String path) => _diffCache[path];
@@ -166,8 +167,7 @@ class AgentController extends ChangeNotifier {
     unawaited(_sseSub?.cancel());
     _sseSub = null;
     _loading = false;
-    _error =
-        'Authentication failed (401). Check your connection token or sign in again.';
+    _error = 'Authentication failed (401). Check your connection token or sign in again.';
     _notify();
   }
 
@@ -230,15 +230,17 @@ class AgentController extends ChangeNotifier {
       if (_disposed) return;
       _setUnauthorizedError();
     };
-    _sseSub = client.subscribeEvents(lastEventId: _lastEventId).listen(
-      _handleViewEvent,
-      onError: (Object err) {
-        if (_disposed) return;
-        if (_isUnauthorizedError(err)) {
-          _setUnauthorizedError();
-        }
-      },
-    );
+    _sseSub = client
+        .subscribeEvents(lastEventId: _lastEventId)
+        .listen(
+          _handleViewEvent,
+          onError: (Object err) {
+            if (_disposed) return;
+            if (_isUnauthorizedError(err)) {
+              _setUnauthorizedError();
+            }
+          },
+        );
   }
 
   void _scheduleWorkspaceRefresh() {
@@ -341,9 +343,7 @@ class AgentController extends ChangeNotifier {
             _clearingView = false;
             final next = List<AgentTranscriptEntry>.from(
               _activeSession!.entries,
-            )..add(
-                AgentTranscriptEntry(type: 'user', id: entryId, text: text),
-              );
+            )..add(AgentTranscriptEntry(type: 'user', id: entryId, text: text));
             _activeSession = _activeSession!.copyWith(entries: next);
             _notify();
           }
@@ -352,7 +352,9 @@ class AgentController extends ChangeNotifier {
       case 'entryUpdated':
         final sid = data['sessionId']?.toString();
         final rawEntry = data['entry'];
-        if (sid == activeSessionId && _activeSession != null && rawEntry is Map) {
+        if (sid == activeSessionId &&
+            _activeSession != null &&
+            rawEntry is Map) {
           _clearingView = false;
           final entry = AgentTranscriptEntry.fromJson(
             Map<String, dynamic>.from(rawEntry),
@@ -383,11 +385,12 @@ class AgentController extends ChangeNotifier {
               .add(req.requestId);
           var changed = _patchSessionStatus(sid, 'waitingApproval');
           if (sid == activeSessionId && _activeSession != null) {
-            final next = List<AgentApprovalRequest>.from(
-              _activeSession!.pendingApprovals,
-            )
-              ..removeWhere((a) => a.requestId == req.requestId)
-              ..add(req);
+            final next =
+                List<AgentApprovalRequest>.from(
+                    _activeSession!.pendingApprovals,
+                  )
+                  ..removeWhere((a) => a.requestId == req.requestId)
+                  ..add(req);
             _activeSession = _activeSession!.copyWith(pendingApprovals: next);
             changed = true;
           }
@@ -433,11 +436,12 @@ class AgentController extends ChangeNotifier {
               .add(req.requestId);
           var changed = _patchSessionStatus(sid, 'waitingQuestion');
           if (sid == activeSessionId && _activeSession != null) {
-            final next = List<AgentQuestionRequest>.from(
-              _activeSession!.pendingQuestions,
-            )
-              ..removeWhere((q) => q.requestId == req.requestId)
-              ..add(req);
+            final next =
+                List<AgentQuestionRequest>.from(
+                    _activeSession!.pendingQuestions,
+                  )
+                  ..removeWhere((q) => q.requestId == req.requestId)
+                  ..add(req);
             _activeSession = _activeSession!.copyWith(pendingQuestions: next);
             changed = true;
           }
@@ -505,9 +509,7 @@ class AgentController extends ChangeNotifier {
         if (rawServers is List && info != null && _snapshot != null) {
           final servers = rawServers
               .whereType<Map>()
-              .map(
-                (e) => AgentMcpServer.fromJson(Map<String, dynamic>.from(e)),
-              )
+              .map((e) => AgentMcpServer.fromJson(Map<String, dynamic>.from(e)))
               .toList(growable: false);
           _snapshot = _snapshot!.copyWith(
             hostInfo: info.copyWith(mcpServers: servers),
@@ -709,7 +711,10 @@ class AgentController extends ChangeNotifier {
         _safe(client.listWorkspaceFiles, _workspaceFiles),
         _safe(client.listFileChanges, _workspaceFileChanges),
         _safe(client.listSessionHistory, _history),
-        _safe<ProvidersCatalog?>(client.fetchProvidersCatalog, _providersCatalog),
+        _safe<ProvidersCatalog?>(
+          client.fetchProvidersCatalog,
+          _providersCatalog,
+        ),
       ]);
       if (_disposed) return;
       final snap = results[0] as AgentSnapshot;
@@ -782,7 +787,10 @@ class AgentController extends ChangeNotifier {
     }
   }
 
-  Future<void> selectSession(String sessionId, {bool remoteOnly = false}) async {
+  Future<void> selectSession(
+    String sessionId, {
+    bool remoteOnly = false,
+  }) async {
     final seq = ++_selectSeq;
     _lastCreatedSessionId = null;
     try {
@@ -864,8 +872,9 @@ class AgentController extends ChangeNotifier {
 
   Future<bool> compactSessionById(String sessionId, {String? focus}) async {
     final trimmed = focus?.trim();
-    final resolvedFocus =
-        (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    final resolvedFocus = (trimmed != null && trimmed.isNotEmpty)
+        ? trimmed
+        : null;
     try {
       await client.compactSession(sessionId, focus: resolvedFocus);
       _notice = 'Session compacted.';
@@ -1009,9 +1018,7 @@ class AgentController extends ChangeNotifier {
         ? '[${comment.section}]'
         : '[Whole document]';
     if (comment.quote.isNotEmpty) {
-      final compactQuote = comment.quote
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
+      final compactQuote = comment.quote.replaceAll(RegExp(r'\s+'), ' ').trim();
       buf.writeln('${index + 1}. $scope Regarding: "$compactQuote"');
       buf.writeln('   Comment: ${comment.text}');
     } else {
@@ -1535,7 +1542,9 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<void> applyAllChanges() async {
-    final unstaged = fileChanges.where((c) => !c.staged).toList(growable: false);
+    final unstaged = fileChanges
+        .where((c) => !c.staged)
+        .toList(growable: false);
     if (unstaged.isEmpty) {
       _notice = 'All changes are already accepted.';
       _notify();
@@ -1668,9 +1677,7 @@ class AgentController extends ChangeNotifier {
         _notify();
         return false;
       }
-      _memories = [
-        for (final m in _memories) m.id == memory.id ? updated : m,
-      ];
+      _memories = [for (final m in _memories) m.id == memory.id ? updated : m];
       _notify();
       return true;
     } catch (err) {
@@ -1681,7 +1688,9 @@ class AgentController extends ChangeNotifier {
   }
 
   Future<int> clearMemoriesByKind(String kind) async {
-    final targets = _memories.where((m) => m.kind == kind).toList(growable: false);
+    final targets = _memories
+        .where((m) => m.kind == kind)
+        .toList(growable: false);
     if (targets.isEmpty) return 0;
     var removed = 0;
     String? lastError;

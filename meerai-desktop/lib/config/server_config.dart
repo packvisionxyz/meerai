@@ -231,8 +231,9 @@ class ServerAuthConfig {
     return ServerAuthConfig(
       mode: ServerAuthMode.fromWire(map['mode']?.toString()),
       username: usernameRaw == null || usernameRaw.isEmpty ? null : usernameRaw,
-      cloudflareAccess:
-          cfNode is YamlMap ? CloudflareAccessConfig.fromYamlMap(cfNode) : null,
+      cloudflareAccess: cfNode is YamlMap
+          ? CloudflareAccessConfig.fromYamlMap(cfNode)
+          : null,
     );
   }
 
@@ -363,7 +364,9 @@ class ServerConfig {
     final normalizedCorsOrigins = <String>[];
     for (final origin in corsAllowedOrigins) {
       if (origin.contains('*')) {
-        errors.add('CORS allowed origin "$origin" must not contain a wildcard.');
+        errors.add(
+          'CORS allowed origin "$origin" must not contain a wildcard.',
+        );
         continue;
       }
       final norm = normalizePublicOrigin(origin);
@@ -417,7 +420,9 @@ class ServerConfig {
         }
         for (final origin in normalizedOrigins) {
           if (!origin.startsWith('https://')) {
-            errors.add('Remote server public origin "$origin" must use https://.');
+            errors.add(
+              'Remote server public origin "$origin" must use https://.',
+            );
           }
         }
     }
@@ -497,8 +502,9 @@ class ServerConfig {
       auth: authNode is YamlMap
           ? ServerAuthConfig.fromYamlMap(authNode)
           : const ServerAuthConfig(),
-      defaultWorkspace:
-          workspaceRaw == null || workspaceRaw.isEmpty ? null : workspaceRaw,
+      defaultWorkspace: workspaceRaw == null || workspaceRaw.isEmpty
+          ? null
+          : workspaceRaw,
       autostartServer: doc['autostart_server'] == true,
       launchAtLogin: doc['launch_at_login'] == true,
       quitBehavior: QuitBehavior.fromWire(doc['quit_behavior']?.toString()),
@@ -544,7 +550,9 @@ class ServerConfig {
       }
     }
     if (defaultWorkspace != null && defaultWorkspace!.trim().isNotEmpty) {
-      buf.writeln('default_workspace: ${_yamlScalar(defaultWorkspace!.trim())}');
+      buf.writeln(
+        'default_workspace: ${_yamlScalar(defaultWorkspace!.trim())}',
+      );
     }
     buf.writeln('autostart_server: $autostartServer');
     buf.writeln('launch_at_login: $launchAtLogin');
@@ -574,17 +582,17 @@ class ServerConfig {
 
   @override
   int get hashCode => Object.hash(
-        port,
-        exposure,
-        bindAddr,
-        Object.hashAll(publicOrigins),
-        Object.hashAll(corsAllowedOrigins),
-        auth,
-        defaultWorkspace,
-        autostartServer,
-        launchAtLogin,
-        quitBehavior,
-      );
+    port,
+    exposure,
+    bindAddr,
+    Object.hashAll(publicOrigins),
+    Object.hashAll(corsAllowedOrigins),
+    auth,
+    defaultWorkspace,
+    autostartServer,
+    launchAtLogin,
+    quitBehavior,
+  );
 }
 
 class ServerConfigRepository {

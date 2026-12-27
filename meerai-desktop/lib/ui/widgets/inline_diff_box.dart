@@ -144,7 +144,11 @@ class _InlineDiffBoxState extends State<InlineDiffBox> {
       child: Text(
         entry.text,
         softWrap: false,
-        style: AppTypography.monoStyle(widget.fontSize, color: fg, height: 1.45),
+        style: AppTypography.monoStyle(
+          widget.fontSize,
+          color: fg,
+          height: 1.45,
+        ),
       ),
     );
   }
@@ -171,7 +175,11 @@ class _InlineDiffBoxState extends State<InlineDiffBox> {
       child: Text(
         line.isEmpty ? ' ' : line,
         softWrap: false,
-        style: AppTypography.monoStyle(widget.fontSize, color: fg, height: 1.45),
+        style: AppTypography.monoStyle(
+          widget.fontSize,
+          color: fg,
+          height: 1.45,
+        ),
       ),
     );
   }

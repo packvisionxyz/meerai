@@ -196,17 +196,11 @@ class _MemoryKindChip extends StatelessWidget {
     return TapSurface(
       borderRadius: AppRadii.radiusLg,
       selected: selected,
-      selectedColor: colors.surfaceElevated,
+      selectedColor: colors.sidebarAccent,
       color: colors.muted,
       onTap: onTap,
-      child: Container(
+      child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        decoration: BoxDecoration(
-          borderRadius: AppRadii.radiusLg,
-          border: Border.all(
-            color: selected ? colors.activeAccent : colors.border,
-          ),
-        ),
         child: Text(
           label,
           style: TextStyle(
@@ -219,4 +213,3 @@ class _MemoryKindChip extends StatelessWidget {
     );
   }
 }
-

@@ -1,8 +1,31 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
 const String remoteApiTokenSlot = 'remote_api_token';
+
+typedef SecretProcessRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments,
+);
+typedef SecretProcessStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments,
+);
+typedef SecretValidator = String? Function(String raw);
+
+bool _isTruthyEnv(String? value) {
+  if (value == null) return false;
+  final normalized = value.trim().toLowerCase();
+  return normalized == '1' || normalized == 'true' || normalized == 'yes';
+}
+
+bool isKeychainDisabledByEnv({Map<String, String>? environment}) {
+  final env = environment ?? Platform.environment;
+  return _isTruthyEnv(env['FLUTTER_TEST']) ||
+      _isTruthyEnv(env['MEERAI_DISABLE_KEYCHAIN']);
+}
 
 class SecretStoreStatus {
   const SecretStoreStatus({
@@ -45,14 +68,85 @@ String? validateOperatorSecret(String raw) {
   return null;
 }
 
+class InMemorySecretStore implements OperatorSecretStore {
+  InMemorySecretStore({
+    this.keychainAvailable = true,
+    String? initialSecret,
+    this.validator = validateOperatorSecret,
+  }) : _secret = initialSecret;
+
+  final bool keychainAvailable;
+  final SecretValidator validator;
+  String? _secret;
+
+  @override
+  Future<SecretStoreStatus> status() async {
+    return SecretStoreStatus(
+      keychainAvailable: keychainAvailable,
+      configured: _secret != null && _secret!.isNotEmpty,
+      usingInMemoryFallback: !keychainAvailable && _secret != null,
+    );
+  }
+
+  @override
+  Future<String?> readSecret() async => _secret;
+
+  @override
+  Future<String> generateAndStore() async {
+    final secret = generateHighEntropySecret();
+    await storeSecret(secret);
+    return secret;
+  }
+
+  @override
+  Future<void> storeSecret(String secret) async {
+    final validationError = validator(secret);
+    if (validationError != null) {
+      throw FormatException(validationError);
+    }
+    _secret = secret;
+  }
+
+  @override
+  Future<void> clearSecret() async {
+    _secret = null;
+  }
+}
+
+OperatorSecretStore createDefaultOperatorSecretStore({
+  required Future<String?> Function() resolveBinary,
+  String? slot,
+  Map<String, String>? environment,
+}) {
+  if (isKeychainDisabledByEnv(environment: environment)) {
+    return InMemorySecretStore(keychainAvailable: false);
+  }
+  return CliKeychainSecretStore(
+    resolveBinary: resolveBinary,
+    slot: slot,
+    environment: environment,
+  );
+}
+
 class CliKeychainSecretStore implements OperatorSecretStore {
   CliKeychainSecretStore({
     required this.resolveBinary,
     this.slot,
+    this.validator = validateOperatorSecret,
+    this.timeout = const Duration(seconds: 5),
+    this.runProcess,
+    this.startProcess,
+    this.environment,
   });
 
   final Future<String?> Function() resolveBinary;
   final String? slot;
+  final SecretValidator validator;
+  final Duration timeout;
+  final SecretProcessRunner? runProcess;
+  final SecretProcessStarter? startProcess;
+  final Map<String, String>? environment;
+
   String? _memoryFallbackSecret;
   bool _usingInMemoryFallback = false;
   String? _lastPersistWarning;
@@ -60,14 +154,33 @@ class CliKeychainSecretStore implements OperatorSecretStore {
   bool get usingInMemoryFallback => _usingInMemoryFallback;
   String? get lastPersistWarning => _lastPersistWarning;
 
+  bool get _disabled => isKeychainDisabledByEnv(environment: environment);
+
   List<String> _slotArgs() {
     final value = slot?.trim();
     if (value == null || value.isEmpty) return const [];
     return ['--slot', value];
   }
 
+  Future<ProcessResult> _run(String bin, List<String> args) {
+    final runner = runProcess ?? Process.run;
+    return runner(bin, args).timeout(timeout);
+  }
+
+  Future<Process> _start(String bin, List<String> args) {
+    final starter = startProcess ?? Process.start;
+    return starter(bin, args).timeout(timeout);
+  }
+
   @override
   Future<SecretStoreStatus> status() async {
+    if (_disabled) {
+      return SecretStoreStatus(
+        keychainAvailable: false,
+        configured: _memoryFallbackSecret != null,
+        usingInMemoryFallback: _usingInMemoryFallback,
+      );
+    }
     final bin = await resolveBinary();
     if (bin == null) {
       return SecretStoreStatus(
@@ -77,10 +190,13 @@ class CliKeychainSecretStore implements OperatorSecretStore {
       );
     }
     try {
-      final result = await Process.run(
-        bin,
-        ['daemon', 'secret', 'status', '--json', ..._slotArgs()],
-      );
+      final result = await _run(bin, [
+        'daemon',
+        'secret',
+        'status',
+        '--json',
+        ..._slotArgs(),
+      ]);
       if (result.exitCode != 0) {
         return SecretStoreStatus(
           keychainAvailable: false,
@@ -109,19 +225,25 @@ class CliKeychainSecretStore implements OperatorSecretStore {
 
   @override
   Future<String?> readSecret() async {
-    final bin = await resolveBinary();
-    if (bin != null) {
-      try {
-        final result = await Process.run(
-          bin,
-          ['daemon', 'secret', 'get', ..._slotArgs()],
-        );
-        if (result.exitCode == 0) {
-          final value =
-              result.stdout.toString().replaceAll(RegExp(r'[\r\n]+$'), '');
-          if (value.isNotEmpty) return value;
-        }
-      } catch (_) {}
+    if (!_disabled) {
+      final bin = await resolveBinary();
+      if (bin != null) {
+        try {
+          final result = await _run(bin, [
+            'daemon',
+            'secret',
+            'get',
+            ..._slotArgs(),
+          ]);
+          if (result.exitCode == 0) {
+            final value = result.stdout.toString().replaceAll(
+              RegExp(r'[\r\n]+$'),
+              '',
+            );
+            if (value.isNotEmpty) return value;
+          }
+        } catch (_) {}
+      }
     }
     return _memoryFallbackSecret;
   }
@@ -135,32 +257,41 @@ class CliKeychainSecretStore implements OperatorSecretStore {
 
   @override
   Future<void> storeSecret(String secret) async {
-    final validationError = validateOperatorSecret(secret);
+    final validationError = validator(secret);
     if (validationError != null) {
       throw FormatException(validationError);
     }
-    final bin = await resolveBinary();
-    if (bin != null) {
-      try {
-        final process = await Process.start(
-          bin,
-          ['daemon', 'secret', 'set', '--stdin', ..._slotArgs()],
-        );
-        process.stdin.writeln(secret);
-        await process.stdin.close();
-        final exitCode = await process.exitCode;
-        if (exitCode == 0) {
-          _memoryFallbackSecret = secret;
-          _usingInMemoryFallback = false;
-          _lastPersistWarning = null;
-          return;
+    if (!_disabled) {
+      final bin = await resolveBinary();
+      if (bin != null) {
+        Process? process;
+        try {
+          process = await _start(bin, [
+            'daemon',
+            'secret',
+            'set',
+            '--stdin',
+            ..._slotArgs(),
+          ]);
+          process.stdin.writeln(secret);
+          await process.stdin.close().timeout(timeout);
+          final exitCode = await process.exitCode.timeout(timeout);
+          if (exitCode == 0) {
+            _memoryFallbackSecret = null;
+            _usingInMemoryFallback = false;
+            _lastPersistWarning = null;
+            return;
+          }
+        } catch (_) {
+          process?.kill();
         }
-      } catch (_) {}
+      }
     }
     _memoryFallbackSecret = secret;
     _usingInMemoryFallback = true;
-    _lastPersistWarning =
-        'OS keychain unavailable; secret stored in memory only for this session.';
+    _lastPersistWarning = _disabled
+        ? 'OS keychain disabled; secret stored in memory only for this session.'
+        : 'OS keychain unavailable; secret stored in memory only for this session.';
   }
 
   @override
@@ -168,10 +299,11 @@ class CliKeychainSecretStore implements OperatorSecretStore {
     _memoryFallbackSecret = null;
     _usingInMemoryFallback = false;
     _lastPersistWarning = null;
+    if (_disabled) return;
     final bin = await resolveBinary();
     if (bin == null) return;
     try {
-      await Process.run(bin, ['daemon', 'secret', 'clear', ..._slotArgs()]);
+      await _run(bin, ['daemon', 'secret', 'clear', ..._slotArgs()]);
     } catch (_) {}
   }
 }

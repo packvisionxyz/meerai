@@ -7,23 +7,328 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/search_field.dart';
 import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
-import 'studio_ai_edit_dialog.dart';
 import 'studio_board_widgets.dart';
 
+enum StudioBoardSortMode {
+  manual('Board order'),
+  recentlyChanged('Recently changed'),
+  newest('Newest first'),
+  oldest('Oldest first'),
+  priority('Priority');
+
+  const StudioBoardSortMode(this.label);
+  final String label;
+}
+
 class _DraggedSubtask {
-  const _DraggedSubtask({
-    required this.sourceCrId,
-    required this.subtask,
-  });
+  const _DraggedSubtask({required this.sourceCrId, required this.subtask});
 
   final String sourceCrId;
   final StudioCrSubtaskInfo subtask;
+}
+
+class _BoardCardShell extends StatefulWidget {
+  const _BoardCardShell({
+    required this.borderColor,
+    required this.backgroundColor,
+    required this.accentColor,
+    required this.borderWidth,
+    required this.onTap,
+    required this.builder,
+  });
+
+  final Color borderColor;
+  final Color backgroundColor;
+  final Color? accentColor;
+  final double borderWidth;
+  final VoidCallback? onTap;
+  final Widget Function(BuildContext context, bool hovered) builder;
+
+  @override
+  State<_BoardCardShell> createState() => _BoardCardShellState();
+}
+
+class _BoardCardShellState extends State<_BoardCardShell> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final effectiveBorder = _hovered && widget.borderWidth == 1
+        ? colors.border.withValues(alpha: 0.9)
+        : widget.borderColor;
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: TapSurface(
+        borderRadius: AppRadii.radiusMd,
+        color: widget.backgroundColor,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOut,
+          decoration: BoxDecoration(
+            borderRadius: AppRadii.radiusMd,
+            border: Border.all(
+              color: effectiveBorder,
+              width: widget.borderWidth,
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: AppRadii.radiusMd,
+            child: IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.accentColor != null)
+                    Container(width: 2.5, color: widget.accentColor),
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        widget.accentColor != null ? 10 : 12,
+                        11,
+                        11,
+                        11,
+                      ),
+                      child: widget.builder(context, _hovered),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KanbanColumnHeader extends StatefulWidget {
+  const _KanbanColumnHeader({
+    required this.col,
+    required this.dotColor,
+    required this.count,
+    required this.showAiTodo,
+    required this.showBacklogSchedule,
+    required this.canManage,
+    required this.onOrchestrateTodo,
+    required this.onScheduleBacklog,
+    required this.onRename,
+    required this.onDelete,
+  });
+
+  final StudioBoardColumnInfo col;
+  final Color dotColor;
+  final int count;
+  final bool showAiTodo;
+  final bool showBacklogSchedule;
+  final bool canManage;
+  final VoidCallback onOrchestrateTodo;
+  final ValueChanged<String> onScheduleBacklog;
+  final VoidCallback onRename;
+  final VoidCallback? onDelete;
+
+  @override
+  State<_KanbanColumnHeader> createState() => _KanbanColumnHeaderState();
+}
+
+class _KanbanColumnHeaderState extends State<_KanbanColumnHeader> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(4, 2, 2, 8),
+        child: Row(
+          children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: widget.dotColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                widget.col.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.1,
+                  color: colors.foregroundStrong,
+                ),
+              ),
+            ),
+            Container(
+              key: Key('studio-board-col-count-${widget.col.id}'),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+              decoration: BoxDecoration(
+                color: colors.secondary,
+                borderRadius: AppRadii.radiusFull,
+              ),
+              child: Text(
+                '${widget.count}',
+                style: AppTypography.monoStyle(
+                  12.0,
+                  color: colors.mutedForeground,
+                ),
+              ),
+            ),
+            if (widget.canManage) ...[
+              if (widget.showAiTodo) ...[
+                const SizedBox(width: 2),
+                TapSurface(
+                  key: const Key('studio-todo-orchestrate-btn'),
+                  tooltip: 'Orchestrate To Do (Director)',
+                  semanticLabel: 'Orchestrate To Do',
+                  borderRadius: AppRadii.radiusXs,
+                  onTap: widget.onOrchestrateTodo,
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(
+                      Icons.auto_awesome,
+                      size: 14.5,
+                      color: colors.info,
+                    ),
+                  ),
+                ),
+              ],
+              if (widget.showBacklogSchedule) ...[
+                const SizedBox(width: 2),
+                PopupMenu<String>(
+                  key: const Key('studio-backlog-schedule-all'),
+                  tooltip: 'Schedule all backlog tickets',
+                  borderRadius: AppRadii.radiusXs,
+                  onSelected: widget.onScheduleBacklog,
+                  items: const [
+                    MenuItem(
+                      value: 'auto',
+                      label: 'Run all (Director auto)',
+                    ),
+                    MenuItem(value: 'queue', label: 'Queue all in To Do'),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.all(3),
+                    child: Icon(
+                      Icons.playlist_play,
+                      size: 15.5,
+                      color: colors.info,
+                    ),
+                  ),
+                ),
+              ],
+              AnimatedOpacity(
+                duration: const Duration(milliseconds: 120),
+                curve: Curves.easeOut,
+                opacity: _hovered ? 1.0 : 0.0,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(width: 2),
+                    TapSurface(
+                      key: Key('studio-board-col-rename-${widget.col.id}'),
+                      tooltip: 'Rename column',
+                      semanticLabel: 'Rename ${widget.col.label}',
+                      borderRadius: AppRadii.radiusXs,
+                      onTap: widget.onRename,
+                      child: Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: Icon(
+                          Icons.edit_outlined,
+                          size: 13,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    if (widget.onDelete != null)
+                      TapSurface(
+                        key: Key('studio-board-col-delete-${widget.col.id}'),
+                        tooltip: 'Delete column',
+                        semanticLabel: 'Delete ${widget.col.label}',
+                        borderRadius: AppRadii.radiusXs,
+                        onTap: widget.onDelete,
+                        child: Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: Icon(
+                            Icons.delete_outline,
+                            size: 13,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _BoardSubtaskRowShell extends StatefulWidget {
+  const _BoardSubtaskRowShell({
+    required this.rowKey,
+    required this.interactive,
+    required this.isEditing,
+    required this.isFailed,
+    required this.onOpen,
+    required this.builder,
+  });
+
+  final Key rowKey;
+  final bool interactive;
+  final bool isEditing;
+  final bool isFailed;
+  final VoidCallback? onOpen;
+  final Widget Function(BuildContext context, bool hovered) builder;
+
+  @override
+  State<_BoardSubtaskRowShell> createState() => _BoardSubtaskRowShellState();
+}
+
+class _BoardSubtaskRowShellState extends State<_BoardSubtaskRowShell> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final bg = widget.isFailed
+        ? colors.tintFill(colors.destructive).withValues(alpha: 0.45)
+        : (_hovered && !widget.isEditing
+              ? colors.hoverSurface
+              : Colors.transparent);
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: TapSurface(
+        key: widget.rowKey,
+        borderRadius: AppRadii.radiusSm,
+        color: bg,
+        onTap: widget.isEditing ? null : widget.onOpen,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          child: widget.builder(context, _hovered),
+        ),
+      ),
+    );
+  }
 }
 
 class StudioBoardView extends StatefulWidget {
@@ -60,11 +365,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   String _searchQuery = '';
   String? _priorityFilter;
   String? _assigneeFilter;
+  StudioBoardSortMode _sortMode = StudioBoardSortMode.manual;
+  bool _showFilters = false;
   bool _loading = false;
   bool _fetching = false;
   bool _reloadPending = false;
   final Set<String> _startingCrIds = <String>{};
-  final Set<String> _collapsedCardIds = <String>{};
+  final Set<String> _expandedCardIds = <String>{};
   String? _quickAddColumnId;
   String _quickAddPriority = 'medium';
   final TextEditingController _quickAddCtrl = TextEditingController();
@@ -80,6 +387,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   String? _draggingSubtaskId;
   String? _error;
   String? _notice;
+  Timer? _noticeTimer;
   final ValueNotifier<int> _detailRefreshNotifier = ValueNotifier<int>(0);
   double _zoom = 1.0;
   bool _spacePressed = false;
@@ -98,6 +406,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _boardHorizontalCtrl.dispose();
     _boardVerticalCtrl.dispose();
@@ -209,7 +518,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (_boardHorizontalCtrl.hasClients) {
       final pos = _boardHorizontalCtrl.position;
       _boardHorizontalCtrl.jumpTo(
-        (_boardHorizontalCtrl.offset - delta.dx).clamp(0.0, pos.maxScrollExtent),
+        (_boardHorizontalCtrl.offset - delta.dx).clamp(
+          0.0,
+          pos.maxScrollExtent,
+        ),
       );
     }
     if (_boardVerticalCtrl.hasClients) {
@@ -337,13 +649,30 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     });
   }
 
+  void _setNotice(String? message) {
+    _noticeTimer?.cancel();
+    _noticeTimer = null;
+    if (mounted) {
+      setState(() => _notice = message);
+    } else {
+      _notice = message;
+    }
+    if (message != null && mounted) {
+      _noticeTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted && _notice == message) {
+          setState(() => _notice = null);
+        }
+      });
+    }
+  }
+
   @override
   void didUpdateWidget(covariant StudioBoardView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.projectId != widget.projectId) {
       _selectedMilestoneId = null;
       _columns = StudioBoardColumnInfo.defaultColumns;
-      _collapsedCardIds.clear();
+      _expandedCardIds.clear();
       unawaited(_load());
     } else if (oldWidget.refreshRevision != widget.refreshRevision ||
         !identical(oldWidget.client, widget.client)) {
@@ -449,7 +778,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final entries = byId.entries
         .map((e) => (id: e.key, label: e.value))
         .toList(growable: false);
-    entries.sort((a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()));
+    entries.sort(
+      (a, b) => a.label.toLowerCase().compareTo(b.label.toLowerCase()),
+    );
     return entries;
   }
 
@@ -488,6 +819,53 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     return true;
   }
 
+  int _lastChangeMs(StudioChangeRequestInfo cr) {
+    var latest = math.max(cr.updatedAtMs, cr.createdAtMs);
+    for (final st in cr.subtasks) {
+      latest = math.max(
+        latest,
+        math.max(st.completedAtMs ?? 0, st.createdAtMs),
+      );
+    }
+    for (final c in cr.commits) {
+      latest = math.max(latest, c.committedAtMs);
+    }
+    return latest;
+  }
+
+  List<StudioChangeRequestInfo> _sortColumnItems(
+    List<StudioChangeRequestInfo> items,
+  ) {
+    if (_sortMode == StudioBoardSortMode.manual) return items;
+    final sorted = List<StudioChangeRequestInfo>.of(items);
+    sorted.sort((a, b) {
+      final cmp = switch (_sortMode) {
+        StudioBoardSortMode.manual => 0,
+        StudioBoardSortMode.recentlyChanged => _lastChangeMs(
+          b,
+        ).compareTo(_lastChangeMs(a)),
+        StudioBoardSortMode.newest => b.createdAtMs.compareTo(a.createdAtMs),
+        StudioBoardSortMode.oldest => a.createdAtMs.compareTo(b.createdAtMs),
+        StudioBoardSortMode.priority => StudioIssuePriorityOption.fromId(
+          b.priority,
+        ).index.compareTo(StudioIssuePriorityOption.fromId(a.priority).index),
+      };
+      if (cmp != 0) return cmp;
+      final tie = switch (_sortMode) {
+        StudioBoardSortMode.oldest => _lastChangeMs(
+          a,
+        ).compareTo(_lastChangeMs(b)),
+        StudioBoardSortMode.recentlyChanged => b.createdAtMs.compareTo(
+          a.createdAtMs,
+        ),
+        _ => _lastChangeMs(b).compareTo(_lastChangeMs(a)),
+      };
+      if (tie != 0) return tie;
+      return a.id.compareTo(b.id);
+    });
+    return sorted;
+  }
+
   String _columnIdForCr(StudioChangeRequestInfo cr) {
     if (_startingCrIds.contains(cr.id)) return 'todo';
     if (cr.columnId != null &&
@@ -497,7 +875,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
     return switch (cr.status) {
       'queued' => 'todo',
-      'in_progress' || 'paused' => 'in_progress',
+      'in_progress' || 'paused' || 'changes_requested' => 'in_progress',
       'in_review' => 'in_review',
       'applied' || 'cancelled' => 'done',
       _ => 'backlog',
@@ -524,10 +902,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     final created = await showDialog<bool>(
       context: context,
-      builder: (_) => CreateMilestoneDialog(
-        client: client,
-        projectId: widget.projectId,
-      ),
+      builder: (_) =>
+          CreateMilestoneDialog(client: client, projectId: widget.projectId),
     );
     if (created == true && mounted) {
       await _load();
@@ -670,9 +1046,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             .toList(growable: false);
         _changeRequests = _changeRequests
             .map(
-              (cr) => cr.columnId == col.id
-                  ? cr.copyWith(clearColumnId: true)
-                  : cr,
+              (cr) =>
+                  cr.columnId == col.id ? cr.copyWith(clearColumnId: true) : cr,
             )
             .toList(growable: false);
       });
@@ -704,11 +1079,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         'checkpoint_direct' => 'checkpoint',
         _ => 'auto',
       };
-      setState(() {
-        _notice = updated.status == 'queued'
+      _setNotice(
+        updated.status == 'queued'
             ? 'Queued "${updated.title}" in To Do — will start after ongoing ticket completes'
-            : 'Started "${updated.title}" ($modeLabel)';
-      });
+            : 'Started "${updated.title}" ($modeLabel)',
+      );
       await _load(silent: true);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -728,12 +1103,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         schedule: schedule,
       );
       if (!mounted) return;
-      final skippedNote =
-          res.skipped.isNotEmpty ? ', ${res.skipped.length} skipped' : '';
-      setState(() {
-        _notice =
-            'Scheduled Backlog: ${res.started.length} started, ${res.queued.length} queued$skippedNote';
-      });
+      final skippedNote = res.skipped.isNotEmpty
+          ? ', ${res.skipped.length} skipped'
+          : '';
+      _setNotice(
+        'Scheduled Backlog: ${res.started.length} started, ${res.queued.length} queued$skippedNote',
+      );
       await _load(silent: true);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -750,12 +1125,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     try {
       final res = await client.orchestrateTodoChangeRequests(widget.projectId);
       if (!mounted) return;
-      final skippedNote =
-          res.skipped.isNotEmpty ? ', ${res.skipped.length} skipped' : '';
-      setState(() {
-        _notice =
-            'Director orchestrated To Do: ${res.started.length} started, ${res.queued.length} queued$skippedNote';
-      });
+      final skippedNote = res.skipped.isNotEmpty
+          ? ', ${res.skipped.length} skipped'
+          : '';
+      _setNotice(
+        'Director orchestrated To Do: ${res.started.length} started, ${res.queued.length} queued$skippedNote',
+      );
       await _load(silent: true);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -772,9 +1147,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     try {
       final updated = await client.stopChangeRequest(widget.projectId, cr.id);
       if (!mounted) return;
-      setState(
-        () => _notice =
-            'Paused "${updated.title}" — partial work and session preserved',
+      _setNotice(
+        'Paused "${updated.title}" — partial work and session preserved',
       );
       await _load(silent: true);
     } catch (err) {
@@ -785,6 +1159,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   Future<void> _continueCr(
     StudioChangeRequestInfo cr, {
     String? prompt,
+    String? schedule,
   }) async {
     final client = widget.client;
     if (client == null) return;
@@ -797,10 +1172,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         widget.projectId,
         cr.id,
         prompt: prompt,
+        schedule: schedule,
       );
       if (!mounted) return;
-      setState(
-        () => _notice = updated.status == 'queued'
+      _setNotice(
+        updated.status == 'queued'
             ? 'Queued "${updated.title}" to continue after ongoing work'
             : 'Continuing "${updated.title}" from preserved session',
       );
@@ -876,7 +1252,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         freshSession: freshSession,
       );
       if (!mounted) return true;
-      setState(() => _notice = 'Retrying "${st.title}" (${st.roleId})');
+      _setNotice('Retrying "${st.title}" (${st.roleId})');
       await _load(silent: true);
       return true;
     } catch (err) {
@@ -917,7 +1293,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             .toList(growable: false);
         _addSubtaskCtrl.clear();
         _addingSubtaskCrId = null;
-        _collapsedCardIds.remove(cr.id);
+        _expandedCardIds.add(cr.id);
       });
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -1016,7 +1392,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final sourceCrId = dragged.sourceCrId;
     final subtask = dragged.subtask;
     if (sourceCrId == targetCrId) {
-      final parent = _changeRequests.where((c) => c.id == targetCrId).firstOrNull;
+      final parent = _changeRequests
+          .where((c) => c.id == targetCrId)
+          .firstOrNull;
       if (parent == null) return;
       final list = List<StudioCrSubtaskInfo>.from(parent.subtasks);
       final oldIdx = list.indexWhere((s) => s.id == subtask.id);
@@ -1047,15 +1425,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       return;
     }
 
-    final targetParent =
-        _changeRequests.where((c) => c.id == targetCrId).firstOrNull;
+    final targetParent = _changeRequests
+        .where((c) => c.id == targetCrId)
+        .firstOrNull;
     if (targetParent == null) return;
     final targetList = List<StudioCrSubtaskInfo>.from(targetParent.subtasks);
     final insertAt = targetIndex.clamp(0, targetList.length);
     final reassigned = subtask.copyWith(changeRequestId: targetCrId);
     targetList.insert(insertAt, reassigned);
     setState(() {
-      _collapsedCardIds.remove(targetCrId);
+      _expandedCardIds.add(targetCrId);
       _changeRequests = _changeRequests
           .map((c) {
             if (c.id == sourceCrId) {
@@ -1087,7 +1466,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  Future<void> _showDetail(StudioChangeRequestInfo cr) async {
+  Future<void> _showDetail(
+    StudioChangeRequestInfo cr, {
+    String? initialSubtaskId,
+    String? initialSubtaskTab,
+  }) async {
     final client = widget.client;
     if (client == null) return;
     final keyMap = _issueKeyMap;
@@ -1109,6 +1492,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         onRequestChanges: _requestChanges,
         onMoveToColumn: _onDropToColumn,
         refreshListenable: _detailRefreshNotifier,
+        initialSubtaskId: initialSubtaskId,
+        initialSubtaskTab: initialSubtaskTab,
+        allChangeRequests: _changeRequests,
+        onOpenRelatedCr: (target) => _showDetail(target),
         onChanged: () => unawaited(_load(silent: true)),
       ),
     );
@@ -1135,8 +1522,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           updated.commitSha != null && updated.commitSha!.length >= 7
           ? ' (${updated.commitSha!.substring(0, 7)})'
           : '';
-      setState(
-        () => _notice = commit
+      _setNotice(
+        commit
             ? 'Applied & committed "${updated.title}"$commitNote'
             : 'Applied "${updated.title}"',
       );
@@ -1156,7 +1543,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     try {
       await client.triggerChangeRequestReview(widget.projectId, cr.id);
       if (!mounted) return;
-      setState(() => _notice = 'Started AI Review for "${cr.title}"');
+      _setNotice('Started AI Review for "${cr.title}"');
       await _load();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -1282,6 +1669,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       case 'todo':
         if (cr.status == 'paused') {
           await _updateCrStatus(cr, 'queued');
+        } else if (cr.status == 'in_review' ||
+            cr.status == 'changes_requested') {
+          await _continueCr(cr, schedule: 'queue');
         } else if (cr.status != 'in_progress' && cr.status != 'queued') {
           setState(() => _startingCrIds.add(cr.id));
           try {
@@ -1295,8 +1685,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           }
         }
       case 'in_progress':
-        if (cr.status == 'paused') {
-          await _continueCr(cr);
+        if (cr.status == 'paused' ||
+            cr.status == 'in_review' ||
+            cr.status == 'changes_requested') {
+          await _continueCr(cr, schedule: 'parallel');
         } else if (cr.status != 'in_progress') {
           await _executeCr(cr, schedule: 'parallel');
         }
@@ -1313,11 +1705,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
   }
 
-  Widget _buildSubtaskDropSlot(
-    AppColors colors,
-    String crId,
-    int insertIndex,
-  ) {
+  Widget _buildSubtaskDropSlot(AppColors colors, String crId, int insertIndex) {
     return DragTarget<_DraggedSubtask>(
       onWillAcceptWithDetails: (_) => widget.client != null,
       onAcceptWithDetails: (details) =>
@@ -1351,34 +1739,31 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   }) {
     final colors = AppColors.of(context);
     final isEditing = interactive && _editingSubtaskId == st.id;
+    final isFailed = st.status == 'failed';
     final miniStatusValue = switch (st.status) {
       'completed' => 'completed',
       'running' => 'running',
       _ => 'pending',
     };
 
-    final rowContent = Container(
-      key: Key('studio-subtask-row-${st.id}'),
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-      decoration: BoxDecoration(
-        color: colors.muted.withValues(alpha: 0.28),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: st.status == 'failed'
-              ? colors.tintBorder(colors.destructive)
-              : colors.hairline,
-        ),
-      ),
-      child: Row(
+    final rowContent = _BoardSubtaskRowShell(
+      rowKey: Key('studio-subtask-row-${st.id}'),
+      interactive: interactive,
+      isEditing: isEditing,
+      isFailed: isFailed,
+      onOpen: interactive
+          ? () => unawaited(_showDetail(cr, initialSubtaskId: st.id))
+          : null,
+      builder: (context, hovered) => Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          if (interactive)
+          if (interactive && hovered)
             Padding(
-              padding: const EdgeInsets.only(right: 3),
+              padding: const EdgeInsets.only(right: 2),
               child: Icon(
                 Icons.drag_indicator,
                 size: 12,
-                color: colors.mutedForeground.withValues(alpha: 0.55),
+                color: colors.mutedForeground.withValues(alpha: 0.7),
               ),
             ),
           TapSurface(
@@ -1389,7 +1774,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     _updateSubtaskInline(
                       cr,
                       st,
-                      status: st.status == 'completed' ? 'pending' : 'completed',
+                      status: st.status == 'completed'
+                          ? 'pending'
+                          : 'completed',
                     ),
                   )
                 : null,
@@ -1398,7 +1785,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               child: subtaskStatusIcon(colors, st.status, size: 13.5),
             ),
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: 6),
           Expanded(
             child: isEditing
                 ? Row(
@@ -1455,8 +1842,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13.0,
-                      color: st.status == 'failed'
+                      fontSize: 12.5,
+                      height: 1.35,
+                      color: isFailed
                           ? colors.toneTextColor(AppTone.destructive)
                           : (st.status == 'completed'
                                 ? colors.mutedForeground
@@ -1468,76 +1856,15 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
           ),
           if (!isEditing) ...[
-            const SizedBox(width: 4),
             if (interactive &&
-                st.status != 'failed' &&
-                st.status != 'cancelled')
-              PopupMenu<String>(
-                key: Key('studio-subtask-status-${st.id}'),
-                tooltip: 'Change subtask status',
-                borderRadius: AppRadii.radiusXs,
-                onSelected: (next) {
-                  if (next != st.status) {
-                    unawaited(_updateSubtaskInline(cr, st, status: next));
-                  }
-                },
-                items: const [
-                  MenuItem(value: 'pending', label: 'To Do'),
-                  MenuItem(value: 'running', label: 'In Progress'),
-                  MenuItem(value: 'completed', label: 'Done'),
-                ],
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: colors.secondary,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    subtaskMiniStatusLabel(miniStatusValue),
-                    style: TextStyle(
-                      fontSize: 12.0,
-                      color: colors.mutedForeground,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              )
-            else
-              Flexible(
-                fit: FlexFit.loose,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 68),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: colors.secondary,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      st.roleId,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.0,
-                        color: colors.mutedForeground,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (interactive) ...[
-              if (st.status == 'failed' || st.status == 'cancelled')
-                TapSurface(
+                (st.status == 'failed' || st.status == 'cancelled'))
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: TapSurface(
                   key: Key('studio-cr-card-subtask-retry-${cr.id}-${st.id}'),
                   borderRadius: AppRadii.radiusXs,
                   tooltip: 'Retry failed subtask',
+                  semanticLabel: 'Retry failed subtask',
                   onTap: () => unawaited(_retrySubtask(cr, st)),
                   child: Padding(
                     padding: const EdgeInsets.all(2),
@@ -1548,8 +1875,47 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ),
                   ),
                 ),
+              ),
+            if (interactive && hovered) ...[
+              const SizedBox(width: 4),
+              if (st.status != 'failed' && st.status != 'cancelled')
+                PopupMenu<String>(
+                  key: Key('studio-subtask-status-${st.id}'),
+                  tooltip: 'Change subtask status',
+                  borderRadius: AppRadii.radiusXs,
+                  onSelected: (next) {
+                    if (next != st.status) {
+                      unawaited(_updateSubtaskInline(cr, st, status: next));
+                    }
+                  },
+                  items: const [
+                    MenuItem(value: 'pending', label: 'To Do'),
+                    MenuItem(value: 'running', label: 'In Progress'),
+                    MenuItem(value: 'completed', label: 'Done'),
+                  ],
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.secondary,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      subtaskMiniStatusLabel(miniStatusValue),
+                      style: TextStyle(
+                        fontSize: 12.0,
+                        color: colors.mutedForeground,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
               TapSurface(
                 key: Key('studio-subtask-edit-${st.id}'),
+                tooltip: 'Edit subtask',
+                semanticLabel: 'Edit subtask',
                 borderRadius: AppRadii.radiusXs,
                 onTap: () {
                   _editSubtaskCtrl.text = st.title;
@@ -1559,21 +1925,23 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   padding: const EdgeInsets.all(2),
                   child: Icon(
                     Icons.edit_outlined,
-                    size: 12,
-                    color: colors.mutedForeground.withValues(alpha: 0.75),
+                    size: 12.5,
+                    color: colors.mutedForeground,
                   ),
                 ),
               ),
               TapSurface(
                 key: Key('studio-subtask-delete-${st.id}'),
+                tooltip: 'Delete subtask',
+                semanticLabel: 'Delete subtask',
                 borderRadius: AppRadii.radiusXs,
                 onTap: () => unawaited(_deleteSubtaskInline(cr, st)),
                 child: Padding(
                   padding: const EdgeInsets.all(2),
                   child: Icon(
                     Icons.close,
-                    size: 12,
-                    color: colors.mutedForeground.withValues(alpha: 0.75),
+                    size: 12.5,
+                    color: colors.mutedForeground,
                   ),
                 ),
               ),
@@ -1641,7 +2009,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   }) {
     final colors = AppColors.of(context);
     final isStarting = _startingCrIds.contains(cr.id);
-    final isDone = cr.status == 'applied' || cr.status == 'cancelled';
+    final isDone =
+        cr.status == 'applied' ||
+        cr.status == 'cancelled' ||
+        _columnIdForCr(cr) == 'done';
     final isRunning = cr.status == 'in_progress';
     final isInReview = cr.status == 'in_review';
     final hasRunningReview =
@@ -1671,9 +2042,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ? colors.info
                     : colors.mutedForeground));
 
-    final isExpanded = !_collapsedCardIds.contains(cr.id);
+    final isExpanded =
+        _expandedCardIds.contains(cr.id) || _addingSubtaskCrId == cr.id;
     final showSubtaskArea =
-        subtasks.isNotEmpty || _addingSubtaskCrId == cr.id;
+        !isDone && (subtasks.isNotEmpty || _addingSubtaskCrId == cr.id);
+    final calloutSubtask = subtasks
+        .where((s) => s.status == 'failed' || s.status == 'running')
+        .firstOrNull;
 
     final menuItems = <MenuItem<String>>[];
     if (interactive) {
@@ -1834,6 +2209,17 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           ),
         ]);
       }
+      if (!isDone) {
+        menuItems.add(
+          MenuItem(
+            value: 'add_subtask',
+            label: 'Add subtask',
+            icon: Icons.add,
+            itemKey: Key('studio-cr-add-subtask-menu-${cr.id}'),
+            dividerBefore: menuItems.isNotEmpty,
+          ),
+        );
+      }
       menuItems.add(
         MenuItem(
           value: 'logs',
@@ -1845,110 +2231,120 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       );
     }
 
+    final accentColor = hasFailedSubtask
+        ? colors.destructive
+        : ((isRunning || runningSubtaskCount > 0 || hasRunningReview)
+              ? colors.info
+              : null);
     final borderColor = highlightSubtaskTarget
         ? colors.info
         : (hasFailedSubtask
               ? colors.tintBorder(colors.destructive)
-              : (isRunning || runningSubtaskCount > 0
+              : (accentColor != null
                     ? colors.tintBorder(colors.info)
                     : colors.hairline));
 
-    return TapSurface(
-      borderRadius: AppRadii.radiusMd,
-      color: highlightSubtaskTarget
+    final unifiedStatus = switch ((
+      isStarting,
+      hasFailedSubtask,
+      hasRunningReview,
+      cr.lastReviewVerdict,
+      cr.status,
+    )) {
+      (true, _, _, _, _) => (label: 'Starting…', tone: AppTone.info),
+      (_, true, _, _, _) => (
+        label: '$failedCount failed',
+        tone: AppTone.destructive,
+      ),
+      (_, _, true, _, _) => (
+        label: 'AI Review R${cr.reviewRound > 0 ? cr.reviewRound : 1}',
+        tone: AppTone.info,
+      ),
+      (_, _, _, 'approved', 'in_review') => (
+        label: 'Approved${cr.reviewRound > 0 ? ' R${cr.reviewRound}' : ''}',
+        tone: AppTone.success,
+      ),
+      (_, _, _, 'changes_requested', 'in_review') => (
+        label: 'Changes Req${cr.reviewRound > 0 ? ' R${cr.reviewRound}' : ''}',
+        tone: AppTone.warning,
+      ),
+      (_, _, _, 'escalated', 'in_review') => (
+        label: 'Escalated${cr.reviewRound > 0 ? ' R${cr.reviewRound}' : ''}',
+        tone: AppTone.destructive,
+      ),
+      (_, _, _, _, 'in_review') when cr.reviewQueuePosition != null => (
+        label: 'Review #${cr.reviewQueuePosition}',
+        tone: AppTone.info,
+      ),
+      (_, _, _, _, 'queued') => (label: 'Queued', tone: AppTone.warning),
+      (_, _, _, _, 'paused') => (label: 'Paused', tone: AppTone.warning),
+      (_, _, _, _, 'changes_requested') => (
+        label: 'Changes Req',
+        tone: AppTone.warning,
+      ),
+      (_, _, _, _, 'draft') => (label: 'Draft', tone: AppTone.neutral),
+      (_, _, _, _, 'cancelled') => (
+        label: 'Cancelled',
+        tone: AppTone.neutral,
+      ),
+      _ => null,
+    };
+
+    final hasMetaRow =
+        (cr.commitSha != null && cr.commitSha!.length >= 7) ||
+        cr.dependsOn.isNotEmpty ||
+        cr.ownedPaths.isNotEmpty ||
+        (isDone && cr.lastReviewVerdict != null);
+
+    return _BoardCardShell(
+      borderColor: borderColor,
+      backgroundColor: highlightSubtaskTarget
           ? colors.info.withValues(alpha: 0.08)
           : colors.card,
+      accentColor: accentColor,
+      borderWidth: highlightSubtaskTarget ? 2 : 1,
       onTap: interactive ? () => unawaited(_showDetail(cr)) : null,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          borderRadius: AppRadii.radiusMd,
-          border: Border.all(
-            color: borderColor,
-            width: highlightSubtaskTarget ? 2 : 1,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: Wrap(
-                    spacing: 5,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        issueKey,
-                        key: Key('studio-cr-key-${cr.id}'),
-                        style: AppTypography.monoStyle(
-                          12.5,
-                          color: colors.mutedForeground,
-                        ),
+      builder: (context, hovered) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      issueKey,
+                      key: Key('studio-cr-key-${cr.id}'),
+                      style: AppTypography.monoStyle(
+                        12.0,
+                        color: colors.mutedForeground,
                       ),
-                      PriorityBadge(priority: cr.priority, compact: true),
-                      if (isStarting)
-                        const StatusBadge(
-                          label: 'Starting…',
-                          tone: AppTone.info,
-                        )
-                      else if (hasFailedSubtask)
-                        StatusBadge(
-                          label: '$failedCount failed',
-                          tone: AppTone.destructive,
-                        )
-                      else if (cr.status == 'queued' ||
-                          cr.status == 'paused' ||
-                          cr.status == 'changes_requested' ||
-                          cr.status == 'draft' ||
-                          cr.status == 'cancelled')
-                        StatusBadge(
-                          label: switch (cr.status) {
-                            'queued' => 'Queued',
-                            'paused' => 'Paused',
-                            'changes_requested' => 'Changes Requested',
-                            'draft' => 'Draft',
-                            'cancelled' => 'Cancelled',
-                            _ => cr.status,
-                          },
-                          tone: toneForCrStatus(cr.status),
-                        ),
-                      if (hasRunningReview)
-                        const StatusBadge(
-                          label: 'AI Reviewing',
-                          tone: AppTone.info,
-                        )
-                      else if (cr.status == 'in_review' &&
-                          cr.reviewQueuePosition != null)
-                        StatusBadge(
-                          label: 'Review queue #${cr.reviewQueuePosition}',
-                          tone: AppTone.info,
-                        ),
-                      if (cr.dependsOn.isNotEmpty)
-                        StatusBadge(
-                          label: 'Deps: ${cr.dependsOn.length}',
-                          tone: AppTone.neutral,
-                        ),
-                      if (cr.ownedPaths.isNotEmpty)
-                        StatusBadge(
-                          label: 'Scope: ${cr.ownedPaths.length}',
-                          tone: AppTone.neutral,
-                        ),
-                    ],
-                  ),
+                    ),
+                    PriorityBadge(priority: cr.priority, compact: true),
+                    if (unifiedStatus != null)
+                      StatusBadge(
+                        label: unifiedStatus.label,
+                        tone: unifiedStatus.tone,
+                      ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                KeyedSubtree(
-                  key: Key('studio-cr-assignee-${cr.id}'),
-                  child: AssigneeAvatar(assignee: cr.assignee, size: 20),
-                ),
-                if (interactive && menuItems.isNotEmpty) ...[
-                  const SizedBox(width: 2),
-                  PopupMenu<String>(
+              ),
+              const SizedBox(width: 6),
+              KeyedSubtree(
+                key: Key('studio-cr-assignee-${cr.id}'),
+                child: AssigneeAvatar(assignee: cr.assignee, size: 20),
+              ),
+              if (interactive && menuItems.isNotEmpty) ...[
+                const SizedBox(width: 2),
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: hovered ? 1.0 : 0.4,
+                  child: PopupMenu<String>(
                     key: Key('studio-cr-menu-${cr.id}'),
                     tooltip: 'Task actions',
                     borderRadius: AppRadii.radiusFull,
@@ -1977,6 +2373,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           unawaited(_requestChanges(cr));
                         case 'revert':
                           unawaited(_confirmAndRevertCr(cr));
+                        case 'add_subtask':
+                          _addSubtaskCtrl.clear();
+                          setState(() {
+                            _expandedCardIds.add(cr.id);
+                            _addingSubtaskCrId = cr.id;
+                          });
                         case 'logs':
                           unawaited(_showDetail(cr));
                       }
@@ -1991,49 +2393,38 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(
+            cr.title,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w600,
+              height: 1.35,
+              color: colors.foregroundStrong,
             ),
+          ),
+          if (hasMetaRow) ...[
             const SizedBox(height: 6),
-            Text(
-              cr.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w600,
-                height: 1.3,
-                color: colors.foregroundStrong,
-              ),
-            ),
-            if (cr.lastReviewVerdict != null ||
-                cr.reviewRound > 0 ||
-                cr.commitSha != null) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  if (hasRunningReview)
-                    Text(
-                      'AI Review R${cr.reviewRound > 0 ? cr.reviewRound : 1}',
-                      style: TextStyle(
-                        fontSize: 12.0,
-                        fontWeight: FontWeight.w600,
-                        color: colors.info,
-                      ),
-                    )
-                  else if (cr.lastReviewVerdict != null || cr.reviewRound > 0)
-                    Text(
-                      switch (cr.lastReviewVerdict) {
-                        'approved' => 'AI Approved${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
-                        'changes_requested' => 'Changes Req${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
-                        'escalated' => 'Escalated${cr.reviewRound > 0 ? ' (R${cr.reviewRound})' : ''}',
-                        _ => 'AI Review R${cr.reviewRound}',
-                      },
-                      style: TextStyle(
-                        fontSize: 12.0,
-                        fontWeight: FontWeight.w600,
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (isDone && cr.lastReviewVerdict != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        cr.lastReviewVerdict == 'approved'
+                            ? Icons.verified_outlined
+                            : Icons.rate_review_outlined,
+                        size: 12,
                         color: switch (cr.lastReviewVerdict) {
                           'approved' => colors.success,
                           'changes_requested' => colors.warning,
@@ -2041,226 +2432,397 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           _ => colors.info,
                         },
                       ),
-                    ),
-                  if (cr.commitSha != null && cr.commitSha!.length >= 7)
-                    Text(
-                      cr.commitSha!.substring(0, 7),
-                      style: AppTypography.monoStyle(
-                        12.0,
+                      const SizedBox(width: 3),
+                      Text(
+                        switch (cr.lastReviewVerdict) {
+                          'approved' =>
+                            'Approved${cr.reviewRound > 0 ? ' R${cr.reviewRound}' : ''}',
+                          'changes_requested' => 'Changes Req',
+                          'escalated' => 'Escalated',
+                          _ => cr.lastReviewVerdict!,
+                        },
+                        style: TextStyle(
+                          fontSize: 12.0,
+                          fontWeight: FontWeight.w500,
+                          color: switch (cr.lastReviewVerdict) {
+                            'approved' => colors.success,
+                            'changes_requested' => colors.warning,
+                            'escalated' => colors.destructive,
+                            _ => colors.mutedForeground,
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                if (cr.commitSha != null && cr.commitSha!.length >= 7)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.commit,
+                        size: 12,
                         color: colors.mutedForeground,
                       ),
-                    ),
-                ],
-              ),
-            ],
-            if (highlightSubtaskTarget)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  'Drop to move subtask here',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.info,
-                  ),
-                ),
-              ),
-            if (subtasks.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(3),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 4,
-                        backgroundColor: colors.secondary,
-                        valueColor: AlwaysStoppedAnimation<Color>(progressColor),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Text(
-                    '$doneCount/${subtasks.length}',
-                    key: Key('studio-cr-progress-${cr.id}'),
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: hasFailedSubtask
-                          ? colors.toneTextColor(AppTone.destructive)
-                          : (doneCount == subtasks.length
-                                ? colors.toneTextColor(AppTone.success)
-                                : colors.mutedForeground),
-                    ),
-                  ),
-                  if (interactive)
-                    TapSurface(
-                      key: Key('studio-cr-expand-${cr.id}'),
-                      borderRadius: AppRadii.radiusXs,
-                      onTap: () {
-                        setState(() {
-                          if (isExpanded) {
-                            _collapsedCardIds.add(cr.id);
-                          } else {
-                            _collapsedCardIds.remove(cr.id);
-                          }
-                        });
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 3),
-                        child: Icon(
-                          isExpanded ? Icons.expand_less : Icons.expand_more,
-                          size: 16,
+                      const SizedBox(width: 3),
+                      Text(
+                        cr.commitSha!.substring(0, 7),
+                        style: AppTypography.monoStyle(
+                          12.0,
                           color: colors.mutedForeground,
                         ),
                       ),
-                    ),
-                ],
-              ),
-            ],
-            if (showSubtaskArea)
-              AnimatedSize(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOut,
-                child: isExpanded
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (var i = 0; i < subtasks.length; i++) ...[
-                              if (interactive)
-                                _buildSubtaskDropSlot(colors, cr.id, i)
-                              else if (i > 0)
-                                const SizedBox(height: 6),
-                              _buildInlineSubtaskRow(
-                                context,
-                                cr,
-                                subtasks[i],
-                                interactive: interactive,
-                              ),
-                            ],
-                            if (interactive && subtasks.isNotEmpty)
-                              _buildSubtaskDropSlot(
-                                colors,
-                                cr.id,
-                                subtasks.length,
-                              ),
-                            if (interactive && _addingSubtaskCrId == cr.id)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: SizedBox(
-                                        height: 28,
-                                        child: TextField(
-                                          key: Key(
-                                            'studio-card-add-subtask-input-${cr.id}',
-                                          ),
-                                          controller: _addSubtaskCtrl,
-                                          autofocus: true,
-                                          style: TextStyle(
-                                            fontSize: 13.0,
-                                            color: colors.foreground,
-                                          ),
-                                          onSubmitted: (_) => unawaited(
-                                            _createSubtaskInline(cr),
-                                          ),
-                                          decoration: boardInputDecoration(
-                                            colors,
-                                            height: 28,
-                                            fillColor: colors.background,
-                                            hintText: 'Subtask title…',
-                                            contentPadding:
-                                                const EdgeInsets.symmetric(
-                                                  horizontal: 8,
-                                                  vertical: 4,
-                                                ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    TapSurface(
-                                      key: Key(
-                                        'studio-card-add-subtask-submit-${cr.id}',
-                                      ),
-                                      borderRadius: AppRadii.radiusXs,
-                                      onTap: () => unawaited(
-                                        _createSubtaskInline(cr),
-                                      ),
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(4),
-                                        child: Icon(Icons.check, size: 15),
-                                      ),
-                                    ),
-                                    TapSurface(
-                                      borderRadius: AppRadii.radiusXs,
-                                      onTap: () {
-                                        _addSubtaskCtrl.clear();
-                                        setState(
-                                          () => _addingSubtaskCrId = null,
-                                        );
-                                      },
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(4),
-                                        child: Icon(Icons.close, size: 15),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            if (interactive && _addingSubtaskCrId != cr.id)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: TapSurface(
-                    key: Key('studio-card-add-subtask-btn-${cr.id}'),
-                    borderRadius: AppRadii.radiusXs,
-                    onTap: () {
-                      _addSubtaskCtrl.clear();
-                      setState(() {
-                        _collapsedCardIds.remove(cr.id);
-                        _addingSubtaskCrId = cr.id;
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
+                    ],
+                  ),
+                if (cr.dependsOn.isNotEmpty)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.link,
+                        size: 12,
+                        color: colors.mutedForeground,
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.add,
-                            size: 12,
-                            color: colors.mutedForeground,
+                      const SizedBox(width: 3),
+                      Text(
+                        '${cr.dependsOn.length} ${cr.dependsOn.length == 1 ? 'dep' : 'deps'}',
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  ),
+                if (cr.ownedPaths.isNotEmpty)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.insert_drive_file_outlined,
+                        size: 11.5,
+                        color: colors.mutedForeground,
+                      ),
+                      const SizedBox(width: 3),
+                      Text(
+                        '${cr.ownedPaths.length} ${cr.ownedPaths.length == 1 ? 'file' : 'files'}',
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ],
+          if (highlightSubtaskTarget)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                'Drop to move subtask here',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.info,
+                ),
+              ),
+            ),
+          if (subtasks.isNotEmpty) ...[
+            const SizedBox(height: 9),
+            if (isDone)
+              TapSurface(
+                key: Key('studio-cr-subtasks-summary-${cr.id}'),
+                borderRadius: AppRadii.radiusSm,
+                color: colors.secondary.withValues(alpha: 0.7),
+                onTap: interactive ? () => unawaited(_showDetail(cr)) : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.checklist_outlined,
+                        size: 14,
+                        color: hasFailedSubtask
+                            ? colors.destructive
+                            : (doneCount == subtasks.length
+                                  ? colors.success
+                                  : colors.mutedForeground),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          doneCount == subtasks.length
+                              ? '${subtasks.length} ${subtasks.length == 1 ? 'subtask' : 'subtasks'}'
+                              : '$doneCount/${subtasks.length} subtasks',
+                          key: Key('studio-cr-progress-${cr.id}'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: hasFailedSubtask
+                                ? colors.toneTextColor(AppTone.destructive)
+                                : (doneCount == subtasks.length
+                                      ? colors.toneTextColor(AppTone.success)
+                                      : colors.mutedForeground),
                           ),
-                          const SizedBox(width: 3),
-                          Text(
-                            'Add subtask',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: colors.mutedForeground,
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right,
+                        size: 14,
+                        color: colors.mutedForeground,
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              TapSurface(
+                key: Key('studio-cr-expand-${cr.id}'),
+                borderRadius: AppRadii.radiusXs,
+                onTap: interactive
+                    ? () {
+                        setState(() {
+                          if (isExpanded) {
+                            _expandedCardIds.remove(cr.id);
+                          } else {
+                            _expandedCardIds.add(cr.id);
+                          }
+                        });
+                      }
+                    : null,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 3,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(3),
+                          child: LinearProgressIndicator(
+                            value: progress,
+                            minHeight: 3.5,
+                            backgroundColor: colors.secondary,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              progressColor,
                             ),
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '$doneCount/${subtasks.length}',
+                        key: Key('studio-cr-progress-${cr.id}'),
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: hasFailedSubtask
+                              ? colors.toneTextColor(AppTone.destructive)
+                              : (doneCount == subtasks.length
+                                    ? colors.toneTextColor(AppTone.success)
+                                    : colors.mutedForeground),
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      Icon(
+                        isExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 15,
+                        color: colors.mutedForeground,
+                      ),
+                    ],
                   ),
                 ),
               ),
           ],
-        ),
+          if (!isDone && !isExpanded && calloutSubtask != null) ...[
+            const SizedBox(height: 5),
+            TapSurface(
+              borderRadius: AppRadii.radiusSm,
+              color: calloutSubtask.status == 'failed'
+                  ? colors.tintFill(colors.destructive)
+                  : colors.tintFill(colors.info),
+              onTap: interactive
+                  ? () => unawaited(
+                      _showDetail(cr, initialSubtaskId: calloutSubtask.id),
+                    )
+                  : null,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+                child: Row(
+                  children: [
+                    subtaskStatusIcon(colors, calloutSubtask.status, size: 13),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        calloutSubtask.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.0,
+                          fontWeight: FontWeight.w500,
+                          color: calloutSubtask.status == 'failed'
+                              ? colors.toneTextColor(AppTone.destructive)
+                              : colors.toneTextColor(AppTone.info),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.chevron_right,
+                      size: 13,
+                      color: colors.mutedForeground,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+          if (showSubtaskArea)
+            AnimatedSize(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+              child: isExpanded
+                  ? Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          for (var i = 0; i < subtasks.length; i++) ...[
+                            if (interactive)
+                              _buildSubtaskDropSlot(colors, cr.id, i)
+                            else if (i > 0)
+                              const SizedBox(height: 2),
+                            _buildInlineSubtaskRow(
+                              context,
+                              cr,
+                              subtasks[i],
+                              interactive: interactive,
+                            ),
+                          ],
+                          if (interactive && subtasks.isNotEmpty)
+                            _buildSubtaskDropSlot(
+                              colors,
+                              cr.id,
+                              subtasks.length,
+                            ),
+                          if (interactive && _addingSubtaskCrId == cr.id)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: SizedBox(
+                                      height: 28,
+                                      child: TextField(
+                                        key: Key(
+                                          'studio-card-add-subtask-input-${cr.id}',
+                                        ),
+                                        controller: _addSubtaskCtrl,
+                                        autofocus: true,
+                                        style: TextStyle(
+                                          fontSize: 13.0,
+                                          color: colors.foreground,
+                                        ),
+                                        onSubmitted: (_) => unawaited(
+                                          _createSubtaskInline(cr),
+                                        ),
+                                        decoration: boardInputDecoration(
+                                          colors,
+                                          height: 28,
+                                          fillColor: colors.background,
+                                          hintText: 'Subtask title…',
+                                          contentPadding:
+                                              const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 4,
+                                              ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  TapSurface(
+                                    key: Key(
+                                      'studio-card-add-subtask-submit-${cr.id}',
+                                    ),
+                                    tooltip: 'Add subtask',
+                                    semanticLabel: 'Add subtask',
+                                    borderRadius: AppRadii.radiusXs,
+                                    onTap: () =>
+                                        unawaited(_createSubtaskInline(cr)),
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(4),
+                                      child: Icon(Icons.check, size: 15),
+                                    ),
+                                  ),
+                                  TapSurface(
+                                    tooltip: 'Cancel',
+                                    semanticLabel: 'Cancel adding subtask',
+                                    borderRadius: AppRadii.radiusXs,
+                                    onTap: () {
+                                      _addSubtaskCtrl.clear();
+                                      setState(() => _addingSubtaskCrId = null);
+                                    },
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(4),
+                                      child: Icon(Icons.close, size: 15),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (interactive)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: TapSurface(
+                                  key: Key(
+                                    'studio-card-add-subtask-btn-${cr.id}',
+                                  ),
+                                  borderRadius: AppRadii.radiusXs,
+                                  onTap: () {
+                                    _addSubtaskCtrl.clear();
+                                    setState(() {
+                                      _expandedCardIds.add(cr.id);
+                                      _addingSubtaskCrId = cr.id;
+                                    });
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 4,
+                                      vertical: 2,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.add,
+                                          size: 12,
+                                          color: colors.mutedForeground,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          'Add subtask',
+                                          style: TextStyle(
+                                            fontSize: 12.0,
+                                            color: colors.mutedForeground,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+        ],
       ),
     );
   }
@@ -2358,15 +2920,15 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         final isHovered = candidateData.isNotEmpty;
         return AnimatedContainer(
           key: Key('studio-board-col-${col.id}'),
-          duration: const Duration(milliseconds: 150),
+          duration: const Duration(milliseconds: 120),
           width: width,
           constraints: BoxConstraints(minHeight: minHeight),
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
             color: isHovered
                 ? colors.info.withValues(alpha: 0.08)
-                : colors.muted.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(10),
+                : colors.sidebar.withValues(alpha: 0.6),
+            borderRadius: AppRadii.radiusLg,
             border: Border.all(
               color: isHovered ? colors.info : colors.hairline,
             ),
@@ -2375,133 +2937,31 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 2, 2, 8),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: dotColor,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        col.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.2,
-                          color: colors.foregroundStrong,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      key: Key('studio-board-col-count-${col.id}'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.secondary,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${items.length}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.mutedForeground,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    if (widget.client != null) ...[
-                      if (col.id == 'todo' && items.isNotEmpty) ...[
-                        const SizedBox(width: 2),
-                        TapSurface(
-                          key: const Key('studio-todo-orchestrate-btn'),
-                          tooltip: 'Orchestrate To Do (Director)',
-                          borderRadius: AppRadii.radiusXs,
-                          onTap: () => unawaited(_orchestrateTodo()),
-                          child: Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: Icon(
-                              Icons.auto_awesome,
-                              size: 15,
-                              color: colors.info,
-                            ),
-                          ),
-                        ),
-                      ],
-                      if (col.id == 'backlog' && items.isNotEmpty) ...[
-                        const SizedBox(width: 2),
-                        PopupMenu<String>(
-                          key: const Key('studio-backlog-schedule-all'),
-                          tooltip: 'Schedule all backlog tickets',
-                          borderRadius: AppRadii.radiusXs,
-                          onSelected: (mode) =>
-                              unawaited(_scheduleBacklogAll(mode)),
-                          items: const [
-                            MenuItem(
-                              value: 'auto',
-                              label: 'Run all (Director auto)',
-                            ),
-                            MenuItem(
-                              value: 'queue',
-                              label: 'Queue all in To Do',
-                            ),
-                          ],
-                          child: Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: Icon(
-                              Icons.playlist_play,
-                              size: 16,
-                              color: colors.info,
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(width: 2),
-                      TapSurface(
-                        key: Key('studio-board-col-rename-${col.id}'),
-                        borderRadius: AppRadii.radiusXs,
-                        onTap: () => unawaited(_renameColumn(col)),
-                        child: Padding(
-                          padding: const EdgeInsets.all(3),
-                          child: Icon(
-                            Icons.edit_outlined,
-                            size: 13,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                      ),
-                      if (!col.isBuiltIn)
-                        TapSurface(
-                          key: Key('studio-board-col-delete-${col.id}'),
-                          borderRadius: AppRadii.radiusXs,
-                          onTap: () => unawaited(_deleteColumn(col)),
-                          child: Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: Icon(
-                              Icons.delete_outline,
-                              size: 13,
-                              color: colors.mutedForeground,
-                            ),
-                          ),
-                        ),
-                    ],
-                  ],
-                ),
+              _KanbanColumnHeader(
+                col: col,
+                dotColor: dotColor,
+                count: items.length,
+                showAiTodo:
+                    widget.client != null &&
+                    col.id == 'todo' &&
+                    items.isNotEmpty,
+                showBacklogSchedule:
+                    widget.client != null &&
+                    col.id == 'backlog' &&
+                    items.isNotEmpty,
+                canManage: widget.client != null,
+                onOrchestrateTodo: () => unawaited(_orchestrateTodo()),
+                onScheduleBacklog: (mode) =>
+                    unawaited(_scheduleBacklogAll(mode)),
+                onRename: () => unawaited(_renameColumn(col)),
+                onDelete: col.isBuiltIn
+                    ? null
+                    : () => unawaited(_deleteColumn(col)),
               ),
               if (items.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(
-                    vertical: 36,
+                    vertical: 28,
                     horizontal: 8,
                   ),
                   child: Center(
@@ -2509,24 +2969,28 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       _emptyHintForColumn(col.id),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 13.0,
                         color: isHovered
                             ? colors.info
-                            : colors.mutedForeground.withValues(alpha: 0.8),
+                            : colors.mutedForeground.withValues(alpha: 0.72),
                       ),
                     ),
                   ),
                 )
               else ...[
                 for (var idx = 0; idx < items.length; idx++) ...[
-                  _buildDropSlot(context, col, idx),
+                  if (_sortMode == StudioBoardSortMode.manual)
+                    _buildDropSlot(context, col, idx)
+                  else if (idx > 0)
+                    const SizedBox(height: 8),
                   _buildBoardCard(
                     context,
                     items[idx],
                     keyMap[items[idx].id] ?? 'KAN-${1 + idx}',
                   ),
                 ],
-                _buildDropSlot(context, col, items.length),
+                if (_sortMode == StudioBoardSortMode.manual)
+                  _buildDropSlot(context, col, items.length),
               ],
               if (widget.client != null) ...[
                 const SizedBox(height: 6),
@@ -2579,14 +3043,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               items: [
                                 for (final opt
                                     in StudioIssuePriorityOption.values)
-                                  MenuItem(
-                                    value: opt.id,
-                                    label: opt.label,
-                                  ),
+                                  MenuItem(value: opt.id, label: opt.label),
                               ],
-                              child: PriorityBadge(
-                                priority: _quickAddPriority,
-                              ),
+                              child: PriorityBadge(priority: _quickAddPriority),
                             ),
                             Row(
                               mainAxisSize: MainAxisSize.min,
@@ -2658,30 +3117,33 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           alignment: Alignment.topCenter,
           child: OutlinedButton.icon(
             key: const Key('studio-board-add-column-btn'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size.fromHeight(40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ).copyWith(
-              foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
-                if (states.contains(WidgetState.disabled)) {
-                  return colors.mutedForeground.withValues(alpha: 0.45);
-                }
-                if (states.contains(WidgetState.hovered) ||
-                    states.contains(WidgetState.pressed)) {
-                  return colors.foreground;
-                }
-                return colors.mutedForeground;
-              }),
-              side: WidgetStateProperty.resolveWith<BorderSide?>((states) {
-                if (states.contains(WidgetState.hovered) ||
-                    states.contains(WidgetState.pressed)) {
-                  return BorderSide(color: colors.input);
-                }
-                return BorderSide(color: colors.hairline);
-              }),
-            ),
+            style:
+                OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(40),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ).copyWith(
+                  foregroundColor: WidgetStateProperty.resolveWith<Color?>((
+                    states,
+                  ) {
+                    if (states.contains(WidgetState.disabled)) {
+                      return colors.mutedForeground.withValues(alpha: 0.45);
+                    }
+                    if (states.contains(WidgetState.hovered) ||
+                        states.contains(WidgetState.pressed)) {
+                      return colors.foreground;
+                    }
+                    return colors.mutedForeground;
+                  }),
+                  side: WidgetStateProperty.resolveWith<BorderSide?>((states) {
+                    if (states.contains(WidgetState.hovered) ||
+                        states.contains(WidgetState.pressed)) {
+                      return BorderSide(color: colors.input);
+                    }
+                    return BorderSide(color: colors.hairline);
+                  }),
+                ),
             onPressed: widget.client == null
                 ? null
                 : () => setState(() => _addingColumn = true),
@@ -2754,10 +3216,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     final filteredCrs = _changeRequests
         .where((cr) => _matchesFilters(cr, keyMap[cr.id] ?? ''))
         .toList(growable: false);
+    final activeFilterCount =
+        (_priorityFilter != null ? 1 : 0) + (_assigneeFilter != null ? 1 : 0);
     final hasActiveFilters =
         _searchQuery.trim().isNotEmpty ||
-        _priorityFilter != null ||
-        _assigneeFilter != null;
+        activeFilterCount > 0 ||
+        _selectedMilestoneId != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2774,175 +3238,137 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SizedBox(
-                  width: 220,
+                  width: 172,
                   child: SearchField(
                     fieldKey: const Key('studio-board-search-input'),
                     controller: _searchCtrl,
-                    hintText: 'Search title or key…',
+                    hintText: 'Search…',
                     compact: true,
+                    height: AppControlSize.compact,
                     pill: false,
                     onChanged: (v) => setState(() => _searchQuery = v),
                     onClear: () => setState(() => _searchQuery = ''),
                   ),
                 ),
                 SizedBox(
-                  width: 164,
+                  width: 144,
                   child: Select<String>(
-                    dropdownKey: const Key('studio-board-filter-priority'),
+                    dropdownKey: const Key('studio-board-filter-milestone'),
                     dense: true,
-                    value: _priorityFilter ?? '',
+                    value: _selectedMilestoneId ?? '',
                     options: [
-                      const SelectOption<String>(
+                      SelectOption<String>(
                         value: '',
-                        label: 'All priorities',
+                        label: 'All milestones',
+                        leading: Icon(
+                          Icons.flag_outlined,
+                          size: 13,
+                          color: colors.mutedForeground,
+                        ),
                       ),
-                      for (final opt in StudioIssuePriorityOption.values)
+                      for (final ms in _milestones)
                         SelectOption<String>(
-                          value: opt.id,
-                          label: opt.label,
+                          value: ms.id,
+                          label: ms.title,
                           leading: Icon(
-                            priorityIcon(opt.id),
+                            Icons.flag_outlined,
                             size: 13,
-                            color: priorityColor(colors, opt.id),
+                            color: colors.mutedForeground,
                           ),
                         ),
                     ],
-                    onChanged: (v) => setState(
-                      () => _priorityFilter =
-                          (v == null || v.isEmpty) ? null : v,
-                    ),
-                  ),
-                ),
-                SizedBox(
-                  width: 172,
-                  child: Select<String>(
-                    dropdownKey: const Key('studio-board-filter-assignee'),
-                    dense: true,
-                    value: _assigneeFilter ?? '',
-                    options: [
-                      const SelectOption<String>(
-                        value: '',
-                        label: 'All agents',
-                      ),
-                      const SelectOption<String>(
-                        value: '__unassigned__',
-                        label: 'Default (Director)',
-                      ),
-                      for (final agent in _availableAgents)
-                        SelectOption<String>(
-                          value: agent.id,
-                          label: agent.label,
-                        ),
-                    ],
-                    onChanged: (v) => setState(
-                      () => _assigneeFilter =
-                          (v == null || v.isEmpty) ? null : v,
-                    ),
-                  ),
-                ),
-                if (hasActiveFilters)
-                  TextButton(
-                    key: const Key('studio-board-clear-filters-btn'),
-                    onPressed: () {
-                      _searchCtrl.clear();
-                      setState(() {
-                        _searchQuery = '';
-                        _priorityFilter = null;
-                        _assigneeFilter = null;
-                      });
-                    },
-                    child: const Text(
-                      'Clear filters',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
-                  ),
-                ChoiceChip(
-                  label: const Text('All'),
-                  selected: _selectedMilestoneId == null,
-                  onSelected: (_) {
-                    setState(() => _selectedMilestoneId = null);
-                    unawaited(_load());
-                  },
-                ),
-                for (final ms in _milestones)
-                  ChoiceChip(
-                    key: Key('studio-milestone-chip-${ms.id}'),
-                    label: Text(ms.title),
-                    selected: _selectedMilestoneId == ms.id,
-                    onSelected: (_) {
-                      setState(() => _selectedMilestoneId = ms.id);
+                    onChanged: (v) {
+                      setState(
+                        () => _selectedMilestoneId = (v == null || v.isEmpty)
+                            ? null
+                            : v,
+                      );
                       unawaited(_load());
                     },
                   ),
+                ),
+                SizedBox(
+                  width: 136,
+                  child: Select<StudioBoardSortMode>(
+                    dropdownKey: const Key('studio-board-sort-select'),
+                    dense: true,
+                    value: _sortMode,
+                    options: [
+                      for (final mode in StudioBoardSortMode.values)
+                        SelectOption<StudioBoardSortMode>(
+                          value: mode,
+                          label: mode.label,
+                          leading: Icon(
+                            switch (mode) {
+                              StudioBoardSortMode.manual =>
+                                Icons.drag_indicator,
+                              StudioBoardSortMode.recentlyChanged =>
+                                Icons.history,
+                              StudioBoardSortMode.newest => Icons.schedule,
+                              StudioBoardSortMode.oldest =>
+                                Icons.history_toggle_off,
+                              StudioBoardSortMode.priority =>
+                                Icons.flag_outlined,
+                            },
+                            size: 13,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setState(() => _sortMode = v);
+                    },
+                  ),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('studio-board-filters-toggle'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: () => setState(() => _showFilters = !_showFilters),
+                  icon: const Icon(Icons.tune, size: 14),
+                  label: Text(
+                    activeFilterCount > 0
+                        ? 'Filters ($activeFilterCount)'
+                        : 'Filters',
+                  ),
+                ),
               ],
             ),
             Wrap(
-              spacing: 8,
+              spacing: 6,
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                if (widget.onRequestAiEdit != null)
-                  OutlinedButton.icon(
-                    key: const Key('studio-plan-crs-ai-btn'),
-                    onPressed: () async {
-                      final activeMs = _selectedMilestoneId == null
-                          ? null
-                          : _milestones
-                                .where((m) => m.id == _selectedMilestoneId)
-                                .firstOrNull;
-                      final targetLabel = activeMs?.title ?? 'Project board';
-                      final instruction = await showStudioAiEditDialog(
-                        context,
-                        title: 'Plan Board with Product Manager',
-                        hintText:
-                            'Describe the goal for "$targetLabel" to break into milestones, CRs, and subtasks…',
-                        roleId: 'product-manager',
-                        targetPath: activeMs?.title,
-                      );
-                      if (instruction != null && mounted) {
-                        widget.onRequestAiEdit!(
-                          activeMs == null
-                              ? 'As Product Manager, plan milestones and change requests for the board: $instruction'
-                              : 'As Product Manager, plan change requests for milestone "${activeMs.title}" (id: ${activeMs.id}): $instruction',
-                          roleId: 'product-manager',
-                          contextLabel: 'Board · $targetLabel',
-                        );
-                      }
-                    },
-                    icon: const Icon(Icons.auto_awesome_outlined, size: 15),
-                    label: const Text('Plan with Product Manager'),
-                  ),
                 OutlinedButton.icon(
                   key: const Key('studio-new-milestone-btn'),
+                  style: AppButtonStyles.compactOutlined(context),
                   onPressed: widget.client == null
                       ? null
                       : () => unawaited(_newMilestoneDialog()),
-                  icon: const Icon(Icons.flag_outlined, size: 15),
-                  label: const Text('New Milestone'),
+                  icon: const Icon(Icons.flag_outlined, size: 14),
+                  label: const Text('Milestone'),
                 ),
                 FilledButton.icon(
                   key: const Key('studio-new-cr-btn'),
+                  style: AppButtonStyles.compactFilled(context),
                   onPressed: widget.client == null
                       ? null
                       : () => unawaited(_newCrDialog()),
-                  icon: const Icon(Icons.add, size: 15),
-                  label: const Text('New Change Request'),
+                  icon: const Icon(Icons.add, size: 14),
+                  label: const Text('New Ticket'),
                 ),
                 Container(
-                  height: 32,
+                  height: AppControlSize.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 2),
                   decoration: BoxDecoration(
-                    color: colors.card,
+                    color: colors.secondary,
                     borderRadius: AppRadii.radiusMd,
-                    border: Border.all(color: colors.hairline),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       TapSurface(
                         key: const Key('studio-board-pan-toggle'),
-                        tooltip:
-                            'Hand tool (H) or hold Space + drag / middle-click drag',
+                        tooltip: 'Hand tool (H) or hold Space + drag / middle-click drag',
                         semanticLabel: 'Hand tool',
                         borderRadius: AppRadii.radiusSm,
                         selected: _isPanModeActive,
@@ -2970,7 +3396,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       ),
                       Container(
                         width: 1,
-                        height: 16,
+                        height: 14,
                         margin: const EdgeInsets.symmetric(horizontal: 2),
                         color: colors.hairline,
                       ),
@@ -2990,7 +3416,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               Icons.remove,
                               size: 14,
                               color: _zoom <= _minZoom
-                                  ? colors.mutedForeground.withValues(alpha: 0.4)
+                                  ? colors.mutedForeground.withValues(
+                                      alpha: 0.4,
+                                    )
                                   : colors.mutedForeground,
                             ),
                           ),
@@ -3012,7 +3440,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               child: Text(
                                 '${(_zoom * 100).round()}%',
                                 style: AppTypography.monoStyle(
-                                  13.0,
+                                  12.5,
                                   color: colors.foregroundStrong,
                                 ),
                               ),
@@ -3036,7 +3464,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               Icons.add,
                               size: 14,
                               color: _zoom >= _maxZoom
-                                  ? colors.mutedForeground.withValues(alpha: 0.4)
+                                  ? colors.mutedForeground.withValues(
+                                      alpha: 0.4,
+                                    )
                                   : colors.mutedForeground,
                             ),
                           ),
@@ -3050,30 +3480,133 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints.tightFor(
-                    width: 32,
-                    height: 32,
+                    width: AppControlSize.compact,
+                    height: AppControlSize.compact,
                   ),
                   onPressed: widget.client == null || _loading
                       ? null
                       : () => unawaited(_load()),
-                  icon: const Icon(Icons.refresh, size: 18),
+                  icon: const Icon(Icons.refresh, size: 16),
                 ),
               ],
             ),
           ],
         ),
+        if (_showFilters || activeFilterCount > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: 156,
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-board-filter-priority'),
+                    dense: true,
+                    value: _priorityFilter ?? '',
+                    options: [
+                      const SelectOption<String>(
+                        value: '',
+                        label: 'All priorities',
+                      ),
+                      for (final opt in StudioIssuePriorityOption.values)
+                        SelectOption<String>(
+                          value: opt.id,
+                          label: opt.label,
+                          leading: Icon(
+                            priorityIcon(opt.id),
+                            size: 13,
+                            color: priorityColor(colors, opt.id),
+                          ),
+                        ),
+                    ],
+                    onChanged: (v) => setState(
+                      () =>
+                          _priorityFilter = (v == null || v.isEmpty) ? null : v,
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  width: 168,
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-board-filter-assignee'),
+                    dense: true,
+                    value: _assigneeFilter ?? '',
+                    options: [
+                      const SelectOption<String>(
+                        value: '',
+                        label: 'All agents',
+                      ),
+                      const SelectOption<String>(
+                        value: '__unassigned__',
+                        label: 'Default (Director)',
+                      ),
+                      for (final agent in _availableAgents)
+                        SelectOption<String>(
+                          value: agent.id,
+                          label: agent.label,
+                        ),
+                    ],
+                    onChanged: (v) => setState(
+                      () =>
+                          _assigneeFilter = (v == null || v.isEmpty) ? null : v,
+                    ),
+                  ),
+                ),
+                if (hasActiveFilters)
+                  TextButton(
+                    key: const Key('studio-board-clear-filters-btn'),
+                    style: AppButtonStyles.compactText(context),
+                    onPressed: () {
+                      final hadMilestone = _selectedMilestoneId != null;
+                      _searchCtrl.clear();
+                      setState(() {
+                        _searchQuery = '';
+                        _priorityFilter = null;
+                        _assigneeFilter = null;
+                        _selectedMilestoneId = null;
+                      });
+                      if (hadMilestone) unawaited(_load());
+                    },
+                    child: const Text('Clear filters'),
+                  ),
+              ],
+            ),
+          ),
         if (_notice != null) ...[
           const SizedBox(height: 8),
-          Text(
-            _notice!,
-            style: TextStyle(fontSize: 13.5, color: colors.success),
+          AppBanner(
+            tone: AppTone.info,
+            message: _notice!,
+            trailing: IconButton(
+              tooltip: 'Dismiss notice',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.close, size: 14),
+              onPressed: () {
+                _noticeTimer?.cancel();
+                setState(() => _notice = null);
+              },
+            ),
           ),
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(
-            _error!,
-            style: TextStyle(fontSize: 13.5, color: colors.destructive),
+          AppBanner(
+            tone: AppTone.destructive,
+            message: _error!,
+            selectable: true,
+            trailing: IconButton(
+              tooltip: 'Dismiss error',
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+              padding: EdgeInsets.zero,
+              icon: const Icon(Icons.close, size: 14),
+              onPressed: () => setState(() => _error = null),
+            ),
           ),
         ],
         const SizedBox(height: 12),
@@ -3090,14 +3623,17 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 )
               : LayoutBuilder(
                   builder: (context, constraints) {
-                    const gap = 10.0;
-                    const minColWidth = 280.0;
+                    const gap = 12.0;
+                    const minColWidth = 300.0;
                     const addColWidth = 240.0;
                     const scrollbarGutter = 12.0;
                     final colCount = _columns.length;
                     final totalGaps = gap * colCount;
                     final computedWidth =
-                        (constraints.maxWidth - scrollbarGutter - totalGaps - 220.0) /
+                        (constraints.maxWidth -
+                            scrollbarGutter -
+                            totalGaps -
+                            220.0) /
                         colCount;
                     final colWidth = computedWidth > minColWidth
                         ? computedWidth
@@ -3123,12 +3659,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                             _buildKanbanColumn(
                               context,
                               _columns[i],
-                              filteredCrs
-                                  .where(
-                                    (cr) =>
-                                        _columnIdForCr(cr) == _columns[i].id,
-                                  )
-                                  .toList(growable: false),
+                              _sortColumnItems(
+                                filteredCrs
+                                    .where(
+                                      (cr) =>
+                                          _columnIdForCr(cr) == _columns[i].id,
+                                    )
+                                    .toList(growable: false),
+                              ),
                               keyMap,
                               colWidth,
                               minHeight: minColHeight,

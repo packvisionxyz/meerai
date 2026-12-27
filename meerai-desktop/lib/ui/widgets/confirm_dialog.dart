@@ -103,8 +103,9 @@ Future<DeleteSessionAction> showDeleteSessionDialog(
           ),
           OutlinedButton.icon(
             key: compactKey,
-            onPressed: () => Navigator.of(dialogContext)
-                .pop(DeleteSessionAction.compactAndNew),
+            onPressed: () =>
+                Navigator.of(dialogContext)
+                    .pop(DeleteSessionAction.compactAndNew),
             icon: const Icon(Icons.compress_outlined, size: 15),
             label: Text(compactLabel),
           ),

@@ -21,11 +21,12 @@ class CloudflaredPlugin extends DesktopPlugin {
     required DaemonProcessStarter processStarter,
     required this.tokenStore,
     CloudflaredLocator? binaryLocator,
-  })  : _starter = processStarter,
-        _binaryLocator = binaryLocator ??
-            ((({String? configuredPath}) => SystemCloudflaredLocator(
-                  processStarter: processStarter,
-                ).call(configuredPath: configuredPath)));
+  }) : _starter = processStarter,
+       _binaryLocator =
+           binaryLocator ??
+           ((({String? configuredPath}) =>
+               SystemCloudflaredLocator(processStarter: processStarter)
+                   .call(configuredPath: configuredPath)));
 
   static const int _maxLogLines = 200;
   static const int _maxLogFileBytes = 2 * 1024 * 1024;
@@ -38,8 +39,10 @@ class CloudflaredPlugin extends DesktopPlugin {
   CloudflaredPluginConfig _config = const CloudflaredPluginConfig();
   PluginRuntimeStatus _status = PluginRuntimeStatus.disabled;
   CloudflaredBinaryInfo? _binaryInfo;
-  SecretStoreStatus _tokenStatus =
-      const SecretStoreStatus(keychainAvailable: false, configured: false);
+  SecretStoreStatus _tokenStatus = const SecretStoreStatus(
+    keychainAvailable: false,
+    configured: false,
+  );
   String? _lastError;
   String? _activeToken;
   final List<String> _logs = <String>[];
@@ -94,14 +97,19 @@ class CloudflaredPlugin extends DesktopPlugin {
   }
 
   @override
-  Future<void> applyConfig(DesktopConfig config, DaemonController daemon) async {
+  Future<void> applyConfig(
+    DesktopConfig config,
+    DaemonController daemon,
+  ) async {
     final prev = _config;
     _config = config.cloudflared;
     if (!_config.enabled) {
       await stopTunnel();
       _binaryInfo = null;
-      _tokenStatus =
-          const SecretStoreStatus(keychainAvailable: false, configured: false);
+      _tokenStatus = const SecretStoreStatus(
+        keychainAvailable: false,
+        configured: false,
+      );
       _lastError = null;
       _status = PluginRuntimeStatus.disabled;
       _notify();
@@ -239,8 +247,7 @@ class CloudflaredPlugin extends DesktopPlugin {
         return;
       }
 
-      _binaryInfo =
-          await _binaryLocator(configuredPath: _config.binaryPath);
+      _binaryInfo = await _binaryLocator(configuredPath: _config.binaryPath);
       final binaryPath = _binaryInfo?.path;
       if (binaryPath == null) {
         _setError(
@@ -265,10 +272,10 @@ class CloudflaredPlugin extends DesktopPlugin {
           env = {'TUNNEL_TOKEN': token};
         case CloudflaredRunMode.configFile:
           final cfgPath = _config.configFilePath?.trim();
-          if (cfgPath == null || cfgPath.isEmpty || !await File(cfgPath).exists()) {
-            _setError(
-              'Selected cloudflared config.yml file does not exist.',
-            );
+          if (cfgPath == null ||
+              cfgPath.isEmpty ||
+              !await File(cfgPath).exists()) {
+            _setError('Selected cloudflared config.yml file does not exist.');
             return;
           }
           _activeToken = null;
@@ -288,13 +295,11 @@ class CloudflaredPlugin extends DesktopPlugin {
       _notify();
 
       await _ensureLogSink();
-      _appendLog('[cloudflared] Starting $binaryPath (${_config.runMode.wireName})');
-
-      final proc = await _starter.start(
-        binaryPath,
-        args,
-        environment: env,
+      _appendLog(
+        '[cloudflared] Starting $binaryPath (${_config.runMode.wireName})',
       );
+
+      final proc = await _starter.start(binaryPath, args, environment: env);
       _managedProcess = proc;
       _stoppingManaged = false;
 
@@ -326,8 +331,9 @@ class CloudflaredPlugin extends DesktopPlugin {
   Future<void> stopTunnel() async {
     final proc = _managedProcess;
     if (proc == null) {
-      _status =
-          isEnabled ? PluginRuntimeStatus.ready : PluginRuntimeStatus.disabled;
+      _status = isEnabled
+          ? PluginRuntimeStatus.ready
+          : PluginRuntimeStatus.disabled;
       _notify();
       return;
     }
@@ -344,8 +350,9 @@ class CloudflaredPlugin extends DesktopPlugin {
     _cleanupProcessHandles();
     _stoppingManaged = false;
     _activeToken = null;
-    _status =
-        isEnabled ? PluginRuntimeStatus.ready : PluginRuntimeStatus.disabled;
+    _status = isEnabled
+        ? PluginRuntimeStatus.ready
+        : PluginRuntimeStatus.disabled;
     _appendLog('[cloudflared] Stopped tunnel');
     _notify();
   }
@@ -361,8 +368,9 @@ class CloudflaredPlugin extends DesktopPlugin {
     _activeToken = null;
     if (_stoppingManaged || !isEnabled) {
       _stoppingManaged = false;
-      _status =
-          isEnabled ? PluginRuntimeStatus.ready : PluginRuntimeStatus.disabled;
+      _status = isEnabled
+          ? PluginRuntimeStatus.ready
+          : PluginRuntimeStatus.disabled;
       _notify();
       return;
     }

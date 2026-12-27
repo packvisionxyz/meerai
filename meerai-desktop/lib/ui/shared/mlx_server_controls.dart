@@ -20,6 +20,8 @@ class MlxServerControlsCard extends StatefulWidget {
     this.onStop,
     this.onRefresh,
     this.onOpenHfModels,
+    this.expanded = false,
+    this.initialShowLogs = false,
   });
 
   final MlxServerStatus? status;
@@ -28,6 +30,8 @@ class MlxServerControlsCard extends StatefulWidget {
   final VoidCallback? onStop;
   final VoidCallback? onRefresh;
   final VoidCallback? onOpenHfModels;
+  final bool expanded;
+  final bool initialShowLogs;
 
   @override
   State<MlxServerControlsCard> createState() => _MlxServerControlsCardState();
@@ -35,22 +39,16 @@ class MlxServerControlsCard extends StatefulWidget {
 
 class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
   final TextEditingController _modelCtrl = TextEditingController();
-  final ScrollController _logScrollCtrl = ScrollController();
   bool _showLogs = false;
   bool _userCollapsedFailure = false;
-  bool _copied = false;
   bool _copiedInstall = false;
   Timer? _pollTimer;
-  Timer? _copiedTimer;
   Timer? _copiedInstallTimer;
-  String _lastLogSignature = '';
 
   @override
   void initState() {
     super.initState();
-    if (widget.status?.state == 'failed') {
-      _showLogs = true;
-    }
+    _showLogs = widget.initialShowLogs || widget.status?.state == 'failed';
     _syncPollTimer();
   }
 
@@ -70,10 +68,8 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
   @override
   void dispose() {
     _pollTimer?.cancel();
-    _copiedTimer?.cancel();
     _copiedInstallTimer?.cancel();
     _modelCtrl.dispose();
-    _logScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -108,16 +104,6 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
     _syncPollTimer();
   }
 
-  Future<void> _copyLogs(List<String> logs) async {
-    await Clipboard.setData(ClipboardData(text: logs.join('\n')));
-    if (!mounted) return;
-    _copiedTimer?.cancel();
-    setState(() => _copied = true);
-    _copiedTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _copied = false);
-    });
-  }
-
   Future<void> _copyInstallHint() async {
     await Clipboard.setData(const ClipboardData(text: mlxInstallHint));
     if (!mounted) return;
@@ -128,10 +114,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
     });
   }
 
-  Future<void> _confirmAndStop(
-    BuildContext context,
-    MlxServerStatus? s,
-  ) async {
+  Future<void> _confirmAndStop(BuildContext context, MlxServerStatus? s) async {
     final pidPart = s?.pid != null ? ' (pid ${s!.pid})' : '';
     final confirmed = await showConfirmDialog(
       context,
@@ -151,17 +134,6 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
     final s = widget.status;
     final state = s?.state ?? 'stopped';
     final logs = s?.recentLogs ?? const <String>[];
-    final logSignature = '${logs.length}:${logs.isEmpty ? '' : logs.last}';
-    if (_showLogs && logs.isNotEmpty && logSignature != _lastLogSignature) {
-      _lastLogSignature = logSignature;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _logScrollCtrl.hasClients) {
-          _logScrollCtrl.jumpTo(_logScrollCtrl.position.maxScrollExtent);
-        }
-      });
-    } else if (!_showLogs || logs.isEmpty) {
-      _lastLogSignature = '';
-    }
     final (label, tone) = switch (state) {
       'running_managed' => (
         s?.pid != null
@@ -173,71 +145,84 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
       'starting' => ('Starting…', AppTone.warning),
       'failed' => ('Failed', AppTone.destructive),
       _ => (
-        s != null && !s.binaryFound
-            ? 'mlx_lm.server not found'
-            : 'Stopped',
+        s != null && !s.binaryFound ? 'mlx_lm.server not found' : 'Stopped',
         AppTone.neutral,
       ),
     };
     final logsLabel = logs.isNotEmpty ? 'Logs (${logs.length})' : 'Logs';
+    final logPanel = ResizableLogPanel(
+      title: 'Server logs',
+      lines: logs,
+      expanded: widget.expanded,
+      initialHeight: 320,
+      minHeight: 180,
+      maxHeight: 720,
+      persistenceKey: 'logs.mlx_server',
+      onRefresh: widget.onRefresh,
+      busy: widget.busy,
+      showFilter: true,
+      emptyText: state == 'running_external'
+          ? 'Server is running externally; logs are in its own terminal.'
+          : 'No mlx_lm.server logs yet.',
+    );
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: colors.card,
         borderRadius: AppRadii.radiusMd,
-        border: Border.all(color: colors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'mlx_lm.server',
-                style: AppTypography.controlLabel(colors.foreground),
-              ),
-              StatusBadge(label: label, tone: tone),
-              if (s?.model != null && s!.model!.isNotEmpty)
-                StatusBadge(label: s.model!, tone: AppTone.neutral),
-              if (widget.onRefresh != null)
-                IconButton(
-                  tooltip: 'Refresh mlx_lm.server status',
-                  constraints: const BoxConstraints.tightFor(
-                    width: 28,
-                    height: 28,
+          if (!widget.expanded)
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  'mlx_lm.server',
+                  style: AppTypography.controlLabel(colors.foreground),
+                ),
+                StatusBadge(label: label, tone: tone),
+                if (s?.model != null && s!.model!.isNotEmpty)
+                  StatusBadge(label: s.model!, tone: AppTone.neutral),
+                if (widget.onRefresh != null)
+                  IconButton(
+                    tooltip: 'Refresh mlx_lm.server status',
+                    constraints: const BoxConstraints.tightFor(
+                      width: AppControlSize.compact,
+                      height: AppControlSize.compact,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: widget.busy ? null : widget.onRefresh,
+                    icon: const Icon(Icons.refresh, size: 15),
                   ),
-                  padding: EdgeInsets.zero,
-                  onPressed: widget.busy ? null : widget.onRefresh,
-                  icon: const Icon(Icons.refresh, size: 15),
-                ),
-              if (widget.onOpenHfModels != null)
+                if (widget.onOpenHfModels != null)
+                  OutlinedButton(
+                    key: const Key('mlx-server-open-hf-button'),
+                    style: AppButtonStyles.compactOutlined(context),
+                    onPressed: widget.busy ? null : widget.onOpenHfModels,
+                    child: const Text('Hugging Face'),
+                  ),
                 OutlinedButton(
-                  key: const Key('mlx-server-open-hf-button'),
+                  key: const Key('mlx-server-logs-button'),
                   style: AppButtonStyles.compactOutlined(context),
-                  onPressed: widget.busy ? null : widget.onOpenHfModels,
-                  child: const Text('Hugging Face'),
+                  onPressed: _toggleLogs,
+                  child: Text(logsLabel),
                 ),
-              OutlinedButton(
-                key: const Key('mlx-server-logs-button'),
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: _toggleLogs,
-                child: Text(logsLabel),
-              ),
-              if (s?.isManaged == true && widget.onStop != null)
-                OutlinedButton(
-                  key: const Key('mlx-server-stop-button'),
-                  style: AppButtonStyles.compactDestructive(context),
-                  onPressed: widget.busy
-                      ? null
-                      : () => _confirmAndStop(context, s),
-                  child: const Text('Stop'),
-                ),
-            ],
-          ),
+                if (s?.isManaged == true && widget.onStop != null)
+                  OutlinedButton(
+                    key: const Key('mlx-server-stop-button'),
+                    style: AppButtonStyles.compactDestructive(context),
+                    onPressed: widget.busy
+                        ? null
+                        : () => _confirmAndStop(context, s),
+                    child: const Text('Stop'),
+                  ),
+              ],
+            ),
           if (s != null && !s.binaryFound) ...[
             const SizedBox(height: 6),
             Row(
@@ -277,8 +262,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
                       color: colors.foreground,
                     ),
                     decoration: const InputDecoration(
-                      hintText:
-                          'Model id or local path (optional, e.g. mlx-community/Qwen3-8B-4bit)',
+                      hintText: 'Model id or local path (optional, e.g. mlx-community/Qwen3-8B-4bit)',
                     ),
                   ),
                 ),
@@ -290,9 +274,7 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
                       ? null
                       : () {
                           final raw = _modelCtrl.text.trim();
-                          unawaited(
-                            widget.onStart!(raw.isEmpty ? null : raw),
-                          );
+                          unawaited(widget.onStart!(raw.isEmpty ? null : raw));
                         },
                   child: Text(s?.isManaged == true ? 'Restart' : 'Start'),
                 ),
@@ -309,41 +291,8 @@ class _MlxServerControlsCardState extends State<MlxServerControlsCard> {
             ),
           ],
           if (_showLogs) ...[
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Text(
-                  'Recent logs',
-                  style: AppTypography.controlLabel(colors.mutedForeground),
-                ),
-                const Spacer(),
-                if (logs.isNotEmpty)
-                  OutlinedButton(
-                    style: AppButtonStyles.compactOutlined(context),
-                    onPressed: () => unawaited(_copyLogs(logs)),
-                    child: Text(_copied ? 'Copied' : 'Copy logs'),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            SizedBox(
-              height: 120,
-              child: logs.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No mlx_lm.server logs yet.',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    )
-                  : LogBox(
-                      lines: logs,
-                      scrollController: _logScrollCtrl,
-                      padding: const EdgeInsets.all(8),
-                    ),
-            ),
+            const SizedBox(height: 10),
+            if (widget.expanded) Expanded(child: logPanel) else logPanel,
           ],
         ],
       ),

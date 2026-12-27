@@ -5,17 +5,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../api/model_catalog_api.dart';
 import '../../api/protocol_models.dart';
-import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
-import '../widgets/app_banner.dart';
-import '../widgets/search_field.dart';
-import '../widgets/segmented_control.dart';
-import '../widgets/select.dart';
 import '../widgets/shells.dart';
-import '../widgets/tap_surface.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
-import 'mlx_server_controls.dart';
+import 'model_picker_views.dart';
 
 Future<void> showModelPickerDialog(
   BuildContext context, {
@@ -172,8 +166,16 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
   ProvidersCatalog _catalog = const ProvidersCatalog();
   String _selectedProvider = '';
+  bool _hfLibraryView = false;
+  bool _showSampling = false;
+  bool _showLocalServerDetails = false;
+  bool _hfActionBusy = false;
+  String? _localNotice;
+  Set<String> _llamaPresetIds = {};
+  String? _sessionProvider;
+  String? _sessionModel;
   String? _effort;
-  int _highlightedIndex = 0;
+  int? _highlightedIndex;
   bool _loading = true;
   bool _busy = false;
   bool _probing = false;
@@ -190,6 +192,8 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
   void initState() {
     super.initState();
     _effort = widget.activeEffort;
+    _sessionProvider = widget.activeProvider;
+    _sessionModel = widget.activeModel;
     _tempCtrl.text = widget.activeTemperature?.toString() ?? '';
     unawaited(_load());
   }
@@ -204,7 +208,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
   }
 
   KeyEventResult _handleSearchKeyEvent(
-    FocusNode node,
+    FocusNode? node,
     KeyEvent event,
     List<ModelItem> filtered,
     (String, String)? customChoice,
@@ -219,15 +223,18 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     }
     if (key == LogicalKeyboardKey.arrowDown && filtered.isNotEmpty) {
       setState(() {
-        _highlightedIndex = (_highlightedIndex + 1) % filtered.length;
+        _highlightedIndex = _highlightedIndex == null
+            ? 0
+            : (_highlightedIndex! + 1) % filtered.length;
       });
       _scrollHighlightedIntoView();
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp && filtered.isNotEmpty) {
       setState(() {
-        _highlightedIndex =
-            (_highlightedIndex - 1 + filtered.length) % filtered.length;
+        _highlightedIndex = _highlightedIndex == null
+            ? filtered.length - 1
+            : (_highlightedIndex! - 1 + filtered.length) % filtered.length;
       });
       _scrollHighlightedIntoView();
       return KeyEventResult.handled;
@@ -237,7 +244,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
             key == LogicalKeyboardKey.numpadEnter)) {
       if (filtered.isNotEmpty) {
         final chosen =
-            filtered[_highlightedIndex.clamp(0, filtered.length - 1)];
+            filtered[(_highlightedIndex ?? 0).clamp(0, filtered.length - 1)];
         unawaited(_selectModel(chosen.provider, chosen.id));
         return KeyEventResult.handled;
       }
@@ -250,9 +257,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
   }
 
   void _scrollHighlightedIntoView() {
-    if (!_listScrollCtrl.hasClients) return;
+    if (!_listScrollCtrl.hasClients || _highlightedIndex == null) return;
     const approxRowExtent = 54.0;
-    final target = (_highlightedIndex * approxRowExtent).clamp(
+    final target = (_highlightedIndex! * approxRowExtent).clamp(
       0.0,
       _listScrollCtrl.position.maxScrollExtent,
     );
@@ -285,7 +292,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
           initialTarget != null &&
           (initialTarget == 'llama-cpp' ||
               initialTarget == 'mlx' ||
-              catalog.providers.any((p) => p.id == initialTarget && p.isCustom));
+              catalog.providers.any(
+                (p) => p.id == initialTarget && p.isCustom,
+              ));
       setState(() {
         _catalog = catalog;
         if (autoSelectActive) {
@@ -306,6 +315,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       }
       if (widget.loadHfModels != null) {
         unawaited(_refreshHfModels());
+      }
+      if (widget.loadLlamaServerConfig != null) {
+        unawaited(_refreshLlamaPresets());
       }
     } catch (err) {
       if (!mounted) return;
@@ -335,8 +347,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
   bool _isOllamaProvider(String providerId) {
     if (providerId == 'ollama') return true;
-    return _catalog.providers
-        .any((p) => p.id == providerId && p.adapter == 'ollama');
+    return _catalog.providers.any(
+      (p) => p.id == providerId && p.adapter == 'ollama',
+    );
   }
 
   Future<void> _refreshHfModels() async {
@@ -383,7 +396,8 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       final status = await cb();
       if (!mounted) return;
       setState(() => _llamaStatus = status);
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       _refreshingLlama = false;
     }
   }
@@ -418,7 +432,8 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       final status = await cb();
       if (!mounted) return;
       setState(() => _mlxStatus = status);
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       _refreshingMlx = false;
     }
   }
@@ -497,14 +512,8 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     }
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => LlamaServerConfigDialog(
+      builder: (_) => LlamaServerConfigDialog(
         loadConfig: widget.loadLlamaServerConfig!,
-        activeModel:
-            widget.activeProvider == 'llama-cpp' ? widget.activeModel : null,
-        onSelectModel: (modelId) async {
-          Navigator.of(dialogContext).pop();
-          await _selectModel('llama-cpp', modelId);
-        },
         onSaveConfig: (content) async {
           final cfg = await widget.onSaveLlamaServerConfig!(content);
           if (widget.onProbeProvider != null) {
@@ -562,6 +571,211 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     }
   }
 
+  Future<void> _forgetModel(String provider, String model) async {
+    final cb = widget.onForgetModel;
+    if (cb == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await cb(provider, model);
+      if (mounted) await _load();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshLlamaPresets() async {
+    final cb = widget.loadLlamaServerConfig;
+    if (cb == null) return;
+    try {
+      final cfg = await cb();
+      if (!mounted) return;
+      setState(() {
+        _llamaPresetIds = {for (final m in cfg.models) m.id};
+      });
+    } catch (_) {}
+  }
+
+  Future<bool> _restartLlamaServer({String? modelId}) async {
+    final startCb = widget.onStartLlamaServer;
+    if (startCb == null || _serverBusy) return false;
+    setState(() {
+      _serverBusy = true;
+      _error = null;
+      _localNotice = null;
+    });
+    try {
+      final running = _llamaStatus?.isRunning == true;
+      if (running && widget.onStopLlamaServer != null) {
+        final stopped = await widget.onStopLlamaServer!();
+        if (!mounted) return false;
+        setState(() => _llamaStatus = stopped.status);
+      }
+      final res = await startCb();
+      if (!mounted) return false;
+      setState(() {
+        _llamaStatus = res.status;
+        if (res.providers != null) _catalog = res.providers!;
+      });
+      await _probeProvider('llama-cpp');
+      if (!mounted) return false;
+      setState(() {
+        _localNotice = res.status.isRunning
+            ? (modelId != null
+                  ? 'llama-server restarted. Load [$modelId] from the server control or select a served model.'
+                  : 'llama-server restarted.')
+            : 'llama-server state: ${res.status.state.replaceAll('_', ' ')}.';
+      });
+      return res.status.isRunning;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      return false;
+    } finally {
+      if (mounted) setState(() => _serverBusy = false);
+    }
+  }
+
+  Future<void> _restartMlxServer({String? model}) async {
+    if (_serverBusy) return;
+    setState(() {
+      _serverBusy = true;
+      _error = null;
+      _localNotice = null;
+    });
+    try {
+      if (_mlxStatus?.isRunning == true && widget.onStopMlxServer != null) {
+        final stopped = await widget.onStopMlxServer!();
+        if (!mounted) return;
+        setState(() => _mlxStatus = stopped.status);
+      }
+      final res = await widget.onStartMlxServer?.call(model);
+      if (!mounted || res == null) return;
+      setState(() {
+        _mlxStatus = res.status;
+        if (res.providers != null) _catalog = res.providers!;
+      });
+      await _probeProvider('mlx');
+      if (!mounted) return;
+      setState(() {
+        _localNotice = res.status.isRunning
+            ? 'MLX server running${model != null ? ' with $model' : ''}.'
+            : 'MLX server state: ${res.status.state.replaceAll('_', ' ')}.';
+      });
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _serverBusy = false);
+    }
+  }
+
+  Future<void> _useHfModel(HfLocalModel hf, String target) async {
+    if (_hfActionBusy || _serverBusy) return;
+    setState(() {
+      _hfActionBusy = true;
+      _error = null;
+      _localNotice = null;
+    });
+    try {
+      if (target == 'mlx') {
+        if (widget.onStartMlxServer == null) {
+          setState(() => _error = 'MLX runtime is not available.');
+          return;
+        }
+        if (_mlxStatus?.isRunning == true && widget.onStopMlxServer != null) {
+          final stopped = await widget.onStopMlxServer!();
+          if (!mounted) return;
+          setState(() => _mlxStatus = stopped.status);
+        }
+        final res = await widget.onStartMlxServer!(hf.modelPath);
+        if (!mounted) return;
+        setState(() {
+          _mlxStatus = res.status;
+          if (res.providers != null) _catalog = res.providers!;
+        });
+        await _probeProvider('mlx');
+        if (!mounted) return;
+        await widget.onSelectModel('mlx', hf.modelPath);
+        if (!mounted) return;
+        setState(() {
+          _sessionProvider = 'mlx';
+          _sessionModel = hf.modelPath;
+          _selectedProvider = 'mlx';
+          _localNotice = res.status.isRunning
+              ? 'MLX server started with ${hf.id} and set as the active model. Dialog stays open for monitoring.'
+              : 'MLX start returned ${res.status.state}. Check server status below.';
+        });
+      } else if (target == 'llama-cpp') {
+        if (widget.onUpsertLlamaServerModel == null ||
+            widget.onStartLlamaServer == null) {
+          setState(() => _error = 'llama-server configuration is unavailable.');
+          return;
+        }
+        final cfg = await widget.onUpsertLlamaServerModel!({
+          'id': hf.id,
+          'model': hf.modelPath,
+          if (hf.draftPath != null) 'modelDraft': hf.draftPath,
+          if (hf.shards.isNotEmpty) 'shard': hf.shards.join(','),
+          if (hf.mmprojPath != null) 'mmproj': hf.mmprojPath,
+        });
+        if (!mounted) return;
+        setState(() {
+          _llamaPresetIds = {for (final m in cfg.models) m.id};
+        });
+        await _refreshLlamaStatus();
+        final wasRunning = _llamaStatus?.isRunning == true;
+        if (wasRunning && widget.onStopLlamaServer != null) {
+          final stopped = await widget.onStopLlamaServer!();
+          if (!mounted) return;
+          setState(() => _llamaStatus = stopped.status);
+        }
+        final started = await widget.onStartLlamaServer!();
+        if (!mounted) return;
+        setState(() {
+          _llamaStatus = started.status;
+          if (started.providers != null) _catalog = started.providers!;
+        });
+        await _probeProvider('llama-cpp');
+        if (!mounted) return;
+        if (started.status.isRunning) {
+          await widget.onSelectModel('llama-cpp', hf.id);
+        }
+        if (!mounted) return;
+        setState(() {
+          if (started.status.isRunning) {
+            _sessionProvider = 'llama-cpp';
+            _sessionModel = hf.id;
+          }
+          _selectedProvider = 'llama-cpp';
+          _hfLibraryView = false;
+          _localNotice = started.status.isRunning
+              ? (wasRunning
+                    ? 'Added [${hf.id}] to models.ini, restarted llama-server, and set ${hf.id} as the active model.'
+                    : 'Added [${hf.id}] to models.ini, started llama-server, and set ${hf.id} as the active model.')
+              : 'Saved [${hf.id}] to models.ini, but llama-server state is ${started.status.state}. Check server status below.';
+        });
+      } else {
+        await widget.onSelectModel(target, hf.ollamaRef);
+        if (!mounted) return;
+        setState(() {
+          _sessionProvider = target;
+          _sessionModel = hf.ollamaRef;
+          _selectedProvider = target;
+          _hfLibraryView = false;
+          _localNotice =
+              'Selected $target/${hf.ollamaRef} for this chat. Run `ollama run ${hf.ollamaRef}` in Ollama if it is not pulled yet.';
+        });
+      }
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _hfActionBusy = false);
+    }
+  }
+
   Future<void> _applyEffort(String effort) async {
     if (_busy) return;
     setState(() {
@@ -601,10 +815,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
   Future<void> _applyContext() async {
     final cb = widget.onChangeContextWindow;
-    if (cb == null ||
-        widget.activeProvider == null ||
-        widget.activeModel == null ||
-        _busy) {
+    final targetProvider = _sessionProvider ?? widget.activeProvider;
+    final targetModel = _sessionModel ?? widget.activeModel;
+    if (cb == null || targetProvider == null || targetModel == null || _busy) {
       return;
     }
     final parsed = parseContextWindowInput(_ctxCtrl.text);
@@ -617,7 +830,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       _error = null;
     });
     try {
-      await cb(widget.activeProvider!, widget.activeModel!, parsed.value);
+      await cb(targetProvider, targetModel, parsed.value);
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     } finally {
@@ -627,9 +840,12 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
     final configuredMap = {
       for (final p in _catalog.providers) p.id: p.configured,
+    };
+    final providerLabels = {
+      for (final p in _catalog.providers)
+        p.id: p.displayName.isNotEmpty ? p.displayName : p.id,
     };
     final sortedProviders = List<ProviderSummary>.from(_catalog.providers)
       ..sort((a, b) {
@@ -670,11 +886,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
       for (final p in _catalog.providers)
         if (p.isCustom) p.id,
     };
-    final recentPairs = <(String provider, String model)>[];
+    final recentPairs = <(String, String)>[];
     for (final entry in _catalog.recentModels.entries) {
-      if (noHistoryIds.contains(entry.key)) {
-        continue;
-      }
+      if (noHistoryIds.contains(entry.key)) continue;
       if (effectiveProvider.isNotEmpty && entry.key != effectiveProvider) {
         continue;
       }
@@ -688,7 +902,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     if (trimmed.isNotEmpty) {
       var prov = effectiveProvider.isNotEmpty
           ? effectiveProvider
-          : widget.activeProvider;
+          : (_sessionProvider ?? widget.activeProvider);
       var mod = trimmed;
       final slash = trimmed.indexOf('/');
       if (slash > 0) {
@@ -715,36 +929,48 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
         : (efforts.contains('medium') ? 'medium' : efforts.first);
     final probeTarget = effectiveProvider.isNotEmpty
         ? effectiveProvider
-        : (widget.activeProvider ?? '');
+        : (_sessionProvider ?? '');
     final showProbe = probeTarget.isNotEmpty && _canProbe(probeTarget);
     final showLlamaControls =
         (effectiveProvider == 'llama-cpp' ||
-            (effectiveProvider.isEmpty && widget.activeProvider == 'llama-cpp')) &&
+            (effectiveProvider.isEmpty && _sessionProvider == 'llama-cpp')) &&
         widget.loadLlamaServerStatus != null;
     final showMlxControls =
         (effectiveProvider == 'mlx' ||
-            (effectiveProvider.isEmpty && widget.activeProvider == 'mlx')) &&
+            (effectiveProvider.isEmpty && _sessionProvider == 'mlx')) &&
         widget.loadMlxServerStatus != null;
-    final activeCatalogCtx =
-        (widget.activeProvider != null && widget.activeModel != null)
+    final activeCtx = (_sessionProvider != null && _sessionModel != null)
         ? _catalog.models
               .where(
-                (m) =>
-                    m.provider == widget.activeProvider &&
-                    m.id == widget.activeModel,
+                (m) => m.provider == _sessionProvider && m.id == _sessionModel,
               )
               .map((m) => m.contextWindowTokens)
               .firstOrNull
         : null;
-    final clampedHighlight = filtered.isEmpty
-        ? 0
-        : _highlightedIndex.clamp(0, filtered.length - 1);
+    final int? clampedHighlight =
+        (filtered.isEmpty || _highlightedIndex == null)
+        ? null
+        : _highlightedIndex!.clamp(0, filtered.length - 1);
+
+    String? ollamaId;
+    for (final p in _catalog.providers) {
+      if (_isOllamaProvider(p.id) && p.configured) {
+        ollamaId = p.id;
+        break;
+      }
+    }
+    ollamaId ??= _catalog.providers.any((p) => p.id == 'ollama')
+        ? 'ollama'
+        : null;
 
     return DialogShell(
       title: 'Model & Sampling',
+      subtitle: (_sessionProvider != null && _sessionModel != null)
+          ? 'Current: ${providerLabels[_sessionProvider] ?? _sessionProvider} / $_sessionModel'
+          : 'Select a model or load a local model from Hugging Face.',
       icon: Icons.auto_awesome_outlined,
-      maxWidth: 720,
-      maxHeight: 720,
+      maxWidth: 980,
+      maxHeight: 760,
       footer: Row(
         children: [
           OutlinedButton.icon(
@@ -752,7 +978,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
             onPressed: () async {
               final targetProvider = _selectedProvider.isNotEmpty
                   ? _selectedProvider
-                  : widget.activeProvider;
+                  : (_sessionProvider ?? widget.activeProvider);
               await widget.onOpenProviders(targetProvider);
               if (mounted) await _load();
             },
@@ -765,7 +991,10 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
               key: const Key('model-picker-open-hf-button'),
               onPressed: () async {
                 await widget.onOpenHfModels!();
-                if (mounted) await _load();
+                if (!mounted) return;
+                await _load();
+                await _refreshHfModels();
+                await _refreshLlamaPresets();
               },
               icon: const Icon(Icons.downloading_outlined, size: 14),
               label: const Text('Hugging Face…'),
@@ -778,751 +1007,125 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
           ),
         ],
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final available = constraints.maxHeight;
-            final minListHeight = available >= 320
-                ? 152.0
-                : (available * 0.4).floorToDouble();
-            final maxHeaderHeight =
-                (available - minListHeight - AppSpacing.sm)
-                    .clamp(0.0, available)
-                    .floorToDouble();
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: maxHeaderHeight),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colors.card,
-                            borderRadius: AppRadii.radiusLg,
-                            border: Border.all(color: colors.border),
-                          ),
-                          child: Wrap(
-                            spacing: 12,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    'Effort',
-                                    style: AppTypography.controlLabel(
-                                      colors.mutedForeground,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  SegmentedControl<String>(
-                                    value: activeEffort,
-                                    onChanged: _applyEffort,
-                                    options: [
-                                      for (final eff in efforts)
-                                        SegmentOption<String>(
-                                          value: eff,
-                                          label: eff,
-                                        ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.center,
-                                children: [
-                                  Text(
-                                    'Temp',
-                                    style: AppTypography.controlLabel(
-                                      colors.mutedForeground,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  SizedBox(
-                                    width: 68,
-                                    height: AppControlSize.compact,
-                                    child: TextField(
-                                      controller: _tempCtrl,
-                                      textAlignVertical:
-                                          TextAlignVertical.center,
-                                      onSubmitted: (_) => _applyTemp(),
-                                      style: AppTypography.monoStyle(
-                                        13.5,
-                                        color: colors.foreground,
-                                      ),
-                                      decoration: const InputDecoration(
-                                        hintText: 'auto',
-                                        constraints: BoxConstraints.tightFor(
-                                          height: AppControlSize.compact,
-                                        ),
-                                        contentPadding: EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 4,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  OutlinedButton(
-                                    style: AppButtonStyles.compactOutlined(
-                                      context,
-                                    ),
-                                    onPressed: _applyTemp,
-                                    child: const Text('Apply'),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (widget.onChangeContextWindow != null &&
-                            widget.activeProvider != null &&
-                            widget.activeModel != null) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Row(
-                            children: [
-                              Text(
-                                'Max context (tokens)',
-                                style: AppTypography.controlLabel(
-                                  colors.mutedForeground,
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              SizedBox(
-                                width: 140,
-                                child: TextField(
-                                  controller: _ctxCtrl,
-                                  onChanged: (_) => setState(() {}),
-                                  onSubmitted: (_) => _applyContext(),
-                                  style: AppTypography.monoStyle(
-                                    13.5,
-                                    color: colors.foreground,
-                                  ),
-                                  decoration: InputDecoration(
-                                    hintText: activeCatalogCtx != null
-                                        ? 'probed $activeCatalogCtx'
-                                        : 'catalog default',
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              OutlinedButton(
-                                style: AppButtonStyles.fieldOutlined(
-                                  context,
-                                ),
-                                onPressed: _applyContext,
-                                child: const Text('Apply'),
-                              ),
-                              if (formatContextWindowHint(_ctxCtrl.text) !=
-                                  null) ...[
-                                const SizedBox(width: 8),
-                                Flexible(
-                                  child: Text(
-                                    formatContextWindowHint(_ctxCtrl.text)!,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .bodySmall,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ],
-                        const SizedBox(height: AppSpacing.sm),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Focus(
-                                onKeyEvent: (node, event) =>
-                                    _handleSearchKeyEvent(
-                                      node,
-                                      event,
-                                      filtered,
-                                      customChoice,
-                                    ),
-                                child: SearchField(
-                                  fieldKey: const Key('model-picker-search'),
-                                  controller: _searchCtrl,
-                                  autofocus: true,
-                                  hintText: 'Filter models or providers\u2026',
-                                  onChanged: (_) =>
-                                      setState(() => _highlightedIndex = 0),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: AppSpacing.sm),
-                            SizedBox(
-                              width: 170,
-                              child: Select<String>(
-                                dropdownKey: const Key(
-                                  'model-picker-provider-filter',
-                                ),
-                                value: effectiveProvider,
-                                options: [
-                                  const SelectOption<String>(
-                                    value: '',
-                                    label: 'All providers',
-                                  ),
-                                  for (final p in sortedProviders)
-                                    SelectOption<String>(
-                                      value: p.id,
-                                      label: p.displayName.isNotEmpty
-                                          ? p.displayName
-                                          : p.id,
-                                      leading: Container(
-                                        width: 6,
-                                        height: 6,
-                                        decoration: BoxDecoration(
-                                          color: p.configured
-                                              ? colors.success
-                                              : colors.mutedForeground
-                                                    .withValues(alpha: 0.35),
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (next) {
-                                  final target = next ?? '';
-                                  setState(() {
-                                    _selectedProvider = target;
-                                    _highlightedIndex = 0;
-                                    _probeMessage = null;
-                                  });
-                                  if (target.isNotEmpty && _canProbe(target)) {
-                                    unawaited(_probeProvider(target));
-                                  }
-                                  if (target == 'llama-cpp') {
-                                    unawaited(_refreshLlamaStatus());
-                                  }
-                                  if (target == 'mlx') {
-                                    unawaited(_refreshMlxStatus());
-                                  }
-                                },
-                              ),
-                            ),
-                            if (showProbe) ...[
-                              const SizedBox(width: AppSpacing.sm),
-                              OutlinedButton.icon(
-                                key: const Key('model-picker-probe-button'),
-                                style: AppButtonStyles.fieldOutlined(
-                                  context,
-                                ),
-                                onPressed: _probing
-                                    ? null
-                                    : () => unawaited(
-                                        _probeProvider(probeTarget),
-                                      ),
-                                icon: _probing
-                                    ? const SizedBox(
-                                        width: 12,
-                                        height: 12,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 1.5,
-                                        ),
-                                      )
-                                    : const Icon(Icons.radar, size: 14),
-                                label: const Text('Probe'),
-                              ),
-                            ],
-                          ],
-                        ),
-                        if (_probeMessage != null) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            _probeMessage!,
-                            style: TextStyle(
-                              fontSize: 13.0,
-                              color: colors.mutedForeground,
-                            ),
-                          ),
-                        ],
-                        if (showLlamaControls) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          LlamaServerControlsCard(
-                            status: _llamaStatus,
-                            busy: _serverBusy,
-                            onRefresh: () => unawaited(_refreshLlamaStatus()),
-                            onStart: widget.onStartLlamaServer != null
-                                ? () => unawaited(_startLlamaServer())
-                                : null,
-                            onStop: widget.onStopLlamaServer != null
-                                ? () => unawaited(_stopLlamaServer())
-                                : null,
-                            onOpenConfig: widget.loadLlamaServerConfig != null
-                                ? _openLlamaConfig
-                                : null,
-                            onCleanCache: widget.onCleanLlamaServerCache,
-                            onOpenHfModels: widget.onOpenHfModels != null
-                                ? () async {
-                                    await widget.onOpenHfModels!();
-                                    if (mounted) await _load();
-                                  }
-                                : null,
-                          ),
-                        ],
-                        if (showMlxControls) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          MlxServerControlsCard(
-                            status: _mlxStatus,
-                            busy: _serverBusy,
-                            onRefresh: () => unawaited(_refreshMlxStatus()),
-                            onStart: widget.onStartMlxServer != null
-                                ? _startMlxServer
-                                : null,
-                            onStop: widget.onStopMlxServer != null
-                                ? () => unawaited(_stopMlxServer())
-                                : null,
-                            onOpenHfModels: widget.onOpenHfModels != null
-                                ? () async {
-                                    await widget.onOpenHfModels!();
-                                    if (mounted) await _load();
-                                  }
-                                : null,
-                          ),
-                        ],
-                        if (_hfLibrary.models.isNotEmpty &&
-                            (effectiveProvider.isNotEmpty
-                                ? (_isOllamaProvider(effectiveProvider) ||
-                                      _catalog.providers.any(
-                                        (p) =>
-                                            p.id == effectiveProvider &&
-                                            p.isCustom,
-                                      ))
-                                : (widget.activeProvider != null &&
-                                      _isOllamaProvider(
-                                        widget.activeProvider!,
-                                      )))) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Container(
-                            key: const Key('model-picker-hf-discovery'),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.card,
-                              borderRadius: AppRadii.radiusMd,
-                              border: Border.all(color: colors.border),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                Text(
-                                  'Hugging Face models (${_hfLibrary.models.length})',
-                                  style: AppTypography.controlLabel(
-                                    colors.mutedForeground,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    for (final m in _hfLibrary.models)
-                                      ActionChip(
-                                        key: Key(
-                                          'model-picker-hf-chip-${m.id}',
-                                        ),
-                                        label: Text(
-                                          _isOllamaProvider(
-                                                effectiveProvider.isNotEmpty
-                                                    ? effectiveProvider
-                                                    : (widget.activeProvider ??
-                                                          ''),
-                                              )
-                                              ? m.ollamaRef
-                                              : m.id,
-                                          style: AppTypography.monoStyle(12.0),
-                                        ),
-                                        onPressed: () {
-                                          final targetProv =
-                                              effectiveProvider.isNotEmpty
-                                              ? effectiveProvider
-                                              : (widget.activeProvider ?? '');
-                                          final targetModel =
-                                              _isOllamaProvider(targetProv)
-                                              ? m.ollamaRef
-                                              : m.id;
-                                          unawaited(
-                                            _selectModel(
-                                              targetProv,
-                                              targetModel,
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        if (customChoice != null) ...[
-                          const SizedBox(height: AppSpacing.sm),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.secondary,
-                              borderRadius: AppRadii.radiusMd,
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    'Use ${customChoice.$1}/${customChoice.$2}',
-                                    style: AppTypography.monoStyle(
-                                      13.5,
-                                      color: colors.foreground,
-                                    ),
-                                  ),
-                                ),
-                                FilledButton(
-                                  style: AppButtonStyles.compactFilled(
-                                    context,
-                                  ),
-                                  onPressed: () => _selectModel(
-                                    customChoice!.$1,
-                                    customChoice.$2,
-                                  ),
-                                  child: const Text('Use model'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                        if (recentPairs.isNotEmpty && q.isEmpty) ...[
-                          const SizedBox(height: AppSpacing.md),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Text(
-                              'RECENT',
-                              style: AppTypography.sectionLabelStyle(
-                                colors.mutedForeground,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 76),
-                            child: SingleChildScrollView(
-                              child: Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: [
-                                  for (final pair in recentPairs)
-                                    Container(
-                                      height: AppControlSize.compact,
-                                      decoration: BoxDecoration(
-                                        color: colors.secondary,
-                                        borderRadius: AppRadii.radiusMd,
-                                        border: Border.all(
-                                          color: colors.hairline,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          TapSurface(
-                                            borderRadius: AppRadii.radiusMd,
-                                            onTap: () =>
-                                                _selectModel(pair.$1, pair.$2),
-                                            child: Padding(
-                                              padding: EdgeInsets.only(
-                                                left: 10,
-                                                right:
-                                                    widget.onForgetModel == null
-                                                    ? 10
-                                                    : 4,
-                                              ),
-                                              child: Text(
-                                                '${pair.$1}/${pair.$2}',
-                                                style:
-                                                    AppTypography.monoStyle(
-                                                      13.0,
-                                                      color: colors.foreground,
-                                                    ),
-                                              ),
-                                            ),
-                                          ),
-                                          if (widget.onForgetModel != null)
-                                            TapSurface(
-                                              borderRadius:
-                                                  AppRadii.radiusMd,
-                                              onTap: () async {
-                                                await widget.onForgetModel!(
-                                                  pair.$1,
-                                                  pair.$2,
-                                                );
-                                                if (!mounted) return;
-                                                await _load();
-                                              },
-                                              child: Padding(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                      horizontal: 6,
-                                                    ),
-                                                child: Icon(
-                                                  Icons.close,
-                                                  size: 12,
-                                                  color: colors.mutedForeground,
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                        if (_error != null) ...[
-                          const SizedBox(height: 6),
-                          AppBanner(
-                            tone: AppTone.destructive,
-                            message: _error!,
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Expanded(
-                  child: _loading
-                      ? const Center(child: CircularProgressIndicator())
-                      : filtered.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                effectiveProvider == 'llama-cpp' &&
-                                        q.isEmpty &&
-                                        widget.loadLlamaServerConfig != null
-                                    ? 'No models configured in models.ini.'
-                                    : 'No matching models.',
-                                style: Theme.of(context).textTheme.bodySmall,
-                              ),
-                              if (effectiveProvider == 'llama-cpp' &&
-                                  q.isEmpty &&
-                                  widget.loadLlamaServerConfig != null) ...[
-                                const SizedBox(height: AppSpacing.sm),
-                                OutlinedButton.icon(
-                                  key: const Key(
-                                    'model-picker-open-llama-config',
-                                  ),
-                                  onPressed: _openLlamaConfig,
-                                  icon: const Icon(Icons.tune, size: 14),
-                                  label: const Text('Configure models.ini'),
-                                ),
-                              ],
-                            ],
-                          ),
-                        )
-                      : ListView.separated(
-                      controller: _listScrollCtrl,
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 2),
-                      itemBuilder: (context, index) {
-                        final m = filtered[index];
-                        final active =
-                            widget.activeProvider == m.provider &&
-                            widget.activeModel == m.id;
-                        final highlighted = index == clampedHighlight;
-                        final conf = configuredMap[m.provider] == true;
-                        return TapSurface(
-                          key: Key('model-row-${m.provider}/${m.id}'),
-                          borderRadius: AppRadii.radiusMd,
-                          selected: highlighted,
-                          selectedColor: colors.sidebarAccent,
-                          color: active
-                              ? colors.sidebarAccent.withValues(alpha: 0.6)
-                              : null,
-                          onHoverChanged: (hovering) {
-                            if (hovering && _highlightedIndex != index) {
-                              setState(() => _highlightedIndex = index);
-                            }
-                          },
-                          onTap: () => _selectModel(m.provider, m.id),
-                          child: Container(
-                              decoration: BoxDecoration(
-                                borderRadius: AppRadii.radiusMd,
-                                border: highlighted
-                                    ? Border.all(color: colors.border)
-                                    : null,
-                              ),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                m.id,
-                                                overflow: TextOverflow.ellipsis,
-                                                style:
-                                                    AppTypography.monoStyle(
-                                                      13.5,
-                                                      color: colors.foreground,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                    ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            if (conf) ...[
-                                              Container(
-                                                width: 5,
-                                                height: 5,
-                                                decoration: BoxDecoration(
-                                                  color: colors.success,
-                                                  shape: BoxShape.circle,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 4),
-                                            ],
-                                            Text(
-                                              m.provider,
-                                              style: TextStyle(
-                                                fontSize: 13.5,
-                                                color: colors.mutedForeground,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        if (m.displayName != m.id)
-                                          Text(
-                                            m.displayName,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.bodySmall,
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (m.loadState != null &&
-                                      m.loadState!.isNotEmpty) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: m.loadState == 'loaded'
-                                            ? colors.success.withValues(alpha: 0.14)
-                                            : colors.secondary,
-                                        borderRadius: AppRadii.radiusSm,
-                                      ),
-                                      child: Text(
-                                        m.loadState!,
-                                        style: AppTypography.monoStyle(
-                                          12.5,
-                                          color: m.loadState == 'loaded'
-                                              ? colors.success
-                                              : colors.mutedForeground,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  if (m.supportsReasoning)
-                                    Tooltip(
-                                      message: 'Reasoning',
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(left: 6),
-                                        child: Icon(
-                                          Icons.memory,
-                                          size: 13,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                    ),
-                                  if (m.supportsVision)
-                                    Tooltip(
-                                      message: 'Vision',
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(left: 6),
-                                        child: Icon(
-                                          Icons.visibility_outlined,
-                                          size: 13,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                    ),
-                                  if (m.supportsTools)
-                                    Tooltip(
-                                      message: 'Tools',
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(left: 6),
-                                        child: Icon(
-                                          Icons.build_outlined,
-                                          size: 13,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                    ),
-                                  if (m.contextWindowTokens != null) ...[
-                                    const SizedBox(width: 8),
-                                    SizedBox(
-                                      width: 46,
-                                      child: Text(
-                                        '${(m.contextWindowTokens! / 1000).round()}k',
-                                        textAlign: TextAlign.right,
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: colors.mutedForeground,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  const SizedBox(width: 6),
-                                  SizedBox(
-                                    width: 16,
-                                    child: active
-                                        ? Icon(
-                                            Icons.check,
-                                            size: 14,
-                                            color: colors.foreground,
-                                          )
-                                        : null,
-                                  ),
-                                ],
-                              ),
-                            ),
-                        );
-                      },
-                    ),
-                ),
-              ],
-            );
-          },
+      child: buildModelPickerContent(
+        context,
+        loading: _loading,
+        busy: _busy,
+        error: _error,
+        localNotice: _localNotice,
+        onDismissNotice: () => setState(() {
+          _error = null;
+          _localNotice = null;
+        }),
+        catalog: _catalog,
+        sortedProviders: sortedProviders,
+        providerLabels: providerLabels,
+        selectedProvider: effectiveProvider,
+        onSelectProvider: (target) {
+          setState(() {
+            _selectedProvider = target;
+            _highlightedIndex = null;
+            _probeMessage = null;
+            _localNotice = null;
+          });
+          if (target.isNotEmpty && _canProbe(target)) {
+            unawaited(_probeProvider(target));
+          }
+          if (target == 'llama-cpp') {
+            unawaited(_refreshLlamaStatus());
+            unawaited(_refreshLlamaPresets());
+          }
+          if (target == 'mlx') unawaited(_refreshMlxStatus());
+        },
+        hfLibraryView: _hfLibraryView,
+        onHfLibraryViewChanged: (show) {
+          setState(() => _hfLibraryView = show);
+          if (show) {
+            unawaited(_refreshHfModels());
+            unawaited(_refreshLlamaPresets());
+          }
+        },
+        activeProvider: _sessionProvider ?? widget.activeProvider,
+        activeModel: _sessionModel ?? widget.activeModel,
+        searchController: _searchCtrl,
+        onSearchChanged: (_) => setState(() => _highlightedIndex = null),
+        onSearchKeyEvent: (event) =>
+            _handleSearchKeyEvent(null, event, filtered, customChoice),
+        filtered: filtered,
+        listScrollController: _listScrollCtrl,
+        highlightedIndex: clampedHighlight,
+        onHighlightChanged: (index) =>
+            setState(() => _highlightedIndex = index),
+        recentPairs: recentPairs,
+        customChoice: customChoice,
+        onSelectModel: _selectModel,
+        onForgetModel: widget.onForgetModel != null ? _forgetModel : null,
+        canProbeTarget: showProbe,
+        probing: _probing,
+        probeMessage: _probeMessage,
+        onProbe: () => unawaited(_probeProvider(probeTarget)),
+        showLlamaControls: showLlamaControls,
+        showMlxControls: showMlxControls,
+        server: ModelPickerServerCallbacks(
+          serverBusy: _serverBusy,
+          onStartLlama: () => unawaited(_startLlamaServer()),
+          onStopLlama: () => unawaited(_stopLlamaServer()),
+          onRestartLlama: () => unawaited(_restartLlamaServer()),
+          onRefreshLlama: () => unawaited(_refreshLlamaStatus()),
+          onOpenLlamaConfig: widget.loadLlamaServerConfig != null
+              ? _openLlamaConfig
+              : null,
+          onStartMlx: widget.onStartMlxServer != null ? _startMlxServer : null,
+          onStopMlx: widget.onStopMlxServer != null
+              ? () => unawaited(_stopMlxServer())
+              : null,
+          onRestartMlx: () => unawaited(_restartMlxServer()),
+          onRefreshMlx: () => unawaited(_refreshMlxStatus()),
+          showLocalServerDetails: _showLocalServerDetails,
+          onToggleLocalServerDetails: () => setState(
+            () => _showLocalServerDetails = !_showLocalServerDetails,
+          ),
+          llamaStatus: _llamaStatus,
+          mlxStatus: _mlxStatus,
+        ),
+        hfModels: _hfLibrary.models,
+        hfActionBusy: _hfActionBusy,
+        llamaPresetIds: _llamaPresetIds,
+        ollamaProviderId: ollamaId,
+        onUseHfModel: _useHfModel,
+        onOpenHfModels: widget.onOpenHfModels != null
+            ? () async {
+                await widget.onOpenHfModels!();
+                if (!mounted) return;
+                await _load();
+                await _refreshHfModels();
+                await _refreshLlamaPresets();
+              }
+            : null,
+        onAddProvider: () async {
+          await widget.onOpenProviders(
+            _selectedProvider.isNotEmpty ? _selectedProvider : null,
+          );
+          if (mounted) await _load();
+        },
+        sampling: ModelPickerSamplingProps(
+          showSampling: _showSampling,
+          onToggleSampling: () =>
+              setState(() => _showSampling = !_showSampling),
+          efforts: efforts,
+          activeEffort: activeEffort,
+          onEffortChanged: (e) => unawaited(_applyEffort(e)),
+          tempController: _tempCtrl,
+          onApplyTemp: () => unawaited(_applyTemp()),
+          showContextField:
+              widget.onChangeContextWindow != null &&
+              (_sessionProvider != null) &&
+              (_sessionModel != null),
+          contextController: _ctxCtrl,
+          contextHint: activeCtx != null
+              ? 'Model default (${formatTokenCount(activeCtx)})'
+              : 'Model default',
+          onApplyContext: () => unawaited(_applyContext()),
         ),
       ),
     );

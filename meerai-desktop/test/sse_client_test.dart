@@ -26,7 +26,10 @@ void main() {
       attempt++;
       seenLastEventIds.add(req.headers.value('last-event-id'));
       req.response.statusCode = 200;
-      req.response.headers.set(HttpHeaders.contentTypeHeader, 'text/event-stream');
+      req.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'text/event-stream',
+      );
       req.response.bufferOutput = false;
       if (attempt == 1) {
         req.response.write('id: 1\ndata: first line\ndata: second line\n\n');

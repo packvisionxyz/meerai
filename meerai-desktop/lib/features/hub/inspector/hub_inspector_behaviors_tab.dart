@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/protocol_models.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/provider_model_controls.dart';
 import '../../../ui/widgets/app_icons.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/select.dart';
+import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
 import '../hub_controller.dart';
+import '../hub_dialogs.dart';
 import '../hub_inline_cards.dart';
 import '../hub_settings_sections.dart';
 
@@ -33,6 +36,8 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
   final _maxCostCtrl = TextEditingController();
   final _maxConcCtrl = TextEditingController();
   final _deadlineCtrl = TextEditingController();
+  String? _selectedTarget;
+  String? _lastHostAgentId;
   String? _provider;
   String? _model;
   String? _effort;
@@ -40,11 +45,11 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
   String _toolProfile = 'full';
   String _isolation = 'shared_lock';
   String _notifyMode = 'always';
-  String? _syncedAgentId;
+  String? _syncedTarget;
   String? _syncedSnapshot;
   bool _dirty = false;
   bool _saving = false;
-  bool _advancedExpanded = false;
+  bool _limitsExpanded = false;
 
   @override
   void dispose() {
@@ -56,16 +61,69 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
     super.dispose();
   }
 
-  String _snapshotOf(HubAgent a) =>
-      '${a.id}|${a.instructions}|${a.provider}|${a.model}|${a.effort}|${a.temperature}|${a.approvalMode}|${a.toolProfile}|${a.workspaceIsolation}|${a.notifyManager}|${a.maxCostUsd}|${a.maxConcurrency}|${a.runDeadlineSecs}';
+  String get _effectiveTarget => _selectedTarget ?? widget.agent.id;
 
-  void _syncFromAgent() {
-    final agent = widget.agent;
-    final snap = _snapshotOf(agent);
-    if (_syncedAgentId == agent.id && (_dirty || _syncedSnapshot == snap)) {
+  bool get _isRoleTarget => _effectiveTarget.startsWith('role:');
+
+  String? get _roleId => _isRoleTarget ? _effectiveTarget.substring(5) : null;
+
+  HubAgent? _findAgent(String id) {
+    if (widget.agent.id == id) return widget.agent;
+    for (final a in widget.controller.agents) {
+      if (a.id == id) return a;
+    }
+    return widget.agent;
+  }
+
+  WorkerTypeSummary? _findRole(String id) {
+    for (final r in widget.controller.workerTypes) {
+      if (r.id == id) return r;
+    }
+    return null;
+  }
+
+  String _agentSnapshot(HubAgent a) =>
+      'agent:${a.id}|${a.instructions}|${a.provider}|${a.model}|${a.effort}|${a.temperature}|${a.approvalMode}|${a.toolProfile}|${a.workspaceIsolation}|${a.notifyManager}|${a.maxCostUsd}|${a.maxConcurrency}|${a.runDeadlineSecs}';
+
+  String _roleSnapshot(WorkerTypeSummary r) =>
+      'role:${r.id}|${r.instructions}|${r.provider}|${r.model}|${r.effort}|${r.temperature}|${r.approvalMode}|${r.toolProfile}|${r.workspaceIsolation}|${r.notifyManager}';
+
+  void _syncSelection() {
+    if (_lastHostAgentId != widget.agent.id) {
+      _lastHostAgentId = widget.agent.id;
+      if (_selectedTarget == null || !_selectedTarget!.startsWith('role:')) {
+        _selectedTarget = widget.agent.id;
+      }
+    }
+    final target = _effectiveTarget;
+    if (_isRoleTarget) {
+      final role = _findRole(_roleId!);
+      if (role == null) return;
+      final snap = _roleSnapshot(role);
+      if (_syncedTarget == target && (_dirty || _syncedSnapshot == snap)) {
+        return;
+      }
+      _syncedTarget = target;
+      _syncedSnapshot = snap;
+      _dirty = false;
+      _instructionsCtrl.text = role.instructions;
+      _tempCtrl.text = role.temperature?.toString() ?? '';
+      _provider = role.provider;
+      _model = role.model;
+      _effort = role.effort;
+      _approvalMode = role.approvalMode;
+      _toolProfile = role.toolProfile;
+      _isolation = role.workspaceIsolation;
+      _notifyMode = role.notifyManager;
       return;
     }
-    _syncedAgentId = agent.id;
+    final agent = _findAgent(target);
+    if (agent == null) return;
+    final snap = _agentSnapshot(agent);
+    if (_syncedTarget == target && (_dirty || _syncedSnapshot == snap)) {
+      return;
+    }
+    _syncedTarget = target;
     _syncedSnapshot = snap;
     _dirty = false;
     _instructionsCtrl.text = agent.instructions ?? '';
@@ -82,18 +140,21 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
     _notifyMode = agent.notifyManager;
   }
 
-  Future<void> _save() async {
-    if (_saving || widget.agent.isTerminated) return;
-    final rawTemp = _tempCtrl.text.trim();
-    double? temperature;
-    if (rawTemp.isNotEmpty) {
-      final parsed = double.tryParse(rawTemp);
-      if (parsed == null || !parsed.isFinite || parsed < 0 || parsed > 2) {
-        widget.controller.showError('Temperature must be a number from 0 to 2.');
-        return;
-      }
-      temperature = parsed;
+  double? _parseTemp() {
+    final raw = _tempCtrl.text.trim();
+    if (raw.isEmpty) return null;
+    final parsed = double.tryParse(raw);
+    if (parsed == null || !parsed.isFinite || parsed < 0 || parsed > 2) {
+      widget.controller.showError('Temperature must be a number from 0 to 2.');
+      return double.nan;
     }
+    return parsed;
+  }
+
+  Future<void> _saveAgent(HubAgent agent) async {
+    if (_saving || agent.isTerminated) return;
+    final temperature = _parseTemp();
+    if (temperature != null && temperature.isNaN) return;
     final rawCost = _maxCostCtrl.text.trim();
     double? maxCostUsd;
     if (rawCost.isNotEmpty) {
@@ -113,13 +174,15 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
     final rawDeadline = _deadlineCtrl.text.trim();
     final deadlineSecs = rawDeadline.isEmpty ? null : int.tryParse(rawDeadline);
     if (rawDeadline.isNotEmpty && (deadlineSecs == null || deadlineSecs < 1)) {
-      widget.controller.showError('Deadline must be a positive number of seconds.');
+      widget.controller.showError(
+        'Deadline must be a positive number of seconds.',
+      );
       return;
     }
     setState(() => _saving = true);
     try {
       final ok = await widget.controller.updateAgentBehavior(
-        widget.agent.id,
+        agent.id,
         instructions: _instructionsCtrl.text,
         updateInstructions: true,
         provider: _provider,
@@ -130,10 +193,10 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
         updateEffort: true,
         temperature: temperature,
         updateTemperature: true,
-        approvalMode: widget.agent.isOrchestrator ? null : _approvalMode,
-        toolProfile: widget.agent.isOrchestrator ? null : _toolProfile,
-        workspaceIsolation: widget.agent.isOrchestrator ? null : _isolation,
-        notifyManager: widget.agent.isOrchestrator ? null : _notifyMode,
+        approvalMode: agent.isOrchestrator ? null : _approvalMode,
+        toolProfile: agent.isOrchestrator ? null : _toolProfile,
+        workspaceIsolation: agent.isOrchestrator ? null : _isolation,
+        notifyManager: agent.isOrchestrator ? null : _notifyMode,
         maxCostUsd: maxCostUsd,
         updateMaxCostUsd: true,
         maxConcurrency: maxConc,
@@ -147,17 +210,79 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
     }
   }
 
-  Future<void> _saveAsRoleDefault() async {
+  Future<void> _saveRole(WorkerTypeSummary role) async {
     if (_saving) return;
-    final targetType = widget.agent.isOrchestrator
+    final temperature = _parseTemp();
+    if (temperature != null && temperature.isNaN) return;
+    setState(() => _saving = true);
+    try {
+      final ok = await widget.controller.saveWorkerTypePrompt(
+        role.id,
+        _instructionsCtrl.text,
+        updateConfig: true,
+        provider: _provider,
+        model: _model,
+        effort: _effort,
+        temperature: temperature,
+        toolProfile: _toolProfile,
+        approvalMode: _approvalMode,
+        workspaceIsolation: _isolation,
+        notifyManager: _notifyMode,
+      );
+      if (ok) _dirty = false;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _resetRole(WorkerTypeSummary role) async {
+    if (_saving) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Reset ${role.title} defaults?',
+      message:
+          'Restore default permissions, model, and instructions for ${role.title}?',
+      confirmLabel: 'Reset defaults',
+    );
+    if (!confirmed || !mounted) return;
+    setState(() => _saving = true);
+    try {
+      final ok = await widget.controller.saveWorkerTypePrompt(
+        role.id,
+        null,
+        resetConfig: true,
+      );
+      if (ok) {
+        _dirty = false;
+        _syncedTarget = null;
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _saveAsRoleDefault(HubAgent agent) async {
+    if (_saving) return;
+    final targetType = agent.isOrchestrator
         ? 'orchestrator'
-        : (widget.agent.workerType ?? '');
+        : (agent.workerType ?? '');
     if (targetType.isEmpty) return;
+    final temperature = _parseTemp();
+    if (temperature != null && temperature.isNaN) return;
     setState(() => _saving = true);
     try {
       await widget.controller.saveWorkerTypePrompt(
         targetType,
         _instructionsCtrl.text,
+        updateConfig: !agent.isOrchestrator,
+        provider: agent.isOrchestrator ? null : _provider,
+        model: agent.isOrchestrator ? null : _model,
+        effort: agent.isOrchestrator ? null : _effort,
+        temperature: agent.isOrchestrator ? null : temperature,
+        toolProfile: agent.isOrchestrator ? null : _toolProfile,
+        approvalMode: agent.isOrchestrator ? null : _approvalMode,
+        workspaceIsolation: agent.isOrchestrator ? null : _isolation,
+        notifyManager: agent.isOrchestrator ? null : _notifyMode,
       );
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -166,9 +291,8 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
 
   @override
   Widget build(BuildContext context) {
-    _syncFromAgent();
-    final agent = widget.agent;
-    final readOnly = agent.isTerminated;
+    _syncSelection();
+    final colors = AppColors.of(context);
     final providers =
         widget.controller.providersCatalog?.providers ??
         const <ProviderSummary>[];
@@ -176,21 +300,130 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
         (widget.controller.providersCatalog?.models ?? const <ModelItem>[])
             .where((m) => _provider == null || m.provider == _provider)
             .toList(growable: false);
-    final roleDefaultTarget = agent.isOrchestrator
-        ? 'orchestrator'
-        : agent.workerType;
+    final wsPath = widget.controller.currentWorkspace?.workspace ?? '';
+    final wsAgents = widget.controller.agents
+        .where((a) => wsPath.isEmpty || a.workspace == wsPath)
+        .toList(growable: false);
+    final roles = widget.controller.workerTypes;
+
+    final targetOptions = <SelectOption<String>>[
+      for (final a in wsAgents)
+        SelectOption<String>(
+          value: a.id,
+          label: a.isOrchestrator
+              ? 'Assistant (Orchestrator)'
+              : '${a.name} · ${friendlyWorkerRole(a.workerType)}',
+          leading: Icon(
+            a.isOrchestrator
+                ? Icons.auto_awesome_outlined
+                : Icons.smart_toy_outlined,
+            size: 13.5,
+            color: colors.mutedForeground,
+          ),
+        ),
+      if (!wsAgents.any((a) => a.id == widget.agent.id))
+        SelectOption<String>(
+          value: widget.agent.id,
+          label: widget.agent.isOrchestrator
+              ? 'Assistant (Orchestrator)'
+              : widget.agent.name,
+        ),
+      for (final r in roles)
+        SelectOption<String>(
+          value: 'role:${r.id}',
+          label: 'Role: ${r.title}',
+          leading: Icon(
+            Icons.badge_outlined,
+            size: 13.5,
+            color: colors.mutedForeground,
+          ),
+        ),
+    ];
+
+    final activeRole = _isRoleTarget ? _findRole(_roleId!) : null;
+    final activeAgent = _isRoleTarget ? null : _findAgent(_effectiveTarget);
+    final readOnly = activeAgent?.isTerminated == true;
+    final showPermissionControls =
+        activeRole != null ||
+        (activeAgent != null && !activeAgent.isOrchestrator);
+    final roleDefaultTarget = activeAgent == null
+        ? null
+        : (activeAgent.isOrchestrator
+              ? 'orchestrator'
+              : activeAgent.workerType);
 
     return ListView(
       padding: const EdgeInsets.all(AppSpacing.md),
       children: [
-        if (!readOnly) ...[
+        Field(
+          label: 'Configure target',
+          child: Select<String>(
+            dropdownKey: const Key('hub-behaviors-target-select'),
+            value: _effectiveTarget,
+            options: targetOptions,
+            onChanged: (next) {
+              if (next == null) return;
+              setState(() {
+                _selectedTarget = next;
+                _dirty = false;
+                _syncedTarget = null;
+              });
+            },
+          ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        if (activeRole != null) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: AppRadii.radiusMd,
+              border: Border.all(color: colors.hairline),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        activeRole.title,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        activeRole.summary,
+                        style: AppTypography.caption(colors.mutedForeground),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+                StatusBadge(
+                  label: activeRole.activeWorkers > 0
+                      ? '${activeRole.activeWorkers} active'
+                      : (activeRole.builtin ? 'Built-in' : 'Custom'),
+                  tone: activeRole.activeWorkers > 0
+                      ? AppTone.info
+                      : AppTone.neutral,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+        ] else if (activeAgent != null && !readOnly) ...[
           Row(
             children: [
-              if (agent.isPaused)
+              if (activeAgent.isPaused)
                 FilledButton.icon(
                   style: AppButtonStyles.compactFilled(context),
                   onPressed: () =>
-                      unawaited(widget.controller.resumeAgent(agent.id)),
+                      unawaited(widget.controller.resumeAgent(activeAgent.id)),
                   icon: const Icon(Icons.play_arrow, size: 15),
                   label: const Text('Resume'),
                 )
@@ -198,23 +431,24 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
                 OutlinedButton.icon(
                   style: AppButtonStyles.compactOutlined(context),
                   onPressed: () =>
-                      unawaited(widget.controller.pauseAgent(agent.id)),
+                      unawaited(widget.controller.pauseAgent(activeAgent.id)),
                   icon: const Icon(Icons.pause, size: 15),
                   label: const Text('Pause'),
                 ),
-              if (!agent.isOrchestrator) ...[
+              if (!activeAgent.isOrchestrator) ...[
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   style: AppButtonStyles.compactDestructive(context),
                   onPressed: () async {
                     final ok = await showConfirmDialog(
                       context,
-                      title: 'Stop helper?',
-                      message: 'Stop "${agent.name}" and end active tasks?',
+                      title: 'Stop worker?',
+                      message:
+                          'Stop "${activeAgent.name}" and end active tasks?',
                       confirmLabel: 'Stop',
                     );
                     if (ok) {
-                      await widget.controller.terminateWorker(agent.id);
+                      await widget.controller.terminateWorker(activeAgent.id);
                     }
                   },
                   icon: const Icon(Icons.stop, size: 15),
@@ -225,27 +459,9 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
           ),
           const SizedBox(height: AppSpacing.md),
         ],
-        Field(
-          label: 'Instructions',
-          child: TextField(
-            key: const Key('inspector-instructions-input'),
-            controller: _instructionsCtrl,
-            onChanged: (_) => _dirty = true,
-            readOnly: readOnly,
-            minLines: 5,
-            maxLines: 10,
-            style: AppTypography.monoStyle(13.0),
-            decoration: const InputDecoration(
-              hintText: 'Inherits workspace/role default instructions.',
-            ),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.md),
         Text(
-          'MODEL',
-          style: AppTypography.sectionLabelStyle(
-            AppColors.of(context).mutedForeground,
-          ),
+          'MODEL & SAMPLING',
+          style: AppTypography.sectionLabelStyle(colors.mutedForeground),
         ),
         const SizedBox(height: AppSpacing.xs),
         Field(
@@ -255,12 +471,18 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
             options: [
               const SelectOption(value: '', label: 'Workspace default'),
               for (final p in providers)
-                SelectOption(value: p.id, label: p.displayName),
+                SelectOption(
+                  value: p.id,
+                  label: p.displayName,
+                  leading: ProviderStatusDot(configured: p.configured),
+                ),
             ],
             onChanged: readOnly
                 ? null
                 : (next) {
-                    final resolved = (next == null || next.isEmpty) ? null : next;
+                    final resolved = (next == null || next.isEmpty)
+                        ? null
+                        : next;
                     setState(() {
                       _dirty = true;
                       _provider = resolved;
@@ -281,38 +503,58 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
             ],
             onChanged: readOnly
                 ? null
-                : (next) => setState(
-                    () => _model = (next == null || next.isEmpty) ? null : next,
-                  ),
+                : (next) => setState(() {
+                    _dirty = true;
+                    _model = (next == null || next.isEmpty) ? null : next;
+                  }),
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        Field(
-          label: 'Effort',
-          child: Select<String>(
-            value: _effort ?? '',
-            options: [
-              const SelectOption(value: '', label: 'Default'),
-              for (final eff in hubEffortOptions)
-                SelectOption(value: eff, label: eff),
-            ],
-            onChanged: readOnly
-                ? null
-                : (next) => setState(
-                    () =>
-                        _effort = (next == null || next.isEmpty) ? null : next,
-                  ),
-          ),
-        ),
-        if (!agent.isOrchestrator) ...[
-          const SizedBox(height: AppSpacing.lg),
-          Text(
-            'AUTONOMY & TOOLS',
-            style: AppTypography.sectionLabelStyle(
-              AppColors.of(context).mutedForeground,
+        Row(
+          children: [
+            Expanded(
+              child: Field(
+                label: 'Effort',
+                child: Select<String>(
+                  value: _effort ?? '',
+                  options: [
+                    const SelectOption(value: '', label: 'Default'),
+                    for (final eff in hubEffortOptions)
+                      SelectOption(value: eff, label: eff),
+                  ],
+                  onChanged: readOnly
+                      ? null
+                      : (next) => setState(() {
+                          _dirty = true;
+                          _effort = (next == null || next.isEmpty)
+                              ? null
+                              : next;
+                        }),
+                ),
+              ),
             ),
-          ),
-          const SizedBox(height: AppSpacing.xs),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Field(
+                label: 'Temperature',
+                child: TextField(
+                  controller: _tempCtrl,
+                  onChanged: (_) => _dirty = true,
+                  readOnly: readOnly,
+                  style: AppTypography.monoStyle(13.0),
+                  decoration: const InputDecoration(hintText: 'Auto (0–2)'),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        Text(
+          'PERMISSIONS & AUTONOMY',
+          style: AppTypography.sectionLabelStyle(colors.mutedForeground),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        if (showPermissionControls) ...[
           Row(
             children: [
               Expanded(
@@ -330,7 +572,10 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
                         ? null
                         : (next) {
                             if (next != null) {
-                              setState(() => _toolProfile = next);
+                              setState(() {
+                                _dirty = true;
+                                _toolProfile = next;
+                              });
                             }
                           },
                   ),
@@ -343,15 +588,18 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
                   child: Select<String>(
                     value: _approvalMode,
                     options: const [
-                      SelectOption(value: 'ask', label: 'ask'),
-                      SelectOption(value: 'auto', label: 'auto'),
-                      SelectOption(value: 'plan', label: 'plan'),
+                      SelectOption(value: 'ask', label: 'Ask'),
+                      SelectOption(value: 'auto', label: 'Auto'),
+                      SelectOption(value: 'plan', label: 'Plan'),
                     ],
                     onChanged: readOnly
                         ? null
                         : (next) {
                             if (next != null) {
-                              setState(() => _approvalMode = next);
+                              setState(() {
+                                _dirty = true;
+                                _approvalMode = next;
+                              });
                             }
                           },
                   ),
@@ -359,136 +607,224 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
               ),
             ],
           ),
-        ],
-        const SizedBox(height: AppSpacing.md),
-        TapSurface(
-          borderRadius: AppRadii.radiusSm,
-          onTap: () => setState(() => _advancedExpanded = !_advancedExpanded),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-            child: Row(
-              children: [
-                ChevronIcon.disclosure(
-                  expanded: _advancedExpanded,
-                  size: 15,
-                  color: AppColors.of(context).mutedForeground,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  'Advanced options',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.of(context).mutedForeground,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        if (_advancedExpanded) ...[
-          const SizedBox(height: AppSpacing.xs),
-          Field(
-            label: 'Temperature',
-            child: TextField(
-              controller: _tempCtrl,
-              onChanged: (_) => _dirty = true,
-              readOnly: readOnly,
-              style: AppTypography.monoStyle(13.0),
-              decoration: const InputDecoration(hintText: 'default'),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Field(
-            label: 'Max cost (USD)',
-            child: TextField(
-              controller: _maxCostCtrl,
-              onChanged: (_) => _dirty = true,
-              readOnly: readOnly,
-              style: AppTypography.monoStyle(13.0),
-              decoration: const InputDecoration(hintText: 'unlimited'),
-            ),
-          ),
           const SizedBox(height: AppSpacing.sm),
           Row(
             children: [
               Expanded(
                 child: Field(
-                  label: 'Concurrency',
-                  child: TextField(
-                    controller: _maxConcCtrl,
-                    onChanged: (_) => _dirty = true,
-                    readOnly: readOnly,
-                    style: AppTypography.monoStyle(13.0),
-                    decoration: const InputDecoration(hintText: 'default'),
+                  label: 'Isolation',
+                  child: Select<String>(
+                    value: _isolation,
+                    options: const [
+                      SelectOption(value: 'shared_lock', label: 'Shared lock'),
+                      SelectOption(
+                        value: 'git_worktree',
+                        label: 'Git worktree',
+                      ),
+                    ],
+                    onChanged: readOnly
+                        ? null
+                        : (next) {
+                            if (next != null) {
+                              setState(() {
+                                _dirty = true;
+                                _isolation = next;
+                              });
+                            }
+                          },
                   ),
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Field(
-                  label: 'Deadline (secs)',
-                  child: TextField(
-                    controller: _deadlineCtrl,
-                    onChanged: (_) => _dirty = true,
-                    readOnly: readOnly,
-                    style: AppTypography.monoStyle(13.0),
-                    decoration: const InputDecoration(hintText: 'none'),
+                  label: 'Notify',
+                  child: Select<String>(
+                    value: _notifyMode,
+                    options: const [
+                      SelectOption(value: 'always', label: 'Always'),
+                      SelectOption(
+                        value: 'on_exception',
+                        label: 'On exception',
+                      ),
+                      SelectOption(value: 'never', label: 'Never'),
+                    ],
+                    onChanged: readOnly
+                        ? null
+                        : (next) {
+                            if (next != null) {
+                              setState(() {
+                                _dirty = true;
+                                _notifyMode = next;
+                              });
+                            }
+                          },
                   ),
                 ),
               ),
             ],
           ),
-          if (!agent.isOrchestrator) ...[
+        ] else if (activeAgent != null) ...[
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: AppRadii.radiusMd,
+              border: Border.all(color: colors.hairline),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    StatusBadge(
+                      label: 'Tools: ${activeAgent.toolProfile}',
+                      tone: AppTone.neutral,
+                    ),
+                    StatusBadge(
+                      label: 'Approval: ${activeAgent.approvalMode}',
+                      tone: AppTone.info,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Workers spawned by Assistant cannot exceed these ceilings.',
+                  style: AppTypography.caption(colors.mutedForeground),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.lg),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Instructions',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                  color: colors.foregroundStrong,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+            if (!readOnly)
+              TextButton.icon(
+                key: const Key('inspector-write-instructions-ai-btn'),
+                style: AppButtonStyles.compactText(context),
+                onPressed: _saving
+                    ? null
+                    : () async {
+                        final roleLabel = activeRole != null
+                            ? activeRole.title
+                            : (activeAgent?.name ?? 'this worker');
+                        final workerRole =
+                            activeRole?.id ??
+                            activeAgent?.workerType ??
+                            (activeAgent?.isOrchestrator == true
+                                ? 'orchestrator'
+                                : activeAgent?.name);
+                        final generated =
+                            await showGenerateWorkerInstructionsDialog(
+                              context,
+                              controller: widget.controller,
+                              roleLabel: roleLabel,
+                              workerRole: workerRole,
+                              existingInstructions: _instructionsCtrl.text,
+                              provider: _provider,
+                              model: _model,
+                            );
+                        if (generated != null && mounted) {
+                          setState(() {
+                            _instructionsCtrl.text = generated;
+                            _dirty = true;
+                          });
+                        }
+                      },
+                icon: const Icon(Icons.auto_fix_high_outlined, size: 14),
+                label: const Text('Write with AI'),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('inspector-instructions-input'),
+          controller: _instructionsCtrl,
+          onChanged: (_) => _dirty = true,
+          readOnly: readOnly,
+          minLines: 5,
+          maxLines: 10,
+          style: AppTypography.monoStyle(13.0),
+          decoration: const InputDecoration(
+            hintText: 'Inherits workspace/role default instructions.',
+          ),
+        ),
+        if (activeAgent != null) ...[
+          const SizedBox(height: AppSpacing.md),
+          TapSurface(
+            borderRadius: AppRadii.radiusSm,
+            onTap: () => setState(() => _limitsExpanded = !_limitsExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+              child: Row(
+                children: [
+                  ChevronIcon.disclosure(
+                    expanded: _limitsExpanded,
+                    size: 15,
+                    color: colors.mutedForeground,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    'Limits & budget',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_limitsExpanded) ...[
+            const SizedBox(height: AppSpacing.xs),
+            Field(
+              label: 'Max cost (USD)',
+              child: TextField(
+                controller: _maxCostCtrl,
+                onChanged: (_) => _dirty = true,
+                readOnly: readOnly,
+                style: AppTypography.monoStyle(13.0),
+                decoration: const InputDecoration(hintText: 'unlimited'),
+              ),
+            ),
             const SizedBox(height: AppSpacing.sm),
             Row(
               children: [
                 Expanded(
                   child: Field(
-                    label: 'Isolation',
-                    child: Select<String>(
-                      value: _isolation,
-                      options: const [
-                        SelectOption(
-                          value: 'shared_lock',
-                          label: 'Shared lock',
-                        ),
-                        SelectOption(
-                          value: 'git_worktree',
-                          label: 'Git worktree',
-                        ),
-                      ],
-                      onChanged: readOnly
-                          ? null
-                          : (next) {
-                              if (next != null) {
-                                setState(() => _isolation = next);
-                              }
-                            },
+                    label: 'Concurrency',
+                    child: TextField(
+                      controller: _maxConcCtrl,
+                      onChanged: (_) => _dirty = true,
+                      readOnly: readOnly,
+                      style: AppTypography.monoStyle(13.0),
+                      decoration: const InputDecoration(hintText: 'default'),
                     ),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
                   child: Field(
-                    label: 'Notify',
-                    child: Select<String>(
-                      value: _notifyMode,
-                      options: const [
-                        SelectOption(value: 'always', label: 'Always'),
-                        SelectOption(
-                          value: 'on_exception',
-                          label: 'On exception',
-                        ),
-                        SelectOption(value: 'never', label: 'Never'),
-                      ],
-                      onChanged: readOnly
-                          ? null
-                          : (next) {
-                              if (next != null) {
-                                setState(() => _notifyMode = next);
-                              }
-                            },
+                    label: 'Deadline (secs)',
+                    child: TextField(
+                      controller: _deadlineCtrl,
+                      onChanged: (_) => _dirty = true,
+                      readOnly: readOnly,
+                      style: AppTypography.monoStyle(13.0),
+                      decoration: const InputDecoration(hintText: 'none'),
                     ),
                   ),
                 ),
@@ -496,38 +832,58 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
             ),
           ],
         ],
-        if (readOnly && !agent.isOrchestrator) ...[
+        if (readOnly && activeAgent != null && !activeAgent.isOrchestrator) ...[
+          const SizedBox(height: AppSpacing.md),
           OutlinedButton.icon(
             style: AppButtonStyles.compactDestructive(context),
             onPressed: () async {
               final ok = await showConfirmDialog(
                 context,
-                title: 'Delete stopped helper?',
-                message: 'Delete "${agent.name}" and its saved sessions?',
+                title: 'Delete stopped worker?',
+                message: 'Delete "${activeAgent.name}" and its saved sessions?',
                 confirmLabel: 'Delete',
               );
               if (ok && mounted) {
-                await widget.controller.deleteAgent(agent.id);
+                await widget.controller.deleteAgent(activeAgent.id);
               }
             },
             icon: const Icon(Icons.delete_outline, size: 15),
-            label: const Text('Delete helper'),
+            label: const Text('Delete worker'),
           ),
-          const SizedBox(height: AppSpacing.md),
         ],
-        if (!readOnly) ...[
+        if (activeRole != null) ...[
           const SizedBox(height: AppSpacing.lg),
           FilledButton(
             key: const Key('inspector-save-behaviors-button'),
-            onPressed: _saving ? null : _save,
+            onPressed: _saving ? null : () => unawaited(_saveRole(activeRole)),
+            child: Text(_saving ? 'Saving…' : 'Save role defaults'),
+          ),
+          if (activeRole.builtin) ...[
+            const SizedBox(height: 8),
+            OutlinedButton(
+              onPressed: _saving
+                  ? null
+                  : () => unawaited(_resetRole(activeRole)),
+              child: const Text('Reset defaults'),
+            ),
+          ],
+        ] else if (!readOnly && activeAgent != null) ...[
+          const SizedBox(height: AppSpacing.lg),
+          FilledButton(
+            key: const Key('inspector-save-behaviors-button'),
+            onPressed: _saving
+                ? null
+                : () => unawaited(_saveAgent(activeAgent)),
             child: Text(_saving ? 'Saving…' : 'Save behaviors'),
           ),
           if (roleDefaultTarget != null && roleDefaultTarget.isNotEmpty) ...[
             const SizedBox(height: 8),
             OutlinedButton(
-              onPressed: _saving ? null : () => unawaited(_saveAsRoleDefault()),
+              onPressed: _saving
+                  ? null
+                  : () => unawaited(_saveAsRoleDefault(activeAgent)),
               child: Text(
-                agent.isOrchestrator
+                activeAgent.isOrchestrator
                     ? 'Save as Assistant default'
                     : 'Save as ${friendlyWorkerRole(roleDefaultTarget)} default',
               ),
@@ -538,4 +894,3 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
     );
   }
 }
-

@@ -1,21 +1,21 @@
-use convert_case::{Case, Casing};
 use darling::FromDeriveInput;
 use quote::quote;
 use syn::DeriveInput;
 
 use super::ToolsetDerive;
+use super::common::{to_pascal_case, to_snake_case};
 
 pub fn tool_derive_impl(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut parsed = ToolsetDerive::from_derive_input(input)?;
     if parsed.toolset.name.is_empty() {
-        parsed.toolset.name = parsed.ident.to_string().to_case(Case::Pascal);
+        parsed.toolset.name = to_pascal_case(&parsed.ident.to_string());
     }
 
     let struct_ident = &parsed.ident;
-    let toolset_name = &parsed.toolset.name.to_case(Case::Snake);
+    let toolset_name = &to_snake_case(&parsed.toolset.name);
 
     let toolset_trait_ident = syn::Ident::new(
-        &format!("{}Invoke", toolset_name.to_case(Case::Pascal)),
+        &format!("{}Invoke", to_pascal_case(toolset_name)),
         proc_macro2::Span::call_site(),
     );
     let toolset_trait = build_toolset_trait(&parsed, &toolset_trait_ident);
@@ -183,7 +183,7 @@ fn build_invoke_fn(derived: &ToolsetDerive) -> proc_macro2::TokenStream {
 }
 
 fn build_fn_name(tool_name: &str, fn_name: &str) -> String {
-    format!("{}-{}", tool_name.to_case(Case::Snake), fn_name)
+    format!("{}-{}", to_snake_case(tool_name), fn_name)
 }
 
 #[cfg(test)]

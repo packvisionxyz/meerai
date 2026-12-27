@@ -121,8 +121,12 @@ class _SpineEditorViewState extends State<SpineEditorView> {
     final colors = AppColors.of(context);
     final skel = _parseSkel();
     final animMap = skel?['animations'];
-    final animNames = animMap is Map ? animMap.keys.map((k) => k.toString()).toList() : const <String>[];
-    final activeAnim = animNames.contains(_selectedAnim) ? _selectedAnim : (animNames.isNotEmpty ? animNames.first : null);
+    final animNames = animMap is Map
+        ? animMap.keys.map((k) => k.toString()).toList()
+        : const <String>[];
+    final activeAnim = animNames.contains(_selectedAnim)
+        ? _selectedAnim
+        : (animNames.isNotEmpty ? animNames.first : null);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -156,7 +160,9 @@ class _SpineEditorViewState extends State<SpineEditorView> {
             FilledButton(
               key: const Key('spine-eval-btn'),
               style: AppButtonStyles.compactFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_eval()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_eval()),
               child: const Text('Evaluate Pose'),
             ),
             if (widget.client != null)
@@ -181,7 +187,10 @@ class _SpineEditorViewState extends State<SpineEditorView> {
           style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
         ),
         if (_error != null)
-          Text(_error!, style: TextStyle(fontSize: 12.5, color: colors.destructive)),
+          Text(
+            _error!,
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
+          ),
         const SizedBox(height: 10),
         Expanded(
           child: widget.showRawEditor
@@ -251,7 +260,10 @@ class _SpineEditorViewState extends State<SpineEditorView> {
         ),
         if (_summary != null) ...[
           const SizedBox(height: 8),
-          Text(_summary!, style: TextStyle(fontSize: 13.0, color: colors.foregroundStrong)),
+          Text(
+            _summary!,
+            style: TextStyle(fontSize: 13.0, color: colors.foregroundStrong),
+          ),
         ],
       ],
     );
@@ -292,12 +304,16 @@ class _SpineBonePainter extends CustomPainter {
     if (evaluatedBones.isNotEmpty) {
       for (final b in boneDefs) {
         final name = b['name']?.toString() ?? '';
-        final match = evaluatedBones.where((e) => e['name'] == name).firstOrNull;
+        final match = evaluatedBones
+            .where((e) => e['name'] == name)
+            .firstOrNull;
         if (match == null) continue;
         world[name] = (
           (match['worldX'] as num?)?.toDouble() ?? 0.0,
           (match['worldY'] as num?)?.toDouble() ?? 0.0,
-          ((match['worldRotation'] as num?)?.toDouble() ?? 0.0) * math.pi / 180.0,
+          ((match['worldRotation'] as num?)?.toDouble() ?? 0.0) *
+              math.pi /
+              180.0,
           (b['length'] as num?)?.toDouble() ?? 18.0,
         );
       }
@@ -307,7 +323,8 @@ class _SpineBonePainter extends CustomPainter {
         final parent = b['parent']?.toString();
         final bx = (b['x'] as num?)?.toDouble() ?? 0.0;
         final by = (b['y'] as num?)?.toDouble() ?? 0.0;
-        final rot = ((b['rotation'] as num?)?.toDouble() ?? 0.0) * math.pi / 180.0;
+        final rot =
+            ((b['rotation'] as num?)?.toDouble() ?? 0.0) * math.pi / 180.0;
         final len = (b['length'] as num?)?.toDouble() ?? 18.0;
         final p = parent == null ? null : world[parent];
         if (p == null) {
@@ -315,7 +332,12 @@ class _SpineBonePainter extends CustomPainter {
         } else {
           final c = math.cos(p.$3);
           final s = math.sin(p.$3);
-          world[name] = (p.$1 + bx * c - by * s, p.$2 + bx * s + by * c, p.$3 + rot, len);
+          world[name] = (
+            p.$1 + bx * c - by * s,
+            p.$2 + bx * s + by * c,
+            p.$3 + rot,
+            len,
+          );
         }
       }
     }
@@ -334,9 +356,16 @@ class _SpineBonePainter extends CustomPainter {
           ..strokeWidth = 3
           ..strokeCap = StrokeCap.round,
       );
-      canvas.drawCircle(Offset(sx, sy), 3.5, Paint()..color = const Color(0xFFFBBF24));
+      canvas.drawCircle(
+        Offset(sx, sy),
+        3.5,
+        Paint()..color = const Color(0xFFFBBF24),
+      );
       final tp = TextPainter(
-        text: TextSpan(text: entry.key, style: TextStyle(fontSize: 12.0, color: textColor)),
+        text: TextSpan(
+          text: entry.key,
+          style: TextStyle(fontSize: 12.0, color: textColor),
+        ),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 5, sy - 12));

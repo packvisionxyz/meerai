@@ -315,6 +315,10 @@ pub struct StudioCrReviewOutcome {
     pub summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feedback: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_hash: Option<String>,
 }
 
 board_enum!(StudioReviewStatus {

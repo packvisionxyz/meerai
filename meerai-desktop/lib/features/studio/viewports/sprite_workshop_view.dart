@@ -40,12 +40,14 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
   PackAtlasResult? _packed;
   String? _error;
 
-  List<StudioAssetInfo> get _imageAssets => widget.assets.where((a) {
-    final lower = a.relPath.toLowerCase();
-    return lower.endsWith('.png') ||
-        lower.endsWith('.webp') ||
-        lower.endsWith('.svg');
-  }).toList(growable: false);
+  List<StudioAssetInfo> get _imageAssets => widget.assets
+      .where((a) {
+        final lower = a.relPath.toLowerCase();
+        return lower.endsWith('.png') ||
+            lower.endsWith('.webp') ||
+            lower.endsWith('.svg');
+      })
+      .toList(growable: false);
 
   StudioAssetInfo? get _activeImage {
     final imgs = _imageAssets;
@@ -101,9 +103,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
     if (client == null) return;
     final sprites = _slices.isNotEmpty
         ? _slices
-              .map(
-                (r) => {'id': r.id, 'width': r.width, 'height': r.height},
-              )
+              .map((r) => {'id': r.id, 'width': r.width, 'height': r.height})
               .toList(growable: false)
         : [
             {'id': 'idle_0', 'width': 32, 'height': 32},
@@ -174,9 +174,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
               width: 140,
               child: TextField(
                 controller: _atlasName,
-                decoration: const InputDecoration(
-                  hintText: 'Atlas name',
-                ),
+                decoration: const InputDecoration(hintText: 'Atlas name'),
               ),
             ),
             SizedBox(
@@ -199,13 +197,17 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
             OutlinedButton(
               key: const Key('sprite-slice-btn'),
               style: AppButtonStyles.fieldOutlined(context),
-              onPressed: widget.client == null ? null : () => unawaited(_slice()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_slice()),
               child: const Text('Slice Grid'),
             ),
             FilledButton(
               key: const Key('sprite-pack-btn'),
               style: AppButtonStyles.fieldFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_pack()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_pack()),
               child: const Text('Pack Atlas'),
             ),
           ],
@@ -290,7 +292,10 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                       if (_packed != null) ...[
                         Text(
                           'Atlas: ${_packed!.pages.length} page(s), util ${_packed!.pages.first.utilizationPct.toStringAsFixed(1)}%',
-                          style: TextStyle(fontSize: 12.5, color: colors.primary),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: colors.primary,
+                          ),
                         ),
                         const SizedBox(height: 6),
                         SelectableText(
@@ -359,7 +364,11 @@ class _PixelGridPainter extends CustomPainter {
       ..color = lineColor
       ..strokeWidth = 1;
     for (var x = 0; x <= sheetW; x += cellW) {
-      canvas.drawLine(Offset(x * sx, 0), Offset(x * sx, size.height), gridPaint);
+      canvas.drawLine(
+        Offset(x * sx, 0),
+        Offset(x * sx, size.height),
+        gridPaint,
+      );
     }
     for (var y = 0; y <= sheetH; y += cellH) {
       canvas.drawLine(Offset(0, y * sy), Offset(size.width, y * sy), gridPaint);

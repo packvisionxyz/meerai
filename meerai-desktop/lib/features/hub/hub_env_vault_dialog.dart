@@ -120,8 +120,7 @@ class _HubEnvVaultViewState extends State<HubEnvVaultView> {
         if (widget.showHeader) ...[
           const SettingsPageHeader(
             title: 'Secrets Vault',
-            subtitle:
-                'Encrypted secrets and plain environment variables injected into Hub worker runs.',
+            subtitle: 'Encrypted secrets and plain environment variables injected into Hub worker runs.',
           ),
           const SizedBox(height: AppSpacing.xl),
         ],
@@ -159,10 +158,7 @@ class _HubEnvVaultViewState extends State<HubEnvVaultView> {
                           },
                         ),
                       )
-                    : const StatusBadge(
-                        label: 'active',
-                        tone: AppTone.success,
-                      ),
+                    : const StatusBadge(label: 'active', tone: AppTone.success),
               ),
             ],
           ),
@@ -198,23 +194,24 @@ class _HubEnvVaultViewState extends State<HubEnvVaultView> {
                 child: EnvVaultPanel(
                   showHeader: false,
                   entries: _entries,
-                  onSet: ({
-                    required key,
-                    required value,
-                    description,
-                    required isSecret,
-                  }) async {
-                    final ws = _workspace;
-                    if (ws == null) return;
-                    await widget.client.setWorkspaceEnv(
-                      workspace: ws,
-                      key: key,
-                      value: value,
-                      description: description,
-                      isSecret: isSecret,
-                    );
-                    await _loadEntries();
-                  },
+                  onSet:
+                      ({
+                        required key,
+                        required value,
+                        description,
+                        required isSecret,
+                      }) async {
+                        final ws = _workspace;
+                        if (ws == null) return;
+                        await widget.client.setWorkspaceEnv(
+                          workspace: ws,
+                          key: key,
+                          value: value,
+                          description: description,
+                          isSecret: isSecret,
+                        );
+                        await _loadEntries();
+                      },
                   onDelete: (key) async {
                     await widget.client.deleteWorkspaceEnv(
                       workspace: _workspace!,

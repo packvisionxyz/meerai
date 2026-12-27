@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import 'app_divider.dart';
 import 'page_body.dart';
+import 'resizable_pane.dart';
 import 'search_field.dart';
 import 'section_header.dart';
 import 'tap_surface.dart';
@@ -77,10 +78,7 @@ class ComposerShell extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         input,
-        if (controls != null) ...[
-          const SizedBox(height: 10),
-          controls!,
-        ],
+        if (controls != null) ...[const SizedBox(height: 10), controls!],
       ],
     );
 
@@ -162,7 +160,10 @@ class ComposerShell extends StatelessWidget {
                 Text(
                   hint!,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: colors.mutedForeground,
+                  ),
                 ),
               ],
             ],
@@ -362,59 +363,66 @@ class SplitModalShell extends StatelessWidget {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Container(
-                  width: sidebarWidth,
-                  color: colors.sidebar,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (sidebarTitle.isNotEmpty)
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            16,
-                            16,
-                            14,
-                            sidebarHeader != null ? 8 : 10,
-                          ),
-                          child: Text(
-                            sidebarTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14.0,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: -0.2,
-                              color: colors.foreground,
+                ResizablePane(
+                  persistenceKey: 'modal.sidebar',
+                  handleKey: const Key('modal-sidebar-resize-handle'),
+                  minWidth: 190,
+                  maxWidth: 360,
+                  defaultWidth: sidebarWidth,
+                  edge: PaneEdge.left,
+                  showDivider: true,
+                  child: ColoredBox(
+                    color: colors.sidebar,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (sidebarTitle.isNotEmpty)
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              16,
+                              16,
+                              14,
+                              sidebarHeader != null ? 8 : 10,
+                            ),
+                            child: Text(
+                              sidebarTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.0,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: -0.2,
+                                color: colors.foreground,
+                              ),
                             ),
                           ),
-                        ),
-                      if (sidebarHeader != null)
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            12,
-                            sidebarTitle.isNotEmpty ? 0 : 14,
-                            12,
-                            8,
+                        if (sidebarHeader != null)
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              12,
+                              sidebarTitle.isNotEmpty ? 0 : 14,
+                              12,
+                              8,
+                            ),
+                            child: sidebarHeader!,
                           ),
-                          child: sidebarHeader!,
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
+                            child: sidebar,
+                          ),
                         ),
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 4, 10, 10),
-                          child: sidebar,
-                        ),
-                      ),
-                      if (sidebarFooter != null) ...[
-                        const AppDivider(),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                          child: sidebarFooter!,
-                        ),
+                        if (sidebarFooter != null) ...[
+                          const AppDivider(),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                            child: sidebarFooter!,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
-                const AppVerticalDivider(),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -458,11 +466,7 @@ class SplitModalShell extends StatelessWidget {
 }
 
 class ModalCloseButton extends StatefulWidget {
-  const ModalCloseButton({
-    super.key,
-    this.buttonKey,
-    required this.onPressed,
-  });
+  const ModalCloseButton({super.key, this.buttonKey, required this.onPressed});
 
   final Key? buttonKey;
   final VoidCallback onPressed;
@@ -505,13 +509,15 @@ class _ModalCloseButtonState extends State<ModalCloseButton> {
               width: 30,
               height: 30,
               decoration: BoxDecoration(
-                color: _hovered ? colors.surfaceElevated : Colors.transparent,
+                color: _hovered ? colors.hoverSurface : Colors.transparent,
                 shape: BoxShape.circle,
-                border: Border.all(
-                  color: _focused ? colors.focusRing : colors.border,
-                  width: _focused ? 1.5 : 1,
-                ),
               ),
+              foregroundDecoration: _focused
+                  ? BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(color: colors.focusRing, width: 1.5),
+                    )
+                  : null,
               child: Icon(
                 Icons.close,
                 size: 15.5,
@@ -642,7 +648,9 @@ class _SearchableSettingsModalShellState<T>
           .where((item) => item.matches(query))
           .toList(growable: false);
       if (matches.isNotEmpty) {
-        filteredGroups.add(ModalNavGroup<T>(label: group.label, items: matches));
+        filteredGroups.add(
+          ModalNavGroup<T>(label: group.label, items: matches),
+        );
       }
     }
 

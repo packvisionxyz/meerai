@@ -11,13 +11,16 @@ import 'studio_ai_edit_dialog.dart';
 
 Color? _parseHexColor(String? raw, Color fallback) {
   if (raw == null) return fallback;
-  final m = RegExp(r'^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$').firstMatch(raw.trim());
+  final m = RegExp(r'^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$')
+      .firstMatch(raw.trim());
   if (m == null) return fallback;
   final hex = m.group(1)!;
   if (hex.length == 6) {
     return Color(int.parse('FF$hex', radix: 16));
   }
-  return Color(int.parse('${hex.substring(6, 8)}${hex.substring(0, 6)}', radix: 16));
+  return Color(
+    int.parse('${hex.substring(6, 8)}${hex.substring(0, 6)}', radix: 16),
+  );
 }
 
 class DesignCanvasView extends StatefulWidget {
@@ -134,8 +137,14 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
   Widget _buildDesignNode(Map<String, dynamic> node, AppColors colors) {
     final kind = node['kind']?.toString() ?? 'container';
     final label = node['label']?.toString() ?? node['text']?.toString();
-    final bg = _parseHexColor(node['background']?.toString(), Colors.transparent);
-    final fg = _parseHexColor(node['foreground']?.toString(), colors.foregroundStrong)!;
+    final bg = _parseHexColor(
+      node['background']?.toString(),
+      Colors.transparent,
+    );
+    final fg = _parseHexColor(
+      node['foreground']?.toString(),
+      colors.foregroundStrong,
+    )!;
     final padding = (node['padding'] as num?)?.toDouble() ?? 8.0;
     final children = (node['children'] as List<dynamic>? ?? const [])
         .whereType<Map<String, dynamic>>()
@@ -150,7 +159,11 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
         ),
         child: Text(
           label ?? 'Button',
-          style: TextStyle(fontSize: 13.0, fontWeight: FontWeight.w600, color: fg),
+          style: TextStyle(
+            fontSize: 13.0,
+            fontWeight: FontWeight.w600,
+            color: fg,
+          ),
         ),
       );
     }
@@ -186,7 +199,11 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: colors.hairline),
         ),
-        child: Icon(Icons.image_outlined, size: 18, color: colors.mutedForeground),
+        child: Icon(
+          Icons.image_outlined,
+          size: 18,
+          color: colors.mutedForeground,
+        ),
       );
     }
     return Container(
@@ -207,7 +224,8 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      for (final child in children) _buildDesignNode(child, colors),
+                      for (final child in children)
+                        _buildDesignNode(child, colors),
                     ],
                   )
                 : Column(
@@ -261,7 +279,9 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
             Builder(
               builder: (context) {
                 final boardName =
-                    board['name']?.toString() ?? board['id']?.toString() ?? 'Artboard';
+                    board['name']?.toString() ??
+                    board['id']?.toString() ??
+                    'Artboard';
                 final bw = (board['width'] as num?)?.toInt() ?? _breakpoint;
                 final bh = (board['height'] as num?)?.toInt() ?? 720;
                 final bg = _parseHexColor(
@@ -293,7 +313,9 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                               color: colors.foregroundStrong,
                             ),
                           ),
-                          StatusBadge(label: '${_breakpoint}px preview ($bw×$bh)'),
+                          StatusBadge(
+                            label: '${_breakpoint}px preview ($bw×$bh)',
+                          ),
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -393,7 +415,9 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
             OutlinedButton(
               key: const Key('design-audit-btn'),
               style: AppButtonStyles.compactOutlined(context),
-              onPressed: widget.client == null ? null : () => unawaited(_runAudit()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_runAudit()),
               child: const Text('Audit'),
             ),
             SizedBox(
@@ -403,10 +427,16 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                 value: _exportTarget,
                 options: const [
                   SelectOption(value: 'flutter', label: 'Flutter'),
-                  SelectOption(value: 'tailwind_react', label: 'Tailwind / React'),
+                  SelectOption(
+                    value: 'tailwind_react',
+                    label: 'Tailwind / React',
+                  ),
                   SelectOption(value: 'swift_ui', label: 'SwiftUI'),
                   SelectOption(value: 'compose', label: 'Compose'),
-                  SelectOption(value: 'threejs_canvas_ui', label: 'Three.js Canvas UI'),
+                  SelectOption(
+                    value: 'threejs_canvas_ui',
+                    label: 'Three.js Canvas UI',
+                  ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _exportTarget = v);
@@ -416,7 +446,9 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
             FilledButton(
               key: const Key('design-export-btn'),
               style: AppButtonStyles.compactFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_exportCode()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_exportCode()),
               child: const Text('Export Code'),
             ),
             if (widget.onRequestAiEdit != null)
@@ -427,7 +459,8 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                   final instruction = await showStudioAiEditDialog(
                     context,
                     title: 'Edit Design Canvas with AI',
-                    hintText: 'Describe layout, component, or accessibility changes…',
+                    hintText:
+                        'Describe layout, component, or accessibility changes…',
                     roleId: 'ui-designer',
                     targetPath: widget.filePath ?? 'assets/design/',
                   );
@@ -463,7 +496,10 @@ class _DesignCanvasViewState extends State<DesignCanvasView> {
                         maxLines: null,
                         expands: true,
                         textAlignVertical: TextAlignVertical.top,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                        ),
                         decoration: const InputDecoration(
                           labelText: '.design.json',
                           border: OutlineInputBorder(),

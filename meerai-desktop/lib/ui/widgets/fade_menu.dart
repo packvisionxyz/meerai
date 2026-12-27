@@ -210,7 +210,8 @@ class _MenuPositionDelegate extends SingleChildLayoutDelegate {
     );
 
     final belowY = anchorRect.bottom + offset.dy;
-    final fitsBelow = belowY + childSize.height <= size.height - _viewportMargin;
+    final fitsBelow =
+        belowY + childSize.height <= size.height - _viewportMargin;
     var y = fitsBelow
         ? belowY
         : (anchorRect.top - childSize.height - offset.dy);

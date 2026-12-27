@@ -35,8 +35,7 @@ Future<LlamaCacheCleanupResult?> confirmAndCleanLlamaCache(
   BuildContext context, {
   required Future<LlamaCacheCleanupResult> Function() cleanCache,
   String title = 'Clean llama.cpp cache?',
-  String message =
-      'Remove cached llama.cpp files and downloads from the configured cache directory.',
+  String message = 'Remove cached llama.cpp files and downloads from the configured cache directory.',
 }) async {
   final confirmed = await showConfirmDialog(
     context,

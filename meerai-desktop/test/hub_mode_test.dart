@@ -47,13 +47,13 @@ class FakeHubApiClient extends HubApiClient {
   final List<(String workspace, String binaryId)> removedBinaries = [];
   final List<String> deletedThreads = [];
   final List<(String sessionId, String? focus, String? scope)>
-      summarizedDeletedThreads = [];
+  summarizedDeletedThreads = [];
   final List<String> createdThreadsForAgents = [];
   final List<String> ensuredOrchestrators = [];
   final List<(String agentId, Map<String, dynamic> patch)> updatedAgents = [];
   final List<(String workspace, String workerType)> spawnedWorkers = [];
   final List<(String workspace, String workerType, String? instructions)>
-      savedPrompts = [];
+  savedPrompts = [];
   final List<String> deletedWorkspaces = [];
   int _nextThreadSeq = 1;
   int _nextWorkerSeq = 1;
@@ -68,19 +68,20 @@ class FakeHubApiClient extends HubApiClient {
       const HfDownloadStatus(state: 'idle');
 
   @override
-  Future<HfLibrarySnapshot> fetchHfModels() async =>
-      const HfLibrarySnapshot();
+  Future<HfLibrarySnapshot> fetchHfModels() async => const HfLibrarySnapshot();
 
   @override
   Future<List<HubAgent>> listAgents({
     String? workspace,
     bool includeTerminated = false,
   }) async {
-    return agents.where((a) {
-      if (workspace != null && a.workspace != workspace) return false;
-      if (!includeTerminated && a.isTerminated) return false;
-      return true;
-    }).toList(growable: false);
+    return agents
+        .where((a) {
+          if (workspace != null && a.workspace != workspace) return false;
+          if (!includeTerminated && a.isTerminated) return false;
+          return true;
+        })
+        .toList(growable: false);
   }
 
   @override
@@ -216,8 +217,7 @@ class FakeHubApiClient extends HubApiClient {
   Future<List<HubTrigger>> listTriggers({
     String? workspace,
     String? agentId,
-  }) async =>
-      List.unmodifiable(triggers);
+  }) async => List.unmodifiable(triggers);
 
   @override
   Future<ProvidersCatalog> fetchProvidersCatalog() async =>
@@ -505,6 +505,17 @@ class FakeHubApiClient extends HubApiClient {
     required String workspace,
     required String workerType,
     String? instructions,
+    bool? updateInstructions,
+    bool updateConfig = false,
+    bool resetConfig = false,
+    String? provider,
+    String? model,
+    String? effort,
+    double? temperature,
+    String? toolProfile,
+    String? approvalMode,
+    String? workspaceIsolation,
+    String? notifyManager,
   }) async {
     savedPrompts.add((workspace, workerType, instructions));
     return List.unmodifiable(workerTypes);
@@ -520,7 +531,9 @@ class FakeHubApiClient extends HubApiClient {
     required String body,
     bool pinned = false,
   }) async {
-    final resolvedScope = (scope == null || scope.isEmpty) ? 'workspace' : scope;
+    final resolvedScope = (scope == null || scope.isEmpty)
+        ? 'workspace'
+        : scope;
     if (id != null && id.isNotEmpty) {
       final idx = memories.indexWhere((m) => m.id == id);
       if (idx != -1) {
@@ -564,7 +577,9 @@ class FakeHubApiClient extends HubApiClient {
   }) async {
     summarizedDeletedThreads.add((sessionId, focus, scope));
     threads.removeWhere((t) => t.sessionId == sessionId);
-    final resolvedScope = (scope == null || scope.isEmpty) ? 'workspace' : scope;
+    final resolvedScope = (scope == null || scope.isEmpty)
+        ? 'workspace'
+        : scope;
     final mem = HubMemory(
       id: 'sum-${memories.length + 1}',
       projectRoot: workspaces.first.workspace,
@@ -603,313 +618,322 @@ class FakeHubApiClient extends HubApiClient {
 
 void main() {
   testWidgets(
-      'AC-8: Secretary chat spawns inline worker and approval cards, approves live, and confirms destructive actions',
-      (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 820));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    'AC-8: Secretary chat spawns inline worker and approval cards, approves live, and confirms destructive actions',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final bridge = MeeraiRustBridge.open();
-    expect(bridge.isNativeLoaded, isTrue);
+      final bridge = MeeraiRustBridge.open();
+      expect(bridge.isNativeLoaded, isTrue);
 
-    late Directory tempDir;
-    late DaemonController daemonController;
-    late FakeHubApiClient fakeHub;
+      late Directory tempDir;
+      late DaemonController daemonController;
+      late FakeHubApiClient fakeHub;
 
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('meerai_hub_test_');
-      final paths = MeeraiPaths(
-        configDir: '${tempDir.path}/config/meerai',
-        dataDir: '${tempDir.path}/data/meerai',
-      );
-      final api = FakeDaemonApiClient()
-        ..health = const HealthInfo(
-          status: 'ok',
-          port: 28860,
-          exposure: 'local_only',
-          hubEnabled: true,
-        );
-      daemonController = DaemonController(
-        paths: paths,
-        apiClient: api,
-        secretStore: FakeSecretStore(),
-        lockReader: FakeDaemonLockReader()
-          ..nextLock = const DaemonLockInfo(
-            pid: 5555,
-            port: 28860,
-            startedAtMs: 1000,
-          ),
-        processStarter: FakeProcessStarter(),
-        binaryResolver: () async => '/usr/local/bin/meerai',
-        healthPollInterval: const Duration(milliseconds: 5),
-      );
-      await daemonController.initialize();
-    });
-
-    fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28860));
-    const orch = HubAgent(
-      id: 'orch-1',
-      name: 'secretary',
-      workspace: '/repo/demo',
-      role: 'orchestrator',
-      state: 'active',
-      lifecycle: 'orchestrator',
-    );
-    fakeHub.workspaces.add(
-      const HubWorkspace(
-        workspace: '/repo/demo',
-        name: 'demo',
-        orchestrator: orch,
-        discovery: HubWorkspaceDiscovery(mcpTrust: 'needs_trust'),
-      ),
-    );
-    fakeHub.agents.add(orch);
-    fakeHub.agents.add(
-      const HubAgent(
-        id: 'old-worker',
-        name: 'PackVision-explorer',
-        workspace: '/repo/demo',
-        role: 'worker',
-        state: 'terminated',
-        workerType: 'custom',
-        lifecycle: 'ephemeral',
-      ),
-    );
-    fakeHub.workerTypes.add(
-      const WorkerTypeSummary(
-        id: 'implementer',
-        title: 'Implementer',
-        summary: 'Writes code',
-        toolProfile: 'full',
-        approvalMode: 'ask',
-      ),
-    );
-    fakeHub.memories.add(
-      const HubMemory(
-        id: 'mem-1',
-        projectRoot: '/repo/demo',
-        scope: 'worker_type:implementer',
-        kind: 'fact',
-        title: 'Auth convention',
-        body: 'Use constant-time token comparison.',
-      ),
-    );
-
-    fakeHub.permissionRequests.addAll(const [
-      HubPermissionRequest(
-        id: 'perm-pending',
-        workspace: '/repo/demo',
-        workerId: 'w-1',
-        workerName: 'worker-1',
-        kind: 'tool',
-        target: 'shell',
-        requestedLevel: 'allow',
-        reason: 'Run tests',
-        status: 'pending_orchestrator',
-      ),
-      HubPermissionRequest(
-        id: 'perm-denied',
-        workspace: '/repo/demo',
-        workerId: 'w-1',
-        workerName: 'worker-1',
-        kind: 'tool',
-        target: 'rm',
-        requestedLevel: 'allow',
-        reason: 'Already resolved',
-        status: 'denied',
-      ),
-    ]);
-    fakeHub.envRequests.addAll(const [
-      HubEnvRequest(
-        id: 'env-resolved',
-        workspace: '/repo/demo',
-        workerId: 'w-1',
-        workerName: 'worker-1',
-        key: 'OLD_TOKEN',
-        description: 'Already resolved',
-        isSecret: true,
-        kind: 'missing',
-        reason: 'done',
-        status: 'approved',
-      ),
-    ]);
-
-    addTearDown(() async {
       await tester.runAsync(() async {
-        daemonController.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        tempDir = await Directory.systemTemp.createTemp('meerai_hub_test_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28860,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 5555,
+              port: 28860,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
       });
-    });
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.light),
-        home: Scaffold(
-          body: HubModeView(
-            daemonController: daemonController,
-            bridge: bridge,
-            clientFactory: (_) => fakeHub,
+      fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28860));
+      const orch = HubAgent(
+        id: 'orch-1',
+        name: 'secretary',
+        workspace: '/repo/demo',
+        role: 'orchestrator',
+        state: 'active',
+        lifecycle: 'orchestrator',
+      );
+      fakeHub.workspaces.add(
+        const HubWorkspace(
+          workspace: '/repo/demo',
+          name: 'demo',
+          orchestrator: orch,
+          discovery: HubWorkspaceDiscovery(mcpTrust: 'needs_trust'),
+        ),
+      );
+      fakeHub.agents.add(orch);
+      fakeHub.agents.add(
+        const HubAgent(
+          id: 'old-worker',
+          name: 'PackVision-explorer',
+          workspace: '/repo/demo',
+          role: 'worker',
+          state: 'terminated',
+          workerType: 'custom',
+          lifecycle: 'ephemeral',
+        ),
+      );
+      fakeHub.workerTypes.add(
+        const WorkerTypeSummary(
+          id: 'implementer',
+          title: 'Implementer',
+          summary: 'Writes code',
+          toolProfile: 'full',
+          approvalMode: 'ask',
+        ),
+      );
+      fakeHub.memories.add(
+        const HubMemory(
+          id: 'mem-1',
+          projectRoot: '/repo/demo',
+          scope: 'worker_type:implementer',
+          kind: 'fact',
+          title: 'Auth convention',
+          body: 'Use constant-time token comparison.',
+        ),
+      );
+
+      fakeHub.permissionRequests.addAll(const [
+        HubPermissionRequest(
+          id: 'perm-pending',
+          workspace: '/repo/demo',
+          workerId: 'w-1',
+          workerName: 'worker-1',
+          kind: 'tool',
+          target: 'shell',
+          requestedLevel: 'allow',
+          reason: 'Run tests',
+          status: 'pending_orchestrator',
+        ),
+        HubPermissionRequest(
+          id: 'perm-denied',
+          workspace: '/repo/demo',
+          workerId: 'w-1',
+          workerName: 'worker-1',
+          kind: 'tool',
+          target: 'rm',
+          requestedLevel: 'allow',
+          reason: 'Already resolved',
+          status: 'denied',
+        ),
+      ]);
+      fakeHub.envRequests.addAll(const [
+        HubEnvRequest(
+          id: 'env-resolved',
+          workspace: '/repo/demo',
+          workerId: 'w-1',
+          workerName: 'worker-1',
+          key: 'OLD_TOKEN',
+          description: 'Already resolved',
+          isSecret: true,
+          kind: 'missing',
+          reason: 'done',
+          status: 'approved',
+        ),
+      ]);
+
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          daemonController.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: Scaffold(
+            body: HubModeView(
+              daemonController: daemonController,
+              bridge: bridge,
+              clientFactory: (_) => fakeHub,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
 
-    expect(fakeHub.permissionStatusQueries, isNotEmpty);
-    expect(fakeHub.permissionStatusQueries, everyElement(isNull));
-    expect(fakeHub.envStatusQueries, isNotEmpty);
-    expect(fakeHub.envStatusQueries, everyElement(isNull));
-    expect(find.byKey(const Key('permission-card-perm-pending')), findsOneWidget);
-    expect(find.byKey(const Key('permission-card-perm-denied')), findsNothing);
-    expect(find.byKey(const Key('env-card-env-resolved')), findsNothing);
-    expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
+      expect(fakeHub.permissionStatusQueries, isNotEmpty);
+      expect(fakeHub.permissionStatusQueries, everyElement(isNull));
+      expect(fakeHub.envStatusQueries, isNotEmpty);
+      expect(fakeHub.envStatusQueries, everyElement(isNull));
+      expect(
+        find.byKey(const Key('permission-card-perm-pending')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('permission-card-perm-denied')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('env-card-env-resolved')), findsNothing);
+      expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
 
-    expect(find.byKey(const Key('hub-tab-team')), findsNothing);
-    expect(find.byKey(const Key('hub-tab-work')), findsNothing);
-    expect(find.byKey(const Key('hub-tab-workspace')), findsNothing);
-    expect(find.text('How can I help with demo?'), findsNothing);
-    fakeHub.permissionRequests.clear();
-    fakeHub.envRequests.clear();
+      expect(find.byKey(const Key('hub-tab-team')), findsNothing);
+      expect(find.byKey(const Key('hub-tab-work')), findsNothing);
+      expect(find.byKey(const Key('hub-tab-workspace')), findsNothing);
+      expect(find.text('How can I help with demo?'), findsNothing);
+      fakeHub.permissionRequests.clear();
+      fakeHub.envRequests.clear();
 
-    await tester.enterText(
-      find.byKey(const Key('hub-composer-input')),
-      'Update auth handling',
-    );
-    await tester.tap(find.byKey(const Key('hub-send-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
+      await tester.enterText(
+        find.byKey(const Key('hub-composer-input')),
+        'Update auth handling',
+      );
+      await tester.tap(find.byKey(const Key('hub-send-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
 
-    expect(find.text('Update auth handling'), findsOneWidget);
-    expect(find.textContaining('Implementer'), findsAtLeastNWidgets(1));
-    expect(find.byKey(const Key('worker-card-worker-1')), findsOneWidget);
-    expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
-    expect(find.byKey(const Key('inbox-card-req-1')), findsOneWidget);
+      expect(find.text('Update auth handling'), findsOneWidget);
+      expect(find.textContaining('Implementer'), findsAtLeastNWidgets(1));
+      expect(find.byKey(const Key('worker-card-worker-1')), findsOneWidget);
+      expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
+      expect(find.byKey(const Key('inbox-card-req-1')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('worker-card-toggle-worker-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeHub.workerTranscriptFetches, 1);
-    expect(find.textContaining('Awaiting approval'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('worker-card-toggle-worker-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeHub.workerTranscriptFetches, 1);
+      expect(find.textContaining('Awaiting approval'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('approve-req-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const Key('approve-req-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
 
-    expect(fakeHub.decisions, [('worker-sess-1', 'req-1', 'accept')]);
-    expect(find.byKey(const Key('inbox-card-req-1')), findsNothing);
-    expect(find.text('Stopped'), findsOneWidget);
+      expect(fakeHub.decisions, [('worker-sess-1', 'req-1', 'accept')]);
+      expect(find.byKey(const Key('inbox-card-req-1')), findsNothing);
+      expect(find.text('Stopped'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('delete-thread-sec-sess-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.text('Delete conversation?'), findsOneWidget);
-    expect(
-      find.byKey(const Key('confirm-summarize-delete-thread-button')),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Cancel'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeHub.deletedThreads, isEmpty);
+      await tester.tap(find.byKey(const Key('delete-thread-sec-sess-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Delete conversation?'), findsOneWidget);
+      expect(
+        find.byKey(const Key('confirm-summarize-delete-thread-button')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeHub.deletedThreads, isEmpty);
 
-    await tester.tap(find.byKey(const Key('delete-thread-sec-sess-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    await tester.tap(find.byKey(const Key('confirm-delete-thread-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeHub.deletedThreads, ['sec-sess-1']);
+      await tester.tap(find.byKey(const Key('delete-thread-sec-sess-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(find.byKey(const Key('confirm-delete-thread-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeHub.deletedThreads, ['sec-sess-1']);
 
-    await tester.tap(find.byKey(const Key('hub-workspace-settings-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.byKey(const Key('ws-settings-search')), findsOneWidget);
-    expect(find.text('Hub Workspace'), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-general')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-team')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-tasks')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-knowledge')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-safety')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('hub-workspace-settings-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.byKey(const Key('ws-settings-search')), findsOneWidget);
+      expect(find.text('Hub Workspace'), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-general')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-team')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-tasks')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-knowledge')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-safety')), findsOneWidget);
 
-    await tester.enterText(
-      find.byKey(const Key('ws-settings-search')),
-      'automations',
-    );
-    await tester.pump();
-    expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
-    expect(find.byKey(const Key('ws-nav-team')), findsNothing);
-    await tester.enterText(find.byKey(const Key('ws-settings-search')), '');
-    await tester.pump();
+      await tester.enterText(
+        find.byKey(const Key('ws-settings-search')),
+        'automations',
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('ws-nav-automations')), findsOneWidget);
+      expect(find.byKey(const Key('ws-nav-team')), findsNothing);
+      await tester.enterText(find.byKey(const Key('ws-settings-search')), '');
+      await tester.pump();
 
-    await tester.tap(find.byKey(const Key('ws-nav-team')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(
-      find.descendant(
-        of: find.byType(HubWorkspaceSettingsDialog),
-        matching: find.text('Assistant'),
-      ),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.byKey(const Key('ws-nav-automations')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(
-      find.byKey(const Key('hub-automation-preset-dropdown')),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.byKey(const Key('ws-nav-knowledge')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byKey(const Key('hub-memory-scope-dropdown')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('Implementer memory'), findsAtLeastNWidgets(1));
-    await tester.tap(find.text('Implementer memory').last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(find.text('Auth convention'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('ws-nav-general')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    final generalListView = find
-        .descendant(
+      await tester.tap(find.byKey(const Key('ws-nav-team')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        find.descendant(
           of: find.byType(HubWorkspaceSettingsDialog),
-          matching: find.byType(ListView),
-        )
-        .last;
-    final generalScrollable = find
-        .descendant(of: generalListView, matching: find.byType(Scrollable))
-        .first;
-    await tester.scrollUntilVisible(
-      find.byKey(const Key('delete-workspace-button')),
-      200,
-      scrollable: generalScrollable,
-    );
-    await tester.pump();
-    await tester.tap(find.byKey(const Key('delete-workspace-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.text('Delete workspace?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeHub.deletedWorkspaces, isEmpty);
+          matching: find.text('Assistant'),
+        ),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.byKey(const Key('delete-workspace-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    await tester.tap(find.byKey(const Key('confirm-delete-workspace-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeHub.deletedWorkspaces, ['/repo/demo']);
-  });
+      await tester.tap(find.byKey(const Key('ws-nav-automations')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(
+        find.byKey(const Key('hub-automation-preset-dropdown')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const Key('ws-nav-knowledge')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(find.byKey(const Key('hub-memory-scope-dropdown')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Implementer memory'), findsAtLeastNWidgets(1));
+      await tester.tap(find.text('Implementer memory').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('Auth convention'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('ws-nav-general')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      final generalListView = find
+          .descendant(
+            of: find.byType(HubWorkspaceSettingsDialog),
+            matching: find.byType(ListView),
+          )
+          .last;
+      final generalScrollable = find
+          .descendant(of: generalListView, matching: find.byType(Scrollable))
+          .first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('delete-workspace-button')),
+        200,
+        scrollable: generalScrollable,
+      );
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('delete-workspace-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Delete workspace?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeHub.deletedWorkspaces, isEmpty);
+
+      await tester.tap(find.byKey(const Key('delete-workspace-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.tap(
+        find.byKey(const Key('confirm-delete-workspace-button')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeHub.deletedWorkspaces, ['/repo/demo']);
+    },
+  );
 
   test('formatHumanSchedule converts cron expressions into plain English', () {
     expect(formatHumanSchedule('0 * * * *'), 'Every hour');
@@ -921,154 +945,141 @@ void main() {
   });
 
   testWidgets(
-      'HubWorkspaceRail lists all workspaces and keeps order on selection',
-      (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 820));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    'HubWorkspaceRail lists all workspaces and keeps order on selection',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    late Directory tempDir;
-    late DaemonController daemonController;
+      late Directory tempDir;
+      late DaemonController daemonController;
 
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('meerai_hub_rail_test_');
-      final paths = MeeraiPaths(
-        configDir: '${tempDir.path}/config/meerai',
-        dataDir: '${tempDir.path}/data/meerai',
-      );
-      final api = FakeDaemonApiClient()
-        ..health = const HealthInfo(
-          status: 'ok',
-          port: 28860,
-          exposure: 'local_only',
-          hubEnabled: true,
-        );
-      daemonController = DaemonController(
-        paths: paths,
-        apiClient: api,
-        secretStore: FakeSecretStore(),
-        lockReader: FakeDaemonLockReader()
-          ..nextLock = const DaemonLockInfo(
-            pid: 5556,
-            port: 28860,
-            startedAtMs: 1000,
-          ),
-        processStarter: FakeProcessStarter(),
-        binaryResolver: () async => '/usr/local/bin/meerai',
-        healthPollInterval: const Duration(milliseconds: 5),
-      );
-      await daemonController.initialize();
-    });
-
-    final fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28860));
-    const demoOrch = HubAgent(
-      id: 'orch-demo',
-      name: 'assistant',
-      workspace: '/repo/demo',
-      role: 'orchestrator',
-      state: 'active',
-      lifecycle: 'orchestrator',
-    );
-    const opsOrch = HubAgent(
-      id: 'orch-ops',
-      name: 'assistant',
-      workspace: '/repo/ops',
-      role: 'orchestrator',
-      state: 'active',
-      lifecycle: 'orchestrator',
-    );
-    fakeHub.workspaces.addAll(const [
-      HubWorkspace(
-        workspace: '/repo/demo',
-        name: 'demo',
-        orchestrator: demoOrch,
-      ),
-      HubWorkspace(
-        workspace: '/repo/ops',
-        name: 'ops',
-        orchestrator: opsOrch,
-      ),
-    ]);
-    fakeHub.agents.addAll(const [demoOrch, opsOrch]);
-    fakeHub.threads.addAll(const [
-      HubThreadSummary(
-        sessionId: 'demo-chat-1',
-        agentId: 'orch-demo',
-        title: 'Demo planning',
-        updatedAtMs: 2000,
-      ),
-      HubThreadSummary(
-        sessionId: 'ops-chat-1',
-        agentId: 'orch-ops',
-        title: 'Ops triage',
-        updatedAtMs: 1000,
-      ),
-    ]);
-
-    addTearDown(() async {
       await tester.runAsync(() async {
-        daemonController.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        tempDir = await Directory.systemTemp.createTemp(
+          'meerai_hub_rail_test_',
+        );
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28860,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 5556,
+              port: 28860,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
       });
-    });
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: Scaffold(
-          body: HubModeView(
-            daemonController: daemonController,
-            bridge: MeeraiRustBridge.open(),
-            clientFactory: (_) => fakeHub,
+      final fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28860));
+      const demoOrch = HubAgent(
+        id: 'orch-demo',
+        name: 'assistant',
+        workspace: '/repo/demo',
+        role: 'orchestrator',
+        state: 'active',
+        lifecycle: 'orchestrator',
+      );
+      const opsOrch = HubAgent(
+        id: 'orch-ops',
+        name: 'assistant',
+        workspace: '/repo/ops',
+        role: 'orchestrator',
+        state: 'active',
+        lifecycle: 'orchestrator',
+      );
+      fakeHub.workspaces.addAll(const [
+        HubWorkspace(
+          workspace: '/repo/demo',
+          name: 'demo',
+          orchestrator: demoOrch,
+        ),
+        HubWorkspace(
+          workspace: '/repo/ops',
+          name: 'ops',
+          orchestrator: opsOrch,
+        ),
+      ]);
+      fakeHub.agents.addAll(const [demoOrch, opsOrch]);
+      fakeHub.threads.addAll(const [
+        HubThreadSummary(
+          sessionId: 'demo-chat-1',
+          agentId: 'orch-demo',
+          title: 'Demo planning',
+          updatedAtMs: 2000,
+        ),
+        HubThreadSummary(
+          sessionId: 'ops-chat-1',
+          agentId: 'orch-ops',
+          title: 'Ops triage',
+          updatedAtMs: 1000,
+        ),
+      ]);
+
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          daemonController.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: HubModeView(
+              daemonController: daemonController,
+              bridge: MeeraiRustBridge.open(),
+              clientFactory: (_) => fakeHub,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
 
-    expect(find.byKey(const Key('hub-workspace-dropdown')), findsNothing);
-    expect(find.byKey(const Key('hub-workspace-group-demo')), findsOneWidget);
-    expect(find.byKey(const Key('hub-workspace-group-ops')), findsOneWidget);
-    expect(find.text('Demo planning'), findsOneWidget);
-    expect(find.text('Ops triage'), findsOneWidget);
+      expect(find.byKey(const Key('hub-workspace-dropdown')), findsNothing);
+      expect(find.byKey(const Key('hub-workspace-group-demo')), findsOneWidget);
+      expect(find.byKey(const Key('hub-workspace-group-ops')), findsOneWidget);
+      expect(find.text('Demo planning'), findsOneWidget);
+      expect(find.text('Ops triage'), findsOneWidget);
 
-    final demoYBefore = tester
-        .getTopLeft(find.byKey(const Key('hub-workspace-group-demo')))
-        .dy;
-    final opsYBefore = tester
-        .getTopLeft(find.byKey(const Key('hub-workspace-group-ops')))
-        .dy;
-    expect(demoYBefore, lessThan(opsYBefore));
-
-    await tester.tap(find.text('Ops triage'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-
-    expect(
-      tester
+      final demoYBefore = tester
           .getTopLeft(find.byKey(const Key('hub-workspace-group-demo')))
-          .dy,
-      demoYBefore,
-    );
-    expect(
-      tester.getTopLeft(find.byKey(const Key('hub-workspace-group-ops'))).dy,
-      opsYBefore,
-    );
-  });
+          .dy;
+      final opsYBefore = tester
+          .getTopLeft(find.byKey(const Key('hub-workspace-group-ops')))
+          .dy;
+      expect(demoYBefore, lessThan(opsYBefore));
 
+      await tester.tap(find.text('Ops triage'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
 
-
-
-
-
-
-
-
-
-
-
-
-
+      expect(
+        tester.getTopLeft(find.byKey(const Key('hub-workspace-group-demo'))).dy,
+        demoYBefore,
+      );
+      expect(
+        tester.getTopLeft(find.byKey(const Key('hub-workspace-group-ops'))).dy,
+        opsYBefore,
+      );
+    },
+  );
 }

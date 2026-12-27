@@ -264,9 +264,18 @@ impl AppState {
         };
 
         self.tab_mut().model = next_model.clone();
-        self.settings.active_model = (!next_model.is_empty()).then_some(next_model);
+        self.settings.active_model = (!next_model.is_empty()).then_some(next_model.clone());
         self.sync_completion_models();
         self.persist_settings();
+        if canonical == "llama-cpp"
+            && !next_model.is_empty()
+            && let Some(dir) = self.config_dir.as_deref()
+            && let Err(err) = meerai_common::llama_cpp::mark_model_load_on_startup(dir, &next_model)
+        {
+            self.status_notice = Some(format!(
+                "Failed to mark {next_model} load-on-startup: {err}"
+            ));
+        }
         if let Some(spec) = spec {
             let _ = self.tab().cmd_tx.send(AgentCommand::SetModel {
                 model: spec,
@@ -294,6 +303,15 @@ impl AppState {
 
         self.sync_completion_models();
         self.persist_settings();
+        if canonical == "llama-cpp"
+            && let Some(dir) = self.config_dir.as_deref()
+            && let Err(err) =
+                meerai_common::llama_cpp::mark_model_load_on_startup(dir, &clean_model)
+        {
+            self.status_notice = Some(format!(
+                "Failed to mark {clean_model} load-on-startup: {err}"
+            ));
+        }
         let context_window_tokens = self.model_context_window(&canonical, &clean_model);
         let effort_levels = {
             let rt = self.runtime.read().unwrap();

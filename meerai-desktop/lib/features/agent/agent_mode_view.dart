@@ -745,13 +745,7 @@ class _AgentModeViewState extends State<AgentModeView> {
           !sid.contains('/') &&
           !sid.contains('\\')) {
         final sessionCandidate = p.normalize(
-          p.join(
-            canonicalRoot,
-            '.meerai',
-            'artifacts',
-            sid,
-            p.basename(clean),
-          ),
+          p.join(canonicalRoot, '.meerai', 'artifacts', sid, p.basename(clean)),
         );
         if (p.isWithin(canonicalRoot, sessionCandidate)) {
           final sf = File(sessionCandidate);
@@ -901,10 +895,7 @@ class _AgentModeViewState extends State<AgentModeView> {
           options: const [
             SelectOption(value: 'both', label: 'Code & conversation'),
             SelectOption(value: 'code', label: 'Code only'),
-            SelectOption(
-              value: 'conversation',
-              label: 'Conversation only',
-            ),
+            SelectOption(value: 'conversation', label: 'Conversation only'),
           ],
           onChanged: (next) {
             if (next != null) {
@@ -1062,9 +1053,7 @@ class _AgentModeViewState extends State<AgentModeView> {
               onOpenArtifacts: ready
                   ? () => _openTabKind(AgentDrawerTab.artifact)
                   : null,
-              onOpenMcp: ready
-                  ? () => _openTabKind(AgentDrawerTab.mcp)
-                  : null,
+              onOpenMcp: ready ? () => _openTabKind(AgentDrawerTab.mcp) : null,
               onOpenSettings: widget.onOpenGlobalSettings,
               changedFilesCount: _agent.fileChanges.length,
               sessionOrder: widget.sessionOrder,
@@ -1130,10 +1119,7 @@ class _AgentModeViewState extends State<AgentModeView> {
   }
 
   void _applyStarterPrompt(StarterPrompt prompt) {
-    _draftBinding.replaceText(
-      prompt.prompt,
-      focusNode: _composerFocusNode,
-    );
+    _draftBinding.replaceText(prompt.prompt, focusNode: _composerFocusNode);
   }
 
   void _openDiagnoseModal() {

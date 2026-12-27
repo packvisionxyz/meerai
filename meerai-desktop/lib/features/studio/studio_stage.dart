@@ -178,6 +178,10 @@ class StudioStage extends StatelessWidget {
       'changes' => StudioChangesView(
         client: controller.client,
         projectId: current.id,
+        workspaceRoot: current.rootPath,
+        bridge: bridge,
+        ideLauncher: ideLauncher,
+        onOpenInFiles: (path) => unawaited(controller.openFilePreview(path)),
         onChangeRequestCreated: () => controller.selectTab('board'),
       ),
       'overview' => WorkerJobsView(
@@ -322,8 +326,7 @@ class StudioStage extends StatelessWidget {
       ),
       'game_vfx' => SimpleGameToolView(
         title: 'GFX / VFX & Shaders',
-        subtitle:
-            'Validates .vfx.json emitters, .wgsl/.glsl shaders, and *.tsl.ts schemas.',
+        subtitle: 'Validates .vfx.json emitters, .wgsl/.glsl shaders, and *.tsl.ts schemas.',
         badge: 'VFX / TSL',
         onOpenPreview: controller.client == null
             ? null
@@ -337,8 +340,7 @@ class StudioStage extends StatelessWidget {
       ),
       'game_maps' => SimpleGameToolView(
         title: 'Maps & Levels',
-        subtitle:
-            'Inspects .map3d.json modular placements, Gaussian splats, and .map2d.json/.tmj/.ldtk tilemaps.',
+        subtitle: 'Inspects .map3d.json modular placements, Gaussian splats, and .map2d.json/.tmj/.ldtk tilemaps.',
         badge: 'Maps 2D/3D',
         onOpenPreview: controller.client == null
             ? null
@@ -352,8 +354,7 @@ class StudioStage extends StatelessWidget {
       ),
       'game_narrative' => const SimpleGameToolView(
         title: 'Narrative & Dialogue Graph',
-        subtitle:
-            'Simulates branching choices and audits dead-end nodes and missing locale keys.',
+        subtitle: 'Simulates branching choices and audits dead-end nodes and missing locale keys.',
         badge: 'Narrative',
       ),
       'review' => ReviewDiffView(
@@ -362,14 +363,15 @@ class StudioStage extends StatelessWidget {
         assets: controller.assets,
         onChangeRequestCreated: () => controller.selectTab('board'),
       ),
-      'checkpoints' => controller.client == null
-          ? const Center(child: Text('Daemon not connected.'))
-          : WorkspaceCheckpointsPanel(
-              adapter: WorkspaceCheckpointsAdapter.studio(
-                controller.client!,
-                current.id,
+      'checkpoints' =>
+        controller.client == null
+            ? const Center(child: Text('Daemon not connected.'))
+            : WorkspaceCheckpointsPanel(
+                adapter: WorkspaceCheckpointsAdapter.studio(
+                  controller.client!,
+                  current.id,
+                ),
               ),
-            ),
       'links' => ProjectLinksView(
         client: controller.client,
         projectId: current.id,
@@ -401,8 +403,7 @@ class StudioStage extends StatelessWidget {
           'spice_netlist',
           'bom_schedule',
         },
-        disclaimer:
-            'Preliminary automated EDA check only. Full ERC, DRC, DFM, and qualified electrical engineer review are required before fabrication.',
+        disclaimer: 'Preliminary automated EDA check only. Full ERC, DRC, DFM, and qualified electrical engineer review are required before fabrication.',
       ),
       'hdl_workbench' => DomainInspectWorkbenchView(
         client: controller.client,
@@ -417,8 +418,7 @@ class StudioStage extends StatelessWidget {
           'ic_layout',
           'calc_sheet',
         },
-        disclaimer:
-            'Preliminary automated HDL check only. Full simulation, formal verification, STA, DRC, and LVS signoff are required before tapeout or deployment.',
+        disclaimer: 'Preliminary automated HDL check only. Full simulation, formal verification, STA, DRC, and LVS signoff are required before tapeout or deployment.',
       ),
       'exports' => CodeWiringView(
         client: controller.client,
@@ -441,10 +441,7 @@ class StudioStage extends StatelessWidget {
             activeCategory.phaseLabel == null
                 ? 'Active modules: ${current.modules.map(studioModuleLabel).join(', ')}.'
                 : 'Scheduled for ${activeCategory.phaseLabel}. Project manifest and isolated Studio profile are ready.',
-            style: TextStyle(
-              fontSize: 13.5,
-              color: colors.mutedForeground,
-            ),
+            style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
           ),
         ],
       ),
@@ -497,7 +494,10 @@ class StudioStage extends StatelessWidget {
                 Text(
                   'Start a single-discipline project or combine modules in one isolated Studio workspace.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: colors.mutedForeground,
+                  ),
                 ),
                 if (daemonStarting) ...[
                   const SizedBox(height: 14),

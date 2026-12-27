@@ -52,11 +52,81 @@ pub struct ProviderInfo {
     pub config_api_key: Option<String>,
 }
 
+fn is_known_adapter_namespace(ns: &str) -> bool {
+    matches!(
+        ns.to_ascii_lowercase().as_str(),
+        "openai"
+            | "openai_resp"
+            | "openai-resp"
+            | "openai-responses"
+            | "openai_responses"
+            | "anthropic"
+            | "gemini"
+            | "gemini_ix"
+            | "gemini-ix"
+            | "google"
+            | "deepseek"
+            | "xai"
+            | "zai"
+            | "zai_coding"
+            | "zai-coding"
+            | "z-ai"
+            | "moonshot"
+            | "kimi"
+            | "qwen_cloud"
+            | "qwen-cloud"
+            | "qwen"
+            | "aliyun"
+            | "ollama"
+            | "ollama_cloud"
+            | "mistral"
+            | "cohere"
+            | "open_router"
+            | "openrouter"
+            | "opencode_go"
+            | "opencode-go"
+            | "opencode"
+            | "fireworks"
+            | "together"
+            | "groq"
+            | "nebius"
+            | "bedrock"
+            | "vertex"
+            | "omlx"
+            | "minimax"
+            | "llama-cpp"
+            | "mlx"
+    )
+}
+
+pub fn strip_model_namespace<'a>(provider_id: &str, adapter: &str, model_id: &'a str) -> &'a str {
+    let mut rest = model_id.trim();
+    let canonical_provider = canonical_provider_id(provider_id);
+    while let Some((ns, tail)) = rest.split_once("::") {
+        let ns = ns.trim();
+        let tail = tail.trim();
+        if tail.is_empty() {
+            break;
+        }
+        if ns.eq_ignore_ascii_case(provider_id)
+            || ns.eq_ignore_ascii_case(adapter)
+            || canonical_provider_id(ns) == canonical_provider
+            || is_known_adapter_namespace(ns)
+        {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    rest
+}
+
 impl ProviderInfo {
     pub fn genai_model_spec(&self, model_id: &str) -> String {
-        let clean = model_id
+        let stripped = strip_model_namespace(&self.id, &self.adapter, model_id);
+        let clean = stripped
             .strip_prefix(&format!("{}/", self.id))
-            .unwrap_or(model_id);
+            .unwrap_or(stripped);
         format!("{}::{}", self.adapter, clean)
     }
 }
@@ -523,7 +593,7 @@ pub fn validate_custom_provider_spec(
         .unwrap_or_else(|| api_key.is_some() || has_existing_credential);
     let model = spec
         .model
-        .map(|m| m.trim().to_string())
+        .map(|m| strip_model_namespace(&id, &adapter, &m).to_string())
         .filter(|m| !m.is_empty());
     let context_window_tokens = match spec.context_window_tokens {
         Some(0) => bail!("Max context must be greater than 0"),
@@ -1097,15 +1167,13 @@ impl ProviderCatalog {
     }
 
     pub fn format_genai_spec(&self, provider_id: &str, model_id: &str) -> String {
-        if model_id.contains("::") {
-            return model_id.to_string();
-        }
         if let Some(info) = self.provider(provider_id) {
             info.genai_model_spec(model_id)
         } else {
-            let clean = model_id
+            let stripped = strip_model_namespace(provider_id, "openai", model_id);
+            let clean = stripped
                 .strip_prefix(&format!("{provider_id}/"))
-                .unwrap_or(model_id);
+                .unwrap_or(stripped);
             format!("openai::{clean}")
         }
     }

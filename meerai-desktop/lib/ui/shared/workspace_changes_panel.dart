@@ -3,20 +3,35 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/workspace_vcs_models.dart';
-import '../../theme/app_theme.dart';
-import '../widgets/resizable_pane.dart';
+import '../../bridge/rust_bridge.dart';
+import '../../shell/ide_launcher.dart';
+import 'workspace_diff_view.dart';
 
 class WorkspaceChangesPanel extends StatefulWidget {
   const WorkspaceChangesPanel({
     super.key,
     required this.adapter,
+    this.workspaceRoot = '',
+    this.initialPath,
+    this.bridge,
+    this.ideLauncher,
+    this.onOpenInFiles,
+    this.onCreatePr,
     this.keyPrefix = 'workspace',
     this.embedded = false,
+    this.refreshRevision = 0,
   });
 
   final WorkspaceChangesAdapter adapter;
+  final String workspaceRoot;
+  final String? initialPath;
+  final MeeraiRustBridge? bridge;
+  final IdeLauncher? ideLauncher;
+  final ValueChanged<String>? onOpenInFiles;
+  final VoidCallback? onCreatePr;
   final String keyPrefix;
   final bool embedded;
+  final int refreshRevision;
 
   @override
   State<WorkspaceChangesPanel> createState() => _WorkspaceChangesPanelState();
@@ -24,16 +39,46 @@ class WorkspaceChangesPanel extends StatefulWidget {
 
 class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
   WorkspaceGitChangesInfo? _changes;
+  final Map<String, WorkspaceGitFileDiffInfo> _diffCache = {};
   WorkspaceGitFileDiffInfo? _activeDiff;
   String? _activePath;
   bool _loading = false;
   String? _error;
-  double _listWidth = 280;
 
   @override
   void initState() {
     super.initState();
     unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkspaceChangesPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.workspaceRoot != widget.workspaceRoot ||
+        oldWidget.keyPrefix != widget.keyPrefix) {
+      _changes = null;
+      _diffCache.clear();
+      _activeDiff = null;
+      _activePath = null;
+      unawaited(_load());
+    } else if (oldWidget.refreshRevision != widget.refreshRevision) {
+      unawaited(_load());
+    } else if (oldWidget.initialPath != widget.initialPath &&
+        widget.initialPath != null &&
+        widget.initialPath!.isNotEmpty) {
+      final entry = _findEntry(widget.initialPath!);
+      if (entry != null) {
+        unawaited(_openDiff(entry));
+      }
+    }
+  }
+
+  WorkspaceGitChangeEntryInfo? _findEntry(String path) {
+    final entries = _changes?.entries ?? const <WorkspaceGitChangeEntryInfo>[];
+    for (final entry in entries) {
+      if (entry.path == path) return entry;
+    }
+    return null;
   }
 
   Future<void> _load() async {
@@ -47,7 +92,18 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
       setState(() {
         _changes = changes;
         _loading = false;
+        final validPaths = {for (final e in changes.entries) e.path};
+        _diffCache.removeWhere((path, _) => !validPaths.contains(path));
+        if (_activePath != null && !validPaths.contains(_activePath)) {
+          _activePath = null;
+          _activeDiff = null;
+        }
       });
+      if (changes.entries.isNotEmpty) {
+        final desired = widget.initialPath ?? _activePath;
+        final target = desired != null ? _findEntry(desired) : null;
+        await _openDiff(target ?? changes.entries.first);
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -66,7 +122,10 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
       );
       if (!mounted) return;
       setState(() {
-        _activeDiff = diff;
+        _diffCache[entry.path] = diff;
+        if (_activePath == entry.path) {
+          _activeDiff = diff;
+        }
         _error = null;
       });
     } catch (err) {
@@ -76,10 +135,43 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
 
   Future<void> _toggleStage(WorkspaceGitChangeEntryInfo entry) async {
     try {
-      await widget.adapter.stageFile(
+      await widget.adapter.stageFile(path: entry.path, staged: !entry.staged);
+      await _load();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _revertFile(WorkspaceGitChangeEntryInfo entry) async {
+    final cb = widget.adapter.revertFile;
+    if (cb == null) return;
+    try {
+      await cb(
         path: entry.path,
-        staged: !entry.staged,
+        status: entry.status,
+        staged: entry.staged,
+        unstaged: entry.unstaged,
       );
+      await _load();
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _stageAll() async {
+    final custom = widget.adapter.stageAll;
+    try {
+      if (custom != null) {
+        await custom();
+      } else {
+        final entries =
+            _changes?.entries ?? const <WorkspaceGitChangeEntryInfo>[];
+        for (final entry in entries) {
+          if (!entry.staged) {
+            await widget.adapter.stageFile(path: entry.path, staged: true);
+          }
+        }
+      }
       await _load();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -88,202 +180,31 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
     final changes = _changes;
-    if (changes != null && !changes.isGitRepo) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Text(
-            'This folder is not a Git repository. Use Checkpoints to snapshot and restore.',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
-          ),
-        ),
-      );
-    }
-
-    final entries = changes?.entries ?? const <WorkspaceGitChangeEntryInfo>[];
-    final diff = _activeDiff;
-    final body = LayoutBuilder(
-      builder: (context, constraints) => Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ResizablePane(
-            handleKey: const Key('changes-list-resize-handle'),
-            width: _listWidth,
-            minWidth: 180,
-            maxWidth: (constraints.maxWidth - 260).clamp(180.0, 560.0),
-            defaultWidth: 280,
-            edge: PaneEdge.left,
-            showDivider: true,
-            onWidthChanged: (w) => setState(() => _listWidth = w),
-            child: Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        'Changed Files (${entries.length})',
-                        style: TextStyle(
-                          fontSize: 13.0,
-                          fontWeight: FontWeight.w600,
-                          color: colors.foregroundStrong,
-                        ),
-                      ),
-                      const Spacer(),
-                      IconButton(
-                        tooltip: 'Refresh changes',
-                        iconSize: 16,
-                        onPressed: _loading ? null : () => unawaited(_load()),
-                        icon: const Icon(Icons.refresh),
-                      ),
-                    ],
-                  ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: colors.destructive,
-                        ),
-                      ),
-                    ),
-                  Expanded(
-                    child: entries.isEmpty
-                        ? Center(
-                            child: Text(
-                              _loading ? 'Loading…' : 'Working tree is clean.',
-                              style: TextStyle(
-                                fontSize: 13.0,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          )
-                        : Material(
-                            color: Colors.transparent,
-                            child: ListView.builder(
-                              itemCount: entries.length,
-                              itemBuilder: (context, idx) {
-                                final entry = entries[idx];
-                                final selected = _activePath == entry.path;
-                                return ListTile(
-                                  dense: true,
-                                  selected: selected,
-                                  onTap: () => unawaited(_openDiff(entry)),
-                                  leading: Text(
-                                    entry.status,
-                                    style: TextStyle(
-                                      fontFamily: 'monospace',
-                                      fontSize: 12.0,
-                                      fontWeight: FontWeight.w700,
-                                      color: entry.staged
-                                          ? colors.success
-                                          : colors.warning,
-                                    ),
-                                  ),
-                                  title: Text(
-                                    entry.path,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 13.0),
-                                  ),
-                                  trailing: TextButton(
-                                    key: Key(
-                                      '${widget.keyPrefix}-git-stage-${entry.path}',
-                                    ),
-                                    onPressed: () =>
-                                        unawaited(_toggleStage(entry)),
-                                    child: Text(
-                                      entry.staged ? 'Unstage' : 'Stage',
-                                    ),
-                                  ),
-                                );
-                              },
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-          child: diff == null
-              ? Center(
-                  child: Text(
-                    'Select a file to inspect its diff.',
-                    style: TextStyle(
-                      fontSize: 13.0,
-                      color: colors.mutedForeground,
-                    ),
-                  ),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text(
-                      '${diff.path}  (+${diff.additions} / -${diff.deletions})',
-                      style: TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 13.0,
-                        fontWeight: FontWeight.w600,
-                        color: colors.foregroundStrong,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Expanded(
-                      child: ListView.builder(
-                        itemCount: diff.rows.length,
-                        itemBuilder: (context, idx) {
-                          final row = diff.rows[idx];
-                          final bg = switch (row.kind) {
-                            'added' => colors.success.withValues(alpha: 0.14),
-                            'removed' =>
-                              colors.destructive.withValues(alpha: 0.14),
-                            'modified' =>
-                              colors.warning.withValues(alpha: 0.10),
-                            _ => Colors.transparent,
-                          };
-                          final text =
-                              row.hunkHeader ??
-                              row.right?.text ??
-                              row.left?.text ??
-                              '';
-                          return Container(
-                            color: bg,
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
-                            ),
-                            child: Text(
-                              text,
-                              style: TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 12.5,
-                                color: row.kind == 'hunk_header'
-                                    ? colors.mutedForeground
-                                    : colors.foreground,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-      ],
-    ),
+    final view = WorkspaceDiffView(
+      changes: changes?.entries ?? const [],
+      isGitRepo: changes?.isGitRepo ?? true,
+      loading: _loading,
+      error: _error,
+      selectedPath: _activePath,
+      selectedDiff: _activeDiff,
+      cachedDiffFor: (path) => _diffCache[path],
+      workspaceRoot: widget.workspaceRoot,
+      bridge: widget.bridge,
+      ideLauncher: widget.ideLauncher,
+      onSelectFile: (entry) => unawaited(_openDiff(entry)),
+      onToggleStage: _toggleStage,
+      onRevertFile: widget.adapter.revertFile != null ? _revertFile : null,
+      onRefresh: () => unawaited(_load()),
+      onStageAll: _stageAll,
+      onCreatePr: widget.onCreatePr,
+      onOpenInFiles: widget.onOpenInFiles,
+      filesPanePersistenceKey: '${widget.keyPrefix}.diff.files',
+      splitRatioPersistenceKey: '${widget.keyPrefix}.diff.splitRatio',
     );
-
     if (widget.embedded) {
-      return SizedBox(height: 360, child: body);
+      return SizedBox(height: 460, child: view);
     }
-    return body;
+    return view;
   }
 }

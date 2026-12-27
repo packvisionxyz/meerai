@@ -152,9 +152,9 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
       _targetRuntime = _isSetupMode
           ? 'none'
           : (template.targetRuntime != null &&
-                  _starterOptions.any((o) => o.$1 == template.targetRuntime)
-              ? template.targetRuntime!
-              : 'none');
+                    _starterOptions.any((o) => o.$1 == template.targetRuntime)
+                ? template.targetRuntime!
+                : 'none');
       _validationError = null;
     });
   }
@@ -291,122 +291,136 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                     ],
                     Divider(height: 1, color: colors.hairline),
                     const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    key: const Key('studio-template-name'),
-                    controller: _nameController,
-                    decoration: const InputDecoration(
-                      labelText: 'Project name',
-                      hintText: 'Starlight Launch',
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const Key('studio-template-name'),
+                            controller: _nameController,
+                            decoration: const InputDecoration(
+                              labelText: 'Project name',
+                              hintText: 'Starlight Launch',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            key: const Key('studio-template-path'),
+                            controller: _pathController,
+                            decoration: const InputDecoration(
+                              labelText: 'Project directory',
+                              hintText: '/path/to/project',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          key: const Key('studio-template-browse'),
+                          onPressed: _browseDirectory,
+                          icon: const Icon(
+                            Icons.folder_open_outlined,
+                            size: 14,
+                          ),
+                          label: const Text('Browse…'),
+                        ),
+                      ],
                     ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  flex: 2,
-                  child: TextField(
-                    key: const Key('studio-template-path'),
-                    controller: _pathController,
-                    decoration: const InputDecoration(
-                      labelText: 'Project directory',
-                      hintText: '/path/to/project',
+                    const SizedBox(height: 8),
+                    GitAuthorFields(
+                      nameController: _gitNameController,
+                      emailController: _gitEmailController,
+                      nameKey: const Key('studio-template-git-name'),
+                      emailKey: const Key('studio-template-git-email'),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton.icon(
-                  key: const Key('studio-template-browse'),
-                  onPressed: _browseDirectory,
-                  icon: const Icon(Icons.folder_open_outlined, size: 14),
-                  label: const Text('Browse…'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            GitAuthorFields(
-              nameController: _gitNameController,
-              emailController: _gitEmailController,
-              nameKey: const Key('studio-template-git-name'),
-              emailKey: const Key('studio-template-git-email'),
-            ),
-            if (_selected != null && _selected!.description.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(
-                _selected!.description,
-                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
-              ),
-            ],
-            const SizedBox(height: 4),
-            Text(
-              'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code. Choose None to set up your stack with Director.',
-              style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Starter:',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-                for (final (id, label) in _effectiveStarterOptions)
-                  ChoiceChip(
-                    key: Key('studio-template-starter-$id'),
-                    label: Text(label),
-                    selected: _targetRuntime == id,
-                    onSelected: (_) => setState(() => _targetRuntime = id),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Text(
-                  'Modules:',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-                for (final moduleId in allStudioModules)
-                  Tooltip(
-                    message: studioModuleDescription(moduleId),
-                    child: FilterChip(
-                      key: Key('studio-template-module-$moduleId'),
-                      label: Text(studioModuleLabel(moduleId)),
-                      selected: _modules.contains(moduleId),
-                      onSelected: (selected) {
-                        setState(() {
-                          if (selected) {
-                            _modules.add(moduleId);
-                          } else {
-                            _modules.remove(moduleId);
-                          }
-                        });
-                      },
+                    if (_selected != null &&
+                        _selected!.description.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _selected!.description,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Text(
+                      'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code. Choose None to set up your stack with Director.',
+                      style: TextStyle(
+                        fontSize: 12.0,
+                        color: colors.mutedForeground,
+                      ),
                     ),
-                  ),
-              ],
-            ),
-            if (_validationError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _validationError!,
-                style: TextStyle(fontSize: 13.0, color: colors.destructive),
-              ),
-            ],
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Starter:',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                        for (final (id, label) in _effectiveStarterOptions)
+                          ChoiceChip(
+                            key: Key('studio-template-starter-$id'),
+                            label: Text(label),
+                            selected: _targetRuntime == id,
+                            onSelected: (_) =>
+                                setState(() => _targetRuntime = id),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          'Modules:',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                        for (final moduleId in allStudioModules)
+                          Tooltip(
+                            message: studioModuleDescription(moduleId),
+                            child: FilterChip(
+                              key: Key('studio-template-module-$moduleId'),
+                              label: Text(studioModuleLabel(moduleId)),
+                              selected: _modules.contains(moduleId),
+                              onSelected: (selected) {
+                                setState(() {
+                                  if (selected) {
+                                    _modules.add(moduleId);
+                                  } else {
+                                    _modules.remove(moduleId);
+                                  }
+                                });
+                              },
+                            ),
+                          ),
+                      ],
+                    ),
+                    if (_validationError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _validationError!,
+                        style: TextStyle(
+                          fontSize: 13.0,
+                          color: colors.destructive,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -491,7 +505,11 @@ class _TemplateCard extends StatelessWidget {
               runSpacing: 4,
               children: [
                 if (template.modules.isEmpty)
-                  _ModulePill(label: 'Pick modules', colors: colors, muted: true)
+                  _ModulePill(
+                    label: 'Pick modules',
+                    colors: colors,
+                    muted: true,
+                  )
                 else
                   for (final moduleId in template.modules)
                     _ModulePill(

@@ -39,31 +39,38 @@ void main() {
     expect(DesktopConfig.fromYaml(hostCfg.toYaml()), hostCfg);
   });
 
-  test('DesktopConfigRepository persists desktop.yml with private permissions',
-      () async {
-    final tempDir =
-        await Directory.systemTemp.createTemp('meerai_desktop_cfg_');
-    addTearDown(() async {
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
+  test(
+    'DesktopConfigRepository persists desktop.yml with private permissions',
+    () async {
+      final tempDir = await Directory.systemTemp.createTemp(
+        'meerai_desktop_cfg_',
+      );
+      addTearDown(() async {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final repo = DesktopConfigRepository(
+        '${tempDir.path}/meerai/desktop.yml',
+      );
+      expect(await repo.load(), isNull);
+
+      final cfg = const DesktopConfig().setPluginEnabled(
+        DesktopPluginId.cloudflared,
+        true,
+      );
+      await repo.save(cfg);
+
+      final loaded = await repo.load();
+      expect(loaded, cfg);
+
+      if (!Platform.isWindows) {
+        final stat = await File(repo.path).stat();
+        expect(stat.mode & 0x1FF, 0x180);
       }
-    });
-
-    final repo = DesktopConfigRepository('${tempDir.path}/meerai/desktop.yml');
-    expect(await repo.load(), isNull);
-
-    final cfg = const DesktopConfig()
-        .setPluginEnabled(DesktopPluginId.cloudflared, true);
-    await repo.save(cfg);
-
-    final loaded = await repo.load();
-    expect(loaded, cfg);
-
-    if (!Platform.isWindows) {
-      final stat = await File(repo.path).stat();
-      expect(stat.mode & 0x1FF, 0x180);
-    }
-  });
+    },
+  );
 
   test('DesktopConfig defaults activeMode to agent', () {
     expect(const DesktopConfig().activeMode, DesktopAppMode.agent);

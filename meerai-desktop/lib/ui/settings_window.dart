@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api/protocol_models.dart';
 import '../bridge/rust_bridge.dart';
 import '../config/desktop_config.dart';
+import '../config/pane_size_store.dart';
 import '../config/server_config.dart';
 import '../daemon/daemon_controller.dart';
 import '../plugins/desktop_plugin.dart';
@@ -18,6 +19,7 @@ import 'status_logs_tab.dart';
 import 'widgets/brand_mark.dart';
 import 'pick_directory.dart' show PickDirectoryCallback;
 import 'widgets/settings_group.dart';
+import 'widgets/resizable_pane.dart';
 import 'widgets/shells.dart';
 import 'widgets/status_badge.dart';
 import 'widgets/tap_surface.dart';
@@ -40,6 +42,8 @@ class MeeraiDesktopApp extends StatefulWidget {
     this.onRemoteServerUrlChanged,
     this.agentClientFactory,
     this.hubClientFactory,
+    this.initialDesktopConfig,
+    this.desktopConfigRepository,
   });
 
   final DaemonController controller;
@@ -55,6 +59,8 @@ class MeeraiDesktopApp extends StatefulWidget {
   final ValueChanged<String?>? onRemoteServerUrlChanged;
   final AgentClientFactory? agentClientFactory;
   final HubClientFactory? hubClientFactory;
+  final DesktopConfig? initialDesktopConfig;
+  final DesktopConfigRepository? desktopConfigRepository;
 
   @override
   State<MeeraiDesktopApp> createState() => _MeeraiDesktopAppState();
@@ -63,10 +69,17 @@ class MeeraiDesktopApp extends StatefulWidget {
 class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
   DesktopThemeMode _fallbackThemeMode = DesktopThemeMode.system;
   ThemeTokens? _hostThemeTokens;
+  late final PaneSizeStore _paneSizes;
 
   @override
   void initState() {
     super.initState();
+    _paneSizes = PaneSizeStore(
+      initialWidths: widget.initialDesktopConfig?.paneWidths ?? const {},
+      repository:
+          widget.desktopConfigRepository ??
+          widget.pluginManager?.configRepository,
+    );
     widget.pluginManager?.addListener(_onManagerUpdated);
   }
 
@@ -81,6 +94,7 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
 
   @override
   void dispose() {
+    _paneSizes.dispose();
     widget.pluginManager?.removeListener(_onManagerUpdated);
     super.dispose();
   }
@@ -131,33 +145,37 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
         ? hostTheme!
         : buildAppTheme(Brightness.dark);
 
-    return MaterialApp(
-      title: 'Meerai',
-      debugShowCheckedModeBanner: false,
-      themeMode: _flutterThemeMode,
-      theme: lightTheme,
-      darkTheme: darkTheme,
-      home: MeeraiShell(
-        controller: widget.controller,
-        requestedTabIndex: widget.requestedTabIndex,
-        activeMode: widget.activeMode,
-        openSettingsSignal: widget.openSettingsSignal,
-        pluginManager: widget.pluginManager,
-        bridge: widget.bridge,
-        attentionNotifier: widget.attentionNotifier,
-        pickDirectory: widget.pickDirectory,
-        pickFile: widget.pickFile,
-        themeMode: _desktopThemeMode,
-        onThemeModeChanged: _setThemeMode,
-        onHostThemeChanged: (tokens) {
-          if (_hostThemeTokens != tokens && mounted) {
-            setState(() => _hostThemeTokens = tokens);
-          }
-        },
-        onModeChanged: widget.onModeChanged,
-        onRemoteServerUrlChanged: widget.onRemoteServerUrlChanged,
-        agentClientFactory: widget.agentClientFactory,
-        hubClientFactory: widget.hubClientFactory,
+    return PaneSizeScope(
+      store: _paneSizes,
+      child: MaterialApp(
+        title: 'Meerai',
+        debugShowCheckedModeBanner: false,
+        themeMode: _flutterThemeMode,
+        theme: lightTheme,
+        darkTheme: darkTheme,
+        home: MeeraiShell(
+          controller: widget.controller,
+          requestedTabIndex: widget.requestedTabIndex,
+          activeMode: widget.activeMode,
+          openSettingsSignal: widget.openSettingsSignal,
+          pluginManager: widget.pluginManager,
+          bridge: widget.bridge,
+          attentionNotifier: widget.attentionNotifier,
+          pickDirectory: widget.pickDirectory,
+          pickFile: widget.pickFile,
+          themeMode: _desktopThemeMode,
+          onThemeModeChanged: _setThemeMode,
+          onHostThemeChanged: (tokens) {
+            if (_hostThemeTokens != tokens && mounted) {
+              setState(() => _hostThemeTokens = tokens);
+            }
+          },
+          onModeChanged: widget.onModeChanged,
+          onRemoteServerUrlChanged: widget.onRemoteServerUrlChanged,
+          agentClientFactory: widget.agentClientFactory,
+          hubClientFactory: widget.hubClientFactory,
+          paneSizeStore: _paneSizes,
+        ),
       ),
     );
   }
@@ -350,7 +368,10 @@ class _SettingsWindowState extends State<SettingsWindow> {
                       onPressed: widget.onSwitchMode == null
                           ? null
                           : () => widget.onSwitchMode!(DesktopAppMode.studio),
-                      icon: const Icon(Icons.auto_awesome_mosaic_outlined, size: 13.5),
+                      icon: const Icon(
+                        Icons.auto_awesome_mosaic_outlined,
+                        size: 13.5,
+                      ),
                       label: const Text('Open Studio'),
                     ),
                     const SizedBox(width: 6),
@@ -389,7 +410,9 @@ class _SettingsWindowState extends State<SettingsWindow> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final sidebarWidth =
-                    widget.embedded || constraints.maxWidth < 960 ? 164.0 : 184.0;
+                    widget.embedded || constraints.maxWidth < 960
+                    ? 164.0
+                    : 184.0;
                 return Row(
                   children: [
                     Container(
@@ -401,96 +424,98 @@ class _SettingsWindowState extends State<SettingsWindow> {
                         ),
                       ),
                       padding: const EdgeInsets.all(10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const ModalNavGroupLabel(
-                        label: 'SERVER',
-                        first: true,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const ModalNavGroupLabel(
+                            label: 'SERVER',
+                            first: true,
+                          ),
+                          ModalNavItem(
+                            icon: Icons.tune_outlined,
+                            selectedIcon: Icons.tune,
+                            label: 'General',
+                            selected: _selectedTab == 0,
+                            onTap: () => setState(() => _selectedTab = 0),
+                          ),
+                          ModalNavItem(
+                            icon: Icons.shield_outlined,
+                            selectedIcon: Icons.shield,
+                            label: 'Access',
+                            selected: _selectedTab == 1,
+                            onTap: () => setState(() => _selectedTab = 1),
+                          ),
+                          ModalNavItem(
+                            icon: Icons.extension_outlined,
+                            selectedIcon: Icons.extension,
+                            label: 'Plugins',
+                            selected: _selectedTab == 2,
+                            badgeColor: hasPluginError
+                                ? colors.destructive
+                                : null,
+                            onTap: () => setState(() => _selectedTab = 2),
+                          ),
+                          ModalNavItem(
+                            icon: Icons.article_outlined,
+                            selectedIcon: Icons.article,
+                            label: 'Status & Logs',
+                            selected: _selectedTab == 3,
+                            badgeColor: hasAttention
+                                ? (controller.status == DaemonStatus.error
+                                      ? colors.destructive
+                                      : colors.warning)
+                                : null,
+                            onTap: () => setState(() => _selectedTab = 3),
+                          ),
+                        ],
                       ),
-                      ModalNavItem(
-                        icon: Icons.tune_outlined,
-                        selectedIcon: Icons.tune,
-                        label: 'General',
-                        selected: _selectedTab == 0,
-                        onTap: () => setState(() => _selectedTab = 0),
+                    ),
+                    Expanded(
+                      child: IndexedStack(
+                        index: _selectedTab,
+                        children: [
+                          TickerMode(
+                            enabled: _selectedTab == 0,
+                            child: GeneralTab(
+                              config: _draft,
+                              onChanged: _updateDraft,
+                              pickDirectory: pickDir,
+                              themeMode: widget.themeMode,
+                              onThemeModeChanged: widget.onThemeModeChanged,
+                            ),
+                          ),
+                          TickerMode(
+                            enabled: _selectedTab == 1,
+                            child: AccessSecurityTab(
+                              config: _draft,
+                              controller: controller,
+                              onChanged: _updateDraft,
+                              remoteServerUrl: controller.remoteServerUrl,
+                              onRemoteServerUrlChanged:
+                                  widget.onRemoteServerUrlChanged,
+                            ),
+                          ),
+                          TickerMode(
+                            enabled: _selectedTab == 2,
+                            child: PluginsTab(
+                              controller: controller,
+                              pluginManager: widget.pluginManager,
+                              onNavigateTab: (idx) {
+                                setState(() => _selectedTab = idx.clamp(0, 3));
+                              },
+                              pickFile: widget.pickFile,
+                            ),
+                          ),
+                          TickerMode(
+                            enabled: _selectedTab == 3,
+                            child: StatusLogsTab(
+                              controller: controller,
+                              pluginManager: widget.pluginManager,
+                            ),
+                          ),
+                        ],
                       ),
-                      ModalNavItem(
-                        icon: Icons.shield_outlined,
-                        selectedIcon: Icons.shield,
-                        label: 'Access',
-                        selected: _selectedTab == 1,
-                        onTap: () => setState(() => _selectedTab = 1),
-                      ),
-                      ModalNavItem(
-                        icon: Icons.extension_outlined,
-                        selectedIcon: Icons.extension,
-                        label: 'Plugins',
-                        selected: _selectedTab == 2,
-                        badgeColor: hasPluginError ? colors.destructive : null,
-                        onTap: () => setState(() => _selectedTab = 2),
-                      ),
-                      ModalNavItem(
-                        icon: Icons.article_outlined,
-                        selectedIcon: Icons.article,
-                        label: 'Status & Logs',
-                        selected: _selectedTab == 3,
-                        badgeColor: hasAttention
-                            ? (controller.status == DaemonStatus.error
-                                  ? colors.destructive
-                                  : colors.warning)
-                            : null,
-                        onTap: () => setState(() => _selectedTab = 3),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: IndexedStack(
-                    index: _selectedTab,
-                    children: [
-                      TickerMode(
-                        enabled: _selectedTab == 0,
-                        child: GeneralTab(
-                          config: _draft,
-                          onChanged: _updateDraft,
-                          pickDirectory: pickDir,
-                          themeMode: widget.themeMode,
-                          onThemeModeChanged: widget.onThemeModeChanged,
-                        ),
-                      ),
-                      TickerMode(
-                        enabled: _selectedTab == 1,
-                        child: AccessSecurityTab(
-                          config: _draft,
-                          controller: controller,
-                          onChanged: _updateDraft,
-                          remoteServerUrl: controller.remoteServerUrl,
-                          onRemoteServerUrlChanged:
-                              widget.onRemoteServerUrlChanged,
-                        ),
-                      ),
-                      TickerMode(
-                        enabled: _selectedTab == 2,
-                        child: PluginsTab(
-                          controller: controller,
-                          pluginManager: widget.pluginManager,
-                          onNavigateTab: (idx) {
-                            setState(() => _selectedTab = idx.clamp(0, 3));
-                          },
-                          pickFile: widget.pickFile,
-                        ),
-                      ),
-                      TickerMode(
-                        enabled: _selectedTab == 3,
-                        child: StatusLogsTab(
-                          controller: controller,
-                          pluginManager: widget.pluginManager,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
+                    ),
                   ],
                 );
               },
@@ -498,7 +523,8 @@ class _SettingsWindowState extends State<SettingsWindow> {
           ),
           if (_selectedTab < 2)
             SettingsFooterBar(
-              statusText: _statusMessage ??
+              statusText:
+                  _statusMessage ??
                   (_dirty
                       ? 'Unsaved changes.'
                       : 'Saved in ${controller.paths.serverConfigPath}'),
@@ -646,11 +672,7 @@ class _DaemonStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (
-      AppTone tone,
-      String text,
-      bool pulse,
-    ) = switch (controller.status) {
+    final (AppTone tone, String text, bool pulse) = switch (controller.status) {
       DaemonStatus.stopped => (AppTone.neutral, 'Stopped', false),
       DaemonStatus.starting => (AppTone.info, 'Starting…', true),
       DaemonStatus.running => (

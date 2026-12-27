@@ -59,13 +59,13 @@ ComposerModelVisual resolveComposerModelVisual({
   final effectiveProvider = (providerId != null && providerId.isNotEmpty)
       ? providerId
       : (catalog?.defaultProvider?.isNotEmpty == true
-          ? catalog!.defaultProvider
-          : null);
+            ? catalog!.defaultProvider
+            : null);
   final effectiveModel = (modelId != null && modelId.isNotEmpty)
       ? modelId
       : (catalog?.defaultModel?.isNotEmpty == true
-          ? catalog!.defaultModel
-          : null);
+            ? catalog!.defaultModel
+            : null);
 
   ProviderSummary? provider;
   if (effectiveProvider != null && catalog != null) {
@@ -133,8 +133,7 @@ ComposerModelVisual resolveComposerModelVisual({
     health = ComposerModelHealth.ready;
     statusLabel = switch (origin) {
       ComposerModelOrigin.customProvider ||
-      ComposerModelOrigin.customModel =>
-        null,
+      ComposerModelOrigin.customModel => null,
       ComposerModelOrigin.localServer =>
         provider.statusBadge.isNotEmpty ? provider.statusBadge : 'local',
       ComposerModelOrigin.acp => 'ACP',
@@ -144,8 +143,7 @@ ComposerModelVisual resolveComposerModelVisual({
     health = ComposerModelHealth.unknown;
     statusLabel = switch (origin) {
       ComposerModelOrigin.customProvider ||
-      ComposerModelOrigin.customModel =>
-        null,
+      ComposerModelOrigin.customModel => null,
       ComposerModelOrigin.acp => 'ACP',
       ComposerModelOrigin.localServer => 'local',
       ComposerModelOrigin.bundled => null,
@@ -155,11 +153,15 @@ ComposerModelVisual resolveComposerModelVisual({
   final providerLabel = provider?.displayName.isNotEmpty == true
       ? provider!.displayName
       : (acpPreset?.isNotEmpty == true
-          ? acpPreset!
-          : (effectiveProvider ?? ''));
+            ? acpPreset!
+            : (effectiveProvider ?? ''));
 
-  final adapter = provider?.adapter.isNotEmpty == true ? provider!.adapter : null;
-  final baseUrl = provider?.baseUrl?.isNotEmpty == true ? provider!.baseUrl : null;
+  final adapter = provider?.adapter.isNotEmpty == true
+      ? provider!.adapter
+      : null;
+  final baseUrl = provider?.baseUrl?.isNotEmpty == true
+      ? provider!.baseUrl
+      : null;
 
   final tooltipParts = <String>[];
   final originText = switch (origin) {
@@ -168,7 +170,9 @@ ComposerModelVisual resolveComposerModelVisual({
           ? 'Custom provider: $providerLabel'
           : 'Custom provider',
     ComposerModelOrigin.customModel =>
-      providerLabel.isNotEmpty ? 'Custom model ($providerLabel)' : 'Custom model',
+      providerLabel.isNotEmpty
+          ? 'Custom model ($providerLabel)'
+          : 'Custom model',
     ComposerModelOrigin.localServer =>
       providerLabel.isNotEmpty ? 'Local: $providerLabel' : 'Local server',
     ComposerModelOrigin.acp =>
@@ -227,18 +231,14 @@ Color _statusDotColor(AppColors colors, ComposerModelHealth health) {
   return switch (health) {
     ComposerModelHealth.loaded || ComposerModelHealth.ready => colors.success,
     ComposerModelHealth.loading ||
-    ComposerModelHealth.unconfigured =>
-      colors.warning,
+    ComposerModelHealth.unconfigured => colors.warning,
     ComposerModelHealth.stopped => colors.destructive,
     ComposerModelHealth.unknown => colors.mutedForeground,
   };
 }
 
 class ComposerModelLeading extends StatelessWidget {
-  const ComposerModelLeading({
-    super.key,
-    required this.visual,
-  });
+  const ComposerModelLeading({super.key, required this.visual});
 
   final ComposerModelVisual visual;
 
@@ -326,11 +326,7 @@ class ComposerModelLeading extends StatelessWidget {
               color: colors.activeAccent.withValues(alpha: 0.35),
             ),
           ),
-          child: Icon(
-            Icons.tune,
-            size: 11.5,
-            color: colors.activeAccent,
-          ),
+          child: Icon(Icons.tune, size: 11.5, color: colors.activeAccent),
         );
       case ComposerModelOrigin.localServer:
         badge = Container(
@@ -409,11 +405,7 @@ class ComposerModelLeading extends StatelessWidget {
         clipBehavior: Clip.none,
         children: [
           isDimmed ? Opacity(opacity: 0.65, child: badge) : badge,
-          Positioned(
-            right: -1,
-            bottom: -1,
-            child: statusIndicator,
-          ),
+          Positioned(right: -1, bottom: -1, child: statusIndicator),
         ],
       ),
     );
@@ -421,10 +413,7 @@ class ComposerModelLeading extends StatelessWidget {
 }
 
 class ComposerModelStatusPill extends StatelessWidget {
-  const ComposerModelStatusPill({
-    super.key,
-    required this.visual,
-  });
+  const ComposerModelStatusPill({super.key, required this.visual});
 
   final ComposerModelVisual visual;
 
@@ -437,28 +426,21 @@ class ComposerModelStatusPill extends StatelessWidget {
     final label = visual.statusLabel!;
     final (Color bg, Color fg) = switch (visual.health) {
       ComposerModelHealth.loaded => (
-          colors.success.withValues(alpha: 0.14),
-          colors.success,
-        ),
-      ComposerModelHealth.loading ||
-      ComposerModelHealth.unconfigured => (
-          colors.warning.withValues(alpha: 0.14),
-          colors.warning,
-        ),
-      ComposerModelHealth.stopped => (
-          colors.secondary,
-          colors.mutedForeground,
-        ),
+        colors.success.withValues(alpha: 0.14),
+        colors.success,
+      ),
+      ComposerModelHealth.loading || ComposerModelHealth.unconfigured => (
+        colors.warning.withValues(alpha: 0.14),
+        colors.warning,
+      ),
+      ComposerModelHealth.stopped => (colors.secondary, colors.mutedForeground),
       _ => (colors.secondary, colors.mutedForeground),
     };
 
     return Container(
       key: const Key('composer-model-status-pill'),
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: AppRadii.radiusSm,
-      ),
+      decoration: BoxDecoration(color: bg, borderRadius: AppRadii.radiusSm),
       child: Text(
         label,
         style: AppTypography.monoStyle(
@@ -510,8 +492,9 @@ class ComposerModelChip extends StatelessWidget {
     return ComposerChip(
       leading: visual.showLeading ? ComposerModelLeading(visual: visual) : null,
       label: label,
-      trailing:
-          visual.showStatusPill ? ComposerModelStatusPill(visual: visual) : null,
+      trailing: visual.showStatusPill
+          ? ComposerModelStatusPill(visual: visual)
+          : null,
       tooltip: visual.tooltip ?? fallbackTooltip,
       tone:
           (visual.health == ComposerModelHealth.stopped ||

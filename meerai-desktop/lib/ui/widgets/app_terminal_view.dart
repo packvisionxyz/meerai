@@ -295,11 +295,7 @@ class AppTerminalViewState extends State<AppTerminalView> {
             ),
             child: Row(
               children: [
-                Icon(
-                  Icons.terminal,
-                  size: 13.5,
-                  color: colors.mutedForeground,
-                ),
+                Icon(Icons.terminal, size: 13.5, color: colors.mutedForeground),
                 const SizedBox(width: 6),
                 Expanded(
                   child: Tooltip(
@@ -344,10 +340,7 @@ class AppTerminalViewState extends State<AppTerminalView> {
               padding: const EdgeInsets.all(12),
               child: Text(
                 _error!,
-                style: AppTypography.monoStyle(
-                  13.0,
-                  color: colors.destructive,
-                ),
+                style: AppTypography.monoStyle(13.0, color: colors.destructive),
               ),
             )
           else

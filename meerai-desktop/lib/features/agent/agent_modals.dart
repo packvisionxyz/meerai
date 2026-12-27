@@ -220,10 +220,7 @@ class _WorkspaceSearchDialogState extends State<WorkspaceSearchDialog> {
           if (_error != null)
             Padding(
               padding: const EdgeInsets.all(AppSpacing.md),
-              child: AppBanner(
-                tone: AppTone.destructive,
-                message: _error!,
-              ),
+              child: AppBanner(tone: AppTone.destructive, message: _error!),
             ),
           Expanded(
             child: _searching
@@ -241,7 +238,9 @@ class _WorkspaceSearchDialogState extends State<WorkspaceSearchDialog> {
                     separatorBuilder: (_, _) => const AppDivider(),
                     itemBuilder: (context, index) {
                       final m = _matches[index];
-                      final loc = m.line != null ? '${m.path}:${m.line}' : m.path;
+                      final loc = m.line != null
+                          ? '${m.path}:${m.line}'
+                          : m.path;
                       return ListTile(
                         dense: true,
                         shape: RoundedRectangleBorder(
@@ -321,10 +320,7 @@ class _McpServersDialogState extends State<McpServersDialog> {
 
   void _ensureOAuthPollTimer() {
     if (_authorizeUrls.isEmpty || _oauthPollTimer != null) return;
-    _oauthPollTimer = Timer.periodic(
-      const Duration(seconds: 2),
-      _pollMcpAuth,
-    );
+    _oauthPollTimer = Timer.periodic(const Duration(seconds: 2), _pollMcpAuth);
   }
 
   void _stopOAuthPollTimerIfIdle() {
@@ -399,8 +395,7 @@ class _McpServersDialogState extends State<McpServersDialog> {
     final confirmed = await showConfirmDialog(
       context,
       title: 'Trust project MCP servers?',
-      message:
-          'This trusts project-scoped MCP server definitions in this workspace and allows them to run.',
+      message: 'This trusts project-scoped MCP server definitions in this workspace and allows them to run.',
       confirmLabel: 'Trust project',
       confirmKey: const Key('confirm-mcp-trust-button'),
     );

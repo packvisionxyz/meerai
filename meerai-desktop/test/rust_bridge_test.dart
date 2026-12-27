@@ -7,7 +7,8 @@ void main() {
     expect(
       bridge.isNativeLoaded,
       isTrue,
-      reason: 'MEERAI_BRIDGE_LIB or built libmeerai_desktop_bridge must be present',
+      reason:
+          'MEERAI_BRIDGE_LIB or built libmeerai_desktop_bridge must be present',
     );
 
     final md = bridge.renderMarkdownTree('# Title\n\n- item one\n');

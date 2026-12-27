@@ -56,7 +56,8 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
     BuildContext context,
     DrawerTabInstance<K> tab,
     bool isActive,
-  ) tabContentBuilder;
+  )
+  tabContentBuilder;
   final Key? tabBarKey;
   final Key? newTabButtonKey;
   final Key? closePaneButtonKey;

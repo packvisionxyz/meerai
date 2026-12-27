@@ -81,11 +81,7 @@ class _SelectState<T> extends State<Select<T>> {
     return null;
   }
 
-  Widget _buildLabel(
-    SelectOption<T> option,
-    Color color,
-    double fontSize,
-  ) {
+  Widget _buildLabel(SelectOption<T> option, Color color, double fontSize) {
     final text = Text(
       option.label,
       maxLines: 1,
@@ -160,18 +156,14 @@ class _SelectState<T> extends State<Select<T>> {
       tooltip: option.tooltip != null && option.tooltip!.isNotEmpty
           ? option.tooltip
           : null,
-      onTap: () => Navigator.of(
-        menuContext,
-      ).pop(MenuResult<T>(option.value)),
+      onTap: () => Navigator.of(menuContext).pop(MenuResult<T>(option.value)),
       child: Container(
         height: widget.dense ? 30 : 34,
         padding: const EdgeInsets.symmetric(horizontal: 11),
         alignment: Alignment.centerLeft,
         child: Row(
           children: [
-            Expanded(
-              child: _buildLabel(option, colors.foreground, fontSize),
-            ),
+            Expanded(child: _buildLabel(option, colors.foreground, fontSize)),
             if (selected) ...[
               const SizedBox(width: 8),
               Icon(Icons.check, size: 14, color: colors.foreground),
@@ -186,9 +178,7 @@ class _SelectState<T> extends State<Select<T>> {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final height = widget.dense
-        ? AppControlSize.compact
-        : AppControlSize.field;
+    final height = widget.dense ? AppControlSize.compact : AppControlSize.field;
     final fontSize = widget.dense ? 13.0 : 14.0;
     final isEnabled = _isEnabled;
     final selected = _selectedOption;

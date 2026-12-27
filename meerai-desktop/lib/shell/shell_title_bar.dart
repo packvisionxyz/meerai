@@ -394,8 +394,7 @@ class WindowTitleBar extends StatelessWidget {
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w600,
                                     color: colors.warning,
-                                    fontFeatures:
-                                        AppTypography.tabularFeatures,
+                                    fontFeatures: AppTypography.tabularFeatures,
                                   ),
                                 ),
                               ],
@@ -433,8 +432,7 @@ class WindowTitleBar extends StatelessWidget {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 PulsingDot(
-                                  color:
-                                      controller.status == DaemonStatus.error
+                                  color: controller.status == DaemonStatus.error
                                       ? colors.destructive
                                       : colors.mutedForeground,
                                   size: 5.5,

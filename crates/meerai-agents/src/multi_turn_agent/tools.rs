@@ -1089,6 +1089,7 @@ impl MultiTurnAgent {
             pending_compact: &mut self.pending_compact,
             projection_overrides: &mut self.projection_overrides,
             chat_history: &mut self.chat_history,
+            provider: &mut self.provider,
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
@@ -2199,6 +2200,7 @@ impl MultiTurnAgent {
             pending_compact: &mut self.pending_compact,
             projection_overrides: &mut self.projection_overrides,
             chat_history: &mut self.chat_history,
+            provider: &mut self.provider,
             model: &mut self.model,
             shared_model: &self.shared_model,
             cumulative_usage: &mut self.cumulative_usage,
@@ -2303,6 +2305,7 @@ struct DecisionCtx<'a> {
     pending_compact: &'a mut Option<PendingCompaction>,
     projection_overrides: &'a mut ProjectionOverrides,
     chat_history: &'a mut Vec<ChatMessage>,
+    provider: &'a mut Option<String>,
     model: &'a mut String,
     shared_model: &'a Arc<std::sync::RwLock<String>>,
     cumulative_usage: &'a mut Usage,
@@ -2906,6 +2909,7 @@ where
     let turn_deadline = remaining.map(|left| Instant::now() + left);
     let bridge = SubagentBridge {
         parent_agent_id: ctx.harness.as_ref().and_then(|h| h.agent_id.clone()),
+        parent_provider: ctx.provider.clone(),
         parent_session: ctx.harness.as_ref().map(|h| h.session.clone()),
         event_tx: event_tx.clone(),
         approval_tx,

@@ -48,8 +48,9 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     super.initState();
     final cfg = widget.plugin.pluginConfig;
     _binaryController = TextEditingController(text: cfg.binaryPath ?? '');
-    _configFileController =
-        TextEditingController(text: cfg.configFilePath ?? '');
+    _configFileController = TextEditingController(
+      text: cfg.configFilePath ?? '',
+    );
     _tunnelNameController = TextEditingController(text: cfg.tunnelName ?? '');
   }
 
@@ -76,9 +77,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     super.dispose();
   }
 
-  Future<String?> _pickFile({
-    List<String> allowedExtensions = const [],
-  }) async {
+  Future<String?> _pickFile({List<String> allowedExtensions = const []}) async {
     if (widget.pickFile != null) {
       return widget.pickFile!(allowedExtensions: allowedExtensions);
     }
@@ -212,7 +211,9 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           child: TextField(
             controller: _binaryController,
             style: AppTypography.monoStyle(13.5, color: colors.foreground),
-            decoration: const InputDecoration(hintText: 'Auto-detect from PATH'),
+            decoration: const InputDecoration(
+              hintText: 'Auto-detect from PATH',
+            ),
             onSubmitted: (raw) {
               final trimmed = raw.trim();
               _savePluginConfig(
@@ -240,10 +241,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           },
           options: CloudflaredRunMode.values
               .map(
-                (m) => SegmentOption<CloudflaredRunMode>(
-                  value: m,
-                  label: m.label,
-                ),
+                (m) =>
+                    SegmentOption<CloudflaredRunMode>(value: m, label: m.label),
               )
               .toList(growable: false),
         ),
@@ -272,8 +271,8 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                     Text(
                       plugin.tokenStatus.configured
                           ? (plugin.tokenStatus.keychainAvailable
-                              ? 'Stored in OS keychain'
-                              : 'Stored in session memory')
+                                ? 'Stored in OS keychain'
+                                : 'Stored in session memory')
                           : 'Not configured',
                       style: TextStyle(
                         fontSize: 13.5,
@@ -319,8 +318,9 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             child: TextField(
               controller: _configFileController,
               style: AppTypography.monoStyle(13.5, color: colors.foreground),
-              decoration:
-                  const InputDecoration(hintText: '~/.cloudflared/config.yml'),
+              decoration: const InputDecoration(
+                hintText: '~/.cloudflared/config.yml',
+              ),
               onSubmitted: (raw) {
                 final trimmed = raw.trim();
                 _savePluginConfig(
@@ -351,8 +351,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
         const SizedBox(height: AppSpacing.sm),
         SwitchRow(
           title: 'Auto-start tunnel when server starts',
-          subtitle:
-              'Stops the supervised cloudflared process when Meerai stops or quits.',
+          subtitle: 'Stops the supervised cloudflared process when Meerai stops or quits.',
           value: pluginCfg.autoStartWithDaemon,
           onChanged: (value) {
             _savePluginConfig(pluginCfg.copyWith(autoStartWithDaemon: value));
@@ -402,10 +401,12 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
         ],
         if (plugin.logs.isNotEmpty) ...[
           const SizedBox(height: AppSpacing.md),
-          LogBox(
+          ResizableLogPanel(
+            title: 'Tunnel logs',
             lines: plugin.logs,
-            maxHeight: 140,
-            padding: const EdgeInsets.all(AppSpacing.md),
+            initialHeight: 260,
+            minHeight: 140,
+            maxHeight: 560,
           ),
         ],
         const SizedBox(height: AppSpacing.lg),

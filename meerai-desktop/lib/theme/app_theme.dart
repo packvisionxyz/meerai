@@ -28,12 +28,16 @@ abstract final class AppBorderWidth {
 
 abstract final class AppInsets {
   static const EdgeInsets settingsPage = EdgeInsets.fromLTRB(32, 8, 32, 28);
-  static const EdgeInsets settingsRow =
-      EdgeInsets.symmetric(horizontal: 16, vertical: 12);
+  static const EdgeInsets settingsRow = EdgeInsets.symmetric(
+    horizontal: 16,
+    vertical: 12,
+  );
   static const EdgeInsets card = EdgeInsets.all(16);
   static const EdgeInsets dialogContent = EdgeInsets.fromLTRB(20, 16, 20, 16);
-  static const EdgeInsets dialogFooter =
-      EdgeInsets.symmetric(horizontal: 20, vertical: 12);
+  static const EdgeInsets dialogFooter = EdgeInsets.symmetric(
+    horizontal: 20,
+    vertical: 12,
+  );
   static const EdgeInsets dialogHeader = EdgeInsets.symmetric(horizontal: 20);
 }
 
@@ -66,8 +70,9 @@ abstract final class AppLayout {
 
 abstract final class AppButtonStyles {
   static const Duration _hoverDuration = Duration(milliseconds: 120);
-  static final OutlinedBorder _shape =
-      RoundedRectangleBorder(borderRadius: AppRadii.radiusMd);
+  static final OutlinedBorder _shape = RoundedRectangleBorder(
+    borderRadius: AppRadii.radiusMd,
+  );
 
   static WidgetStateProperty<Color?> _filledOverlay(AppColors colors) {
     return WidgetStateProperty.resolveWith<Color?>((states) {
@@ -84,21 +89,12 @@ abstract final class AppButtonStyles {
   static WidgetStateProperty<Color?> _outlinedOverlay(AppColors colors) {
     return WidgetStateProperty.resolveWith<Color?>((states) {
       if (states.contains(WidgetState.pressed)) {
-        return colors.accent.withValues(alpha: 0.55);
+        return colors.accent.withValues(alpha: 0.72);
       }
       if (states.contains(WidgetState.hovered)) {
         return colors.hoverSurface;
       }
       return Colors.transparent;
-    });
-  }
-
-  static WidgetStateProperty<BorderSide?> _outlinedSide(AppColors colors) {
-    return WidgetStateProperty.resolveWith<BorderSide?>((states) {
-      if (states.contains(WidgetState.hovered)) {
-        return BorderSide(color: colors.input);
-      }
-      return BorderSide(color: colors.border);
     });
   }
 
@@ -137,58 +133,89 @@ abstract final class AppButtonStyles {
     });
   }
 
-  static ButtonStyle compactFilled(BuildContext context) {
-    final colors = AppColors.of(context);
+  static ButtonStyle _filled(
+    AppColors colors, {
+    required double height,
+    required double horizontalPadding,
+    required double fontSize,
+    required double iconSize,
+  }) {
     return FilledButton.styleFrom(
       elevation: 0,
       splashFactory: NoSplash.splashFactory,
       visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      alignment: Alignment.center,
       foregroundColor: colors.primaryForeground,
       backgroundColor: colors.primary,
-      minimumSize: const Size(0, AppControlSize.compact),
-      maximumSize: const Size(double.infinity, AppControlSize.compact),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      disabledForegroundColor: colors.mutedForeground.withValues(alpha: 0.5),
+      disabledBackgroundColor: colors.secondary.withValues(alpha: 0.65),
+      minimumSize: Size(0, height),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      iconSize: iconSize,
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+      textStyle: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w500,
+        height: 1.0,
+      ),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _filledOverlay(colors));
   }
 
-  static ButtonStyle compactOutlined(BuildContext context) {
-    final colors = AppColors.of(context);
+  static ButtonStyle _outlined(
+    AppColors colors, {
+    required double height,
+    required double horizontalPadding,
+    required double fontSize,
+    required double iconSize,
+  }) {
     return OutlinedButton.styleFrom(
       elevation: 0,
       splashFactory: NoSplash.splashFactory,
       visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      alignment: Alignment.center,
       foregroundColor: colors.foreground,
-      backgroundColor: Colors.transparent,
-      side: BorderSide(color: colors.border),
-      minimumSize: const Size(0, AppControlSize.compact),
-      maximumSize: const Size(double.infinity, AppControlSize.compact),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      backgroundColor: colors.secondary,
+      disabledForegroundColor: colors.mutedForeground.withValues(alpha: 0.5),
+      disabledBackgroundColor: colors.secondary.withValues(alpha: 0.45),
+      side: BorderSide.none,
+      minimumSize: Size(0, height),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      iconSize: iconSize,
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+      textStyle: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w500,
+        height: 1.0,
+      ),
       animationDuration: _hoverDuration,
-    ).copyWith(
-      overlayColor: _outlinedOverlay(colors),
-      side: _outlinedSide(colors),
-    );
+    ).copyWith(overlayColor: _outlinedOverlay(colors));
   }
 
-  static ButtonStyle compactText(BuildContext context) {
-    final colors = AppColors.of(context);
+  static ButtonStyle _text(
+    AppColors colors, {
+    required double height,
+    required double horizontalPadding,
+    required double fontSize,
+    required double iconSize,
+  }) {
     return TextButton.styleFrom(
       splashFactory: NoSplash.splashFactory,
       visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      alignment: Alignment.center,
       foregroundColor: colors.mutedForeground,
-      minimumSize: const Size(0, AppControlSize.compact),
-      maximumSize: const Size(double.infinity, AppControlSize.compact),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      minimumSize: Size(0, height),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      iconSize: iconSize,
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+      textStyle: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w500,
+        height: 1.0,
+      ),
       animationDuration: _hoverDuration,
     ).copyWith(
       foregroundColor: _textForeground(colors),
@@ -196,102 +223,132 @@ abstract final class AppButtonStyles {
     );
   }
 
-  static ButtonStyle compactDestructive(BuildContext context) {
-    final colors = AppColors.of(context);
+  static ButtonStyle _destructive(
+    AppColors colors, {
+    required double height,
+    required double horizontalPadding,
+    required double fontSize,
+    required double iconSize,
+  }) {
     return OutlinedButton.styleFrom(
       elevation: 0,
       splashFactory: NoSplash.splashFactory,
       visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      alignment: Alignment.center,
       foregroundColor: colors.destructive,
       backgroundColor: colors.tintFill(colors.destructive),
+      disabledForegroundColor: colors.mutedForeground.withValues(alpha: 0.5),
+      disabledBackgroundColor: colors.secondary.withValues(alpha: 0.45),
       side: BorderSide.none,
-      minimumSize: const Size(0, AppControlSize.compact),
-      maximumSize: const Size(double.infinity, AppControlSize.compact),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
+      minimumSize: Size(0, height),
+      padding: EdgeInsets.symmetric(horizontal: horizontalPadding),
+      iconSize: iconSize,
       shape: _shape,
-      textStyle: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500),
+      textStyle: TextStyle(
+        fontSize: fontSize,
+        fontWeight: FontWeight.w500,
+        height: 1.0,
+      ),
       animationDuration: _hoverDuration,
     ).copyWith(overlayColor: _destructiveOverlay(colors));
   }
 
-  static ButtonStyle fieldFilled(BuildContext context) {
-    final colors = AppColors.of(context);
-    return FilledButton.styleFrom(
-      elevation: 0,
-      splashFactory: NoSplash.splashFactory,
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: colors.primaryForeground,
-      backgroundColor: colors.primary,
-      minimumSize: const Size(0, AppControlSize.field),
-      maximumSize: const Size(double.infinity, AppControlSize.field),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      shape: _shape,
-      textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-      animationDuration: _hoverDuration,
-    ).copyWith(overlayColor: _filledOverlay(colors));
-  }
+  static ButtonStyle compactFilled(BuildContext context) => _filled(
+    AppColors.of(context),
+    height: AppControlSize.compact,
+    horizontalPadding: 10,
+    fontSize: 13.0,
+    iconSize: 14.0,
+  );
 
-  static ButtonStyle fieldOutlined(BuildContext context) {
-    final colors = AppColors.of(context);
-    return OutlinedButton.styleFrom(
-      elevation: 0,
-      splashFactory: NoSplash.splashFactory,
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: colors.foreground,
-      backgroundColor: Colors.transparent,
-      side: BorderSide(color: colors.border),
-      minimumSize: const Size(0, AppControlSize.field),
-      maximumSize: const Size(double.infinity, AppControlSize.field),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      shape: _shape,
-      textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-      animationDuration: _hoverDuration,
-    ).copyWith(
-      overlayColor: _outlinedOverlay(colors),
-      side: _outlinedSide(colors),
-    );
-  }
+  static ButtonStyle compactOutlined(BuildContext context) => _outlined(
+    AppColors.of(context),
+    height: AppControlSize.compact,
+    horizontalPadding: 10,
+    fontSize: 13.0,
+    iconSize: 14.0,
+  );
 
-  static ButtonStyle fieldDestructive(BuildContext context) {
-    final colors = AppColors.of(context);
-    return OutlinedButton.styleFrom(
-      elevation: 0,
-      splashFactory: NoSplash.splashFactory,
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: colors.destructive,
-      backgroundColor: colors.tintFill(colors.destructive),
-      side: BorderSide.none,
-      minimumSize: const Size(0, AppControlSize.field),
-      maximumSize: const Size(double.infinity, AppControlSize.field),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      shape: _shape,
-      textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-      animationDuration: _hoverDuration,
-    ).copyWith(overlayColor: _destructiveOverlay(colors));
-  }
+  static ButtonStyle compactText(BuildContext context) => _text(
+    AppColors.of(context),
+    height: AppControlSize.compact,
+    horizontalPadding: 10,
+    fontSize: 13.0,
+    iconSize: 14.0,
+  );
 
-  static ButtonStyle toolbarDestructive(BuildContext context) {
-    final colors = AppColors.of(context);
-    return OutlinedButton.styleFrom(
-      elevation: 0,
-      splashFactory: NoSplash.splashFactory,
-      visualDensity: VisualDensity.standard,
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      foregroundColor: colors.destructive,
-      backgroundColor: colors.tintFill(colors.destructive),
-      side: BorderSide.none,
-      minimumSize: const Size(0, AppControlSize.toolbar),
-      maximumSize: const Size(double.infinity, AppControlSize.toolbar),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      shape: _shape,
-      textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-      animationDuration: _hoverDuration,
-    ).copyWith(overlayColor: _destructiveOverlay(colors));
-  }
+  static ButtonStyle compactDestructive(BuildContext context) => _destructive(
+    AppColors.of(context),
+    height: AppControlSize.compact,
+    horizontalPadding: 10,
+    fontSize: 13.0,
+    iconSize: 14.0,
+  );
+
+  static ButtonStyle toolbarFilled(BuildContext context) => _filled(
+    AppColors.of(context),
+    height: AppControlSize.toolbar,
+    horizontalPadding: 12,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle toolbarOutlined(BuildContext context) => _outlined(
+    AppColors.of(context),
+    height: AppControlSize.toolbar,
+    horizontalPadding: 12,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle toolbarText(BuildContext context) => _text(
+    AppColors.of(context),
+    height: AppControlSize.toolbar,
+    horizontalPadding: 12,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle toolbarDestructive(BuildContext context) => _destructive(
+    AppColors.of(context),
+    height: AppControlSize.toolbar,
+    horizontalPadding: 12,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle fieldFilled(BuildContext context) => _filled(
+    AppColors.of(context),
+    height: AppControlSize.field,
+    horizontalPadding: 14,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle fieldOutlined(BuildContext context) => _outlined(
+    AppColors.of(context),
+    height: AppControlSize.field,
+    horizontalPadding: 14,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle fieldText(BuildContext context) => _text(
+    AppColors.of(context),
+    height: AppControlSize.field,
+    horizontalPadding: 14,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
+
+  static ButtonStyle fieldDestructive(BuildContext context) => _destructive(
+    AppColors.of(context),
+    height: AppControlSize.field,
+    horizontalPadding: 14,
+    fontSize: 13.5,
+    iconSize: 15.0,
+  );
 }
 
 abstract final class AppTypography {
@@ -322,12 +379,7 @@ abstract final class AppTypography {
       'JetBrains Mono',
       'monospace',
     ],
-    _ => const <String>[
-      'SF Mono',
-      'Menlo',
-      'DejaVu Sans Mono',
-      'monospace',
-    ],
+    _ => const <String>['SF Mono', 'Menlo', 'DejaVu Sans Mono', 'monospace'],
   };
 
   static const List<FontFeature> tabularFeatures = <FontFeature>[
@@ -714,9 +766,8 @@ class AppColors extends ThemeExtension<AppColors> {
       ? const Color(0x30000000)
       : const Color(0x0A000000);
 
-  Color get inlineCodeBackground => brightness == Brightness.dark
-      ? const Color(0xFF1D2026)
-      : secondary;
+  Color get inlineCodeBackground =>
+      brightness == Brightness.dark ? const Color(0xFF1D2026) : secondary;
 
   Color get successText => brightness == Brightness.dark
       ? const Color(0xFF4ADE80)
@@ -835,8 +886,11 @@ class AppColors extends ThemeExtension<AppColors> {
       muted: Color.lerp(muted, other.muted, t)!,
       mutedForeground: Color.lerp(mutedForeground, other.mutedForeground, t)!,
       accent: Color.lerp(accent, other.accent, t)!,
-      sidebarForeground:
-          Color.lerp(sidebarForeground, other.sidebarForeground, t)!,
+      sidebarForeground: Color.lerp(
+        sidebarForeground,
+        other.sidebarForeground,
+        t,
+      )!,
       sidebarAccent: Color.lerp(sidebarAccent, other.sidebarAccent, t)!,
       sidebarAccentForeground: Color.lerp(
         sidebarAccentForeground,
@@ -847,14 +901,23 @@ class AppColors extends ThemeExtension<AppColors> {
       border: Color.lerp(border, other.border, t)!,
       input: Color.lerp(input, other.input, t)!,
       primary: Color.lerp(primary, other.primary, t)!,
-      primaryForeground:
-          Color.lerp(primaryForeground, other.primaryForeground, t)!,
+      primaryForeground: Color.lerp(
+        primaryForeground,
+        other.primaryForeground,
+        t,
+      )!,
       success: Color.lerp(success, other.success, t)!,
-      successForeground:
-          Color.lerp(successForeground, other.successForeground, t)!,
+      successForeground: Color.lerp(
+        successForeground,
+        other.successForeground,
+        t,
+      )!,
       warning: Color.lerp(warning, other.warning, t)!,
-      warningForeground:
-          Color.lerp(warningForeground, other.warningForeground, t)!,
+      warningForeground: Color.lerp(
+        warningForeground,
+        other.warningForeground,
+        t,
+      )!,
       destructive: Color.lerp(destructive, other.destructive, t)!,
       destructiveForeground: Color.lerp(
         destructiveForeground,
@@ -864,8 +927,11 @@ class AppColors extends ThemeExtension<AppColors> {
       info: Color.lerp(info, other.info, t)!,
       infoForeground: Color.lerp(infoForeground, other.infoForeground, t)!,
       codeStage: Color.lerp(codeStage, other.codeStage, t)!,
-      codeStageForeground:
-          Color.lerp(codeStageForeground, other.codeStageForeground, t)!,
+      codeStageForeground: Color.lerp(
+        codeStageForeground,
+        other.codeStageForeground,
+        t,
+      )!,
     );
   }
 }
@@ -974,8 +1040,9 @@ AppColors colorsFromHostTokens(ThemeTokens tokens) {
 }
 
 ThemeData buildAppTheme(Brightness brightness) {
-  final colors =
-      brightness == Brightness.dark ? AppColors.dark : AppColors.light;
+  final colors = brightness == Brightness.dark
+      ? AppColors.dark
+      : AppColors.light;
   return _buildThemeFromColors(colors);
 }
 
@@ -1145,9 +1212,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
       margin: EdgeInsets.zero,
       color: colors.card,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: AppRadii.radiusLg,
-      ),
+      shape: RoundedRectangleBorder(borderRadius: AppRadii.radiusLg),
     ),
     dialogTheme: DialogThemeData(
       elevation: 16,
@@ -1174,8 +1239,14 @@ ThemeData _buildThemeFromColors(AppColors colors) {
       fillColor: colors.surfaceInput,
       constraints: const BoxConstraints(minHeight: AppControlSize.field),
       contentPadding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7.0),
-      prefixIconConstraints: const BoxConstraints.tightFor(width: 34, height: 34),
-      suffixIconConstraints: const BoxConstraints.tightFor(width: 34, height: 34),
+      prefixIconConstraints: const BoxConstraints.tightFor(
+        width: 34,
+        height: 34,
+      ),
+      suffixIconConstraints: const BoxConstraints.tightFor(
+        width: 34,
+        height: 34,
+      ),
       border: OutlineInputBorder(
         borderRadius: AppRadii.radiusMd,
         borderSide: BorderSide(color: colors.border),
@@ -1210,51 +1281,30 @@ ThemeData _buildThemeFromColors(AppColors colors) {
       ),
     ),
     filledButtonTheme: FilledButtonThemeData(
-      style: FilledButton.styleFrom(
-        elevation: 0,
-        splashFactory: NoSplash.splashFactory,
-        visualDensity: VisualDensity.standard,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: const Size(0, AppControlSize.toolbar),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
-        shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-        animationDuration: AppButtonStyles._hoverDuration,
-      ).copyWith(overlayColor: AppButtonStyles._filledOverlay(colors)),
+      style: AppButtonStyles._filled(
+        colors,
+        height: AppControlSize.toolbar,
+        horizontalPadding: 12,
+        fontSize: 13.5,
+        iconSize: 15.0,
+      ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
-      style: OutlinedButton.styleFrom(
-        elevation: 0,
-        splashFactory: NoSplash.splashFactory,
-        visualDensity: VisualDensity.standard,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        foregroundColor: colors.foreground,
-        backgroundColor: Colors.transparent,
-        side: BorderSide(color: colors.border),
-        minimumSize: const Size(0, AppControlSize.toolbar),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
-        shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-        animationDuration: AppButtonStyles._hoverDuration,
-      ).copyWith(
-        overlayColor: AppButtonStyles._outlinedOverlay(colors),
-        side: AppButtonStyles._outlinedSide(colors),
+      style: AppButtonStyles._outlined(
+        colors,
+        height: AppControlSize.toolbar,
+        horizontalPadding: 12,
+        fontSize: 13.5,
+        iconSize: 15.0,
       ),
     ),
     textButtonTheme: TextButtonThemeData(
-      style: TextButton.styleFrom(
-        splashFactory: NoSplash.splashFactory,
-        visualDensity: VisualDensity.standard,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        foregroundColor: colors.mutedForeground,
-        minimumSize: const Size(0, AppControlSize.toolbar),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 0),
-        shape: buttonShape,
-        textStyle: const TextStyle(fontSize: 14.0, fontWeight: FontWeight.w500),
-        animationDuration: AppButtonStyles._hoverDuration,
-      ).copyWith(
-        foregroundColor: AppButtonStyles._textForeground(colors),
-        overlayColor: AppButtonStyles._textOverlay(colors),
+      style: AppButtonStyles._text(
+        colors,
+        height: AppControlSize.toolbar,
+        horizontalPadding: 12,
+        fontSize: 13.5,
+        iconSize: 15.0,
       ),
     ),
     iconButtonTheme: IconButtonThemeData(
@@ -1315,8 +1365,10 @@ ThemeData _buildThemeFromColors(AppColors colors) {
       indicatorColor: colors.sidebarAccent,
       indicatorShape: RoundedRectangleBorder(borderRadius: AppRadii.radiusMd),
       selectedIconTheme: IconThemeData(color: colors.foreground, size: 20),
-      unselectedIconTheme:
-          IconThemeData(color: colors.mutedForeground, size: 20),
+      unselectedIconTheme: IconThemeData(
+        color: colors.mutedForeground,
+        size: 20,
+      ),
       selectedLabelTextStyle: TextStyle(
         color: colors.sidebarAccentForeground,
         fontSize: 13.5,
@@ -1341,7 +1393,9 @@ ThemeData _buildThemeFromColors(AppColors colors) {
         }
         return colors.surfaceInput;
       }),
-      trackOutlineColor: const WidgetStatePropertyAll<Color?>(Colors.transparent),
+      trackOutlineColor: const WidgetStatePropertyAll<Color?>(
+        Colors.transparent,
+      ),
       overlayColor: const WidgetStatePropertyAll<Color?>(Colors.transparent),
     ),
     checkboxTheme: CheckboxThemeData(
@@ -1438,10 +1492,7 @@ ThemeData _buildThemeFromColors(AppColors colors) {
         borderRadius: AppRadii.radiusLg,
         side: BorderSide(color: colors.modalEdge),
       ),
-      textStyle: TextStyle(
-        color: colors.foreground,
-        fontSize: 14.0,
-      ),
+      textStyle: TextStyle(color: colors.foreground, fontSize: 14.0),
     ),
   );
 }

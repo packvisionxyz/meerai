@@ -157,14 +157,14 @@ class _FileDropTargetState extends State<FileDropTarget> {
             (widget.highlightOnAnyDrag &&
                 dropState.isDragging &&
                 _isTargetActive());
-        final icon = widget.iconBuilder?.call(dropState) ??
+        final icon =
+            widget.iconBuilder?.call(dropState) ??
             (dropState.hasDirectories
                 ? Icons.folder_open_outlined
                 : Icons.file_upload_outlined);
-        final title = widget.titleBuilder?.call(dropState) ??
-            _defaultTitle(dropState);
-        final subtitle =
-            widget.subtitle ?? 'Release to attach to your message';
+        final title =
+            widget.titleBuilder?.call(dropState) ?? _defaultTitle(dropState);
+        final subtitle = widget.subtitle ?? 'Release to attach to your message';
 
         final scopedChild = FileDropScope(
           isHighlighted: highlighted,
@@ -206,7 +206,9 @@ class _FileDropTargetState extends State<FileDropTarget> {
                             color: colors.popover,
                             borderRadius: AppRadii.radiusFull,
                             border: Border.all(
-                              color: colors.activeAccent.withValues(alpha: 0.55),
+                              color: colors.activeAccent.withValues(
+                                alpha: 0.55,
+                              ),
                             ),
                             boxShadow: [
                               BoxShadow(

@@ -139,10 +139,7 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
                 value: _filter,
                 onChanged: (next) => setState(() => _filter = next),
                 options: [
-                  SegmentOption(
-                    value: _AttentionFilter.all,
-                    label: 'All',
-                  ),
+                  SegmentOption(value: _AttentionFilter.all, label: 'All'),
                   SegmentOption(
                     value: _AttentionFilter.approvals,
                     label: 'Approvals',
@@ -177,94 +174,112 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
                           title: 'All caught up',
                           description: 'Nothing needs your review right now.',
                         ),
-                if (showInbox)
-                  for (final item in inbox) ...[
-                    _wrapWithWorkspaceHeader(
-                      context,
-                      item.workspace,
-                      InlineApprovalCard(item: item, controller: controller),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                  ],
-                if (showPerms)
-                  for (final req in permissions) ...[
-                    _wrapWithWorkspaceHeader(
-                      context,
-                      req.workspace,
-                      InlinePermissionCard(
-                        request: req,
-                        controller: controller,
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                  ],
-                if (showEnv)
-                  for (final req in envs) ...[
-                    _wrapWithWorkspaceHeader(
-                      context,
-                      req.workspace,
-                      InlineEnvCard(request: req, controller: controller),
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                  ],
-                if (notifications.isNotEmpty) ...[
-                  const SizedBox(height: AppSpacing.md),
-                  TapSurface(
-                    borderRadius: AppRadii.radiusSm,
-                    onTap: () => setState(
-                      () => _notificationsExpanded = !_notificationsExpanded,
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 4,
-                      ),
-                      child: Row(
-                        children: [
-                          ChevronIcon.disclosure(
-                            expanded: _notificationsExpanded,
-                            size: 16,
-                            color: colors.mutedForeground,
-                          ),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              unreadCount > 0
-                                  ? 'Updates ($unreadCount unread)'
-                                  : 'Updates (${notifications.length})',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
+                      if (showInbox)
+                        for (final item in inbox) ...[
+                          KeyedSubtree(
+                            key: ValueKey(
+                              'drawer-inbox-${item.sessionId}-${item.requestId}',
+                            ),
+                            child: _wrapWithWorkspaceHeader(
+                              context,
+                              item.workspace,
+                              InlineApprovalCard(
+                                item: item,
+                                controller: controller,
                               ),
                             ),
                           ),
-                          if (unreadCount > 0)
-                            TextButton(
-                              style: AppButtonStyles.compactText(context),
-                              onPressed: _ackingAll ? null : _ackAll,
-                              child: const Text('Mark all read'),
-                            ),
-                          TextButton(
-                            style: AppButtonStyles.compactText(context),
-                            onPressed: _clearNotifications,
-                            child: const Text('Clear'),
-                          ),
+                          const SizedBox(height: AppSpacing.sm),
                         ],
-                      ),
-                    ),
+                      if (showPerms)
+                        for (final req in permissions) ...[
+                          KeyedSubtree(
+                            key: ValueKey('drawer-perm-${req.id}'),
+                            child: _wrapWithWorkspaceHeader(
+                              context,
+                              req.workspace,
+                              InlinePermissionCard(
+                                request: req,
+                                controller: controller,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                        ],
+                      if (showEnv)
+                        for (final req in envs) ...[
+                          KeyedSubtree(
+                            key: ValueKey('drawer-env-${req.id}'),
+                            child: _wrapWithWorkspaceHeader(
+                              context,
+                              req.workspace,
+                              InlineEnvCard(
+                                request: req,
+                                controller: controller,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: AppSpacing.sm),
+                        ],
+                      if (notifications.isNotEmpty) ...[
+                        const SizedBox(height: AppSpacing.md),
+                        TapSurface(
+                          borderRadius: AppRadii.radiusSm,
+                          onTap: () => setState(
+                            () => _notificationsExpanded =
+                                !_notificationsExpanded,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 4,
+                            ),
+                            child: Row(
+                              children: [
+                                ChevronIcon.disclosure(
+                                  expanded: _notificationsExpanded,
+                                  size: 16,
+                                  color: colors.mutedForeground,
+                                ),
+                                const SizedBox(width: 4),
+                                Expanded(
+                                  child: Text(
+                                    unreadCount > 0
+                                        ? 'Updates ($unreadCount unread)'
+                                        : 'Updates (${notifications.length})',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                if (unreadCount > 0)
+                                  TextButton(
+                                    style: AppButtonStyles.compactText(context),
+                                    onPressed: _ackingAll ? null : _ackAll,
+                                    child: const Text('Mark all read'),
+                                  ),
+                                TextButton(
+                                  style: AppButtonStyles.compactText(context),
+                                  onPressed: _clearNotifications,
+                                  child: const Text('Clear'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_notificationsExpanded) ...[
+                          const SizedBox(height: 6),
+                          for (final n in notifications)
+                            _buildNotificationCard(
+                              context,
+                              n,
+                              reserveMarkReadSlot: unreadCount > 0,
+                            ),
+                        ],
+                      ],
+                    ],
                   ),
-                  if (_notificationsExpanded) ...[
-                    const SizedBox(height: 6),
-                    for (final n in notifications)
-                      _buildNotificationCard(
-                        context,
-                        n,
-                        reserveMarkReadSlot: unreadCount > 0,
-                      ),
-                  ],
-                ],
-              ],
-            ),
           ),
         ],
       ),

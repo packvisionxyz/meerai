@@ -142,7 +142,9 @@ String? fileLanguageIconAsset(String path) {
   if (base == 'dockerfile' || base.startsWith('dockerfile.')) {
     return '$_assetDir/docker.svg';
   }
-  if (base == 'makefile' || base.startsWith('makefile.') || base == 'justfile') {
+  if (base == 'makefile' ||
+      base.startsWith('makefile.') ||
+      base == 'justfile') {
     return '$_assetDir/makefile.svg';
   }
   if (base == 'cmakelists.txt') {
@@ -220,7 +222,9 @@ Color fileLanguageAccentColor(String path, AppColors colors) {
   if (base == 'dockerfile' || base.startsWith('dockerfile.')) {
     return dark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
   }
-  if (base == 'makefile' || base.startsWith('makefile.') || base == 'justfile') {
+  if (base == 'makefile' ||
+      base.startsWith('makefile.') ||
+      base == 'justfile') {
     return dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
   }
   if (base.endsWith('.lock') || ext == 'lock') {
@@ -229,32 +233,53 @@ Color fileLanguageAccentColor(String path, AppColors colors) {
   return switch (ext) {
     'rs' => dark ? const Color(0xFFF97316) : const Color(0xFFEA580C),
     'dart' => dark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7),
-    'ts' || 'tsx' || 'mts' || 'cts' =>
-      dark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB),
-    'js' || 'jsx' || 'mjs' || 'cjs' =>
-      dark ? const Color(0xFFFACC15) : const Color(0xFFB45309),
+    'ts' ||
+    'tsx' ||
+    'mts' ||
+    'cts' => dark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB),
+    'js' ||
+    'jsx' ||
+    'mjs' ||
+    'cjs' => dark ? const Color(0xFFFACC15) : const Color(0xFFB45309),
     'py' || 'pyi' => dark ? const Color(0xFF60A5FA) : const Color(0xFF2563EB),
     'go' => dark ? const Color(0xFF22D3EE) : const Color(0xFF0891B2),
-    'c' || 'h' || 'cpp' || 'cc' || 'cxx' || 'hpp' || 'hh' =>
-      dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+    'c' ||
+    'h' ||
+    'cpp' ||
+    'cc' ||
+    'cxx' ||
+    'hpp' ||
+    'hh' => dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
     'java' => dark ? const Color(0xFFFB923C) : const Color(0xFFC2410C),
     'kt' || 'kts' => dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED),
     'swift' => dark ? const Color(0xFFFB7185) : const Color(0xFFE11D48),
     'rb' => dark ? const Color(0xFFF87171) : const Color(0xFFDC2626),
     'php' => dark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
     'cs' => dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED),
-    'json' || 'jsonc' || 'jsonl' =>
-      dark ? const Color(0xFFA3E635) : const Color(0xFF4D7C0F),
+    'json' ||
+    'jsonc' ||
+    'jsonl' => dark ? const Color(0xFFA3E635) : const Color(0xFF4D7C0F),
     'yml' || 'yaml' => dark ? const Color(0xFFC084FC) : const Color(0xFF7E22CE),
-    'toml' || 'ini' || 'cfg' || 'conf' =>
-      dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
+    'toml' ||
+    'ini' ||
+    'cfg' ||
+    'conf' => dark ? const Color(0xFFFBBF24) : const Color(0xFFB45309),
     'md' || 'mdx' => dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
-    'sh' || 'bash' || 'zsh' || 'fish' || 'ps1' || 'bat' || 'cmd' =>
-      dark ? const Color(0xFF4ADE80) : const Color(0xFF15803D),
-    'html' || 'htm' || 'svelte' || 'astro' =>
-      dark ? const Color(0xFFFB923C) : const Color(0xFFEA580C),
-    'css' || 'scss' || 'sass' || 'less' =>
-      dark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
+    'sh' ||
+    'bash' ||
+    'zsh' ||
+    'fish' ||
+    'ps1' ||
+    'bat' ||
+    'cmd' => dark ? const Color(0xFF4ADE80) : const Color(0xFF15803D),
+    'html' ||
+    'htm' ||
+    'svelte' ||
+    'astro' => dark ? const Color(0xFFFB923C) : const Color(0xFFEA580C),
+    'css' ||
+    'scss' ||
+    'sass' ||
+    'less' => dark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
     'vue' => dark ? const Color(0xFF4ADE80) : const Color(0xFF16A34A),
     'sql' => dark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E),
     _ => colors.mutedForeground,

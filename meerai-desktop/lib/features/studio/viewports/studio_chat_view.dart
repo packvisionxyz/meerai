@@ -88,6 +88,27 @@ const List<ChatSlashCommand> _studioSlashCommands = [
     group: 'Role & Model',
   ),
   ChatSlashCommand(
+    name: '/plan',
+    args: '[goal]',
+    description: 'Plan milestones and tickets with Product Manager',
+    takesArg: true,
+    group: 'Board',
+  ),
+  ChatSlashCommand(
+    name: '/cr',
+    args: '<title or brief>',
+    description: 'Create a Change Request with Product Manager',
+    takesArg: true,
+    group: 'Board',
+  ),
+  ChatSlashCommand(
+    name: '/milestone',
+    args: '[name|clear]',
+    description: 'Scope chat to a Board milestone',
+    takesArg: true,
+    group: 'Board',
+  ),
+  ChatSlashCommand(
     name: '/skill',
     args: '<id> [prompt]',
     description: 'Apply a project skill to this session',
@@ -132,6 +153,7 @@ class StudioChatView extends StatefulWidget {
     this.initialThreads,
     this.initialSkills,
     this.initialFiles,
+    this.initialMilestones,
     this.activeContextLabel,
     this.pendingContextPrompt,
     this.pendingContextRoleId,
@@ -163,6 +185,7 @@ class StudioChatView extends StatefulWidget {
   final List<StudioThreadInfo>? initialThreads;
   final List<StudioSkillInfo>? initialSkills;
   final List<String>? initialFiles;
+  final List<StudioMilestoneInfo>? initialMilestones;
   final String? activeContextLabel;
   final String? pendingContextPrompt;
   final String? pendingContextRoleId;
@@ -184,6 +207,8 @@ class _StudioChatViewState extends State<StudioChatView> {
   List<StudioThreadInfo> _threads = const [];
   List<StudioSkillInfo> _skills = const [];
   List<String> _mentionFiles = const [];
+  List<StudioMilestoneInfo> _milestones = const [];
+  String? _selectedMilestoneId;
   final ChatAutocompleteController _autocomplete = ChatAutocompleteController();
   late final ComposerDraftBinding _draftBinding;
   String? _activeThreadId;
@@ -246,6 +271,15 @@ class _StudioChatViewState extends State<StudioChatView> {
       .where((t) => studioThreadMatchesScope(t, widget.surfaceScope))
       .toList(growable: false);
 
+  StudioMilestoneInfo? get _selectedMilestone {
+    final id = _selectedMilestoneId;
+    if (id == null) return null;
+    for (final ms in _milestones) {
+      if (ms.id == id) return ms;
+    }
+    return null;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -254,6 +288,7 @@ class _StudioChatViewState extends State<StudioChatView> {
     _threads = widget.initialThreads ?? const [];
     _skills = widget.initialSkills ?? const [];
     _mentionFiles = widget.initialFiles ?? const [];
+    _milestones = widget.initialMilestones ?? const [];
     _selectedRole = _defaultRoleForScope(widget.surfaceScope);
     if (widget.activeThreadId != null) {
       _activeThreadId = widget.activeThreadId;
@@ -288,7 +323,9 @@ class _StudioChatViewState extends State<StudioChatView> {
     final pending = widget.pendingContextPrompt;
     if (pending != null && pending.trim().isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _consumePendingPrompt(pending, widget.pendingContextRoleId);
+        if (mounted) {
+          _consumePendingPrompt(pending, widget.pendingContextRoleId);
+        }
       });
     }
   }
@@ -351,6 +388,8 @@ class _StudioChatViewState extends State<StudioChatView> {
         _threads = const [];
         _skills = widget.initialSkills ?? const [];
         _mentionFiles = widget.initialFiles ?? const [];
+        _milestones = widget.initialMilestones ?? const [];
+        _selectedMilestoneId = null;
         _autocomplete.clear();
         _loadingThread = true;
         _error = null;
@@ -398,7 +437,9 @@ class _StudioChatViewState extends State<StudioChatView> {
         pending != oldWidget.pendingContextPrompt) {
       _contextDismissed = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _consumePendingPrompt(pending, widget.pendingContextRoleId);
+        if (mounted) {
+          _consumePendingPrompt(pending, widget.pendingContextRoleId);
+        }
       });
     }
   }
@@ -442,6 +483,30 @@ class _StudioChatViewState extends State<StudioChatView> {
             subtitle: opt.label,
             insertText: opt.roleId,
             icon: Icons.smart_toy_outlined,
+          ),
+      ],
+      '/milestone': [
+        const AutocompleteItem(
+          title: 'clear',
+          subtitle: 'Clear milestone scope',
+          insertText: 'clear',
+          icon: Icons.close,
+        ),
+        for (final ms in _milestones)
+          AutocompleteItem(
+            title: ms.title,
+            subtitle: ms.status,
+            insertText: ms.title,
+            icon: Icons.flag_outlined,
+          ),
+      ],
+      '/plan': [
+        for (final ms in _milestones)
+          AutocompleteItem(
+            title: ms.title,
+            subtitle: 'Plan change requests for this milestone',
+            insertText: '${ms.title} ',
+            icon: Icons.flag_outlined,
           ),
       ],
     };
@@ -507,6 +572,11 @@ class _StudioChatViewState extends State<StudioChatView> {
       final skills = await client.listProjectSkills(widget.project.id);
       if (!mounted) return;
       setState(() => _skills = skills);
+    } catch (_) {}
+    try {
+      final milestones = await client.listMilestones(widget.project.id);
+      if (!mounted) return;
+      setState(() => _milestones = milestones);
     } catch (_) {}
     await _loadMentionFiles(client);
     await _refreshChatOnly();
@@ -654,8 +724,7 @@ class _StudioChatViewState extends State<StudioChatView> {
     final action = await showDeleteSessionDialog(
       context,
       title: 'Delete session "$label"?',
-      message:
-          'Delete this session and its saved history, or compact its memory into a new session.',
+      message: 'Delete this session and its saved history, or compact its memory into a new session.',
       deleteLabel: 'Delete',
       compactLabel: 'Compact & New Session',
       deleteKey: const Key('studio-confirm-delete-session-btn'),
@@ -867,8 +936,13 @@ class _StudioChatViewState extends State<StudioChatView> {
       case '/effort':
         final normalized = normalizeEffortWire(arg);
         if (normalized == null ||
-            !const {'low', 'medium', 'high', 'extrahigh', 'max'}
-                .contains(normalized)) {
+            !const {
+              'low',
+              'medium',
+              'high',
+              'extrahigh',
+              'max',
+            }.contains(normalized)) {
           if (arg.isEmpty) {
             _clearIfUnchanged(submittedText);
             _openModelPicker();
@@ -886,6 +960,70 @@ class _StudioChatViewState extends State<StudioChatView> {
       case '/model':
         _clearIfUnchanged(submittedText);
         _openModelPicker();
+        return;
+      case '/plan':
+        final switched = await _ensureProductManagerRole();
+        if (!switched || !mounted) return;
+        _clearIfUnchanged(submittedText);
+        if (arg.isEmpty) {
+          _promptFocusNode.requestFocus();
+          setState(
+            () => _notice = 'Switched to Product Manager. Type /plan <goal> or describe what to plan.',
+          );
+          return;
+        }
+        final ms = _selectedMilestone;
+        final planPrompt = ms != null
+            ? 'As Product Manager, plan change requests and subtasks for milestone "${ms.title}" (id: ${ms.id}): $arg'
+            : 'As Product Manager, plan milestones, change requests, and subtasks for the board: $arg';
+        await _sendDirectPrompt(
+          planPrompt,
+          display: raw,
+          roleId: _selectedRole,
+        );
+        return;
+      case '/cr':
+        if (arg.isEmpty) {
+          setState(() => _notice = 'Usage: /cr <title or brief>');
+          return;
+        }
+        final switched = await _ensureProductManagerRole();
+        if (!switched || !mounted) return;
+        final ms = _selectedMilestone;
+        final crPrompt =
+            'As Product Manager, create a Change Request${ms != null ? ' in milestone "${ms.title}" (id: ${ms.id})' : ''} with acceptance criteria and subtasks for: $arg';
+        _clearIfUnchanged(submittedText);
+        await _sendDirectPrompt(crPrompt, display: raw, roleId: _selectedRole);
+        return;
+      case '/milestone':
+        final lower = arg.toLowerCase();
+        if (arg.isEmpty || lower == 'clear' || lower == 'none') {
+          _clearIfUnchanged(submittedText);
+          setState(() {
+            _selectedMilestoneId = null;
+            _notice = 'Cleared milestone scope.';
+          });
+          return;
+        }
+        StudioMilestoneInfo? match;
+        for (final ms in _milestones) {
+          if (ms.id == arg || ms.title.toLowerCase() == lower) {
+            match = ms;
+            break;
+          }
+        }
+        match ??= _milestones
+            .where((ms) => ms.title.toLowerCase().contains(lower))
+            .firstOrNull;
+        if (match == null) {
+          setState(() => _error = 'Unknown milestone "$arg".');
+          return;
+        }
+        _clearIfUnchanged(submittedText);
+        setState(() {
+          _selectedMilestoneId = match!.id;
+          _notice = 'Scoped chat to milestone "${match.title}".';
+        });
         return;
       case '/skill':
         if (arg.isEmpty) {
@@ -1069,12 +1207,18 @@ class _StudioChatViewState extends State<StudioChatView> {
           ? parsed.cleanedPrompt
           : text;
       final ctxLabel = _visibleContextLabel;
-      final promptToSend = ctxLabel != null
-          ? '[Context: $ctxLabel]\n\n$rawPrompt'
+      final milestone = _selectedMilestone;
+      final prefixParts = <String>[
+        if (ctxLabel != null) '[Context: $ctxLabel]',
+        if (milestone != null)
+          '[Milestone: ${milestone.title} (id: ${milestone.id})]',
+      ];
+      final promptToSend = prefixParts.isNotEmpty
+          ? '${prefixParts.join('\n')}\n\n$rawPrompt'
           : rawPrompt;
       final displayToSend = parsed.skillIds.isNotEmpty
           ? parsed.displayText
-          : (ctxLabel != null && text.isNotEmpty ? text : null);
+          : (prefixParts.isNotEmpty && text.isNotEmpty ? text : null);
 
       var threadId = _activeThreadId;
       if (threadId == null && widget.surfaceScope != 'chat') {
@@ -1381,34 +1525,29 @@ class _StudioChatViewState extends State<StudioChatView> {
         StarterPrompt(
           icon: Icons.flag_outlined,
           title: 'Scope MVP milestone',
-          prompt:
-              'Review CONSTITUTION.md and current files, then create an MVP milestone with ordered Change Requests and acceptance criteria on the Board.',
+          prompt: 'Review CONSTITUTION.md and current files, then create an MVP milestone with ordered Change Requests and acceptance criteria on the Board.',
         ),
         StarterPrompt(
           icon: Icons.low_priority_outlined,
           title: 'Prioritize backlog',
-          prompt:
-              'Inspect the current Board milestones and Change Requests, flag gaps or blockers, and propose a prioritized execution order.',
+          prompt: 'Inspect the current Board milestones and Change Requests, flag gaps or blockers, and propose a prioritized execution order.',
         ),
         StarterPrompt(
           icon: Icons.playlist_add_outlined,
           title: 'Draft Change Request',
-          prompt:
-              'Turn my next feature idea into a scoped Change Request with clear deliverables, dependencies, and QA criteria.',
+          prompt: 'Turn my next feature idea into a scoped Change Request with clear deliverables, dependencies, and QA criteria.',
         ),
       ],
       'critic-qa' => const [
         StarterPrompt(
           icon: Icons.fact_check_outlined,
           title: 'Audit live build',
-          prompt:
-              'Run a read-only visual and console audit using studio_browser_probe and list any defects as review pins.',
+          prompt: 'Run a read-only visual and console audit using studio_browser_probe and list any defects as review pins.',
         ),
         StarterPrompt(
           icon: Icons.bug_report_outlined,
           title: 'Validate shaders & 3D',
-          prompt:
-              'Inspect project shaders and 3D assets with studio_validate_shader and studio_inspect_3d, then summarize risks.',
+          prompt: 'Inspect project shaders and 3D assets with studio_validate_shader and studio_inspect_3d, then summarize risks.',
         ),
       ],
       _ => studioStarterPromptsForKind(widget.project.studioKind),
@@ -1424,25 +1563,67 @@ class _StudioChatViewState extends State<StudioChatView> {
       if (o.roleId == roleId && s.isNotEmpty) return s;
     }
     return switch (roleId) {
-      'product-manager' =>
-        'Scopes MVPs, milestones, Change Requests, and acceptance criteria on the Board.',
-      'director' =>
-        'Executes builds, updates Constitution, delegates to specialists, and verifies QA.',
-      'critic-qa' =>
-        'Read-only QA gate: inspects renders, shaders, and playtests with review pins.',
+      'product-manager' => 'Scopes MVPs, milestones, Change Requests, and acceptance criteria on the Board.',
+      'director' => 'Executes builds, updates Constitution, delegates to specialists, and verifies QA.',
+      'critic-qa' => 'Read-only QA gate: inspects renders, shaders, and playtests with review pins.',
       _ =>
         'Chat inside ${widget.project.name} with your Constitution, project files, and worker model.',
     };
   }
 
+  Future<bool> _ensureProductManagerRole() async {
+    final pm = _roleOptions()
+        .where((o) => o.roleId == 'product-manager')
+        .firstOrNull;
+    if (pm == null || _selectedRole == 'product-manager') return true;
+    if (widget.client == null) {
+      setState(() => _selectedRole = pm.roleId);
+      return true;
+    }
+    await _switchRole(pm.roleId, pm.label);
+    return _selectedRole == pm.roleId;
+  }
+
+  Future<void> _sendDirectPrompt(
+    String prompt, {
+    required String display,
+    required String roleId,
+  }) async {
+    final client = widget.client;
+    if (client == null) return;
+    var threadId = _activeThreadId;
+    if (threadId == null && widget.surfaceScope != 'chat') {
+      final created = await _createThread(refreshAfter: false);
+      threadId = created?.id;
+    }
+    final next = threadId != null
+        ? await client.sendThreadPrompt(
+            widget.project.id,
+            threadId,
+            prompt: prompt,
+            display: display,
+            roleId: roleId,
+          )
+        : await client.sendChatPrompt(
+            widget.project.id,
+            prompt: prompt,
+            display: display,
+            roleId: roleId,
+          );
+    if (!mounted) return;
+    setState(() => _state = next);
+    widget.onThreadsChanged?.call();
+    _syncPolling(next);
+    _scrollToBottom();
+  }
+
   String _composerHintForRole(String roleId, String roleLabel) {
     return switch (roleId) {
       'product-manager' =>
-        'Ask Product Manager to scope milestones or Change Requests… (/role to switch)',
+        'Ask Product Manager… (/plan, /cr, /milestone, /role)',
       'director' =>
         'Ask Director to build, delegate, or verify… (/role to switch)',
-      'critic-qa' =>
-        'Ask Critic QA to inspect renders, shaders, or playtests… (/role to switch)',
+      'critic-qa' => 'Ask Critic QA to inspect renders, shaders, or playtests… (/role to switch)',
       _ => 'Ask $roleLabel… (/role to switch, @ skills & files)',
     };
   }
@@ -1513,45 +1694,45 @@ class _StudioChatViewState extends State<StudioChatView> {
                         ),
                       ),
                       child: Row(
-                          children: [
-                            Icon(
-                              item.icon,
-                              size: 16,
-                              color: selected
-                                  ? colors.primary
-                                  : colors.mutedForeground,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13.0,
-                                      fontWeight: FontWeight.w600,
-                                      color: colors.foregroundStrong,
-                                    ),
+                        children: [
+                          Icon(
+                            item.icon,
+                            size: 16,
+                            color: selected
+                                ? colors.primary
+                                : colors.mutedForeground,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.0,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.foregroundStrong,
                                   ),
-                                  Text(
-                                    item.tagline,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: colors.mutedForeground,
-                                    ),
+                                ),
+                                Text(
+                                  item.tagline,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: colors.mutedForeground,
                                   ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
+                    ),
                   );
                 },
               ),
@@ -1573,7 +1754,9 @@ class _StudioChatViewState extends State<StudioChatView> {
     if (fromState != null && fromState.isNotEmpty) return fromState;
     final roleId = _activeRoleId(_roleOptions());
     for (final w in _workers) {
-      if (w.roleId == roleId && w.acpPreset != null && w.acpPreset!.isNotEmpty) {
+      if (w.roleId == roleId &&
+          w.acpPreset != null &&
+          w.acpPreset!.isNotEmpty) {
         return w.acpPreset;
       }
     }
@@ -1827,7 +2010,8 @@ class _StudioChatViewState extends State<StudioChatView> {
       scrollController: _scrollCtrl,
       foldCache: _foldCache,
       source: ChatTimelineSource.fromStudio(
-        scopeKey: '${widget.project.id}:${widget.surfaceScope}:$_activeThreadId',
+        scopeKey:
+            '${widget.project.id}:${widget.surfaceScope}:$_activeThreadId',
         entries: entries,
       ),
       loading: _loadingThread && state == null,
@@ -1840,10 +2024,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         footer: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (roleGuide != null) ...[
-              roleGuide,
-              const SizedBox(height: 12),
-            ],
+            if (roleGuide != null) ...[roleGuide, const SizedBox(height: 12)],
             StarterPromptList(
               prompts: _starterPromptsForRole(activeRoleId),
               onSelected: (starter) {
@@ -2081,8 +2262,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                         borderRadius: BorderRadius.circular(10),
                         tooltip:
                             'Attach $_availableContextLabel context to prompts',
-                        onTap: () =>
-                            setState(() => _contextDismissed = false),
+                        onTap: () => setState(() => _contextDismissed = false),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 7,
@@ -2115,6 +2295,61 @@ class _StudioChatViewState extends State<StudioChatView> {
                         ),
                       ),
                     ],
+                    if (_selectedMilestone != null) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        key: const Key('studio-chat-milestone-chip'),
+                        padding: const EdgeInsets.only(
+                          left: 7,
+                          top: 2,
+                          bottom: 2,
+                          right: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.secondary,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.flag_outlined,
+                              size: 12,
+                              color: colors.mutedForeground,
+                            ),
+                            const SizedBox(width: 4),
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 180),
+                              child: Text(
+                                _selectedMilestone!.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.foreground,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            TapSurface(
+                              key: const Key('studio-chat-milestone-dismiss'),
+                              borderRadius: AppRadii.radiusMd,
+                              tooltip: 'Clear milestone scope',
+                              onTap: () =>
+                                  setState(() => _selectedMilestoneId = null),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(
+                                  Icons.close,
+                                  size: 12,
+                                  color: colors.mutedForeground,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -2135,6 +2370,121 @@ class _StudioChatViewState extends State<StudioChatView> {
           ],
         ),
         leadingControls: [
+          PopupMenu<String>(
+            key: const Key('studio-chat-command-picker'),
+            menuWidth: 270,
+            borderRadius: AppRadii.radiusSm,
+            tooltip: 'Commands & milestones',
+            onSelected: (action) {
+              if (action.startsWith('ms:')) {
+                final msId = action.substring(3);
+                setState(() {
+                  _selectedMilestoneId = _selectedMilestoneId == msId
+                      ? null
+                      : msId;
+                });
+                return;
+              }
+              switch (action) {
+                case 'plan':
+                  unawaited(() async {
+                    final ok = await _ensureProductManagerRole();
+                    if (!ok || !mounted) return;
+                    _draftBinding.replaceText(
+                      '/plan ',
+                      focusNode: _promptFocusNode,
+                    );
+                  }());
+                case 'cr':
+                  unawaited(() async {
+                    final ok = await _ensureProductManagerRole();
+                    if (!ok || !mounted) return;
+                    _draftBinding.replaceText(
+                      '/cr ',
+                      focusNode: _promptFocusNode,
+                    );
+                  }());
+                case 'skills':
+                  unawaited(
+                    showSkillsPickerDialog(
+                      context,
+                      skills: _skillItems(),
+                      onApplySkill: (skill) => unawaited(_applySkill(skill.id)),
+                    ),
+                  );
+                case 'help':
+                  unawaited(
+                    showChatHelpDialog(
+                      context,
+                      title: 'Commands & Skills',
+                      commands: _studioSlashCommands,
+                      skills: _skillItems(),
+                      onPickCommand: (picked) {
+                        if (picked.takesArg) {
+                          _draftBinding.replaceText(
+                            picked.insertText,
+                            focusNode: _promptFocusNode,
+                          );
+                        } else {
+                          unawaited(_send(picked.name));
+                        }
+                      },
+                      onApplySkill: (skill) => unawaited(_applySkill(skill.id)),
+                    ),
+                  );
+              }
+            },
+            items: [
+              const MenuItem<String>(
+                value: 'plan',
+                label: 'Plan Board / Milestones',
+                subtitle: 'Ask Product Manager to plan tickets',
+                icon: Icons.auto_awesome_outlined,
+              ),
+              const MenuItem<String>(
+                value: 'cr',
+                label: 'New Change Request',
+                subtitle: 'Create a ticket & subtasks with Product Manager',
+                icon: Icons.playlist_add_outlined,
+              ),
+              for (var i = 0; i < _milestones.length; i++)
+                MenuItem<String>(
+                  value: 'ms:${_milestones[i].id}',
+                  label: _milestones[i].title,
+                  subtitle: _selectedMilestoneId == _milestones[i].id
+                      ? 'Active milestone (click to clear)'
+                      : 'Scope chat to milestone',
+                  icon: Icons.flag_outlined,
+                  selected: _selectedMilestoneId == _milestones[i].id,
+                  dividerBefore: i == 0,
+                ),
+              const MenuItem<String>(
+                value: 'skills',
+                label: 'Browse Skills',
+                subtitle: 'Apply a project skill (/skills)',
+                icon: Icons.extension_outlined,
+                dividerBefore: true,
+              ),
+              const MenuItem<String>(
+                value: 'help',
+                label: 'All Slash Commands',
+                subtitle: 'View all /commands',
+                icon: Icons.terminal,
+              ),
+            ],
+            child: SizedBox(
+              width: 26,
+              height: 26,
+              child: Center(
+                child: Icon(
+                  Icons.terminal,
+                  size: 15,
+                  color: colors.mutedForeground,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
           ComposerModelChip(
             key: const Key('studio-composer-model-button'),
             catalog: _providersCatalog,
@@ -2149,9 +2499,10 @@ class _StudioChatViewState extends State<StudioChatView> {
             maxWidth: 280,
             onTap: _effectiveAcpPreset() != null
                 ? widget.onOpenWorkers
-                : ((widget.client != null || widget.onOpenStudioDefaults != null)
-                    ? _openModelPicker
-                    : null),
+                : ((widget.client != null ||
+                          widget.onOpenStudioDefaults != null)
+                      ? _openModelPicker
+                      : null),
           ),
         ],
         trailingControls: [
@@ -2169,8 +2520,7 @@ class _StudioChatViewState extends State<StudioChatView> {
             key: const Key('studio-chat-role-select'),
             enabled: canSwitchRole,
             menuWidth: 280,
-            tooltip:
-                'Switch worker role — Product Manager scopes Board, Director builds & delegates, Critic QA reviews',
+            tooltip: 'Switch worker role — Product Manager scopes Board, Director builds & delegates, Critic QA reviews',
             onSelected: (next) {
               final label = _roleLabelFor(roleOptions, next);
               unawaited(_switchRole(next, label));
@@ -2204,91 +2554,93 @@ class _StudioChatViewState extends State<StudioChatView> {
     return FileDropTarget(
       onFilesDropped: _onFilesDropped,
       child: ChatSection(
-      header: (widget.showThreadBar &&
-              (widget.client != null || _scopedThreads.isNotEmpty))
-          ? Container(
-              key: const Key('studio-chat-thread-bar'),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: 6,
-              ),
-              decoration: BoxDecoration(
-                border: Border(bottom: BorderSide(color: colors.hairline)),
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (final thread in _scopedThreads)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: InputChip(
-                          key: Key('studio-thread-chip-${thread.id}'),
-                          label: Text(
-                            _displayTitleForThread(thread),
-                            style: const TextStyle(fontSize: 12.5),
+        header:
+            (widget.showThreadBar &&
+                (widget.client != null || _scopedThreads.isNotEmpty))
+            ? Container(
+                key: const Key('studio-chat-thread-bar'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: colors.hairline)),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final thread in _scopedThreads)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: InputChip(
+                            key: Key('studio-thread-chip-${thread.id}'),
+                            label: Text(
+                              _displayTitleForThread(thread),
+                              style: const TextStyle(fontSize: 12.5),
+                            ),
+                            selected: thread.id == _activeThreadId,
+                            onSelected: (_) =>
+                                unawaited(_selectThread(thread.id)),
+                            deleteIcon: Icon(
+                              Icons.close,
+                              size: 13,
+                              key: Key('studio-thread-delete-${thread.id}'),
+                            ),
+                            onDeleted: widget.client == null
+                                ? null
+                                : () => unawaited(_deleteThread(thread)),
                           ),
-                          selected: thread.id == _activeThreadId,
-                          onSelected: (_) => unawaited(_selectThread(thread.id)),
-                          deleteIcon: Icon(
-                            Icons.close,
-                            size: 13,
-                            key: Key('studio-thread-delete-${thread.id}'),
-                          ),
-                          onDeleted: widget.client == null
-                              ? null
-                              : () => unawaited(_deleteThread(thread)),
                         ),
+                      ActionChip(
+                        key: const Key('studio-thread-new-btn'),
+                        avatar: const Icon(Icons.add, size: 14),
+                        label: const Text(
+                          'New session',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        onPressed: widget.client == null
+                            ? null
+                            : () => unawaited(_createThread()),
                       ),
-                    ActionChip(
-                      key: const Key('studio-thread-new-btn'),
-                      avatar: const Icon(Icons.add, size: 14),
-                      label: const Text(
-                        'New session',
-                        style: TextStyle(fontSize: 12.5),
-                      ),
-                      onPressed: widget.client == null
-                          ? null
-                          : () => unawaited(_createThread()),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            )
-          : null,
-      bannerMaxWidth: 760,
-      banners: [
-        if (_notice != null)
-          NoticeBanner(
-            message: _notice!,
-            tone: AppTone.success,
-            scrollable: true,
-            onDismiss: () => setState(() => _notice = null),
-          ),
-        if (_error != null)
-          NoticeBanner(
-            message: _error!,
-            tone: AppTone.destructive,
-            onDismiss: () => setState(() => _error = null),
-            actions: [
-              if (widget.onOpenStudioDefaults != null)
-                TextButton(
-                  style: AppButtonStyles.compactText(context),
-                  onPressed: widget.onOpenStudioDefaults,
-                  child: const Text('Default Model'),
-                ),
-              if (widget.onOpenProviders != null)
-                TextButton(
-                  style: AppButtonStyles.compactText(context),
-                  onPressed: widget.onOpenProviders,
-                  child: const Text('Studio Providers'),
-                ),
-            ],
-          ),
-      ],
-      transcript: _buildTranscript(context),
-      composer: _buildComposer(context),
-    ),
+              )
+            : null,
+        bannerMaxWidth: 760,
+        banners: [
+          if (_notice != null)
+            NoticeBanner(
+              message: _notice!,
+              tone: AppTone.success,
+              scrollable: true,
+              onDismiss: () => setState(() => _notice = null),
+            ),
+          if (_error != null)
+            NoticeBanner(
+              message: _error!,
+              tone: AppTone.destructive,
+              onDismiss: () => setState(() => _error = null),
+              actions: [
+                if (widget.onOpenStudioDefaults != null)
+                  TextButton(
+                    style: AppButtonStyles.compactText(context),
+                    onPressed: widget.onOpenStudioDefaults,
+                    child: const Text('Default Model'),
+                  ),
+                if (widget.onOpenProviders != null)
+                  TextButton(
+                    style: AppButtonStyles.compactText(context),
+                    onPressed: widget.onOpenProviders,
+                    child: const Text('Studio Providers'),
+                  ),
+              ],
+            ),
+        ],
+        transcript: _buildTranscript(context),
+        composer: _buildComposer(context),
+      ),
     );
   }
 }

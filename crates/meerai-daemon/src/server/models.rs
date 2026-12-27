@@ -27,10 +27,12 @@ pub(super) async fn handle_set_model(
             );
         }
     };
+    let provider = resolved.provider.clone();
+    let display_model = resolved.display_model.clone();
     match state.registry.set_model(
         &session_id,
-        resolved.provider,
-        resolved.display_model,
+        provider.clone(),
+        display_model.clone(),
         resolved.command_model,
         resolved.context_window_tokens,
         meerai_host::registry::ModelSampling {
@@ -40,6 +42,13 @@ pub(super) async fn handle_set_model(
         },
     ) {
         Ok(()) => {
+            if let Err(err) = state
+                .opener
+                .confirm_model_selection(&provider, &display_model)
+                .await
+            {
+                eprintln!("failed to mark llama-cpp model load-on-startup: {err:#}");
+            }
             state.registry.emit_providers_updated();
             let Some(summary) = state.registry.session_summary(&session_id) else {
                 return not_found();

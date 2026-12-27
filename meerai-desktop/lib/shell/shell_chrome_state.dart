@@ -3,6 +3,7 @@ import 'package:flutter/scheduler.dart';
 
 import '../api/protocol_models.dart';
 import '../config/desktop_config.dart';
+import '../config/pane_size_store.dart';
 
 class ModeRailLayout {
   const ModeRailLayout({
@@ -208,10 +209,7 @@ class StudioChromeSnapshot {
   final bool isRunning;
   final int needsReviewCount;
 
-  StudioChromeSnapshot copyWith({
-    bool? isRunning,
-    int? needsReviewCount,
-  }) {
+  StudioChromeSnapshot copyWith({bool? isRunning, int? needsReviewCount}) {
     return StudioChromeSnapshot(
       activeProjectId: activeProjectId,
       activeProjectName: activeProjectName,
@@ -383,6 +381,33 @@ class ShellChromeState extends ChangeNotifier {
   final AgentChromeActions agentActions = AgentChromeActions();
   final HubChromeActions hubActions = HubChromeActions();
   final StudioChromeActions studioActions = StudioChromeActions();
+  PaneSizeStore? _paneSizeStore;
+
+  void attachPaneSizeStore(PaneSizeStore store) {
+    _paneSizeStore = store;
+    var changed = false;
+    for (final mode in DesktopAppMode.values) {
+      final current = railLayoutFor(mode);
+      final left = store
+          .read(
+            '${mode.wireName}.left',
+            current.leftWidth,
+          )
+          .clamp(200.0, 420.0);
+      final right = store
+          .read(
+            '${mode.wireName}.right',
+            current.rightWidth,
+          )
+          .clamp(320.0, 1400.0);
+      final next = current.copyWith(leftWidth: left, rightWidth: right);
+      if (next != current) {
+        _layouts[mode] = next;
+        changed = true;
+      }
+    }
+    if (changed) _emit();
+  }
 
   void _emit() {
     if (_disposed) return;
@@ -431,13 +456,17 @@ class ShellChromeState extends ChangeNotifier {
   void toggleRightRailFor(DesktopAppMode mode, {bool? open}) =>
       _updateLayout(mode, (l) => l.copyWith(rightOpen: open ?? !l.rightOpen));
 
-  void setLeftWidthFor(DesktopAppMode mode, double width) =>
-      _updateLayout(mode, (l) => l.copyWith(leftWidth: width.clamp(200.0, 420.0)));
+  void setLeftWidthFor(DesktopAppMode mode, double width) {
+    final clamped = width.clamp(200.0, 420.0);
+    _paneSizeStore?.write('${mode.wireName}.left', clamped);
+    _updateLayout(mode, (l) => l.copyWith(leftWidth: clamped));
+  }
 
-  void setRightWidthFor(DesktopAppMode mode, double width) => _updateLayout(
-    mode,
-    (l) => l.copyWith(rightWidth: width.clamp(320.0, 1400.0)),
-  );
+  void setRightWidthFor(DesktopAppMode mode, double width) {
+    final clamped = width.clamp(320.0, 1400.0);
+    _paneSizeStore?.write('${mode.wireName}.right', clamped);
+    _updateLayout(mode, (l) => l.copyWith(rightWidth: clamped));
+  }
 
   bool get agentLeftRailOpen => railLayoutFor(DesktopAppMode.agent).leftOpen;
   bool get agentRightRailOpen => railLayoutFor(DesktopAppMode.agent).rightOpen;
@@ -483,8 +512,7 @@ class ShellChromeState extends ChangeNotifier {
   String? get hubActiveRunState => hubChrome.value.activeRunState;
   int get hubAttentionCount => hubChrome.value.attentionCount;
   List<HubNotification> get hubNotifications => hubChrome.value.notifications;
-  int get hubUnreadNotificationCount =>
-      hubChrome.value.unreadNotificationCount;
+  int get hubUnreadNotificationCount => hubChrome.value.unreadNotificationCount;
   AgentTurnMetrics get hubMetrics => hubChrome.value.metrics;
   Map<String, dynamic>? get hubContext => hubChrome.value.context;
   bool get hubIsRunning => hubChrome.value.isRunning;
@@ -583,7 +611,8 @@ class ShellChromeState extends ChangeNotifier {
       String workspace, {
       String? agentId,
       String? sessionId,
-    })? v,
+    })?
+    v,
   ) => hubActions.onNavigateTo = v;
   ValueChanged<String>? get onHubAckNotification =>
       hubActions.onAckNotification;
@@ -683,10 +712,7 @@ class ShellChromeState extends ChangeNotifier {
     _emit();
   }
 
-  void updateStudioRuntimeState({
-    bool? isRunning,
-    int? needsReviewCount,
-  }) {
+  void updateStudioRuntimeState({bool? isRunning, int? needsReviewCount}) {
     final current = studioChrome.value;
     final next = current.copyWith(
       isRunning: isRunning,

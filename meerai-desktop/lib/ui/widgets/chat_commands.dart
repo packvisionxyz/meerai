@@ -173,7 +173,8 @@ List<AutocompleteItem> buildChatAutocompleteItems({
       for (var i = 0; i < commands.length; i++) {
         final cmd = commands[i];
         final nameRank = _rankMatch(cmd.name, query);
-        final descRank = query.length >= 2 && cmd.description.toLowerCase().contains(query)
+        final descRank =
+            query.length >= 2 && cmd.description.toLowerCase().contains(query)
             ? 4
             : 999;
         final rank = nameRank < descRank ? nameRank : descRank;
@@ -225,7 +226,8 @@ List<AutocompleteItem> buildChatAutocompleteItems({
         for (var i = 0; i < skills.length; i++) {
           final s = skills[i];
           final idRank = _rankMatch(s.id, query);
-          final descRank = query.isNotEmpty && s.description.toLowerCase().contains(query)
+          final descRank =
+              query.isNotEmpty && s.description.toLowerCase().contains(query)
               ? 4
               : 999;
           final rank = idRank < descRank ? idRank : descRank;
@@ -278,8 +280,8 @@ List<AutocompleteItem> buildChatAutocompleteItems({
         final prefRank = _rankMatch('skill/${s.id}', query);
         final descRank =
             query.isNotEmpty && s.description.toLowerCase().contains(query)
-                ? 4
-                : 999;
+            ? 4
+            : 999;
         var rank = idRank < prefRank ? idRank : prefRank;
         if (descRank < rank) rank = descRank;
         if (rank < 999) {
@@ -513,8 +515,7 @@ Future<void> showSkillsPickerDialog(
   required List<ChatSkillItem> skills,
   required ValueChanged<ChatSkillItem> onApplySkill,
   String title = 'Skills',
-  String emptyHint =
-      'Add skills under .meerai/skills/<id>/SKILL.md or .agents/skills/<id>/SKILL.md.',
+  String emptyHint = 'Add skills under .meerai/skills/<id>/SKILL.md or .agents/skills/<id>/SKILL.md.',
 }) async {
   if (skills.isEmpty) {
     await showDialog<void>(

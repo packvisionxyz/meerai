@@ -27,10 +27,7 @@ class SettingsPageHeader extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                title,
-                style: AppTypography.pageTitle(colors.foreground),
-              ),
+              Text(title, style: AppTypography.pageTitle(colors.foreground)),
               if (subtitle != null && subtitle!.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
@@ -157,10 +154,7 @@ class SettingsRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  title,
-                  style: AppTypography.rowTitle(colors.foreground),
-                ),
+                Text(title, style: AppTypography.rowTitle(colors.foreground)),
                 if (subtitle != null && subtitle!.isNotEmpty) ...[
                   const SizedBox(height: 2),
                   Text(

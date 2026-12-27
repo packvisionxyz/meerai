@@ -7,6 +7,7 @@ import '../../api/hub_api_client.dart';
 import '../../api/protocol_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
+import '../../shell/file_ops_service.dart';
 import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
 import '../../shell/shell_overlays.dart';
@@ -191,6 +192,7 @@ class _HubModeViewState extends State<HubModeView> {
       _localDrawerOpen = open;
     }
   }
+
   bool _backendInitialized = false;
   bool _sending = false;
   int _lastAttentionSignal = 0;
@@ -702,8 +704,13 @@ class _HubModeViewState extends State<HubModeView> {
       case '/effort':
         final normalized = normalizeEffortWire(arg);
         if (normalized == null ||
-            !const {'low', 'medium', 'high', 'extrahigh', 'max'}
-                .contains(normalized)) {
+            !const {
+              'low',
+              'medium',
+              'high',
+              'extrahigh',
+              'max',
+            }.contains(normalized)) {
           _hub.showNotice(
             'Usage: /effort low | medium | high | extrahigh | max',
           );
@@ -991,6 +998,8 @@ class _HubModeViewState extends State<HubModeView> {
               initialSection: section ?? HubWorkspaceSection.general,
             ),
             onOpenFiles: () => _openHubTab(HubDrawerTab.files),
+            onRevealFolder: (path) =>
+                unawaited(DesktopFileOpsService().revealInFileManager(path)),
             onOpenGlobalSettings: widget.onOpenGlobalSettings,
             pickDirectory: resolvePickDirectory(widget.pickDirectory),
             sessionOrder: widget.sessionOrder,
@@ -1035,10 +1044,10 @@ class _HubModeViewState extends State<HubModeView> {
                     if (mounted) setState(() {});
                   },
                   onOpenKind: _openHubTab,
-                  onNewTerminal: () => _openHubTab(
-                    HubDrawerTab.terminal,
-                    allowDuplicate: true,
-                  ),
+                  onNewTerminal: () =>
+                      _openHubTab(HubDrawerTab.terminal, allowDuplicate: true),
+                  onOpenFileInDrawer: (path) =>
+                      _handleTranscriptFileTap(path, null),
                   fileOpenRequest: _drawerCtrl.fileOpenRequest,
                   onClose: _closeDrawer,
                   bridge: widget.bridge,
@@ -1051,10 +1060,7 @@ class _HubModeViewState extends State<HubModeView> {
   }
 
   void _applyStarterPrompt(StarterPrompt prompt) {
-    _draftBinding.replaceText(
-      prompt.prompt,
-      focusNode: _composerFocusNode,
-    );
+    _draftBinding.replaceText(prompt.prompt, focusNode: _composerFocusNode);
   }
 
   void _openDiagnoseModal() {

@@ -116,7 +116,8 @@ class NotificationsCenterDialog extends StatelessWidget {
                       title: studioPending == 1
                           ? '1 Studio item needs review'
                           : '$studioPending Studio items need review',
-                      subtitle: 'Review pending approval or question in Studio.',
+                      subtitle:
+                          'Review pending approval or question in Studio.',
                       unread: true,
                       onTap: () {
                         Navigator.of(context).pop();

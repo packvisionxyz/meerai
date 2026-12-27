@@ -11,13 +11,12 @@ class OperatorCredentials {
   final String username;
   final String secret;
 
-  String get basicAuthHeader =>
-      ServerTarget(
-        baseUri: Uri.parse('http://127.0.0.1'),
-        authKind: ServerAuthKind.basic,
-        username: username,
-        secret: secret,
-      ).authorizationHeader!;
+  String get basicAuthHeader => ServerTarget(
+    baseUri: Uri.parse('http://127.0.0.1'),
+    authKind: ServerAuthKind.basic,
+    username: username,
+    secret: secret,
+  ).authorizationHeader!;
 }
 
 class HealthInfo {
@@ -425,7 +424,9 @@ class HttpDaemonApiClient implements DaemonApiClient {
     final baseUri = Uri.parse('http://$urlHost:$port');
     final target = ServerTarget(
       baseUri: baseUri,
-      authKind: credentials != null ? ServerAuthKind.basic : ServerAuthKind.none,
+      authKind: credentials != null
+          ? ServerAuthKind.basic
+          : ServerAuthKind.none,
       username: credentials?.username ?? 'meerai',
       secret: credentials?.secret,
       originHeader: hostHeader != null && hostHeader.trim().isNotEmpty
@@ -441,21 +442,23 @@ class HttpDaemonApiClient implements DaemonApiClient {
     final controller = StreamController<String>();
     StreamSubscription<SseEvent>? sub;
     controller.onListen = () {
-      sub = sse.connect(target, '/api/hub/events').listen(
-        (event) {
-          final data = event.data.trim();
-          if (data.isNotEmpty && !controller.isClosed) {
-            controller.add(data);
-          }
-        },
-        onError: (_) {
-          if (!controller.isClosed) unawaited(controller.close());
-        },
-        onDone: () {
-          if (!controller.isClosed) unawaited(controller.close());
-        },
-        cancelOnError: true,
-      );
+      sub = sse
+          .connect(target, '/api/hub/events')
+          .listen(
+            (event) {
+              final data = event.data.trim();
+              if (data.isNotEmpty && !controller.isClosed) {
+                controller.add(data);
+              }
+            },
+            onError: (_) {
+              if (!controller.isClosed) unawaited(controller.close());
+            },
+            onDone: () {
+              if (!controller.isClosed) unawaited(controller.close());
+            },
+            cancelOnError: true,
+          );
     };
     controller.onCancel = () async {
       await sub?.cancel();

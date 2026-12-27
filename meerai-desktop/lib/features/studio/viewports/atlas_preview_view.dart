@@ -253,12 +253,7 @@ class _AtlasPreviewViewState extends State<AtlasPreviewView> {
         frame.image.dispose();
         return;
       }
-      _replaceImage(
-        frame.image,
-        relPath: relPath,
-        error: null,
-        loading: false,
-      );
+      _replaceImage(frame.image, relPath: relPath, error: null, loading: false);
     } catch (err) {
       if (seq != _loadSeq || !mounted) return;
       _replaceImage(
@@ -306,8 +301,7 @@ class _AtlasPreviewViewState extends State<AtlasPreviewView> {
       return const SidebarEmptyState(
         icon: Icons.grid_on_outlined,
         title: 'No atlas pages found',
-        description:
-            'Add a page image filename, size header, and region bounds to preview this atlas.',
+        description: 'Add a page image filename, size header, and region bounds to preview this atlas.',
       );
     }
 
@@ -386,7 +380,8 @@ class _AtlasPreviewViewState extends State<AtlasPreviewView> {
                       unawaited(_loadActivePageImage());
                     },
                   ),
-              if ((_synthesizedSourceRelPath ?? _resolvedImageRelPath) != null &&
+              if ((_synthesizedSourceRelPath ?? _resolvedImageRelPath) !=
+                      null &&
                   widget.onOpenMemberFile != null)
                 OutlinedButton.icon(
                   style: AppButtonStyles.compactOutlined(context),
@@ -458,9 +453,15 @@ class _AtlasPreviewViewState extends State<AtlasPreviewView> {
                                     return GestureDetector(
                                       behavior: HitTestBehavior.opaque,
                                       onTapUp: (details) {
-                                        final ix = details.localPosition.dx / sx;
-                                        final iy = details.localPosition.dy / sy;
-                                        for (var i = allRegions.length - 1; i >= 0; i--) {
+                                        final ix =
+                                            details.localPosition.dx / sx;
+                                        final iy =
+                                            details.localPosition.dy / sy;
+                                        for (
+                                          var i = allRegions.length - 1;
+                                          i >= 0;
+                                          i--
+                                        ) {
                                           if (_regionBoundsOnSheet(
                                             allRegions[i],
                                           ).contains(Offset(ix, iy))) {
@@ -779,10 +780,7 @@ class _AtlasRegionPreviewPainter extends CustomPainter {
     if (image == null || sheetRect.width <= 0 || sheetRect.height <= 0) {
       final ink = isDark ? Colors.white : const Color(0xFF141417);
       final frame = (Offset.zero & size).deflate(10);
-      canvas.drawRect(
-        frame,
-        Paint()..color = ink.withValues(alpha: 0.06),
-      );
+      canvas.drawRect(frame, Paint()..color = ink.withValues(alpha: 0.06));
       canvas.drawRect(
         frame,
         Paint()
@@ -807,10 +805,7 @@ class _AtlasRegionPreviewPainter extends CustomPainter {
       )..layout(maxWidth: math.max(1.0, frame.width - 12));
       tp.paint(
         canvas,
-        Offset(
-          (size.width - tp.width) / 2,
-          (size.height - tp.height) / 2,
-        ),
+        Offset((size.width - tp.width) / 2, (size.height - tp.height) / 2),
       );
       return;
     }

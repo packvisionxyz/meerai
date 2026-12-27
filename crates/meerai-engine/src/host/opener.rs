@@ -16,18 +16,18 @@ use meerai_common::providers::{
     validate_custom_provider_spec,
 };
 use meerai_common::secrets::Credential;
-use meerai_common::settings::{EffortLevel, find_project_root};
+use meerai_common::settings::{ContextSettings, EffortLevel, Temperature, find_project_root};
 use meerai_core::Toolset;
 use meerai_host::{
     AcpPresetInfo, Backend, ChatGptLogin, ChatGptLoginOutcome, HostAgentInfo, HostAuthKind,
-    HostCustomProviderOutcome, HostCustomProviderRequest, HostDefinitionInfo,
-    HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig, HostMcpAuthEvent,
-    HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo, HostMcpStatus,
-    HostModelItem, HostPalette, HostPromptCompletion, HostProviderItem, HostProviderProbe,
-    HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload, HostSettingsUpdate,
-    HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
-    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SessionOpener,
-    StudioSessionPolicy, StudioSessionToolProfile, current_branch,
+    HostCustomProviderOutcome, HostCustomProviderRequest, HostDefaultSamplingUpdate,
+    HostDefinitionInfo, HostDefinitionsDiagnostics, HostInfoSnapshot, HostLlamaServerConfig,
+    HostMcpAuthEvent, HostMcpAuthKind, HostMcpAuthStatus, HostMcpOAuthStart, HostMcpServerInfo,
+    HostMcpStatus, HostModelItem, HostPalette, HostPromptCompletion, HostProviderItem,
+    HostProviderProbe, HostProvidersSnapshot, HostReloadOutcome, HostReloadPayload,
+    HostSettingsUpdate, HostSettingsView, HostShadowedDefinition, HostSkillInfo, OpenedSession,
+    ResolvedAgentApplication, ResolvedModelSelection, ResolvedSkillApplication, SamplingFieldPatch,
+    SessionOpener, StudioSessionPolicy, StudioSessionToolProfile, current_branch,
 };
 use meerai_policy::{ApprovalMode, parse_approval_mode, rules_from_yaml};
 use meerai_providers::secrets::open_vault_for_store_with_env;
@@ -1270,9 +1270,17 @@ impl SessionOpener for SessionHost {
             .collect();
         drop(rt);
         let (default_provider, default_model) = self.resolve_session_provider_model(None, None);
+        let default_effort = user_settings.context.as_ref().and_then(|c| c.effort);
+        let default_temperature = user_settings
+            .context
+            .as_ref()
+            .and_then(|c| c.temperature)
+            .and_then(Temperature::effective);
         Ok(HostProvidersSnapshot {
             default_provider: (!default_provider.is_empty()).then_some(default_provider),
             default_model: (!default_model.is_empty()).then_some(default_model),
+            default_effort,
+            default_temperature,
             providers,
             models,
             recent_models,
@@ -1648,6 +1656,16 @@ impl SessionOpener for SessionHost {
             bail!("no config directory available for llama-cpp models.ini");
         };
         let parsed = meerai_common::llama_cpp::validate_models_ini(&content)?;
+        let startup_model = parsed
+            .models
+            .iter()
+            .find(|m| m.load_on_startup == Some(true))
+            .map(|m| m.id.clone());
+        let content = match startup_model {
+            Some(ref id) => meerai_common::llama_cpp::set_load_on_startup_model(&content, id)?,
+            None => content,
+        };
+        let parsed = meerai_common::llama_cpp::validate_models_ini(&content)?;
         meerai_providers::llama_server::write_models_ini_private(&path, &content)?;
         let effective: Vec<_> = parsed
             .models
@@ -1894,7 +1912,15 @@ impl SessionOpener for SessionHost {
         model_id: &str,
     ) -> Result<ResolvedModelSelection> {
         let canonical = canonical_provider_id(provider_id);
-        let clean_model = model_id.trim().to_string();
+        let adapter = self
+            .runtime
+            .read()
+            .ok()
+            .and_then(|rt| rt.catalog.provider(&canonical).map(|p| p.adapter.clone()))
+            .unwrap_or_else(|| "openai".to_string());
+        let clean_model =
+            meerai_common::providers::strip_model_namespace(&canonical, &adapter, model_id)
+                .to_string();
         if clean_model.is_empty() {
             bail!("model id cannot be empty");
         }
@@ -1983,22 +2009,74 @@ impl SessionOpener for SessionHost {
         })
     }
 
+    async fn confirm_model_selection(&self, provider_id: &str, model_id: &str) -> Result<()> {
+        let canonical = canonical_provider_id(provider_id);
+        if canonical == "llama-cpp"
+            && let Some(config_dir) = self.paths.config_dir.as_deref()
+        {
+            let clean_model = model_id.trim();
+            if !clean_model.is_empty() {
+                meerai_common::llama_cpp::mark_model_load_on_startup(config_dir, clean_model)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn set_default_sampling(&self, update: HostDefaultSamplingUpdate) -> Result<()> {
+        if let SamplingFieldPatch::Set(value) = update.temperature
+            && (!value.is_finite() || !(0.0..=2.0).contains(&value))
+        {
+            bail!("temperature must be between 0.0 and 2.0");
+        }
+        let updated = {
+            let mut user = self.lock_user_settings();
+            let ctx = user.context.get_or_insert_with(Default::default);
+            match update.effort {
+                SamplingFieldPatch::Set(effort) => ctx.effort = Some(effort),
+                SamplingFieldPatch::Clear => ctx.effort = None,
+                SamplingFieldPatch::Unchanged => {}
+            }
+            match update.temperature {
+                SamplingFieldPatch::Set(value) => ctx.temperature = Some(Temperature::new(value)),
+                SamplingFieldPatch::Clear => ctx.temperature = None,
+                SamplingFieldPatch::Unchanged => {}
+            }
+            if user
+                .context
+                .as_ref()
+                .is_some_and(|c| *c == ContextSettings::default())
+            {
+                user.context = None;
+            }
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        Ok(())
+    }
+
     fn resolve_model_selection(
         &self,
         provider_id: &str,
         model_id: &str,
     ) -> Result<ResolvedModelSelection> {
         let canonical = canonical_provider_id(provider_id);
-        let clean_model = model_id.trim().to_string();
-        if clean_model.is_empty() {
-            anyhow::bail!("model id cannot be empty");
-        }
         let rt = self
             .runtime
             .read()
             .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
-        if rt.catalog.provider(&canonical).is_none() {
+        let Some(provider) = rt.catalog.provider(&canonical) else {
             anyhow::bail!("unknown provider '{canonical}'");
+        };
+        let clean_model = meerai_common::providers::strip_model_namespace(
+            &canonical,
+            &provider.adapter,
+            model_id,
+        )
+        .to_string();
+        if clean_model.is_empty() {
+            anyhow::bail!("model id cannot be empty");
         }
         Ok(ResolvedModelSelection {
             command_model: rt.catalog.format_genai_spec(&canonical, &clean_model),

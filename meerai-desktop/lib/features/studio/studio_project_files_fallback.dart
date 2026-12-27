@@ -4,46 +4,46 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../bridge/rust_bridge.dart';
+import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/workspace_files_panel.dart';
 import '../../ui/widgets/resizable_pane.dart';
 import 'studio_controller.dart';
 import 'studio_left_rail.dart';
 
-class StudioProjectFilesView extends StatefulWidget {
+class StudioProjectFilesView extends StatelessWidget {
   const StudioProjectFilesView({
     super.key,
     required this.controller,
     required this.project,
     this.bridge,
+    this.gitChanges = const [],
+    this.onRefreshGit,
+    this.ideLauncher,
     required this.onOpenFolder,
   });
 
   final StudioController controller;
   final StudioProjectInfo project;
   final MeeraiRustBridge? bridge;
+  final List<AgentFileChange> gitChanges;
+  final VoidCallback? onRefreshGit;
+  final IdeLauncher? ideLauncher;
   final ValueChanged<String> onOpenFolder;
 
   @override
-  State<StudioProjectFilesView> createState() => _StudioProjectFilesViewState();
-}
-
-class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
-  double _listWidth = 280;
-
-  @override
   Widget build(BuildContext context) {
-    final controller = widget.controller;
-    final project = widget.project;
-    final bridge = widget.bridge;
-    final onOpenFolder = widget.onOpenFolder;
     if (project.rootPath.trim().isNotEmpty &&
         Directory(project.rootPath).existsSync()) {
       final selected = controller.selectedFilePath;
       return WorkspaceFilesPanel(
         workspaceRoot: project.rootPath,
+        gitChanges: gitChanges,
+        onRefreshGit: onRefreshGit,
+        ideLauncher: ideLauncher,
         openRequest: selected != null && selected.isNotEmpty
             ? WorkspaceFileOpenRequest(
                 requestId: selected.hashCode,
@@ -68,12 +68,14 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             TextButton(
+              style: AppButtonStyles.compactText(context),
               onPressed: () => unawaited(controller.navigateDir('')),
               child: Text(project.name),
             ),
             for (var i = 0; i < segments.length; i++) ...[
               Text('/', style: TextStyle(color: colors.mutedForeground)),
               TextButton(
+                style: AppButtonStyles.compactText(context),
                 onPressed: () {
                   final target = segments.sublist(0, i + 1).join('/');
                   unawaited(controller.navigateDir(target));
@@ -156,9 +158,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                                 onPressed: () {
                                   final full =
                                       '${project.rootPath}/${controller.selectedFile!.relPath}';
-                                  Clipboard.setData(
-                                    ClipboardData(text: full),
-                                  );
+                                  Clipboard.setData(ClipboardData(text: full));
                                 },
                                 icon: const Icon(Icons.copy_outlined),
                               ),
@@ -197,13 +197,12 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
               return Row(
                 children: [
                   ResizablePane(
+                    persistenceKey: 'studio.files_fallback.list',
                     handleKey: const Key('studio-files-fallback-resize-handle'),
-                    width: _listWidth,
                     minWidth: 180,
                     maxWidth: (constraints.maxWidth - 240).clamp(180.0, 520.0),
                     defaultWidth: 280,
                     edge: PaneEdge.left,
-                    onWidthChanged: (w) => setState(() => _listWidth = w),
                     child: listPane,
                   ),
                   const SizedBox(width: 12),

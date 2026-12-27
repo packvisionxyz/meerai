@@ -10,6 +10,7 @@ import '../api/protocol_models.dart';
 import '../api/server_target.dart';
 import '../bridge/rust_bridge.dart';
 import '../config/desktop_config.dart';
+import '../config/pane_size_store.dart';
 import '../daemon/daemon_controller.dart';
 import '../features/agent/agent_mode_view.dart';
 import '../features/hub/hub_env_vault_dialog.dart';
@@ -23,6 +24,7 @@ import '../ui/shared/hf_models_panel.dart';
 import '../ui/shared/provider_vault_panel.dart';
 import '../ui/widgets/composer_draft_store.dart';
 import '../ui/widgets/confirm_dialog.dart';
+import '../ui/widgets/resizable_pane.dart';
 import 'desktop_services.dart';
 import 'hf_download_coordinator.dart';
 import 'ide_launcher.dart';
@@ -59,6 +61,7 @@ class MeeraiShell extends StatefulWidget {
     this.studioClientFactory,
     this.ideLauncher,
     this.draftStore,
+    this.paneSizeStore,
   });
 
   final DaemonController controller;
@@ -80,6 +83,7 @@ class MeeraiShell extends StatefulWidget {
   final StudioClientFactory? studioClientFactory;
   final IdeLauncher? ideLauncher;
   final ComposerDraftStore? draftStore;
+  final PaneSizeStore? paneSizeStore;
 
   static final ValueNotifier<String?> startupWarning = ValueNotifier<String?>(
     null,
@@ -126,6 +130,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
   final ShellNavigationHistory _navHistory = ShellNavigationHistory();
   final ValueNotifier<int> _hubAttentionOpenSignal = ValueNotifier<int>(0);
   AppLifecycleListener? _lifecycleListener;
+  PaneSizeStore? _ownedPaneSizeStore;
   bool _ownsModeNotifier = false;
   bool _settingsOpen = false;
   bool _quitting = false;
@@ -140,10 +145,17 @@ class _MeeraiShellState extends State<MeeraiShell> {
       widget.controller.pendingHubCount > 0 ||
       _chrome.studioIsRunning;
 
+  PaneSizeStore get _effectivePaneSizeStore =>
+      widget.paneSizeStore ??
+      (_ownedPaneSizeStore ??= PaneSizeStore(
+        repository: widget.pluginManager?.configRepository,
+      ));
+
   @override
   void initState() {
     super.initState();
     MeeraiShell._activeState = this;
+    _chrome.attachPaneSizeStore(_effectivePaneSizeStore);
     if (widget.activeMode != null) {
       _modeNotifier = widget.activeMode!;
     } else {
@@ -225,6 +237,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
     _hubAttentionOpenSignal.dispose();
     _navHistory.dispose();
     _chrome.dispose();
+    _ownedPaneSizeStore?.dispose();
     if (_ownsModeNotifier) {
       _modeNotifier.dispose();
     }
@@ -523,9 +536,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
     final err =
         widget.controller.remoteTargetError ?? 'Invalid server target URL.';
     if (mounted) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(SnackBar(content: Text(err)));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(SnackBar(content: Text(err)));
     }
     return null;
   }
@@ -657,7 +669,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
       pluginManager: widget.pluginManager,
     );
 
-    return DesktopServicesScope(
+    final content = DesktopServicesScope(
       services: services,
       child: ValueListenableBuilder<DesktopAppMode>(
         valueListenable: _modeNotifier,
@@ -712,8 +724,9 @@ class _MeeraiShellState extends State<MeeraiShell> {
                         onNotificationsTap: ready
                             ? () => unawaited(_openNotificationsDialog())
                             : null,
-                        onSearchTap:
-                            ready ? () => _openGlobalSearch(mode) : null,
+                        onSearchTap: ready
+                            ? () => _openGlobalSearch(mode)
+                            : null,
                         onModeChanged: _setMode,
                         onAttentionTap: _openHubInbox,
                         onReconnect: () => unawaited(
@@ -916,21 +929,18 @@ class _MeeraiShellState extends State<MeeraiShell> {
                             onOpenHub: () => _setMode(DesktopAppMode.hub),
                             onOpenProviders: () => unawaited(
                               _openSettingsModal(
-                                initialSection:
-                                    SettingsSection.studioProviders,
+                                initialSection: SettingsSection.studioProviders,
                               ),
                             ),
                             onOpenStudioDefaults: () => unawaited(
                               _openSettingsModal(
-                                initialSection:
-                                    SettingsSection.studioDefaults,
+                                initialSection: SettingsSection.studioDefaults,
                               ),
                             ),
                             onOpenHfModels: _openHfModels,
                             onOpenStudioMcpVault: () => unawaited(
                               _openSettingsModal(
-                                initialSection:
-                                    SettingsSection.studioMcpVault,
+                                initialSection: SettingsSection.studioMcpVault,
                               ),
                             ),
                             onOpenGlobalSettings: () =>
@@ -951,5 +961,9 @@ class _MeeraiShellState extends State<MeeraiShell> {
         },
       ),
     );
+    if (PaneSizeScope.maybeOf(context) != null) {
+      return content;
+    }
+    return PaneSizeScope(store: _effectivePaneSizeStore, child: content);
   }
 }

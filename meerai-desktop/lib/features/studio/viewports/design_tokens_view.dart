@@ -49,7 +49,9 @@ Color? _parseTokenColor(String raw) {
     final g = int.parse(rgbMatch.group(2)!).clamp(0, 255);
     final b = int.parse(rgbMatch.group(3)!).clamp(0, 255);
     final aRaw = rgbMatch.group(4);
-    final a = aRaw == null ? 1.0 : double.tryParse(aRaw)?.clamp(0.0, 1.0) ?? 1.0;
+    final a = aRaw == null
+        ? 1.0
+        : double.tryParse(aRaw)?.clamp(0.0, 1.0) ?? 1.0;
     return Color.fromRGBO(r, g, b, a);
   }
   return null;
@@ -68,7 +70,8 @@ List<_ParsedToken> _extractDesignTokens(String raw) {
     final nodeType = node[r'$type']?.toString() ?? inheritedType;
     if (node.containsKey(r'$value')) {
       final value = node[r'$value']?.toString() ?? '';
-      final inferredType = nodeType ??
+      final inferredType =
+          nodeType ??
           (_parseTokenColor(value) != null ||
                   value.startsWith('oklch(') ||
                   value.startsWith('color(')
@@ -379,10 +382,16 @@ class _DesignTokensViewState extends State<DesignTokensView> {
                 value: _target,
                 options: const [
                   SelectOption(value: 'flutter', label: 'Flutter'),
-                  SelectOption(value: 'tailwind_react', label: 'Tailwind / React'),
+                  SelectOption(
+                    value: 'tailwind_react',
+                    label: 'Tailwind / React',
+                  ),
                   SelectOption(value: 'swift_ui', label: 'SwiftUI'),
                   SelectOption(value: 'compose', label: 'Compose'),
-                  SelectOption(value: 'threejs_canvas_ui', label: 'Three.js Canvas UI'),
+                  SelectOption(
+                    value: 'threejs_canvas_ui',
+                    label: 'Three.js Canvas UI',
+                  ),
                 ],
                 onChanged: (v) {
                   if (v != null) setState(() => _target = v);
@@ -392,7 +401,9 @@ class _DesignTokensViewState extends State<DesignTokensView> {
             FilledButton(
               key: const Key('design-tokens-export-btn'),
               style: AppButtonStyles.compactFilled(context),
-              onPressed: widget.client == null ? null : () => unawaited(_exportTokens()),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_exportTokens()),
               child: const Text('Export Tokens'),
             ),
             if (widget.onRequestAiEdit != null)
@@ -438,7 +449,10 @@ class _DesignTokensViewState extends State<DesignTokensView> {
                         maxLines: null,
                         expands: true,
                         textAlignVertical: TextAlignVertical.top,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                        ),
                         decoration: const InputDecoration(
                           labelText: '.tokens.json (OKLCH / Display-P3 / Hex)',
                           border: OutlineInputBorder(),

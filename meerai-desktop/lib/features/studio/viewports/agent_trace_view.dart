@@ -36,7 +36,9 @@ class _AgentTraceViewState extends State<AgentTraceView> {
     super.initState();
     _trace = widget.initialTrace;
     final initialId = widget.initialAssetId;
-    if (initialId != null && initialId.isNotEmpty && widget.initialTrace == null) {
+    if (initialId != null &&
+        initialId.isNotEmpty &&
+        widget.initialTrace == null) {
       _selectedTraceId = initialId;
       unawaited(_loadTrace(initialId));
     }
@@ -100,12 +102,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
                   hint: 'Select trace',
                   value: _selectedTraceId,
                   options: traceAssets
-                      .map(
-                        (a) => SelectOption(
-                          value: a.id,
-                          label: a.fileName,
-                        ),
-                      )
+                      .map((a) => SelectOption(value: a.id, label: a.fileName))
                       .toList(growable: false),
                   onChanged: (id) {
                     if (id != null) unawaited(_loadTrace(id));

@@ -92,11 +92,7 @@ class _PaneIconPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round;
 
     canvas.drawRRect(outer, stroke);
-    canvas.drawLine(
-      Offset(splitX, h * 0.14),
-      Offset(splitX, h * 0.86),
-      stroke,
-    );
+    canvas.drawLine(Offset(splitX, h * 0.14), Offset(splitX, h * 0.86), stroke);
   }
 
   @override
@@ -204,14 +200,7 @@ class _BranchIconPainter extends CustomPainter {
     );
     final curve = Path()
       ..moveTo(w * 0.74, h * 0.30 + r)
-      ..cubicTo(
-        w * 0.74,
-        h * 0.62,
-        w * 0.28,
-        h * 0.44,
-        w * 0.28,
-        h * 0.76 - r,
-      );
+      ..cubicTo(w * 0.74, h * 0.62, w * 0.28, h * 0.44, w * 0.28, h * 0.76 - r);
     canvas.drawPath(curve, stroke);
   }
 

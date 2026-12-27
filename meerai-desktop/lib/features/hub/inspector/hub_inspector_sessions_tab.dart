@@ -164,17 +164,19 @@ class HubInspectorSessionsTab extends StatelessWidget {
                       thread.title,
                       fallback: 'New chat',
                     );
-                    final displayTitle =
-                        thread.isInternalOps ? '$title · Ops' : title;
+                    final displayTitle = thread.isInternalOps
+                        ? '$title · Ops'
+                        : title;
                     final isSelected = thread.sessionId == activeSid;
-                    final isWorking =
-                        controller.isSessionRunning(thread.sessionId);
+                    final isWorking = controller.isSessionRunning(
+                      thread.sessionId,
+                    );
                     final hasAttention = _hasPendingAttention(thread.sessionId);
                     final summaryStatus = isWorking
                         ? RailSessionStatus.working
                         : (hasAttention
-                            ? RailSessionStatus.attention
-                            : RailSessionStatus.idle);
+                              ? RailSessionStatus.attention
+                              : RailSessionStatus.idle);
                     return RailSessionRow(
                       title: displayTitle,
                       selected: isSelected,
@@ -194,8 +196,9 @@ class HubInspectorSessionsTab extends StatelessWidget {
                         workspaceLabel: agent.workspace.isEmpty
                             ? null
                             : p.basename(agent.workspace),
-                        workspacePath:
-                            agent.workspace.isEmpty ? null : agent.workspace,
+                        workspacePath: agent.workspace.isEmpty
+                            ? null
+                            : agent.workspace,
                         contextLabel: agent.name,
                         roleLabel: thread.isInternalOps ? 'Internal Ops' : null,
                         model: thread.model,
@@ -264,4 +267,3 @@ class HubInspectorSessionsTab extends StatelessWidget {
     );
   }
 }
-

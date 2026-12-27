@@ -467,4 +467,98 @@ void main() {
 
     await handle.disposeControllers();
   });
+
+  test(
+    'CliKeychainSecretStore skips subprocess when disabled and drops memory copy after save',
+    () async {
+      var resolveCalls = 0;
+      var runCalls = 0;
+      final disabledStore = CliKeychainSecretStore(
+        environment: const {'FLUTTER_TEST': 'true'},
+        resolveBinary: () async {
+          resolveCalls++;
+          return '/usr/local/bin/meerai';
+        },
+        runProcess: (exe, args) async {
+          runCalls++;
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      final st = await disabledStore.status();
+      expect(st.keychainAvailable, isFalse);
+      expect(st.configured, isFalse);
+      await disabledStore.storeSecret('valid-secret-1');
+      expect(disabledStore.usingInMemoryFallback, isTrue);
+      expect(await disabledStore.readSecret(), 'valid-secret-1');
+      await disabledStore.clearSecret();
+      expect(await disabledStore.readSecret(), isNull);
+      expect(resolveCalls, 0);
+      expect(runCalls, 0);
+
+      final envDisabled = CliKeychainSecretStore(
+        environment: const {'MEERAI_DISABLE_KEYCHAIN': '1'},
+        resolveBinary: () async {
+          resolveCalls++;
+          return '/usr/local/bin/meerai';
+        },
+      );
+      expect((await envDisabled.status()).keychainAvailable, isFalse);
+      expect(resolveCalls, 0);
+
+      final stdinSink = _NoopIOSink();
+      final activeStore = CliKeychainSecretStore(
+        environment: const {},
+        resolveBinary: () async => '/usr/local/bin/meerai',
+        runProcess: (exe, args) async => ProcessResult(0, 0, '', ''),
+        startProcess: (exe, args) async => _ExitProcess(0, stdinSink),
+      );
+      await activeStore.storeSecret('persisted-secret-1');
+      expect(activeStore.usingInMemoryFallback, isFalse);
+      expect(await activeStore.readSecret(), isNull);
+    },
+  );
+}
+
+class _NoopIOSink implements IOSink {
+  final _done = Completer<void>()..complete();
+  @override
+  Encoding encoding = utf8;
+  @override
+  void add(List<int> data) {}
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+  @override
+  Future addStream(Stream<List<int>> stream) async {}
+  @override
+  Future close() => _done.future;
+  @override
+  Future get done => _done.future;
+  @override
+  Future flush() => _done.future;
+  @override
+  void write(Object? object) {}
+  @override
+  void writeAll(Iterable objects, [String separator = '']) {}
+  @override
+  void writeCharCode(int charCode) {}
+  @override
+  void writeln([Object? object = '']) {}
+}
+
+class _ExitProcess implements Process {
+  _ExitProcess(this._code, this._stdin);
+  final int _code;
+  final IOSink _stdin;
+  @override
+  Future<int> get exitCode async => _code;
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) => true;
+  @override
+  int get pid => 1;
+  @override
+  Stream<List<int>> get stderr => const Stream.empty();
+  @override
+  IOSink get stdin => _stdin;
+  @override
+  Stream<List<int>> get stdout => const Stream.empty();
 }

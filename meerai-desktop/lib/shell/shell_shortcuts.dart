@@ -240,17 +240,15 @@ class ShellShortcutsHost extends StatelessWidget {
         LogicalKeyboardKey.keyB,
         meta: isMac,
         control: !isMac,
-      ): () => onToggleLeftSidebar(mode),
+      ): () =>
+          onToggleLeftSidebar(mode),
       mod(LogicalKeyboardKey.keyG, alt: true): () => onToggleRightPane(mode),
       mod(LogicalKeyboardKey.keyM, alt: true): openModelPicker,
       mod(LogicalKeyboardKey.keyD, alt: true): openDiff,
       mod(LogicalKeyboardKey.keyF, alt: true): _handleSearchInMode,
       mod(LogicalKeyboardKey.keyS, alt: true): cycleMode,
-      SingleActivator(
-        LogicalKeyboardKey.comma,
-        meta: isMac,
-        control: !isMac,
-      ): onOpenSettings,
+      SingleActivator(LogicalKeyboardKey.comma, meta: isMac, control: !isMac):
+          onOpenSettings,
       if (isMac) ...{
         const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true):
             onGoBack,
@@ -491,7 +489,7 @@ class ShellShortcutsHost extends StatelessWidget {
               onSelected: ready ? onOpenHubAttention : null,
             ),
             PlatformMenuItem(
-              label: 'Workspace & Team…',
+              label: 'Workspace Settings…',
               onSelected: ready
                   ? () {
                       onSetMode(DesktopAppMode.hub);

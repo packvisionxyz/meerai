@@ -74,8 +74,7 @@ class _MemoryTabState extends State<HubInspectorMemoryTab> {
     final ok = await showConfirmDialog(
       context,
       title: 'Summarize notes?',
-      message:
-          'Condense unpinned notes in this memory scope into a shorter summary?',
+      message: 'Condense unpinned notes in this memory scope into a shorter summary?',
       confirmLabel: 'Summarize',
     );
     if (!ok || !mounted) return;

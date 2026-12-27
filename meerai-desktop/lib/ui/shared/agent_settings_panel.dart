@@ -5,7 +5,6 @@ import '../../api/protocol_models.dart';
 import '../../config/desktop_config.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
-import '../widgets/app_divider.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/field.dart';
 import '../widgets/page_body.dart';
@@ -13,6 +12,7 @@ import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/switch_row.dart';
 import '../widgets/tap_surface.dart';
+import 'context_window_field.dart';
 import 'context_window_parser.dart';
 
 class AgentSettingsPanel extends StatefulWidget {
@@ -98,6 +98,22 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
   bool get _isLoading => _activity == _SettingsActivity.loading;
   bool get _isBusy => _activity == _SettingsActivity.saving;
 
+  bool get _isDirty {
+    final s = _settings;
+    if (s == null) return false;
+    return _draft.promptCaching != s.context.promptCaching ||
+        _draft.flexInference != (s.context.serviceTier == 'flex') ||
+        _draft.reasoningPruning != s.context.reasoningPruning ||
+        _draft.requireShellSandbox != s.sandbox.requireForShell ||
+        _draft.requireScriptSandbox != s.sandbox.requireForScripts ||
+        _ctxCtrl.text.trim() !=
+            (s.context.contextWindowTokens?.toString() ?? '') ||
+        _verbatimCtrl.text.trim() !=
+            (s.context.verbatimWindowTurns?.toString() ?? '') ||
+        _keepCtrl.text.trim() != (s.session.keep?.toString() ?? '') ||
+        _pruneCtrl.text.trim() != (s.session.autoPruneDays?.toString() ?? '');
+  }
+
   @override
   void initState() {
     super.initState();
@@ -113,7 +129,8 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
   void didUpdateWidget(covariant AgentSettingsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final incoming = widget.hostInfo?.settings;
-    if (incoming != null && _settingsSignature(incoming) != _lastAppliedSignature) {
+    if (incoming != null &&
+        _settingsSignature(incoming) != _lastAppliedSignature) {
       _applySnapshot(incoming);
     }
   }
@@ -194,10 +211,15 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
       if (!ctxParsed.isOk) {
         throw FormatException(ctxParsed.error ?? 'Invalid context window.');
       }
-      final verbatim = _parseOptInt(_verbatimCtrl.text, 'Verbatim window turns');
+      final verbatim = _parseOptInt(
+        _verbatimCtrl.text,
+        'Verbatim window turns',
+      );
       final keep = _parseOptInt(_keepCtrl.text, 'Keep sessions count');
       final pruneDays = _parseOptInt(_pruneCtrl.text, 'Auto-prune days');
-      final baseContext = Map<String, dynamic>.from(_settings?.context.raw ?? const {});
+      final baseContext = Map<String, dynamic>.from(
+        _settings?.context.raw ?? const {},
+      );
       baseContext['contextWindowTokens'] = ctxParsed.value;
       baseContext['verbatimWindowTurns'] = verbatim;
       baseContext['reasoningPruning'] = _draft.reasoningPruning;
@@ -206,15 +228,19 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
       await widget.client.updateSettings({
         'resetTheme': resetTheme,
         'context': baseContext,
-        'session': {
-          'keep': keep,
-          'autoPruneDays': pruneDays,
-        },
+        'session': {'keep': keep, 'autoPruneDays': pruneDays},
         'sandbox': {
           'requireForShell': _draft.requireShellSandbox,
           'requireForScripts': _draft.requireScriptSandbox,
         },
       });
+      try {
+        final snap = await widget.client.fetchSnapshot();
+        final refreshed = snap.hostInfo?.settings;
+        if (mounted && refreshed != null) {
+          _applySnapshot(refreshed);
+        }
+      } catch (_) {}
       widget.onSettingsSaved?.call();
       if (!mounted) return;
       setState(() {
@@ -261,7 +287,6 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
     final colors = AppColors.of(context);
     final writable = _settings?.configWritable ?? true;
     final rules = _settings?.permissionsSummary ?? const [];
-    final ctxHint = formatContextWindowHint(_ctxCtrl.text);
 
     return Column(
       children: [
@@ -273,14 +298,24 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                   children: [
                     SettingsPageHeader(
                       title: 'Agent Preferences',
-                      subtitle:
-                          'Control sandbox enforcement, context caching, and session retention.',
-                      trailing: !writable
-                          ? const StatusBadge(
+                      subtitle: 'Control sandbox enforcement, context caching, and session retention.',
+                      trailing: Wrap(
+                        spacing: AppSpacing.sm,
+                        children: [
+                          if (!writable)
+                            const StatusBadge(
                               label: 'Read-only',
                               tone: AppTone.warning,
-                            )
-                          : null,
+                            ),
+                          OutlinedButton.icon(
+                            onPressed: (!widget.daemonRunning || _isBusy)
+                                ? null
+                                : _reloadHost,
+                            icon: const Icon(Icons.refresh, size: 14),
+                            label: const Text('Reload'),
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: AppSpacing.xl),
                     SettingsGroup(
@@ -289,8 +324,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         SwitchRow(
                           padding: AppInsets.settingsRow,
                           title: 'Require sandbox for shell calls',
-                          subtitle:
-                              'Run shell commands inside the OS sandbox policy.',
+                          subtitle: 'Run shell commands inside the OS sandbox policy.',
                           value: _draft.requireShellSandbox,
                           onChanged: (v) => setState(
                             () => _draft = _draft.copyWith(
@@ -301,8 +335,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         SwitchRow(
                           padding: AppInsets.settingsRow,
                           title: 'Require sandbox for skill scripts',
-                          subtitle:
-                              'Restrict workspace and skill scripts to the OS sandbox.',
+                          subtitle: 'Restrict workspace and skill scripts to the OS sandbox.',
                           value: _draft.requireScriptSandbox,
                           onChanged: (v) => setState(
                             () => _draft = _draft.copyWith(
@@ -319,8 +352,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         SwitchRow(
                           padding: AppInsets.settingsRow,
                           title: 'Prompt caching',
-                          subtitle:
-                              'Reuse provider prompt prefixes across turns to reduce latency and cost.',
+                          subtitle: 'Reuse provider prompt prefixes across turns to reduce latency and cost.',
                           value: _draft.promptCaching,
                           onChanged: (v) => setState(
                             () => _draft = _draft.copyWith(promptCaching: v),
@@ -329,20 +361,16 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                         SwitchRow(
                           padding: AppInsets.settingsRow,
                           title: 'Reasoning pruning outside verbatim window',
-                          subtitle:
-                              'Drop older chain-of-thought blocks outside the verbatim turn window.',
+                          subtitle: 'Drop older chain-of-thought blocks outside the verbatim turn window.',
                           value: _draft.reasoningPruning,
                           onChanged: (v) => setState(
-                            () => _draft = _draft.copyWith(
-                              reasoningPruning: v,
-                            ),
+                            () => _draft = _draft.copyWith(reasoningPruning: v),
                           ),
                         ),
                         SwitchRow(
                           padding: AppInsets.settingsRow,
                           title: 'Flex inference (OpenAI, Gemini, OpenRouter)',
-                          subtitle:
-                              'Use lower-cost flex service tier when supported by the provider.',
+                          subtitle: 'Use lower-cost flex service tier when supported by the provider.',
                           value: _draft.flexInference,
                           onChanged: (v) => setState(
                             () => _draft = _draft.copyWith(flexInference: v),
@@ -383,138 +411,142 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                     ),
                     if (_showAdvanced) ...[
                       const SizedBox(height: AppSpacing.sm),
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: colors.card,
-                          borderRadius: AppRadii.radiusLg,
-                          border: Border.all(color: colors.border),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            LayoutBuilder(
-                              builder: (context, constraints) {
-                                final stacked = constraints.maxWidth < 460;
-                                final ctxField = Field(
-                                  label: 'Context window tokens',
-                                  helperText: ctxHint,
-                                  child: TextField(
-                                    controller: _ctxCtrl,
-                                    onChanged: (_) => setState(() {}),
-                                    style: AppTypography.monoStyle(13.5),
-                                    decoration: const InputDecoration(
-                                      hintText: 'Model default',
-                                    ),
-                                  ),
-                                );
-                                final verbatimField = Field(
-                                  label: 'Verbatim window turns',
-                                  helperText:
-                                      'Recent turns kept verbatim in context.',
-                                  child: TextField(
-                                    controller: _verbatimCtrl,
-                                    style: AppTypography.monoStyle(13.5),
-                                    decoration: const InputDecoration(
-                                      hintText: '4',
-                                    ),
-                                  ),
-                                );
-                                final keepField = Field(
-                                  label: 'Keep sessions count',
-                                  helperText: 'Maximum stored sessions to keep.',
-                                  child: TextField(
-                                    controller: _keepCtrl,
-                                    style: AppTypography.monoStyle(13.5),
-                                    decoration: const InputDecoration(
-                                      hintText: 'Unlimited',
-                                    ),
-                                  ),
-                                );
-                                final pruneField = Field(
-                                  label: 'Auto-prune days',
-                                  helperText:
-                                      'Prune older inactive sessions automatically.',
-                                  child: TextField(
-                                    controller: _pruneCtrl,
-                                    style: AppTypography.monoStyle(13.5),
-                                    decoration: const InputDecoration(
-                                      hintText: '30',
-                                    ),
-                                  ),
-                                );
-
-                                if (stacked) {
-                                  return Column(
-                                    children: [
-                                      ctxField,
-                                      const SizedBox(height: AppSpacing.md),
-                                      verbatimField,
-                                      const SizedBox(height: AppSpacing.md),
-                                      keepField,
-                                      const SizedBox(height: AppSpacing.md),
-                                      pruneField,
-                                    ],
-                                  );
-                                }
-                                return Column(
-                                  children: [
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                      SettingsGroup(
+                        subtitle:
+                            'Context window and session retention overrides.',
+                        children: [
+                          Padding(
+                            padding: AppInsets.card,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                LayoutBuilder(
+                                  builder: (context, constraints) {
+                                    final stacked = constraints.maxWidth < 460;
+                                    final ctxField = ContextWindowField(
+                                      controller: _ctxCtrl,
+                                      label: 'Context window tokens',
+                                      onChanged: (_) => setState(() {}),
+                                      helperText: 'Leave blank to use the model default.',
+                                    );
+                                    final verbatimField = Field(
+                                      label: 'Verbatim window turns',
+                                      helperText: 'Recent turns kept verbatim in context.',
+                                      child: TextField(
+                                        controller: _verbatimCtrl,
+                                        onChanged: (_) => setState(() {}),
+                                        style: AppTypography.monoStyle(13.5),
+                                        decoration: const InputDecoration(
+                                          hintText: '4',
+                                        ),
+                                      ),
+                                    );
+                                    final keepField = Field(
+                                      label: 'Keep sessions count',
+                                      helperText:
+                                          'Maximum stored sessions to keep.',
+                                      child: TextField(
+                                        controller: _keepCtrl,
+                                        onChanged: (_) => setState(() {}),
+                                        style: AppTypography.monoStyle(13.5),
+                                        decoration: const InputDecoration(
+                                          hintText: 'Unlimited',
+                                        ),
+                                      ),
+                                    );
+                                    final pruneField = Field(
+                                      label: 'Auto-prune days',
+                                      helperText: 'Prune older inactive sessions automatically.',
+                                      child: TextField(
+                                        controller: _pruneCtrl,
+                                        onChanged: (_) => setState(() {}),
+                                        style: AppTypography.monoStyle(13.5),
+                                        decoration: const InputDecoration(
+                                          hintText: '30',
+                                        ),
+                                      ),
+                                    );
+                                    if (stacked) {
+                                      return Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          ctxField,
+                                          const SizedBox(height: AppSpacing.md),
+                                          verbatimField,
+                                          const SizedBox(height: AppSpacing.md),
+                                          keepField,
+                                          const SizedBox(height: AppSpacing.md),
+                                          pruneField,
+                                        ],
+                                      );
+                                    }
+                                    return Column(
                                       children: [
-                                        Expanded(child: ctxField),
-                                        const SizedBox(width: AppSpacing.md),
-                                        Expanded(child: verbatimField),
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Expanded(child: ctxField),
+                                            const SizedBox(
+                                              width: AppSpacing.md,
+                                            ),
+                                            Expanded(child: verbatimField),
+                                          ],
+                                        ),
+                                        const SizedBox(height: AppSpacing.md),
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Expanded(child: keepField),
+                                            const SizedBox(
+                                              width: AppSpacing.md,
+                                            ),
+                                            Expanded(child: pruneField),
+                                          ],
+                                        ),
                                       ],
-                                    ),
-                                    const SizedBox(height: AppSpacing.md),
-                                    Row(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Expanded(child: keepField),
-                                        const SizedBox(width: AppSpacing.md),
-                                        Expanded(child: pruneField),
-                                      ],
-                                    ),
-                                  ],
-                                );
-                              },
+                                    );
+                                  },
+                                ),
+                              ],
                             ),
-                            if (rules.isNotEmpty) ...[
-                              const SizedBox(height: AppSpacing.lg),
-                              const AppDivider(),
-                              const SizedBox(height: AppSpacing.md),
-                              Text(
-                                'ACTIVE PERMISSION RULES',
-                                style: AppTypography.sectionLabelStyle(
-                                  colors.mutedForeground,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              for (final rule in rules)
-                                Padding(
-                                  padding: const EdgeInsets.only(bottom: 3),
-                                  child: Text(
-                                    rule,
-                                    style: AppTypography.monoStyle(
-                                      13.5,
-                                      color: colors.mutedForeground,
+                          ),
+                          if (rules.isNotEmpty)
+                            Padding(
+                              padding: AppInsets.settingsRow,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Active permission rules',
+                                    style: AppTypography.caption(
+                                      colors.mutedForeground,
                                     ),
                                   ),
-                                ),
-                            ],
-                          ],
-                        ),
+                                  const SizedBox(height: 6),
+                                  for (final rule in rules)
+                                    Padding(
+                                      padding: const EdgeInsets.only(bottom: 3),
+                                      child: Text(
+                                        rule,
+                                        style: AppTypography.monoStyle(
+                                          12.5,
+                                          color: colors.mutedForeground,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                     ],
-                    if (_notice != null) ...[
+                    const SizedBox(height: AppSpacing.lg),
+                    if (_notice != null && !_isDirty) ...[
                       const SizedBox(height: AppSpacing.md),
-                      AppBanner(
-                        tone: AppTone.success,
-                        message: _notice!,
-                      ),
+                      AppBanner(tone: AppTone.success, message: _notice!),
                     ],
                     if (_error != null) ...[
                       const SizedBox(height: AppSpacing.md),
@@ -528,24 +560,19 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                 ),
         ),
         SettingsFooterBar(
-          leading: Row(
-            children: [
-              OutlinedButton.icon(
-                onPressed: (!widget.daemonRunning || _isBusy)
-                    ? null
-                    : _reloadHost,
-                icon: const Icon(Icons.refresh, size: 14),
-                label: const Text('Reload host'),
-              ),
-            ],
-          ),
+          statusText: _isDirty
+              ? 'Unsaved changes'
+              : (_notice ?? 'All changes saved'),
+          statusTone: _isDirty
+              ? AppTone.warning
+              : (_notice != null ? AppTone.success : null),
           actions: [
             FilledButton(
               key: const Key('agent-settings-save-button'),
               onPressed: (!widget.daemonRunning || _isBusy || !writable)
                   ? null
                   : () => _save(resetTheme: false),
-              child: const Text('Save settings'),
+              child: Text(_isBusy ? 'Saving…' : 'Save Settings'),
             ),
           ],
         ),

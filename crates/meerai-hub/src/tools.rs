@@ -30,9 +30,7 @@ use crate::permissions::{
 use meerai_core::prompt::MCP_AUTH_CHAT_RULE;
 
 use crate::runner::{HubRunner, clamp_approval_mode};
-use crate::templates::{
-    compose_worker_instructions, default_worker_templates, find_worker_template,
-};
+use crate::templates::default_worker_templates;
 
 const TOOLSET_NAME: &str = "hub";
 
@@ -193,22 +191,25 @@ impl HubManagerToolset {
             )));
         }
 
-        let template = match req
+        let template_spec = match req
             .template
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            Some(id) => Some(find_worker_template(id).ok_or_else(|| {
-                let valid = default_worker_templates()
-                    .iter()
-                    .map(|t| t.id)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                tool_err(format!(
-                    "unknown worker template '{id}' (available: {valid})"
-                ))
-            })?),
+            Some(id) => Some(
+                crate::templates::resolve_worker_type_spec(Path::new(&orch.workspace), id)
+                    .ok_or_else(|| {
+                        let valid = default_worker_templates()
+                            .iter()
+                            .map(|t| t.id)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        tool_err(format!(
+                            "unknown worker template '{id}' (available: {valid})"
+                        ))
+                    })?,
+            ),
             None => None,
         };
 
@@ -220,13 +221,13 @@ impl HubManagerToolset {
             .map_err(|e| tool_err(e.to_string()))?;
         let requested_profile = req
             .tool_profile
-            .or_else(|| template.map(|t| t.tool_profile))
+            .or_else(|| template_spec.as_ref().map(|t| t.tool_profile))
             .unwrap_or(HubToolProfile::Full);
         let tool_profile = clamp_tool_profile(requested_profile, orch.tool_profile);
         let requested_mode = req
             .approval_mode
             .as_deref()
-            .or_else(|| template.map(|t| t.approval_mode))
+            .or_else(|| template_spec.as_ref().map(|t| t.approval_mode.as_str()))
             .unwrap_or(&orch.approval_mode);
         let approval_mode = clamp_approval_mode(requested_mode, &orch.approval_mode);
         let approval_mode = if tool_profile == HubToolProfile::Readonly {
@@ -236,28 +237,39 @@ impl HubManagerToolset {
         };
         let max_cost_usd = clamp_budget(req.max_cost_usd, orch.max_cost_usd, spent);
         let cost_window = clamp_cost_window(req.cost_window, orch.max_cost_usd, orch.cost_window);
-        let instructions = match template {
-            Some(tpl) => Some(compose_worker_instructions(
-                Path::new(&orch.workspace),
-                tpl,
-                req.instructions.as_deref(),
-            )),
+        let instructions = match &template_spec {
+            Some(spec) => Some(
+                match req
+                    .instructions
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(extra) => format!("{}\n\n{extra}", spec.instructions),
+                    None => spec.instructions.clone(),
+                },
+            ),
             None => req.instructions,
         };
         let workspace_isolation = req
             .workspace_isolation
-            .or_else(|| template.map(|t| t.workspace_isolation))
+            .or_else(|| template_spec.as_ref().map(|t| t.workspace_isolation))
             .unwrap_or(HubWorkspaceIsolation::SharedLock);
         let notify_manager = req
             .notify_manager
-            .or_else(|| template.map(|t| t.notify_manager))
+            .or_else(|| template_spec.as_ref().map(|t| t.notify_manager))
             .unwrap_or(HubNotifyMode::Always);
 
         let workspace_dirs = self.runner.workspace_dirs_for(&orch.workspace);
         let template_dir = scoped_subdir.as_deref().unwrap_or(&orch.workspace);
         let mut requested_caps = req.capabilities.or_else(|| {
-            template.map(|tpl| {
-                default_capabilities_for_template_with_mode(tpl.id, template_dir, &approval_mode)
+            template_spec.as_ref().map(|spec| {
+                let cap_id = if spec.builtin {
+                    spec.id.as_str()
+                } else {
+                    "implementer"
+                };
+                default_capabilities_for_template_with_mode(cap_id, template_dir, &approval_mode)
             })
         });
         if let Some(subdir) = scoped_subdir {
@@ -310,8 +322,13 @@ impl HubManagerToolset {
                 provider: req
                     .provider
                     .map(|p| p.trim().to_string())
-                    .filter(|p| !p.is_empty()),
-                model: req.model,
+                    .filter(|p| !p.is_empty())
+                    .or_else(|| template_spec.as_ref().and_then(|s| s.provider.clone())),
+                model: req
+                    .model
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| template_spec.as_ref().and_then(|s| s.model.clone())),
                 approval_mode,
                 tool_profile,
                 allowed_tools: req.allowed_tools,
@@ -323,8 +340,8 @@ impl HubManagerToolset {
                 max_cost_usd,
                 cost_window: Some(cost_window),
                 max_concurrency: req.max_concurrency,
-                effort: None,
-                temperature: None,
+                effort: template_spec.as_ref().and_then(|s| s.effort.clone()),
+                temperature: template_spec.as_ref().and_then(|s| s.temperature),
             })
             .map_err(hub_err)
     }

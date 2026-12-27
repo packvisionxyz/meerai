@@ -124,29 +124,24 @@ class DesktopPluginManager extends ChangeNotifier {
     );
     _notify();
     return _updateMerged(
-      (latest) => latest.copyWith(
-        hiddenWorkspaces: applyTo(latest.hiddenWorkspaces),
-      ),
+      (latest) =>
+          latest.copyWith(hiddenWorkspaces: applyTo(latest.hiddenWorkspaces)),
       fallback: previous,
     );
   }
 
   Future<void> setPluginEnabled(DesktopPluginId id, bool enabled) {
-    return _updateMerged(
-      (latest) => latest.setPluginEnabled(id, enabled),
-    );
+    return _updateMerged((latest) => latest.setPluginEnabled(id, enabled));
   }
 
-  Future<void> updateConfig(
-    DesktopConfig next, {
-    DesktopConfig? fallback,
-  }) {
+  Future<void> updateConfig(DesktopConfig next, {DesktopConfig? fallback}) {
     final previous = _config;
     final themeChanged = next.themeMode != previous.themeMode;
     final cloudflaredChanged = next.cloudflared != previous.cloudflared;
     final activeModeChanged = next.activeMode != previous.activeMode;
     final remoteChanged = next.remoteServerUrl != previous.remoteServerUrl;
-    final windowChanged = next.windowWidth != previous.windowWidth ||
+    final windowChanged =
+        next.windowWidth != previous.windowWidth ||
         next.windowHeight != previous.windowHeight ||
         next.windowX != previous.windowX ||
         next.windowY != previous.windowY;
@@ -159,13 +154,15 @@ class DesktopPluginManager extends ChangeNotifier {
         windowHeight: windowChanged ? next.windowHeight : latest.windowHeight,
         windowX: windowChanged ? next.windowX : latest.windowX,
         windowY: windowChanged ? next.windowY : latest.windowY,
-        clearWindowBounds: windowChanged &&
+        clearWindowBounds:
+            windowChanged &&
             next.windowWidth == null &&
             next.windowHeight == null &&
             next.windowX == null &&
             next.windowY == null,
-        remoteServerUrl:
-            remoteChanged ? next.remoteServerUrl : latest.remoteServerUrl,
+        remoteServerUrl: remoteChanged
+            ? next.remoteServerUrl
+            : latest.remoteServerUrl,
         clearRemoteServerUrl: remoteChanged && next.remoteServerUrl == null,
         cloudflared: cloudflaredChanged ? next.cloudflared : latest.cloudflared,
       ),

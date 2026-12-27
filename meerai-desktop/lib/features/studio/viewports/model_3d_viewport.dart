@@ -58,19 +58,23 @@ class _Model3DViewportState extends State<Model3DViewport> {
     }
   }
 
-  List<StudioAssetInfo> get _modelAssets => widget.assets.where((a) {
-    final lower = a.relPath.toLowerCase();
-    return lower.endsWith('.glb') ||
-        lower.endsWith('.gltf') ||
-        lower.endsWith('.obj') ||
-        lower.endsWith('.spz') ||
-        lower.endsWith('.ply');
-  }).toList(growable: false);
+  List<StudioAssetInfo> get _modelAssets => widget.assets
+      .where((a) {
+        final lower = a.relPath.toLowerCase();
+        return lower.endsWith('.glb') ||
+            lower.endsWith('.gltf') ||
+            lower.endsWith('.obj') ||
+            lower.endsWith('.spz') ||
+            lower.endsWith('.ply');
+      })
+      .toList(growable: false);
 
-  List<StudioAssetInfo> get _renderAssets => widget.assets.where((a) {
-    final lower = a.relPath.toLowerCase();
-    return lower.endsWith('.png') && lower.startsWith('studio/renders/');
-  }).toList(growable: false);
+  List<StudioAssetInfo> get _renderAssets => widget.assets
+      .where((a) {
+        final lower = a.relPath.toLowerCase();
+        return lower.endsWith('.png') && lower.startsWith('studio/renders/');
+      })
+      .toList(growable: false);
 
   StudioAssetInfo? get _activeModel {
     final models = _modelAssets;
@@ -252,7 +256,9 @@ class _Model3DViewportState extends State<Model3DViewport> {
                 style: AppButtonStyles.compactOutlined(context),
                 onPressed: () => widget.onAskDirector!(
                   activeModel?.relPath ??
-                      (widget.spatialMode ? 'Spatial 3D Staging' : '3D Viewport'),
+                      (widget.spatialMode
+                          ? 'Spatial 3D Staging'
+                          : '3D Viewport'),
                 ),
                 icon: const Icon(Icons.auto_awesome_outlined, size: 14),
                 label: const Text('Ask Director'),
@@ -291,7 +297,8 @@ class _Model3DViewportState extends State<Model3DViewport> {
                     child: Image.file(
                       renderFile,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => _placeholder(colors, activeModel),
+                      errorBuilder: (_, _, _) =>
+                          _placeholder(colors, activeModel),
                     ),
                   )
                 : _placeholder(colors, activeModel),
@@ -331,8 +338,10 @@ class _Model3DViewportState extends State<Model3DViewport> {
                         : Image.file(
                             file,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                const Icon(Icons.broken_image_outlined, size: 20),
+                            errorBuilder: (_, _, _) => const Icon(
+                              Icons.broken_image_outlined,
+                              size: 20,
+                            ),
                           ),
                   ),
                 );

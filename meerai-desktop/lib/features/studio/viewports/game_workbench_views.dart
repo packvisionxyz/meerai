@@ -196,9 +196,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
               child: TextField(
                 key: const Key('studio-playtest-command-field'),
                 controller: _commandCtrl,
-                decoration: const InputDecoration(
-                  hintText: 'Playtest command',
-                ),
+                decoration: const InputDecoration(hintText: 'Playtest command'),
               ),
             ),
             OutlinedButton(
@@ -275,7 +273,10 @@ class _CodeWiringViewState extends State<CodeWiringView> {
               child: SingleChildScrollView(
                 child: SelectableText(
                   _logLines.join('\n'),
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                 ),
               ),
             ),

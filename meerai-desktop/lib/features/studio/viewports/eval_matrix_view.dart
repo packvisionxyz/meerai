@@ -113,8 +113,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
       if (_catalogModels.isEmpty) {
         if (mounted) {
           setState(
-            () => _error =
-                'No configured Studio models found. Add a provider in Studio AI Providers first.',
+            () => _error = 'No configured Studio models found. Add a provider in Studio AI Providers first.',
           );
         }
         return;
@@ -198,7 +197,10 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
               ? Center(
                   child: Text(
                     'No eval runs recorded yet.',
-                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: colors.mutedForeground,
+                    ),
                   ),
                 )
               : ListView.builder(

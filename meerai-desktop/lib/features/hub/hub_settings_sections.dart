@@ -167,18 +167,19 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
   @override
   Widget build(BuildContext context) {
     _sync();
-    final providers = List<ProviderSummary>.from(
-      widget.controller.providersCatalog?.providers ??
-          const <ProviderSummary>[],
-    )..sort((a, b) {
-        final aConf = a.configured ? 0 : 1;
-        final bConf = b.configured ? 0 : 1;
-        if (aConf != bConf) return aConf.compareTo(bConf);
-        final byName = a.displayName.toLowerCase().compareTo(
-          b.displayName.toLowerCase(),
-        );
-        return byName != 0 ? byName : a.id.compareTo(b.id);
-      });
+    final providers =
+        List<ProviderSummary>.from(
+          widget.controller.providersCatalog?.providers ??
+              const <ProviderSummary>[],
+        )..sort((a, b) {
+          final aConf = a.configured ? 0 : 1;
+          final bConf = b.configured ? 0 : 1;
+          if (aConf != bConf) return aConf.compareTo(bConf);
+          final byName = a.displayName.toLowerCase().compareTo(
+            b.displayName.toLowerCase(),
+          );
+          return byName != 0 ? byName : a.id.compareTo(b.id);
+        });
     final models =
         (widget.controller.providersCatalog?.models ?? const <ModelItem>[])
             .where((m) => _provider == null || m.provider == _provider)
@@ -273,8 +274,7 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
             Expanded(
               child: TapSurface(
                 borderRadius: AppRadii.radiusSm,
-                onTap: () =>
-                    setState(() => _applyToAgents = !_applyToAgents),
+                onTap: () => setState(() => _applyToAgents = !_applyToAgents),
                 child: Row(
                   children: [
                     SizedBox(
@@ -376,7 +376,8 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
     final ws = widget.controller.currentWorkspace;
     final cat = widget.controller.catalog;
     if (ws != null &&
-        (_syncedWorkspace != ws.workspace || (!_syncedCatalog && cat != null))) {
+        (_syncedWorkspace != ws.workspace ||
+            (!_syncedCatalog && cat != null))) {
       _syncedWorkspace = ws.workspace;
       _syncedCatalog = cat != null;
       _budgetCtrl.text = cat?.maxCostUsd?.toString() ?? '';
@@ -436,8 +437,8 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
             SizedBox(
               width: 120,
               child: Select<String>(
-                value: const ['lifetime', 'daily', 'monthly']
-                        .contains(_costWindow)
+                value:
+                    const ['lifetime', 'daily', 'monthly'].contains(_costWindow)
                     ? _costWindow
                     : 'lifetime',
                 options: const [
@@ -536,7 +537,8 @@ class _HubNetworkPolicySectionState extends State<HubNetworkPolicySection> {
     final ws = widget.controller.currentWorkspace;
     final cat = widget.controller.catalog;
     if (ws != null &&
-        (_syncedWorkspace != ws.workspace || (!_syncedCatalog && cat != null))) {
+        (_syncedWorkspace != ws.workspace ||
+            (!_syncedCatalog && cat != null))) {
       _syncedWorkspace = ws.workspace;
       _syncedCatalog = cat != null;
       if (cat != null) {
@@ -666,8 +668,9 @@ class _HubBinariesSectionState extends State<HubBinariesSection> {
                   FilledButton(
                     key: Key('hub-binary-install-${bin.id}'),
                     style: AppButtonStyles.compactFilled(context),
-                    onPressed:
-                        _busyBinaryId != null ? null : () => _install(bin.id),
+                    onPressed: _busyBinaryId != null
+                        ? null
+                        : () => _install(bin.id),
                     child: Text(
                       _busyBinaryId == bin.id ? 'Installing…' : 'Install',
                     ),
@@ -841,10 +844,7 @@ class _HubTrustSectionState extends State<HubTrustSection> {
                           style: AppButtonStyles.compactFilled(context),
                           onPressed: _busyKinds.contains(entries[i].$3)
                               ? null
-                              : () => _approve(
-                                  entries[i].$1,
-                                  entries[i].$3,
-                                ),
+                              : () => _approve(entries[i].$1, entries[i].$3),
                           child: const Text('Approve'),
                         ),
                       ),
@@ -855,10 +855,7 @@ class _HubTrustSectionState extends State<HubTrustSection> {
                           style: AppButtonStyles.compactOutlined(context),
                           onPressed: _busyKinds.contains(entries[i].$3)
                               ? null
-                              : () => _revoke(
-                                  entries[i].$1,
-                                  entries[i].$3,
-                                ),
+                              : () => _revoke(entries[i].$1, entries[i].$3),
                           child: const Text('Revoke'),
                         ),
                       ),
@@ -928,7 +925,8 @@ class _HubDangerZoneSectionState extends State<HubDangerZoneSection> {
     final ok = await showConfirmDialog(
       context,
       title: 'Delete workspace?',
-      message: 'Delete "$name" from Hub? Active helpers will stop and Hub history will be removed. Files on disk are kept.',
+      message:
+          'Delete "$name" from Hub? Active helpers will stop and Hub history will be removed. Files on disk are kept.',
       confirmLabel: 'Delete',
       confirmKey: const Key('confirm-delete-workspace-button'),
     );
@@ -1021,7 +1019,10 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
             if (url != null && url.isNotEmpty) ...[
               Field(
                 label: 'Webhook URL',
-                child: SelectableText(url, style: AppTypography.monoStyle(13.0)),
+                child: SelectableText(
+                  url,
+                  style: AppTypography.monoStyle(13.0),
+                ),
               ),
               if (token != null && token.isNotEmpty)
                 const SizedBox(height: AppSpacing.md),
@@ -1074,8 +1075,9 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                 controller: specCtrl,
                 style: AppTypography.monoStyle(13.5),
                 decoration: InputDecoration(
-                  hintText:
-                      trigger.kind == 'webhook' ? 'event-name' : '0 9 * * *',
+                  hintText: trigger.kind == 'webhook'
+                      ? 'event-name'
+                      : '0 9 * * *',
                 ),
               ),
             ),
@@ -1224,7 +1226,8 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                         width: 170,
                         child: Select<String>(
                           key: const Key('hub-automation-role-dropdown'),
-                          value: activeType == 'orchestrator' ||
+                          value:
+                              activeType == 'orchestrator' ||
                                   types.any((t) => t.id == activeType)
                               ? activeType
                               : 'orchestrator',
@@ -1490,8 +1493,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                                     final ok = await showConfirmDialog(
                                       context,
                                       title: 'Delete automation?',
-                                      message:
-                                          'Delete automation "$friendly"?',
+                                      message: 'Delete automation "$friendly"?',
                                       confirmLabel: 'Delete',
                                     );
                                     if (ok && mounted) {

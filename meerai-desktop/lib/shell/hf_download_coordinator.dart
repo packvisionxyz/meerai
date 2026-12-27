@@ -64,7 +64,8 @@ class HfDownloadCoordinator {
           status: status,
         );
       }
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       client.close();
     }
   }
@@ -88,7 +89,8 @@ class HfDownloadCoordinator {
         profile: 'shared',
         status: next,
       );
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       client.close();
       _polling = false;
     }
@@ -106,7 +108,8 @@ class HfDownloadCoordinator {
         profile: 'shared',
         status: next,
       );
-    } catch (_) {} finally {
+    } catch (_) {
+    } finally {
       client.close();
       _cancelBusy = false;
       if (isMounted()) onChanged();

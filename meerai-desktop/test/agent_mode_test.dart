@@ -46,20 +46,20 @@ class FakeAgentApiClient extends AgentApiClient {
   final List<(String sessionId, String? turnId)> forkCalls = [];
 
   AgentSessionSummary get _summary => AgentSessionSummary(
-        id: 'ses-1',
-        title: 'Demo session',
-        provider: 'anthropic',
-        model: 'claude-sonnet',
-        cwd: workspaceRoot,
-        approvalMode: 'ask',
-        status: 'idle',
-      );
+    id: 'ses-1',
+    title: 'Demo session',
+    provider: 'anthropic',
+    model: 'claude-sonnet',
+    cwd: workspaceRoot,
+    approvalMode: 'ask',
+    status: 'idle',
+  );
 
   AgentSessionDetail get _detail => AgentSessionDetail(
-        summary: _summary,
-        entries: List.unmodifiable(entries),
-        pendingApprovals: List.unmodifiable(approvals),
-      );
+    summary: _summary,
+    entries: List.unmodifiable(entries),
+    pendingApprovals: List.unmodifiable(approvals),
+  );
 
   @override
   Future<AgentSnapshot> fetchSnapshot() async {
@@ -103,8 +103,7 @@ class FakeAgentApiClient extends AgentApiClient {
       const HfDownloadStatus(state: 'idle');
 
   @override
-  Future<HfLibrarySnapshot> fetchHfModels() async =>
-      const HfLibrarySnapshot();
+  Future<HfLibrarySnapshot> fetchHfModels() async => const HfLibrarySnapshot();
 
   @override
   Future<AgentSessionSummary> createSession({
@@ -267,300 +266,318 @@ void main() {
   setUp(() => ComposerDraftStore.instance.clearAll());
 
   testWidgets(
-      'AC-9: Agent mode supports / and @ autocomplete, TUI-parity approvals, diff staging, and confirmed rewind',
-      (tester) async {
-    await tester.binding.setSurfaceSize(const Size(1280, 820));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
+    'AC-9: Agent mode supports / and @ autocomplete, TUI-parity approvals, diff staging, and confirmed rewind',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final bridge = MeeraiRustBridge.open();
-    expect(bridge.isNativeLoaded, isTrue);
+      final bridge = MeeraiRustBridge.open();
+      expect(bridge.isNativeLoaded, isTrue);
 
-    late Directory tempDir;
-    late DaemonController daemonController;
+      late Directory tempDir;
+      late DaemonController daemonController;
 
-    await tester.runAsync(() async {
-      tempDir = await Directory.systemTemp.createTemp('meerai_agent_test_');
-      final paths = MeeraiPaths(
-        configDir: '${tempDir.path}/config/meerai',
-        dataDir: '${tempDir.path}/data/meerai',
-      );
-      final api = FakeDaemonApiClient()
-        ..health = const HealthInfo(
-          status: 'ok',
-          port: 28860,
-          exposure: 'local_only',
-          hubEnabled: true,
-        );
-      daemonController = DaemonController(
-        paths: paths,
-        apiClient: api,
-        secretStore: FakeSecretStore(),
-        lockReader: FakeDaemonLockReader()
-          ..nextLock = const DaemonLockInfo(
-            pid: 6666,
-            port: 28860,
-            startedAtMs: 1000,
-          ),
-        processStarter: FakeProcessStarter(),
-        binaryResolver: () async => '/usr/local/bin/meerai',
-        healthPollInterval: const Duration(milliseconds: 5),
-      );
-      await daemonController.initialize();
-    });
-
-    final fakeAgent = FakeAgentApiClient(target: ServerTarget.local(port: 28860));
-
-    addTearDown(() async {
       await tester.runAsync(() async {
-        daemonController.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        tempDir = await Directory.systemTemp.createTemp('meerai_agent_test_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28860,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 6666,
+              port: 28860,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
       });
-    });
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.light),
-        home: Scaffold(
-          body: AgentModeView(
-            daemonController: daemonController,
-            bridge: bridge,
-            clientFactory: (_) => fakeAgent,
+      final fakeAgent = FakeAgentApiClient(
+        target: ServerTarget.local(port: 28860),
+      );
+
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          daemonController.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.light),
+          home: Scaffold(
+            body: AgentModeView(
+              daemonController: daemonController,
+              bridge: bridge,
+              clientFactory: (_) => fakeAgent,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 120));
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
 
-    expect(find.text('agent-demo'), findsAtLeastNWidgets(1));
+      expect(find.text('agent-demo'), findsAtLeastNWidgets(1));
 
-    await tester.tap(find.byKey(const Key('agent-open-folder-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.enterText(
-      find.byKey(const Key('agent-workspace-path-input')),
-      '/repo/next-workspace',
-    );
-    await tester.tap(find.byKey(const Key('confirm-open-workspace-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeAgent.switchedWorkspaces, ['/repo/next-workspace']);
+      await tester.tap(find.byKey(const Key('agent-open-folder-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.enterText(
+        find.byKey(const Key('agent-workspace-path-input')),
+        '/repo/next-workspace',
+      );
+      await tester.tap(find.byKey(const Key('confirm-open-workspace-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeAgent.switchedWorkspaces, ['/repo/next-workspace']);
 
-    await tester.enterText(
-      find.byKey(const Key('agent-composer-input')),
-      '/he',
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('slash-autocomplete-popup')), findsOneWidget);
-    expect(find.text('/help'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        '/he',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('slash-autocomplete-popup')), findsOneWidget);
+      expect(find.text('/help'), findsOneWidget);
 
-    await tester.enterText(
-      find.byKey(const Key('agent-composer-input')),
-      '@main',
-    );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('mention-autocomplete-popup')), findsOneWidget);
-    expect(find.text('src/main.rs'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        '@main',
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const Key('mention-autocomplete-popup')),
+        findsOneWidget,
+      );
+      expect(find.text('src/main.rs'), findsOneWidget);
 
-    await tester.enterText(
-      find.byKey(const Key('agent-composer-input')),
-      'Update src/main.rs',
-    );
-    await tester.tap(find.byKey(const Key('agent-send-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
+      await tester.enterText(
+        find.byKey(const Key('agent-composer-input')),
+        'Update src/main.rs',
+      );
+      await tester.tap(find.byKey(const Key('agent-send-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
 
-    expect(fakeAgent.promptsSent, ['Update src/main.rs']);
-    expect(find.text('Update src/main.rs'), findsOneWidget);
-    expect(find.byKey(const Key('agent-approval-apr-1')), findsOneWidget);
-    expect(find.text('Allow once (y)'), findsOneWidget);
-    expect(find.text('Allow turn (t)'), findsOneWidget);
-    expect(find.text('Allow session (a)'), findsOneWidget);
-    expect(find.text('Decline (n)'), findsOneWidget);
+      expect(fakeAgent.promptsSent, ['Update src/main.rs']);
+      expect(find.text('Update src/main.rs'), findsOneWidget);
+      expect(find.byKey(const Key('agent-approval-apr-1')), findsOneWidget);
+      expect(find.text('Allow once (y)'), findsOneWidget);
+      expect(find.text('Allow turn (t)'), findsOneWidget);
+      expect(find.text('Allow session (a)'), findsOneWidget);
+      expect(find.text('Decline (n)'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('agent-approve-a-apr-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(
-      fakeAgent.approvalDecisions,
-      [('apr-1', 'acceptForSession', 'session')],
-    );
-    expect(find.byKey(const Key('agent-approval-apr-1')), findsNothing);
+      await tester.tap(find.byKey(const Key('agent-approve-a-apr-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeAgent.approvalDecisions, [
+        ('apr-1', 'acceptForSession', 'session'),
+      ]);
+      expect(find.byKey(const Key('agent-approval-apr-1')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('agent-open-files-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
-    expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-open-files-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
+      expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('agent-open-diff-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
-    final drawerPanel = tester.widget<Container>(
-      find.byKey(const Key('agent-drawer-panel')),
-    );
-    expect(drawerPanel.color, Colors.transparent);
-    final drawerTabBar = tester.widget<Container>(
-      find.byKey(const Key('agent-drawer-tab-bar')),
-    );
-    expect(drawerTabBar.color, Colors.transparent);
-    expect(drawerTabBar.decoration, isNull);
-    expect(find.byKey(const Key('drawer-quick-actions-row')), findsOneWidget);
-    expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
-    final quickRect = tester.getRect(
-      find.byKey(const Key('drawer-quick-actions-row')),
-    );
-    final stripRect = tester.getRect(
-      find.byKey(const Key('drawer-tab-strip-row')),
-    );
-    expect(stripRect.top, greaterThanOrEqualTo(quickRect.bottom));
-    expect(stripRect.width, equals(quickRect.width));
-    expect(find.byKey(const Key('diff-file-README.md')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('diff-file-src/main.rs')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.textContaining('+fn main() {}'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-open-diff-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
+      final drawerPanel = tester.widget<Container>(
+        find.byKey(const Key('agent-drawer-panel')),
+      );
+      expect(drawerPanel.color, Colors.transparent);
+      final drawerTabBar = tester.widget<Container>(
+        find.byKey(const Key('agent-drawer-tab-bar')),
+      );
+      expect(drawerTabBar.color, Colors.transparent);
+      expect(drawerTabBar.decoration, isNull);
+      expect(find.byKey(const Key('drawer-quick-actions-row')), findsOneWidget);
+      expect(find.byKey(const Key('drawer-tab-strip-row')), findsOneWidget);
+      final quickRect = tester.getRect(
+        find.byKey(const Key('drawer-quick-actions-row')),
+      );
+      final stripRect = tester.getRect(
+        find.byKey(const Key('drawer-tab-strip-row')),
+      );
+      expect(stripRect.top, greaterThanOrEqualTo(quickRect.bottom));
+      expect(stripRect.width, equals(quickRect.width));
+      expect(find.byKey(const Key('diff-file-README.md')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('diff-file-src/main.rs')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.textContaining('+fn main() {}'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('stage-file-src/main.rs')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeAgent.stageCalls, [('src/main.rs', true)]);
+      await tester.tap(find.byKey(const Key('stage-file-src/main.rs')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeAgent.stageCalls, [('src/main.rs', true)]);
 
-    await tester.tap(find.byKey(const Key('rewind-turn-turn-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('Rewind turn?'), findsOneWidget);
-    await tester.tap(find.text('Cancel'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeAgent.rewindCalls, isEmpty);
+      await tester.tap(find.byKey(const Key('rewind-turn-turn-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('Rewind turn?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeAgent.rewindCalls, isEmpty);
 
-    await tester.tap(find.byKey(const Key('rewind-turn-turn-1')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
-    await tester.tap(find.byKey(const Key('confirm-rewind-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(fakeAgent.rewindCalls, [('turn-1', 'both')]);
+      await tester.tap(find.byKey(const Key('rewind-turn-turn-1')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const Key('confirm-rewind-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(fakeAgent.rewindCalls, [('turn-1', 'both')]);
 
-    expect(find.text('New task'), findsOneWidget);
-    expect(
-      find.byKey(const Key('agent-project-group-next-workspace')),
-      findsOneWidget,
-    );
-    expect(find.byKey(const Key('pinned-prompt-card')), findsNothing);
-    expect(find.text('Update src/main.rs'), findsOneWidget);
-    expect(find.byKey(const Key('diff-mode-toggle')), findsOneWidget);
-    await tester.tap(find.text('Split'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(tester.takeException(), isNull);
+      expect(find.text('New task'), findsOneWidget);
+      expect(
+        find.byKey(const Key('agent-project-group-next-workspace')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('pinned-prompt-card')), findsNothing);
+      expect(find.text('Update src/main.rs'), findsOneWidget);
+      expect(find.byKey(const Key('diff-mode-toggle')), findsOneWidget);
+      await tester.tap(find.text('Split'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.takeException(), isNull);
 
-    await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('agent-drawer-tab-artifact')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const Key('agent-drawer-tab-artifact')),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('agent-drawer-launcher-search')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-drawer-new-tab')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.byKey(const Key('agent-drawer-launcher-search')),
+        findsOneWidget,
+      );
 
-    await tester.tap(find.byKey(const Key('launcher-open-context')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('Context window'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('launcher-open-context')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Context window'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.text('Terminal'), findsAtLeastNWidgets(1));
-    expect(find.byKey(const Key('agent-terminal-input')), findsNothing);
-    expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Terminal'), findsAtLeastNWidgets(1));
+      expect(find.byKey(const Key('agent-terminal-input')), findsNothing);
+      expect(tester.takeException(), isNull);
 
-    final terminalTabChip = find.byWidgetPredicate(
-      (w) =>
-          w.key is ValueKey<String> &&
-          (w.key as ValueKey<String>).value.startsWith('agent-drawer-tab-terminal-'),
-    );
-    expect(terminalTabChip, findsOneWidget);
-    final terminalKey = tester.widget(terminalTabChip).key as ValueKey<String>;
-    final terminalTabId = terminalKey.value.replaceFirst(
-      'agent-drawer-tab-terminal-',
-      '',
-    );
+      final terminalTabChip = find.byWidgetPredicate(
+        (w) =>
+            w.key is ValueKey<String> &&
+            (w.key as ValueKey<String>).value.startsWith(
+              'agent-drawer-tab-terminal-',
+            ),
+      );
+      expect(terminalTabChip, findsOneWidget);
+      final terminalKey =
+          tester.widget(terminalTabChip).key as ValueKey<String>;
+      final terminalTabId = terminalKey.value.replaceFirst(
+        'agent-drawer-tab-terminal-',
+        '',
+      );
 
-    await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(terminalKey), findsOneWidget);
-    expect(terminalTabChip, findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-drawer-tab-artifact')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const Key('agent-drawer-tab-terminal')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(terminalKey), findsOneWidget);
+      expect(terminalTabChip, findsOneWidget);
 
-    await tester.tap(find.byTooltip('Hide pane'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(const Key('agent-drawer-panel')), findsNothing);
+      await tester.tap(find.byTooltip('Hide pane'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('agent-drawer-panel')), findsNothing);
 
-    await tester.tap(find.byKey(const Key('agent-open-files-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
-    expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-open-files-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const Key('agent-drawer-panel')), findsOneWidget);
+      expect(find.byKey(const Key('agent-drawer-tab-files')), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('agent-open-diff-button')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(terminalKey), findsOneWidget);
+      await tester.tap(find.byKey(const Key('agent-open-diff-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(terminalKey), findsOneWidget);
 
-    final closeFinder = find.byKey(Key('close-drawer-tab-$terminalTabId'));
-    final opacityBefore = tester
-        .widget<AnimatedOpacity>(
-          find.ancestor(
-            of: closeFinder,
-            matching: find.byType(AnimatedOpacity),
-          ).first,
-        )
-        .opacity;
-    expect(opacityBefore, 0.0);
+      final closeFinder = find.byKey(Key('close-drawer-tab-$terminalTabId'));
+      final opacityBefore = tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: closeFinder,
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity;
+      expect(opacityBefore, 0.0);
 
-    await tester.ensureVisible(find.byKey(terminalKey));
-    await tester.pump();
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    await tester.pump();
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(tester.getCenter(find.byKey(terminalKey)));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    final opacityHovered = tester
-        .widget<AnimatedOpacity>(
-          find.ancestor(
-            of: closeFinder,
-            matching: find.byType(AnimatedOpacity),
-          ).first,
-        )
-        .opacity;
-    expect(opacityHovered, 1.0);
+      await tester.ensureVisible(find.byKey(terminalKey));
+      await tester.pump();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(find.byKey(terminalKey)));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+      final opacityHovered = tester
+          .widget<AnimatedOpacity>(
+            find
+                .ancestor(
+                  of: closeFinder,
+                  matching: find.byType(AnimatedOpacity),
+                )
+                .first,
+          )
+          .opacity;
+      expect(opacityHovered, 1.0);
 
-    final midClick = await tester.startGesture(
-      tester.getCenter(find.byKey(terminalKey)),
-      kind: PointerDeviceKind.mouse,
-      buttons: kMiddleMouseButton,
-    );
-    await midClick.up();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.byKey(terminalKey), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
+      final midClick = await tester.startGesture(
+        tester.getCenter(find.byKey(terminalKey)),
+        kind: PointerDeviceKind.mouse,
+        buttons: kMiddleMouseButton,
+      );
+      await midClick.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(terminalKey), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test('formatApiError converts SocketException into a clean message', () {
     final msg = formatApiError(
@@ -574,8 +591,9 @@ void main() {
     expect(msg, contains('Could not reach the local Meerai service'));
   });
 
-  testWidgets('AgentSessionRail groups sessions by working directory',
-      (tester) async {
+  testWidgets('AgentSessionRail groups sessions by working directory', (
+    tester,
+  ) async {
     await tester.binding.setSurfaceSize(const Size(1200, 780));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -685,7 +703,6 @@ void main() {
       packvisionGroupYBefore,
     );
   });
-
 }
 
 class _MultiCwdAgentApiClient extends FakeAgentApiClient {

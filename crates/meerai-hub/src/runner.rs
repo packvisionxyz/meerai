@@ -3635,6 +3635,10 @@ impl HubRunner {
                     approval_mode: spec.approval_mode,
                     workspace_isolation: spec.workspace_isolation,
                     notify_manager: spec.notify_manager,
+                    provider: spec.provider,
+                    model: spec.model,
+                    effort: spec.effort,
+                    temperature: spec.temperature,
                     builtin: spec.builtin,
                     active_workers,
                     memory_count,
@@ -4191,38 +4195,101 @@ impl HubRunner {
                 ));
             }
         }
-        let trimmed = req
-            .instructions
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match trimmed {
-            Some(content) => {
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent)
+        if req.update_instructions != Some(false) {
+            let trimmed = req
+                .instructions
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match trimmed {
+                Some(content) => {
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| HubError::Internal(err.into()))?;
+                        let canon_parent = parent
+                            .canonicalize()
+                            .map_err(|err| HubError::BadRequest(err.to_string()))?;
+                        if !canon_parent.starts_with(ws_path) {
+                            return Err(HubError::BadRequest(
+                                "prompt path escapes workspace".to_string(),
+                            ));
+                        }
+                    }
+                    std::fs::write(&target, format!("{content}\n"))
                         .map_err(|err| HubError::Internal(err.into()))?;
-                    let canon_parent = parent
-                        .canonicalize()
-                        .map_err(|err| HubError::BadRequest(err.to_string()))?;
-                    if !canon_parent.starts_with(ws_path) {
+                }
+                None => {
+                    if is_custom {
                         return Err(HubError::BadRequest(
-                            "prompt path escapes workspace".to_string(),
+                            "custom worker instructions must not be empty".to_string(),
                         ));
                     }
-                }
-                std::fs::write(&target, format!("{content}\n"))
-                    .map_err(|err| HubError::Internal(err.into()))?;
-            }
-            None => {
-                if is_custom {
-                    return Err(HubError::BadRequest(
-                        "custom worker instructions must not be empty".to_string(),
-                    ));
-                }
-                if target.exists() {
-                    std::fs::remove_file(&target).map_err(|err| HubError::Internal(err.into()))?;
+                    if target.exists() {
+                        std::fs::remove_file(&target)
+                            .map_err(|err| HubError::Internal(err.into()))?;
+                    }
                 }
             }
+        }
+        if raw_type != "orchestrator" && (req.reset_config || req.update_config) {
+            let role_id = crate::templates::normalize_worker_type(&raw_type).ok_or_else(|| {
+                HubError::BadRequest(format!("invalid worker_type '{}'", req.worker_type))
+            })?;
+            let mut cfg = crate::workspace_config::load_workspace_config(ws_path)
+                .map_err(|err| HubError::BadRequest(err.to_string()))?
+                .unwrap_or_default();
+            if req.reset_config {
+                cfg.worker_types.remove(&role_id);
+            } else {
+                let effort = normalize_effort(req.effort.as_deref())?;
+                let temperature = normalize_temperature(req.temperature)?;
+                let approval_mode = match req
+                    .approval_mode
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => {
+                        let lower = raw.to_ascii_lowercase();
+                        if !matches!(lower.as_str(), "ask" | "auto" | "plan") {
+                            return Err(HubError::BadRequest(format!(
+                                "invalid approval_mode '{raw}': expected ask, auto, or plan"
+                            )));
+                        }
+                        Some(lower)
+                    }
+                    None => None,
+                };
+                let provider = req
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let model = req
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                let ov = crate::workspace_config::WorkerTypeOverrideConfig {
+                    provider,
+                    model,
+                    effort,
+                    temperature,
+                    tool_profile: req.tool_profile,
+                    approval_mode,
+                    workspace_isolation: req.workspace_isolation,
+                    notify_manager: req.notify_manager,
+                };
+                if ov.is_empty() {
+                    cfg.worker_types.remove(&role_id);
+                } else {
+                    cfg.worker_types.insert(role_id, ov);
+                }
+            }
+            crate::workspace_config::save_workspace_config(ws_path, &cfg)
+                .map_err(HubError::Internal)?;
         }
         if raw_type == "orchestrator"
             && let Ok(Some(orch)) = self
@@ -6496,6 +6563,13 @@ impl HubRunner {
                 },
             )
             .map_err(|err| HubError::Conflict(err.to_string()))?;
+        if let Err(err) = self
+            .opener
+            .confirm_model_selection(&resolved.provider, &resolved.display_model)
+            .await
+        {
+            eprintln!("meerai-hub: failed to mark llama-cpp model load-on-startup: {err:#}");
+        }
         let _ = self.store.hub().update_thread_model(
             session_id,
             &resolved.provider,
@@ -7964,11 +8038,13 @@ pub(crate) fn spawn_worker_for_type(
     let clean_provider = req
         .provider
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| spec.provider.clone());
     let clean_model = req
         .model
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .or_else(|| spec.model.clone());
     let agent = hub.create_agent(&NewHubAgent {
         name,
         workspace: canonical.clone(),
@@ -7996,8 +8072,8 @@ pub(crate) fn spawn_worker_for_type(
             .map(|o| o.cost_window)
             .unwrap_or(HubCostWindow::Lifetime),
         max_concurrency: None,
-        effort: None,
-        temperature: None,
+        effort: spec.effort.clone(),
+        temperature: spec.temperature,
     })?;
     let _ = sse_tx.send(HubSseEvent::AgentUpdated {
         agent: Box::new(agent.clone()),
@@ -8677,5 +8753,75 @@ fn build_live_policy_update(store: &Store, agent: &HubAgent) -> LivePolicyUpdate
         tool_rules,
         capability_allows,
         agent_rules,
+    }
+}
+
+#[cfg(test)]
+mod worker_role_override_tests {
+    use super::*;
+
+    #[test]
+    fn worker_type_override_round_trips_and_applies_to_spawned_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().canonicalize().unwrap();
+        let ws_str = ws.to_string_lossy().to_string();
+        let store = Store::open(ws.join("test.db")).unwrap();
+        store.hub().register_workspace(&ws_str).unwrap();
+        let (tx, _rx) = broadcast::channel(8);
+        let runtime = HubRuntimeConfig::default();
+        let mut cfg = crate::workspace_config::WorkspaceConfigFile::default();
+        cfg.worker_types.insert(
+            "explorer".to_string(),
+            crate::workspace_config::WorkerTypeOverrideConfig {
+                provider: Some("openai".to_string()),
+                model: Some("gpt-5-mini".to_string()),
+                effort: Some("high".to_string()),
+                temperature: Some(0.3),
+                tool_profile: Some(HubToolProfile::Readonly),
+                approval_mode: Some("plan".to_string()),
+                workspace_isolation: Some(HubWorkspaceIsolation::GitWorktree),
+                notify_manager: Some(HubNotifyMode::OnException),
+            },
+        );
+        crate::workspace_config::save_workspace_config(&ws, &cfg).unwrap();
+
+        let specs = crate::templates::list_worker_type_specs(&ws);
+        let explorer = specs.iter().find(|s| s.id == "explorer").unwrap();
+        assert_eq!(explorer.provider.as_deref(), Some("openai"));
+        assert_eq!(explorer.model.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(explorer.effort.as_deref(), Some("high"));
+        assert_eq!(explorer.temperature, Some(0.3));
+        assert_eq!(
+            explorer.workspace_isolation,
+            HubWorkspaceIsolation::GitWorktree
+        );
+        assert_eq!(explorer.notify_manager, HubNotifyMode::OnException);
+
+        let spawned = spawn_worker_for_type(
+            &store,
+            &tx,
+            &runtime,
+            SpawnWorkerRequest {
+                workspace: ws_str,
+                worker_type: "explorer".to_string(),
+                instructions_extra: None,
+                provider: None,
+                model: None,
+                lifecycle: HubAgentLifecycle::Ephemeral,
+                idle_ttl_secs: None,
+                workspace_isolation: None,
+                max_cost_usd: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(spawned.provider.as_deref(), Some("openai"));
+        assert_eq!(spawned.model.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(spawned.effort.as_deref(), Some("high"));
+        assert_eq!(spawned.temperature, Some(0.3));
+        assert_eq!(
+            spawned.workspace_isolation,
+            HubWorkspaceIsolation::GitWorktree
+        );
+        assert_eq!(spawned.notify_manager, HubNotifyMode::OnException);
     }
 }

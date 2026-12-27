@@ -134,7 +134,8 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
   }
 
   Future<void> _configureServer({StudioMcpPresetInfo? preset}) async {
-    final initialTransport = preset != null &&
+    final initialTransport =
+        preset != null &&
             preset.transports.contains('http') &&
             !preset.transports.contains('stdio')
         ? 'http'
@@ -178,10 +179,8 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
     );
     if (!confirmed || !mounted) return;
     await _runAction(
-      () => widget.client.deleteMcpConfig(
-        preset.id,
-        projectId: _activeProjectId,
-      ),
+      () =>
+          widget.client.deleteMcpConfig(preset.id, projectId: _activeProjectId),
       'Removed ${preset.id}.',
     );
   }
@@ -206,16 +205,12 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
         label: 'Global (Studio)',
       ),
       for (final p in _projects)
-        SelectOption<String>(
-          value: p.id,
-          label: p.name,
-        ),
+        SelectOption<String>(value: p.id, label: p.name),
     ];
 
     final header = SettingsPageHeader(
       title: 'Studio MCP Vault',
-      subtitle:
-          "Presets start disabled. Credentials stay encrypted inside Studio's isolated vault.",
+      subtitle: "Presets start disabled. Credentials stay encrypted inside Studio's isolated vault.",
       trailing: Wrap(
         spacing: AppSpacing.sm,
         runSpacing: AppSpacing.xs,

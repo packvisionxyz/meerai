@@ -168,7 +168,8 @@ class _MarkdownViewState extends State<MarkdownView> {
   @override
   void didUpdateWidget(covariant MarkdownView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.source != oldWidget.source || widget.bridge != oldWidget.bridge) {
+    if (widget.source != oldWidget.source ||
+        widget.bridge != oldWidget.bridge) {
       if (widget.source != oldWidget.source) {
         _selectionRevision++;
       }
@@ -308,7 +309,9 @@ class _MarkdownViewState extends State<MarkdownView> {
         ? path.substring(0, path.length - 1)
         : path;
     final slash = trimmedPath.lastIndexOf('/');
-    final baseName = slash >= 0 ? trimmedPath.substring(slash + 1) : trimmedPath;
+    final baseName = slash >= 0
+        ? trimmedPath.substring(slash + 1)
+        : trimmedPath;
     final displayBase = isDirectory ? '$baseName/' : baseName;
     final suffix = lineSuffix ?? (line != null ? ':$line' : '');
     final fullPath = '$path$suffix';
@@ -432,7 +435,8 @@ class _MarkdownViewState extends State<MarkdownView> {
       return [_inlineCodeSpan(context, text, codeSize)];
     }
 
-    final combined = <({int start, int end, String path, int? line, String? suffix})>[];
+    final combined =
+        <({int start, int end, String path, int? line, String? suffix})>[];
     for (final match in _fileRefPattern.allMatches(text)) {
       final raw = match.group(0) ?? '';
       final before = match.start >= 7
@@ -682,17 +686,12 @@ class _MarkdownViewState extends State<MarkdownView> {
             margin: EdgeInsets.only(top: level == 1 ? 10 : 12),
             padding: EdgeInsets.only(bottom: level == 1 ? 6 : 5),
             decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(color: colors.hairline),
-              ),
+              border: Border(bottom: BorderSide(color: colors.hairline)),
             ),
             child: content,
           );
         }
-        return Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: content,
-        );
+        return Padding(padding: const EdgeInsets.only(top: 6), child: content);
 
       case 'codeBlock':
         final lang = data['lang']?.toString() ?? '';
@@ -714,12 +713,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         return Container(
           padding: const EdgeInsets.only(left: AppSpacing.md),
           decoration: BoxDecoration(
-            border: Border(
-              left: BorderSide(
-                color: colors.border,
-                width: 3,
-              ),
-            ),
+            border: Border(left: BorderSide(color: colors.border, width: 3)),
           ),
           child: inner,
         );
@@ -792,9 +786,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         return Container(
           padding: const EdgeInsets.only(left: AppSpacing.md),
           decoration: BoxDecoration(
-            border: Border(
-              left: BorderSide(color: colors.border, width: 2),
-            ),
+            border: Border(left: BorderSide(color: colors.border, width: 2)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -926,9 +918,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     final alt = data['alt']?.toString().trim() ?? '';
     final title = data['title']?.toString().trim() ?? '';
     final url = data['url']?.toString().trim() ?? '';
-    final caption = alt.isNotEmpty
-        ? alt
-        : (title.isNotEmpty ? title : 'Image');
+    final caption = alt.isNotEmpty ? alt : (title.isNotEmpty ? title : 'Image');
     final tooltipMessage = url.isNotEmpty ? '$caption ($url)' : caption;
 
     return Tooltip(
@@ -943,11 +933,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(
-              Icons.image_outlined,
-              size: 14,
-              color: colors.mutedForeground,
-            ),
+            Icon(Icons.image_outlined, size: 14, color: colors.mutedForeground),
             const SizedBox(width: 6),
             Flexible(
               child: Text(
@@ -1108,9 +1094,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       final map = Map<String, dynamic>.from(raw);
       final type = map['type']?.toString() ?? '';
       final rawData = map['data'];
-      final data = rawData is Map
-          ? Map<String, dynamic>.from(rawData)
-          : map;
+      final data = rawData is Map ? Map<String, dynamic>.from(rawData) : map;
 
       switch (type) {
         case 'text':
@@ -1137,8 +1121,10 @@ class _MarkdownViewState extends State<MarkdownView> {
         case 'code':
           final codeText = data['text']?.toString() ?? '';
           if (linkRecognizer is TapGestureRecognizer) {
-            final codeSize =
-                ((baseStyle?.fontSize ?? 14.5) - 1.5).clamp(12.0, 14.0);
+            final codeSize = ((baseStyle?.fontSize ?? 14.5) - 1.5).clamp(
+              12.0,
+              14.0,
+            );
             final codeSpan = _inlineCodeSpan(context, codeText, codeSize);
             if (codeSpan is WidgetSpan) {
               spans.add(

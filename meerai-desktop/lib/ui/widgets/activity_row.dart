@@ -39,11 +39,7 @@ class PromptCard extends StatelessWidget {
     final colors = AppColors.of(context);
     final promptText = Text(
       text,
-      style: TextStyle(
-        fontSize: 14,
-        height: 1.45,
-        color: colors.foreground,
-      ),
+      style: TextStyle(fontSize: 14, height: 1.45, color: colors.foreground),
     );
     return Container(
       key: pinned ? const Key('pinned-prompt-card') : null,
@@ -138,11 +134,7 @@ class PromptCard extends StatelessWidget {
 }
 
 class ExploreGroupRow extends StatefulWidget {
-  const ExploreGroupRow({
-    super.key,
-    required this.item,
-    this.onOpenFile,
-  });
+  const ExploreGroupRow({super.key, required this.item, this.onOpenFile});
 
   final TimelineExploreGroupItem item;
   final TimelineOpenFileCallback? onOpenFile;
@@ -174,7 +166,10 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 34),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 7,
+                  ),
                   child: Row(
                     children: [
                       ChevronIcon.disclosure(
@@ -189,19 +184,19 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
                         color: colors.mutedForeground,
                       ),
                       const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.mutedForeground,
+                      Expanded(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            color: colors.mutedForeground,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
               ),
             ),
           ),
@@ -235,18 +230,19 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
                               child: Text(
                                 target,
                                 overflow: TextOverflow.ellipsis,
-                                style: AppTypography.monoStyle(
-                                  13.5,
-                                  color: widget.onOpenFile != null
-                                      ? colors.foreground
-                                      : colors.mutedForeground,
-                                ).copyWith(
-                                  decoration: widget.onOpenFile != null
-                                      ? TextDecoration.underline
-                                      : null,
-                                  decorationColor: colors.mutedForeground
-                                      .withValues(alpha: 0.5),
-                                ),
+                                style:
+                                    AppTypography.monoStyle(
+                                      13.5,
+                                      color: widget.onOpenFile != null
+                                          ? colors.foreground
+                                          : colors.mutedForeground,
+                                    ).copyWith(
+                                      decoration: widget.onOpenFile != null
+                                          ? TextDecoration.underline
+                                          : null,
+                                      decorationColor: colors.mutedForeground
+                                          .withValues(alpha: 0.5),
+                                    ),
                               ),
                             ),
                           ],
@@ -299,7 +295,10 @@ class _CommandRowState extends State<CommandRow> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 34),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 7,
+                  ),
                   child: Row(
                     children: [
                       ChevronIcon.disclosure(
@@ -310,50 +309,52 @@ class _CommandRowState extends State<CommandRow> {
                       const SizedBox(width: 4),
                       Text(
                         'Ran ',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                    Expanded(
-                      child: Text(
-                        item.command,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppTypography.monoStyle(
-                          13.5,
-                          color: colors.foreground,
-                          fontWeight: FontWeight.w400,
-                        ),
-                      ),
-                    ),
-                    if (item.durationLabel != null) ...[
-                      const SizedBox(width: 8),
-                      Text(
-                        item.durationLabel!,
-                        style: AppTypography.monoStyle(
-                          13.0,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
                       ),
-                    ],
-                    const SizedBox(width: 8),
-                    Text(
-                      status,
-                      style: AppTypography.monoStyle(
-                        12.0,
-                        color: isFail
-                            ? colors.destructiveText
-                            : isRunning
-                            ? colors.infoText
-                            : colors.mutedForeground,
-                        fontWeight: isFail ? FontWeight.w600 : FontWeight.w500,
+                      Expanded(
+                        child: Text(
+                          item.command,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTypography.monoStyle(
+                            13.5,
+                            color: colors.foreground,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
                       ),
-                    ),
-                  ],
+                      if (item.durationLabel != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          item.durationLabel!,
+                          style: AppTypography.monoStyle(
+                            13.0,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      Text(
+                        status,
+                        style: AppTypography.monoStyle(
+                          12.0,
+                          color: isFail
+                              ? colors.destructiveText
+                              : isRunning
+                              ? colors.infoText
+                              : colors.mutedForeground,
+                          fontWeight: isFail
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
               ),
             ),
           ),
@@ -460,11 +461,7 @@ class _CommandRowState extends State<CommandRow> {
 }
 
 class EditGroupRow extends StatefulWidget {
-  const EditGroupRow({
-    super.key,
-    required this.item,
-    this.onOpenFile,
-  });
+  const EditGroupRow({super.key, required this.item, this.onOpenFile});
 
   final TimelineEditGroupItem item;
   final TimelineOpenFileCallback? onOpenFile;
@@ -496,7 +493,10 @@ class _EditGroupRowState extends State<EditGroupRow> {
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 34),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 7,
+                  ),
                   child: Row(
                     children: [
                       ChevronIcon.disclosure(
@@ -507,41 +507,42 @@ class _EditGroupRowState extends State<EditGroupRow> {
                       const SizedBox(width: 4),
                       Icon(
                         Icons.edit_note_outlined,
-                      size: 14,
-                      color: colors.foreground,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
+                        size: 14,
                         color: colors.foreground,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (item.totalAdditions > 0 || item.totalDeletions > 0) ...[
-                      Text(
-                        '+${item.totalAdditions}',
-                        style: AppTypography.monoStyle(
-                          13.5,
-                          color: colors.successText,
-                          fontWeight: FontWeight.w600,
-                        ),
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        '-${item.totalDeletions}',
-                        style: AppTypography.monoStyle(
-                          13.5,
-                          color: colors.destructiveText,
-                          fontWeight: FontWeight.w600,
+                        label,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: colors.foreground,
                         ),
                       ),
+                      const Spacer(),
+                      if (item.totalAdditions > 0 ||
+                          item.totalDeletions > 0) ...[
+                        Text(
+                          '+${item.totalAdditions}',
+                          style: AppTypography.monoStyle(
+                            13.5,
+                            color: colors.successText,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '-${item.totalDeletions}',
+                          style: AppTypography.monoStyle(
+                            13.5,
+                            color: colors.destructiveText,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
-              ),
               ),
             ),
           ),
@@ -579,18 +580,19 @@ class _EditGroupRowState extends State<EditGroupRow> {
                               child: Text(
                                 item.files[i].path,
                                 overflow: TextOverflow.ellipsis,
-                                style: AppTypography.monoStyle(
-                                  13.5,
-                                  color: widget.onOpenFile != null
-                                      ? colors.foreground
-                                      : colors.mutedForeground,
-                                ).copyWith(
-                                  decoration: widget.onOpenFile != null
-                                      ? TextDecoration.underline
-                                      : null,
-                                  decorationColor: colors.mutedForeground
-                                      .withValues(alpha: 0.5),
-                                ),
+                                style:
+                                    AppTypography.monoStyle(
+                                      13.5,
+                                      color: widget.onOpenFile != null
+                                          ? colors.foreground
+                                          : colors.mutedForeground,
+                                    ).copyWith(
+                                      decoration: widget.onOpenFile != null
+                                          ? TextDecoration.underline
+                                          : null,
+                                      decorationColor: colors.mutedForeground
+                                          .withValues(alpha: 0.5),
+                                    ),
                               ),
                             ),
                             if (item.files[i].additions > 0 ||
@@ -688,8 +690,7 @@ class _OtherToolRowState extends State<OtherToolRow> {
     final rawArgs = entry.args.replaceAll(_activityWhitespaceRegex, ' ').trim();
     final hasRawArgs = rawArgs.isNotEmpty && rawArgs != '{}' && rawArgs != '[]';
     final hasDetails =
-        hasRawArgs ||
-        (entry.output != null && entry.output!.trim().isNotEmpty);
+        hasRawArgs || (entry.output != null && entry.output!.trim().isNotEmpty);
 
     return _TimelineRailWrapper(
       dotColor: colors.mutedForeground,
@@ -806,18 +807,13 @@ class _OtherToolRowState extends State<OtherToolRow> {
 }
 
 class ActivityDigestRow extends StatefulWidget {
-  const ActivityDigestRow({
-    super.key,
-    required this.item,
-    this.onOpenFile,
-  });
+  const ActivityDigestRow({super.key, required this.item, this.onOpenFile});
 
   final TimelineActivityDigestItem item;
   final TimelineOpenFileCallback? onOpenFile;
 
   @override
-  State<ActivityDigestRow> createState() =>
-      _ActivityDigestRowState();
+  State<ActivityDigestRow> createState() => _ActivityDigestRowState();
 }
 
 class _ActivityDigestRowState extends State<ActivityDigestRow> {
@@ -922,11 +918,7 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       if (item.hasRunning) ...[
-                        PulsingDot(
-                          color: colors.info,
-                          size: 6,
-                          pulse: true,
-                        ),
+                        PulsingDot(color: colors.info, size: 6, pulse: true),
                         const SizedBox(width: 7),
                       ],
                       Flexible(
@@ -1348,7 +1340,9 @@ class _DigestThoughtRowState extends State<_DigestThoughtRow> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13.0,
-                            color: colors.mutedForeground.withValues(alpha: 0.65),
+                            color: colors.mutedForeground.withValues(
+                              alpha: 0.65,
+                            ),
                           ),
                         ),
                       ),
@@ -1549,7 +1543,16 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final rows =
-        <({String verb, String target, String display, String? range, bool isSearch, bool isList})>[];
+        <
+          ({
+            String verb,
+            String target,
+            String display,
+            String? range,
+            bool isSearch,
+            bool isList,
+          })
+        >[];
     final seen = <String>{};
 
     for (final entry in widget.item.entries) {
@@ -1563,7 +1566,9 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
           ? ((verb == 'Listed' || verb == 'Searched') ? 'workspace' : '')
           : (isSearch
                 ? target
-                : (p.basename(target).isNotEmpty ? p.basename(target) : target));
+                : (p.basename(target).isNotEmpty
+                      ? p.basename(target)
+                      : target));
       final key = '$verb::$display::${rangeStr ?? ""}';
       if (!seen.add(key)) continue;
       rows.add((
@@ -1577,8 +1582,8 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
     }
 
     final shouldCollapse = !_showAll && rows.length > _collapseThreshold;
-    final visibleRows =
-        (shouldCollapse ? rows.take(_collapsedCount) : rows).toList();
+    final visibleRows = (shouldCollapse ? rows.take(_collapsedCount) : rows)
+        .toList();
     final hiddenCount = rows.length - _collapsedCount;
 
     return Column(
@@ -1599,7 +1604,9 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
                   borderRadius: AppRadii.radiusSm,
                   bleedHorizontal: 8,
                   tooltip: row.target.isNotEmpty ? row.target : null,
-                  onTap: canOpen ? () => widget.onOpenFile!(row.target, null) : null,
+                  onTap: canOpen
+                      ? () => widget.onOpenFile!(row.target, null)
+                      : null,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 32),
                     child: Padding(
@@ -1749,29 +1756,11 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                         constraints: const BoxConstraints(minHeight: 32),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 7),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Text(
-                              'Edited',
-                              textHeightBehavior: const TextHeightBehavior(
-                                applyHeightToFirstAscent: false,
-                                applyHeightToLastDescent: false,
-                              ),
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                height: 1.2,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            FileLanguageIcon(path: f.path, size: 13),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                basename,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Text(
+                                'Edited',
                                 textHeightBehavior: const TextHeightBehavior(
                                   applyHeightToFirstAscent: false,
                                   applyHeightToLastDescent: false,
@@ -1779,42 +1768,60 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                 style: TextStyle(
                                   fontSize: 13.5,
                                   height: 1.2,
-                                  color: colors.secondaryForeground,
+                                  color: colors.mutedForeground,
                                 ),
                               ),
-                            ),
-                            if (f.additions > 0 || f.deletions > 0) ...[
-                              const SizedBox(width: 8),
-                              Text(
-                                '+${f.additions}',
-                                textHeightBehavior: const TextHeightBehavior(
-                                  applyHeightToFirstAscent: false,
-                                  applyHeightToLastDescent: false,
-                                ),
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  height: 1.2,
-                                  color: colors.successText,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                '-${f.deletions}',
-                                textHeightBehavior: const TextHeightBehavior(
-                                  applyHeightToFirstAscent: false,
-                                  applyHeightToLastDescent: false,
-                                ),
-                                style: AppTypography.monoStyle(
-                                  12.5,
-                                  height: 1.2,
-                                  color: colors.destructiveText,
+                              const SizedBox(width: 6),
+                              FileLanguageIcon(path: f.path, size: 13),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  basename,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textHeightBehavior: const TextHeightBehavior(
+                                    applyHeightToFirstAscent: false,
+                                    applyHeightToLastDescent: false,
+                                  ),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.2,
+                                    color: colors.secondaryForeground,
+                                  ),
                                 ),
                               ),
+                              if (f.additions > 0 || f.deletions > 0) ...[
+                                const SizedBox(width: 8),
+                                Text(
+                                  '+${f.additions}',
+                                  textHeightBehavior: const TextHeightBehavior(
+                                    applyHeightToFirstAscent: false,
+                                    applyHeightToLastDescent: false,
+                                  ),
+                                  style: AppTypography.monoStyle(
+                                    12.5,
+                                    height: 1.2,
+                                    color: colors.successText,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  '-${f.deletions}',
+                                  textHeightBehavior: const TextHeightBehavior(
+                                    applyHeightToFirstAscent: false,
+                                    applyHeightToLastDescent: false,
+                                  ),
+                                  style: AppTypography.monoStyle(
+                                    12.5,
+                                    height: 1.2,
+                                    color: colors.destructiveText,
+                                  ),
+                                ),
+                              ],
                             ],
-                          ],
+                          ),
                         ),
                       ),
-                    ),
                     ),
                   ),
                   if (expanded && hasDiff)
@@ -1979,11 +1986,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                       ],
                       const Spacer(),
                       if (isRunning)
-                        PulsingDot(
-                          color: colors.info,
-                          size: 6,
-                          pulse: true,
-                        )
+                        PulsingDot(color: colors.info, size: 6, pulse: true)
                       else if (isError)
                         Text(
                           'Failed',
@@ -2030,8 +2033,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
       );
     }
 
-    final hasOutput =
-        entry.output != null && entry.output!.trim().isNotEmpty;
+    final hasOutput = entry.output != null && entry.output!.trim().isNotEmpty;
     final preview = extractToolTarget(entry);
     final verb = humanizeToolName(entry.name ?? entry.type);
     return Column(
@@ -2129,10 +2131,7 @@ class _TimelineRailWrapper extends StatelessWidget {
     final colors = AppColors.of(context);
     return Stack(
       children: [
-        Padding(
-          padding: const EdgeInsets.only(left: 18),
-          child: child,
-        ),
+        Padding(padding: const EdgeInsets.only(left: 18), child: child),
         Positioned(
           left: 0,
           top: 0,

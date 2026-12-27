@@ -17,12 +17,6 @@ base64 = { workspace = true }
 getrandom = { workspace = true }
 http = { workspace = true }
 reqwest = { workspace = true }
-rmcp = { workspace = true, default-features = false, features = [
-  "client",
-  "transport-child-process",
-  "transport-streamable-http-client-reqwest",
-  "reqwest",
-] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

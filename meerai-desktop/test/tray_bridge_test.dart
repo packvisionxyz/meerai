@@ -51,12 +51,7 @@ Uint8List _decodePngRgba(Uint8List bytes) {
   for (var y = 0; y < height; y++) {
     final rowOffset = y * (1 + stride);
     expect(raw[rowOffset], 0);
-    pixels.setRange(
-      y * stride,
-      (y + 1) * stride,
-      raw,
-      rowOffset + 1,
-    );
+    pixels.setRange(y * stride, (y + 1) * stride, raw, rowOffset + 1);
   }
   return pixels;
 }

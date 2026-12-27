@@ -198,7 +198,13 @@ selected direct production edges. The diagram and build surfaces are in
   directly from configured presets, and explicitly start/stop a loopback-only
   managed `llama-server --models-preset` process through both TUI and desktop
   clients (`meerai-common/src/llama_cpp.rs`,
-  `meerai-providers/src/llama_server.rs`). `llama-cpp` and custom providers do
+  `meerai-providers/src/llama_server.rs`). Selecting a `llama-cpp` model
+  marks only that preset `load-on-startup = true`; other explicit
+  `load-on-startup = true` values in model sections are removed, while
+  `[*]` defaults and explicit `false` values are preserved. The same
+  normalization applies to preset upserts and raw `models.ini` saves.
+  Install the managed server binary on macOS arm64 with
+  `scripts/install-llama.sh [tag]` (defaults to the latest release tag). `llama-cpp` and custom providers do
   not record `recent_models` history. Status responses expose the resolved
   model cache directory (`override`, `LLAMA_CACHE`, `HF_HUB_CACHE`, `HF_HOME`,
   or default) and recent managed process logs (startup banner, cache path,

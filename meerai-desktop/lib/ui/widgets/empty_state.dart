@@ -38,9 +38,7 @@ class EmptyState extends StatelessWidget {
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 520;
           return SingleChildScrollView(
-            padding: EdgeInsets.all(
-              compact ? AppSpacing.lg : AppSpacing.xl,
-            ),
+            padding: EdgeInsets.all(compact ? AppSpacing.lg : AppSpacing.xl),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxWidth),
               child: Column(
