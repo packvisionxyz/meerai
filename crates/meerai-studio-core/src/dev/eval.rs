@@ -4,7 +4,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ai_dev::prompt::validate_json_schema_basic;
+use crate::dev::prompt::validate_json_schema_basic;
 use crate::kernel::{KernelError, parse_jsonc};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

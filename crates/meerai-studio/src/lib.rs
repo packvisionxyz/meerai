@@ -1,4 +1,3 @@
-pub mod ai_dev;
 pub mod audio;
 pub mod binaries;
 pub mod board_store;
@@ -8,6 +7,7 @@ pub mod chat;
 pub mod checkpoints;
 pub mod commit;
 pub mod design;
+pub mod dev;
 pub mod engine;
 pub mod error;
 pub mod game;
@@ -25,10 +25,6 @@ pub mod video;
 pub mod watcher;
 pub mod workers;
 
-pub use ai_dev::{
-    AiSdkPreview, ArenaModelOutput, ArenaModelTarget, ArenaRunInput, ArenaRunResult, EvalRunInput,
-    McpLabProbeInput, McpLabProbeResult, OtelTraceInspection,
-};
 pub use audio::StudioAudioBounceOutput;
 pub use binaries::{
     STUDIO_PROJECT_BIN_REL_DIR, STUDIO_PROJECT_TMP_REL_DIR, StudioBinarySource, StudioBinarySpec,
@@ -66,13 +62,18 @@ pub use commit::{
     validate_commit_message,
 };
 pub use design::ScreenLayoutOutput;
-pub use meerai_studio_core::ai_dev::{
-    A2aValidationReport, AiSdkTarget, DiffLine, DiffLineKind, McpAppSanitizedPayload,
-    McpBudgetAudit, McpToolBudgetEntry, McpToolSpec, OtelGenAiSpan, TraceFlamegraphSummary,
+pub use dev::{
+    AiSdkPreview, ArenaModelOutput, ArenaModelTarget, ArenaRunInput, ArenaRunResult, EvalRunInput,
+    McpLabProbeInput, McpLabProbeResult, OtelTraceInspection,
 };
 pub use meerai_studio_core::audio::{WavBuffer, encode_wav_pcm16};
 pub use meerai_studio_core::design::{
     DesignAuditIssue, DesignAuditReport, DesignCodegenTarget, WcagTarget,
+};
+pub use meerai_studio_core::dev::{
+    A2aValidationReport, AiSdkTarget, DiffLine, DiffLineKind, IdleGapBucket, IdleGapCause,
+    McpAppSanitizedPayload, McpBudgetAudit, McpToolBudgetEntry, McpToolSpec, OtelCacheDiagnostics,
+    OtelGenAiSpan, TraceFlamegraphSummary, analyze_otel_cache_and_errors,
 };
 pub use meerai_studio_core::extended::{
     ComicBookDocument, CourseDocument, ExtendedValidationReport, PixelDiffBox, PixelDiffReport,
@@ -105,11 +106,16 @@ pub use meerai_studio_core::kernel::{
     StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
     StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec, built_in_mcp_presets,
     built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
-    find_mcp_preset, find_template, find_worker_role, validate_project_name,
-    is_editor_mcp, roles_for_modules,
+    find_mcp_preset, find_template, find_worker_role, is_editor_mcp, roles_for_modules,
+    validate_project_name,
+};
+pub use meerai_studio_core::qa::{
+    FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,
+    analyze_luma_frame_burst, grade_frame_times, rgba8_to_luma,
 };
 pub use meerai_studio_core::sprite::{
-    AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput, SpriteSliceRect,
+    AtlasPackOutput, AtlasPackRequest, AtlasPage, AtlasPlacement, AtlasSpriteInput,
+    SpriteSliceRect, chroma_key_rgba8, trim_rgba8_padding,
 };
 pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
 pub use migrate::{
@@ -119,5 +125,5 @@ pub use scaffold::{StudioGitAuthor, detect_default_git_author};
 pub use workers::{
     DispatchWorkerInput, StudioConstitutionDocument, StudioConstitutionProposal,
     StudioCustomRoleSpec, StudioProjectSkill, StudioRoleInstructions, StudioWorkerView,
-    UpdateStudioWorkerInput, parse_custom_tool_effect,
+    UpdateStudioWorkerInput, parse_custom_tool_effect, wrap_untrusted_data_source,
 };

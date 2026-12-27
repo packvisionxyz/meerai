@@ -104,10 +104,7 @@ fn normalize_description(raw: &str, preserve_case: bool) -> String {
             .filter(|c| c.is_ascii_alphabetic())
             .all(|c| c.is_ascii_uppercase())
         && first_word.chars().any(|c| c.is_ascii_alphabetic());
-    let has_internal_upper = first_word
-        .chars()
-        .skip(1)
-        .any(|c| c.is_ascii_uppercase());
+    let has_internal_upper = first_word.chars().skip(1).any(|c| c.is_ascii_uppercase());
     if is_acronym_or_upper || has_internal_upper {
         return stripped.to_string();
     }
@@ -128,9 +125,7 @@ pub fn format_semantic_commit(
 ) -> String {
     let mut desc = normalize_description(description, false);
     let normalized_ticket = ticket_key.and_then(normalize_ticket_key);
-    let suffix = normalized_ticket
-        .as_deref()
-        .map(|key| format!("({key})"));
+    let suffix = normalized_ticket.as_deref().map(|key| format!("({key})"));
     if let Some(ref suf) = suffix
         && desc.to_ascii_uppercase().ends_with(suf)
     {
@@ -257,10 +252,7 @@ fn path_scope(rel_path: &str) -> Option<&str> {
     }
     match parts[0] {
         "src" | "assets" if parts.len() >= 3 => {
-            let sub = rel_path
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .nth(1)?;
+            let sub = rel_path.split('/').filter(|s| !s.is_empty()).nth(1)?;
             Some(sub)
         }
         "src" => Some("src"),
@@ -325,8 +317,14 @@ pub fn validate_commit_message(message: &str, rule: StudioCommitRule) -> Result<
             without_keys = without_keys
                 .replace(&format!("({key})"), "")
                 .replace(&format!("[{key}]"), "")
-                .replace(&format!("({key_lower})", key_lower = key.to_ascii_lowercase()), "")
-                .replace(&format!("[{key_lower}]", key_lower = key.to_ascii_lowercase()), "");
+                .replace(
+                    &format!("({key_lower})", key_lower = key.to_ascii_lowercase()),
+                    "",
+                )
+                .replace(
+                    &format!("[{key_lower}]", key_lower = key.to_ascii_lowercase()),
+                    "",
+                );
         }
         if without_keys.trim().is_empty() {
             return Err(StudioError::InvalidInput(
@@ -354,7 +352,12 @@ pub fn format_ticket_commit(issue_key: &str, title: &str, touched_paths: &[Strin
     }
     let commit_type = infer_commit_type(stripped);
     let scope = infer_scope_from_paths(touched_paths).unwrap_or_else(|| "project".to_string());
-    format_semantic_commit(commit_type, Some(scope.as_str()), stripped, ticket.as_deref())
+    format_semantic_commit(
+        commit_type,
+        Some(scope.as_str()),
+        stripped,
+        ticket.as_deref(),
+    )
 }
 
 impl StudioEngine {
@@ -875,8 +878,11 @@ mod tests {
             .is_ok()
         );
         assert!(
-            validate_commit_message("chore(studio): update manifest", StudioCommitRule::RequireScope)
-                .is_ok()
+            validate_commit_message(
+                "chore(studio): update manifest",
+                StudioCommitRule::RequireScope
+            )
+            .is_ok()
         );
         for invalid in [
             "Add scoped file",

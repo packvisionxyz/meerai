@@ -17,7 +17,8 @@ pub use mcp_lab::{
     audit_mcp_tool_budgets, parse_mcp_spec, sanitize_mcp_app_payload,
 };
 pub use otel::{
-    OtelGenAiSpan, OtelGenAiTrace, TraceFlamegraphSummary, export_otel_trace_json,
+    IdleGapBucket, IdleGapCause, OtelCacheDiagnostics, OtelGenAiSpan, OtelGenAiTrace,
+    TraceFlamegraphSummary, analyze_otel_cache_and_errors, export_otel_trace_json,
     parse_otel_trace, summarize_otel_trace,
 };
 pub use prompt::{

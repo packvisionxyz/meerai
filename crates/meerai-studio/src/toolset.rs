@@ -514,19 +514,24 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_browser_probe",
-                "Probe a local loopback Studio URL via native Chrome CDP for screenshots, console errors, DOM metrics, and __MEERAI_STUDIO__ state.",
+                "Probe a loopback URL via Chrome CDP for screenshots, errors, DOM, flicker/pop, and frame-time checks.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "url": {"type": "string"},
-                        "width": {"type": "integer"},
-                        "height": {"type": "integer"},
-                        "wait_ms": {"type": "integer"},
-                        "cameras": {"type": "array", "items": {"type": "string"}},
-                        "step_ticks": {"type": "integer"},
-                        "step_dt_sec": {"type": "number"},
-                        "save_snapshots": {"type": "boolean"},
-                        "asset_id": {"type": "string"}
+                        "url": {"type": "string", "description": "Loopback http:// URL (127.0.0.1, localhost, or [::1]) with explicit port."},
+                        "width": {"type": "integer", "description": "Viewport CSS width in px (64-3840, default 1280)."},
+                        "height": {"type": "integer", "description": "Viewport CSS height in px (64-2160, default 720)."},
+                        "wait_ms": {"type": "integer", "description": "Initial settle wait after load in ms (100-15000, default 1000)."},
+                        "cameras": {"type": "array", "items": {"type": "string"}, "description": "Named camera presets passed to __MEERAI_STUDIO__.setCamera (max 8)."},
+                        "step_ticks": {"type": "integer", "description": "Deterministic simulation ticks via __MEERAI_STUDIO__.step (max 600)."},
+                        "step_dt_sec": {"type": "number", "description": "Seconds per simulation tick (default 1/60, max 0.1)."},
+                        "save_snapshots": {"type": "boolean", "description": "Persist PNG captures under studio/renders/ (blocked in readonly profile)."},
+                        "asset_id": {"type": "string", "description": "Optional Studio asset ID to associate saved snapshots with."},
+                        "device_scale_factor": {"type": "number", "description": "Emulated device pixel ratio (1.0-3.0, default 1.0)."},
+                        "mobile": {"type": "boolean", "description": "Enable mobile viewport emulation (default false)."},
+                        "burst_frames": {"type": "integer", "description": "Capture 4-30 consecutive frames for temporal flicker and tile-pop analysis."},
+                        "measure_frame_times_ms": {"type": "integer", "description": "Measure requestAnimationFrame deltas for 100-5000 ms to grade p99 and hitches."},
+                        "target_fps": {"type": "number", "description": "Target frame rate for frame-time budget grading (15-240, default 60)."}
                     },
                     "required": ["url"]
                 }),

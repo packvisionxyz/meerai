@@ -104,12 +104,7 @@ void main() {
     expect(devCats, containsAll(['overview', 'ai_prompt_arena', 'ai_eval_matrix', 'ai_agent_flows', 'ai_mcp_lab']));
     expect(devCats, isNot(contains('game_3d')));
 
-    final legacyAiCats = studioCategoriesForModules(const ['ai_dev'])
-        .map((c) => c.id)
-        .toSet();
-    expect(legacyAiCats, equals(devCats));
     expect(studioModuleLabel('dev'), 'Dev');
-    expect(studioModuleLabel('ai_dev'), 'Dev');
 
     final hybridCats = studioCategoriesForModules(const ['game', 'video', 'audio'])
         .map((c) => c.id)

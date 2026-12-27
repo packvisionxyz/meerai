@@ -369,7 +369,9 @@ pub fn build_ffmpeg_timeline_args(
         args.push("-f".to_string());
         args.push("lavfi".to_string());
         args.push("-i".to_string());
-        args.push(format!("color=c=#0c0e13:s={width}x{height}:d={dur_s:.3}:r={fps:.3}"));
+        args.push(format!(
+            "color=c=#0c0e13:s={width}x{height}:d={dur_s:.3}:r={fps:.3}"
+        ));
         filter_parts.push(format!("[{input_idx}:v]format=yuv420p[vbase]"));
         video_labels.push("[vbase]".to_string());
         input_idx += 1;
@@ -408,9 +410,7 @@ pub fn build_ffmpeg_timeline_args(
                 ));
             } else {
                 let shifted = format!("[vshift{i}]");
-                filter_parts.push(format!(
-                    "{next}setpts=PTS+{offset_s:.3}/TB{shifted}"
-                ));
+                filter_parts.push(format!("{next}setpts=PTS+{offset_s:.3}/TB{shifted}"));
                 filter_parts.push(format!(
                     "{prev}{shifted}overlay=eof_action=pass:shortest=0{out_lbl}"
                 ));

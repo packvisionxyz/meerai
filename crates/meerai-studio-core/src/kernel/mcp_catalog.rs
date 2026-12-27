@@ -7,7 +7,6 @@ pub enum StudioMcpCategory {
     Spatial3d,
     VideoStt,
     AudioVoice,
-    #[serde(alias = "ai_dev_web")]
     DevWeb,
     Custom,
 }
@@ -187,6 +186,16 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
             &[Http, Stdio],
             &[Bearer, OAuth],
             false,
+            0.0,
+        ),
+        preset(
+            "opengame-gui",
+            "OpenGame GUI",
+            Design2d,
+            ReadSync,
+            &[Http],
+            &[None],
+            true,
             0.0,
         ),
         preset(
@@ -440,9 +449,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogs_all_29_presets_disabled_with_editor_gates() {
+    fn catalogs_all_30_presets_disabled_with_editor_gates() {
         let presets = built_in_mcp_presets();
-        assert_eq!(presets.len(), 29);
+        assert_eq!(presets.len(), 30);
         for item in &presets {
             assert!(!item.default_enabled, "{} must default disabled", item.id);
             assert_eq!(item.default_approval_mode, "ask");
@@ -450,6 +459,8 @@ mod tests {
         assert!(is_editor_mcp("blender"));
         assert!(is_editor_mcp("aseprite"));
         assert!(is_editor_mcp("playwright"));
+        assert!(find_mcp_preset("opengame-gui").is_some());
+        assert!(!is_editor_mcp("opengame-gui"));
         assert!(!is_editor_mcp("comfyui"));
         assert!(!is_editor_mcp("image-gen"));
     }

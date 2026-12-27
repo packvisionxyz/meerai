@@ -12,8 +12,17 @@ pub enum MotionEasing {
     EaseOut,
     EaseInOut,
     Step,
-    CubicBezier { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Spring { stiffness: f64, damping: f64, mass: f64 },
+    CubicBezier {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+    },
+    Spring {
+        stiffness: f64,
+        damping: f64,
+        mass: f64,
+    },
 }
 
 impl Default for MotionEasing {
@@ -305,7 +314,8 @@ fn apply_motion_easing(easing: &MotionEasing, u: f64, duration_s: f64) -> f64 {
             for _ in 0..8 {
                 let inv = 1.0 - t;
                 let bx = 3.0 * inv * inv * t * x1 + 3.0 * inv * t * t * x2 + t * t * t;
-                let dbx = 3.0 * inv * inv * x1 + 6.0 * inv * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
+                let dbx =
+                    3.0 * inv * inv * x1 + 6.0 * inv * t * (x2 - x1) + 3.0 * t * t * (1.0 - x2);
                 if dbx.abs() < 1e-6 {
                     break;
                 }

@@ -10,11 +10,8 @@ use crate::error::StudioError;
 
 pub const STUDIO_PROJECT_BIN_REL_DIR: &str = host_bin::WORKSPACE_BIN_REL_DIR;
 pub const STUDIO_PROJECT_TMP_REL_DIR: &str = host_bin::WORKSPACE_TMP_REL_DIR;
-const STUDIO_GITIGNORE_ENTRIES: &[&str] = &[
-    ".meerai/bin/",
-    ".meerai/tmp/",
-    ".meerai/board-runtime.json",
-];
+const STUDIO_GITIGNORE_ENTRIES: &[&str] =
+    &[".meerai/bin/", ".meerai/tmp/", ".meerai/board-runtime.json"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -115,11 +112,7 @@ pub fn studio_project_shell_path_env(
     project_root: &Path,
     data_dir: Option<&Path>,
 ) -> BTreeMap<String, String> {
-    host_bin::workspace_shell_env(
-        project_root,
-        data_dir,
-        host_bin::ShellTmpMode::WorkspaceTmp,
-    )
+    host_bin::workspace_shell_env(project_root, data_dir, host_bin::ShellTmpMode::WorkspaceTmp)
 }
 
 pub fn resolve_binary_status(

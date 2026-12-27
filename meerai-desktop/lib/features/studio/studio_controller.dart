@@ -41,7 +41,7 @@ String studioModuleLabel(String id) {
     'video' => 'Video',
     'audio' => 'Audio',
     'design' => 'Design',
-    'dev' || 'ai_dev' => 'Dev',
+    'dev' => 'Dev',
     'motion' => 'Motion',
     'spatial_3d' => '3D Stage',
     'comic_story' => 'Story',
@@ -122,7 +122,7 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
   ];
 
   final active = modules.toSet();
-  if (active.contains('dev') || active.contains('ai_dev')) {
+  if (active.contains('dev')) {
     out.addAll(const [
       StudioNavCategory(
         id: 'ai_prompt_arena',

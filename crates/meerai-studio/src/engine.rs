@@ -1489,14 +1489,7 @@ mod tests {
             .unwrap();
 
         engine.append_cr_log(&cr.id, "decision", "scheduler", "Queued ticket");
-        engine.append_cr_log_for_task(
-            &cr.id,
-            "info",
-            "coder",
-            "Legacy subtask log",
-            None,
-            None,
-        );
+        engine.append_cr_log_for_task(&cr.id, "info", "coder", "Legacy subtask log", None, None);
 
         let logs = engine.list_cr_logs(&proj.id, &cr.id).unwrap();
         let subtask_log = logs
@@ -1506,10 +1499,7 @@ mod tests {
         assert_eq!(subtask_log.job_id.as_deref(), Some(job.id.as_str()));
         assert_eq!(subtask_log.subtask_id.as_deref(), Some(st.id.as_str()));
 
-        let ticket_log = logs
-            .iter()
-            .find(|e| e.message == "Queued ticket")
-            .unwrap();
+        let ticket_log = logs.iter().find(|e| e.message == "Queued ticket").unwrap();
         assert_eq!(ticket_log.job_id, None);
         assert_eq!(ticket_log.subtask_id, None);
     }

@@ -230,8 +230,8 @@ fn render_clip_with_cuts_and_fades(
         for cut in &cuts {
             let cs = (((cut.cut_start_ms as f64 / 1000.0) * sr as f64).round() as usize)
                 .min(source_span);
-            let ce = (((cut.cut_end_ms as f64 / 1000.0) * sr as f64).round() as usize)
-                .min(source_span);
+            let ce =
+                (((cut.cut_end_ms as f64 / 1000.0) * sr as f64).round() as usize).min(source_span);
             if ce <= cs || ce <= cursor {
                 continue;
             }
@@ -294,10 +294,10 @@ fn render_clip_with_cuts_and_fades(
     };
 
     let out_frames = out.len() / 2;
-    let fade_in_frames = (((clip.fade_in_ms as f64 / 1000.0) * sr as f64).round() as usize)
-        .min(out_frames);
-    let fade_out_frames = (((clip.fade_out_ms as f64 / 1000.0) * sr as f64).round() as usize)
-        .min(out_frames);
+    let fade_in_frames =
+        (((clip.fade_in_ms as f64 / 1000.0) * sr as f64).round() as usize).min(out_frames);
+    let fade_out_frames =
+        (((clip.fade_out_ms as f64 / 1000.0) * sr as f64).round() as usize).min(out_frames);
     if fade_in_frames > 0 {
         for i in 0..fade_in_frames {
             let g = (i as f32 / fade_in_frames as f32 * PI * 0.5).sin();
@@ -576,11 +576,7 @@ fn apply_dsp(buf: &mut [f32], sr: u32, node: &DawDspNode) {
             let mut env = 1.0f32;
             for frame in buf.as_chunks_mut::<2>().0 {
                 let peak = frame[0].abs().max(frame[1].abs());
-                let target_gain = if peak > ceiling {
-                    ceiling / peak
-                } else {
-                    1.0
-                };
+                let target_gain = if peak > ceiling { ceiling / peak } else { 1.0 };
                 if target_gain < env {
                     env = target_gain;
                 } else {

@@ -267,8 +267,7 @@ impl StudioEngine {
         }
 
         let tsconfig_path = root.join("tsconfig.json");
-        if manifest.target_runtime.as_deref() == Some("threejs_webgpu")
-            && !tsconfig_path.is_file()
+        if manifest.target_runtime.as_deref() == Some("threejs_webgpu") && !tsconfig_path.is_file()
         {
             write_tsconfig = true;
             items.push(StudioMigrationItem {
@@ -558,7 +557,11 @@ void renderer;
         .unwrap();
         fs::write(tmp.path().join("src/main.ts"), LEGACY_MAIN_TS).unwrap();
         fs::write(tmp.path().join("docs/WORKERS_GUIDE.md"), "# Old Guide\n").unwrap();
-        fs::write(tmp.path().join("docs/PROJECT_STRUCTURE.md"), "# Old Structure\n").unwrap();
+        fs::write(
+            tmp.path().join("docs/PROJECT_STRUCTURE.md"),
+            "# Old Structure\n",
+        )
+        .unwrap();
         fs::remove_file(tmp.path().join("tsconfig.json")).unwrap();
         fs::remove_file(tmp.path().join("vite.config.ts")).unwrap();
         fs::write(tmp.path().join("unrelated.txt"), "keep uncommitted\n").unwrap();

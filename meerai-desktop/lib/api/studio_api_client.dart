@@ -2655,7 +2655,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/arena/run',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/arena/run',
         body: {
           'assetId': ?assetId,
           'rawPromptYaml': ?rawPromptYaml,
@@ -2681,7 +2681,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/evals/run',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/evals/run',
         body: {
           'suiteAssetId': ?suiteAssetId,
           'rawSuite': ?rawSuite,
@@ -2703,7 +2703,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/evals?limit=$limit',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/evals?limit=$limit',
       ),
       'listEvalRuns',
     );
@@ -2723,7 +2723,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/traces/${Uri.encodeComponent(assetId)}',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/traces/${Uri.encodeComponent(assetId)}',
       ),
       'inspectOtelTrace',
     );
@@ -2738,7 +2738,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/a2a/validate',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/a2a/validate',
         body: {
           'assetId': ?assetId,
           'rawCard': ?rawCard,
@@ -2760,7 +2760,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/mcp-lab/probe',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/mcp-lab/probe',
         body: {
           'assetId': ?assetId,
           'server': ?server,
@@ -2783,7 +2783,7 @@ class StudioApiClient
     final json = _expectMap(
       await _request(
         'POST',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/ai-dev/codegen/preview',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/dev/codegen/preview',
         body: {
           'target': target,
           'assetId': ?assetId,

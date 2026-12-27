@@ -338,16 +338,8 @@ fn compute_fk_world(
         let bx = local_x.get(&bone.name).copied().unwrap_or(bone.x) * psx;
         let by = local_y.get(&bone.name).copied().unwrap_or(bone.y) * psy;
         let br = local_rot.get(&bone.name).copied().unwrap_or(bone.rotation);
-        let bsx = local_sx
-            .get(&bone.name)
-            .copied()
-            .unwrap_or(bone.scale_x)
-            * psx;
-        let bsy = local_sy
-            .get(&bone.name)
-            .copied()
-            .unwrap_or(bone.scale_y)
-            * psy;
+        let bsx = local_sx.get(&bone.name).copied().unwrap_or(bone.scale_x) * psx;
+        let bsy = local_sy.get(&bone.name).copied().unwrap_or(bone.scale_y) * psy;
         let rad = pr.to_radians();
         let wx = px + bx * rad.cos() - by * rad.sin();
         let wy = py + bx * rad.sin() + by * rad.cos();
@@ -493,7 +485,9 @@ mod tests {
         assert_eq!(mid.animations, vec!["wave"]);
         let upper = mid.bones.iter().find(|b| b.name == "upper").unwrap();
         let lower = mid.bones.iter().find(|b| b.name == "lower").unwrap();
-        assert!((lower.world_rotation - 90.0).abs() < 0.1 || (lower.world_rotation + 90.0).abs() < 0.1);
+        assert!(
+            (lower.world_rotation - 90.0).abs() < 0.1 || (lower.world_rotation + 90.0).abs() < 0.1
+        );
         assert_eq!(upper.world_x, 0.0);
         let end = evaluate_spine_pose(&skel, Some("wave"), 1.0);
         let upper_end = end.bones.iter().find(|b| b.name == "upper").unwrap();

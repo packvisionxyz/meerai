@@ -364,32 +364,40 @@ mod tests {
             Err(KernelError::Validation(_))
         ));
 
-        let dev =
-            r#"{ "project_name": "Dev", "studio_kind": "dev", "modules": ["dev"] }"#;
+        let dev = r#"{ "project_name": "Dev", "studio_kind": "dev", "modules": ["dev"] }"#;
         let parsed = parse_manifest(dev).unwrap();
         assert_eq!(parsed.studio_kind, StudioKindId::Dev);
         assert_eq!(parsed.modules, vec![StudioModuleId::Dev]);
 
-        let legacy =
-            r#"{ "project_name": "Legacy", "studio_kind": "ai_dev", "modules": ["ai_dev"] }"#;
-        assert!(matches!(parse_manifest(legacy), Err(KernelError::Parse(_))));
-
         let custom_prefix = r#"{ "project_name": "DefenceInDepth", "issue_key_prefix": " did ", "studio_kind": "game" }"#;
-        assert_eq!(parse_manifest(custom_prefix).unwrap().issue_key_prefix, "DID");
-        assert!(matches!(extract_issue_key_prefix("1"), Err(KernelError::Validation(_))));
-        assert!(matches!(extract_issue_key_prefix("AB"), Err(KernelError::Validation(_))));
+        assert_eq!(
+            parse_manifest(custom_prefix).unwrap().issue_key_prefix,
+            "DID"
+        );
+        assert!(matches!(
+            extract_issue_key_prefix("1"),
+            Err(KernelError::Validation(_))
+        ));
+        assert!(matches!(
+            extract_issue_key_prefix("AB"),
+            Err(KernelError::Validation(_))
+        ));
         assert_eq!(extract_issue_key_prefix("DefenceInDepth").unwrap(), "DEF");
         for bad_name in ["", "   ", "123", "A1"] {
-            let raw = format!(
-                r#"{{ "project_name": "{bad_name}", "studio_kind": "dev" }}"#
-            );
-            assert!(matches!(parse_manifest(&raw), Err(KernelError::Validation(_))));
+            let raw = format!(r#"{{ "project_name": "{bad_name}", "studio_kind": "dev" }}"#);
+            assert!(matches!(
+                parse_manifest(&raw),
+                Err(KernelError::Validation(_))
+            ));
         }
         for bad in ["A", "12", "DEF-1"] {
             let raw = format!(
                 r#"{{ "project_name": "Test", "issue_key_prefix": "{bad}", "studio_kind": "dev" }}"#
             );
-            assert!(matches!(parse_manifest(&raw), Err(KernelError::Validation(_))));
+            assert!(matches!(
+                parse_manifest(&raw),
+                Err(KernelError::Validation(_))
+            ));
         }
 
         let huge = " ".repeat(MAX_MANIFEST_BYTES + 1);

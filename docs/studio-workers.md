@@ -96,9 +96,9 @@ All roles default to `approval_mode = "auto"` inside the project directory. `rea
 
 ## 3. Built-In MCP Catalog IDs
 
-The 29 preset IDs in Studio's MCP Vault (`crates/meerai-studio-core/src/kernel/mcp_catalog.rs`):
+The 30 preset IDs in Studio's MCP Vault (`crates/meerai-studio-core/src/kernel/mcp_catalog.rs`):
 
-- **2D & Design:** `comfyui`, `image-gen`, `pixellab`, `aseprite` (editor), `penpot`, `figma`
+- **2D & Design:** `comfyui`, `image-gen`, `pixellab`, `aseprite` (editor), `penpot`, `figma`, `opengame-gui` (read/sync)
 - **3D & Spatial:** `trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender` (editor)
 - **Video & STT:** `wan`, `ltx-video`, `veo`, `runway`, `kling`, `luma`, `whisper`
 - **Audio & Voice:** `ace-step`, `kokoro`, `chatterbox`, `elevenlabs`, `stable-audio`, `suno`, `cartesia`

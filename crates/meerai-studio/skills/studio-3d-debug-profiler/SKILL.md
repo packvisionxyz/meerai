@@ -17,6 +17,7 @@ Measure before and after every optimization inside `window.__MEERAI_STUDIO__.get
 
 - `renderer.info.render.calls` (draw calls) and `triangles`.
 - `renderer.info.memory.geometries` and `textures` across scene load -> play -> restart -> play cycles (must stabilize, never climb monotonically).
+- Frame-time pacing via `studio_browser_probe` (`measure_frame_times_ms`, `target_fps`): judge `p99_ms`, `1% low FPS`, and hitch count rather than average FPS alone.
 - Shader/post-processing pass count, shadow-map resolution, and pixel ratio.
 - Production bundle size (`bun run build` chunk audit for accidental large imports or un-tree-shaken libraries).
 

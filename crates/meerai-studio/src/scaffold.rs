@@ -647,14 +647,20 @@ mod tests {
             .args(["check-ignore", "studio/renders/probe.png"])
             .output()
             .unwrap();
-        assert!(ignored_probe.status.success(), "studio/renders/probe.png should be ignored");
+        assert!(
+            ignored_probe.status.success(),
+            "studio/renders/probe.png should be ignored"
+        );
         let ignored_baseline = Command::new("git")
             .arg("-C")
             .arg(&root)
             .args(["check-ignore", "studio/renders/baseline/hero.png"])
             .output()
             .unwrap();
-        assert!(!ignored_baseline.status.success(), "studio/renders/baseline/hero.png should not be ignored");
+        assert!(
+            !ignored_baseline.status.success(),
+            "studio/renders/baseline/hero.png should not be ignored"
+        );
         let guide = fs::read_to_string(root.join("docs/WORKERS_GUIDE.md")).unwrap();
         assert!(guide.contains("artist-3d"));
         assert!(guide.contains("Modify Workers, Models & MCPs"));

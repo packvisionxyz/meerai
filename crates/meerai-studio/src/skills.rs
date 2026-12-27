@@ -41,7 +41,8 @@ const GAMEPLAY_SYSTEMS_RUBRIC: &str =
 
 const MODELING_3D_SKILL: &str = include_str!("../skills/studio-3d-modeling/SKILL.md");
 const MODELING_3D_TOPOLOGY: &str = include_str!("../skills/studio-3d-modeling/topology-and-pbr.md");
-const MODELING_3D_BLENDER: &str = include_str!("../skills/studio-3d-modeling/blender-bpy-bridge.md");
+const MODELING_3D_BLENDER: &str =
+    include_str!("../skills/studio-3d-modeling/blender-bpy-bridge.md");
 
 const PHYSICS_SIM_SKILL: &str = include_str!("../skills/studio-physics-sim/SKILL.md");
 const PHYSICS_SIM_RAPIER: &str = include_str!("../skills/studio-physics-sim/rapier-patterns.md");
@@ -329,6 +330,92 @@ mod tests {
     use super::*;
 
     const MAX_EMBEDDED_BYTES: usize = 16 * 1024;
+    const MAX_BODY_LINES: usize = 500;
+
+    fn strip_code_spans(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut in_fence = false;
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            let mut in_tick = false;
+            for ch in line.chars() {
+                if ch == '`' {
+                    in_tick = !in_tick;
+                } else if !in_tick {
+                    out.push(ch);
+                }
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn extract_local_md_links(text: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(idx) = rest.find("](") {
+            let after = &rest[idx + 2..];
+            let Some(end) = after.find(')') else {
+                break;
+            };
+            let target = after[..end].trim();
+            let path_part = target.split('#').next().unwrap_or("").trim();
+            if path_part.ends_with(".md")
+                && !path_part.contains("://")
+                && !path_part.starts_with("http:")
+                && !path_part.starts_with("https:")
+            {
+                let normalized = path_part.rsplit('/').next().unwrap_or(path_part);
+                out.push(normalized.to_string());
+            }
+            rest = &after[end + 1..];
+        }
+        out
+    }
+
+    fn find_prompt_antipattern(text: &str) -> Option<&'static str> {
+        let cleaned = strip_code_spans(text);
+        for token in [
+            "CRITICAL:",
+            "IMPORTANT:",
+            "MANDATORY:",
+            "WARNING:",
+            "NEVER!",
+            "ALWAYS!",
+            "MUST:",
+            "DO NOT:",
+        ] {
+            if cleaned.contains(token) {
+                return Some(token);
+            }
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        [
+            "be maximally thorough",
+            "be extra careful",
+            "leave no stone",
+            "under no circumstances",
+            "at all costs",
+            "double-check",
+            "verify twice",
+            "triple-check",
+            "re-verify",
+            "think step-by-step",
+            "chain-of-thought",
+            "ultrathink",
+            "think harder",
+            "<scratchpad>",
+        ]
+        .into_iter()
+        .find(|&phrase| lower.contains(phrase))
+    }
 
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
@@ -347,6 +434,17 @@ mod tests {
             );
             index_bytes += format!("- {}: {desc}\n", skill.id).len();
             assert!(skill.body.len() <= MAX_EMBEDDED_BYTES);
+            assert!(
+                skill.body.lines().count() <= MAX_BODY_LINES,
+                "{} body exceeds {MAX_BODY_LINES} lines",
+                skill.id
+            );
+            assert!(
+                find_prompt_antipattern(&skill.body).is_none(),
+                "{} contains prompt anti-pattern {:?}",
+                skill.id,
+                find_prompt_antipattern(&skill.body)
+            );
             for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                 assert!(
                     !skill.body.contains(banned),
@@ -355,6 +453,18 @@ mod tests {
                 );
             }
             assert!(!skill.supporting_files.is_empty());
+            let mut reachable = std::collections::BTreeSet::new();
+            let mut queue = Vec::new();
+            for link in extract_local_md_links(&skill.body) {
+                assert!(
+                    skill.embedded_files.contains_key(&link),
+                    "{} has broken markdown link to '{link}'",
+                    skill.id
+                );
+                if reachable.insert(link.clone()) {
+                    queue.push(link);
+                }
+            }
             for name in &skill.supporting_files {
                 let text = skill
                     .embedded_files
@@ -362,6 +472,12 @@ mod tests {
                     .unwrap_or_else(|| panic!("missing embedded file {name} in {}", skill.id));
                 assert!(!text.trim().is_empty());
                 assert!(text.len() <= MAX_EMBEDDED_BYTES);
+                assert!(
+                    find_prompt_antipattern(text).is_none(),
+                    "{}/{name} contains prompt anti-pattern {:?}",
+                    skill.id,
+                    find_prompt_antipattern(text)
+                );
                 for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                     assert!(
                         !text.contains(banned),
@@ -369,6 +485,34 @@ mod tests {
                         skill.id
                     );
                 }
+                if skill.body.contains(name.as_str()) && reachable.insert(name.clone()) {
+                    queue.push(name.clone());
+                }
+            }
+            while let Some(current) = queue.pop() {
+                let text = &skill.embedded_files[&current];
+                for link in extract_local_md_links(text) {
+                    assert!(
+                        skill.embedded_files.contains_key(&link),
+                        "{}/{current} has broken markdown link to '{link}'",
+                        skill.id
+                    );
+                    if reachable.insert(link.clone()) {
+                        queue.push(link);
+                    }
+                }
+                for candidate in &skill.supporting_files {
+                    if text.contains(candidate.as_str()) && reachable.insert(candidate.clone()) {
+                        queue.push(candidate.clone());
+                    }
+                }
+            }
+            for name in &skill.supporting_files {
+                assert!(
+                    reachable.contains(name),
+                    "{} has unreachable supporting file '{name}'",
+                    skill.id
+                );
             }
         }
         assert!(

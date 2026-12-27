@@ -344,7 +344,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
   String _groupLabel(String group) {
     return switch (group) {
       'shared' => 'Shared',
-      'dev' || 'ai_dev' => 'Dev',
+      'dev' => 'Dev',
       'design' => 'Design',
       'game' => 'Game',
       'video' => 'Video',
@@ -359,7 +359,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     final buckets = <String, List<StudioWorkerInfo>>{};
     for (final worker in _workers) {
       final raw = worker.disciplineGroup.trim().toLowerCase();
-      final key = raw == 'ai_dev' ? 'dev' : (raw.isEmpty ? 'shared' : raw);
+      final key = raw.isEmpty ? 'shared' : raw;
       buckets.putIfAbsent(key, () => []).add(worker);
     }
     final ordered = <(String, List<StudioWorkerInfo>)>[];

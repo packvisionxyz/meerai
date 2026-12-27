@@ -470,6 +470,123 @@ pub fn render_libgdx_atlas(pages: &[AtlasPage]) -> String {
     out
 }
 
+pub fn chroma_key_rgba8(
+    width: u32,
+    height: u32,
+    rgba: &mut [u8],
+    key_rgb: [u8; 3],
+    fuzz_pct: u8,
+    erode_diamond_px: u8,
+) -> Result<usize, KernelError> {
+    if fuzz_pct > 100 {
+        return Err(KernelError::Validation(
+            "fuzz_pct must be between 0 and 100".to_string(),
+        ));
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w
+        .checked_mul(h)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| KernelError::Validation("image dimensions overflow".to_string()))?;
+    if rgba.len() != expected {
+        return Err(KernelError::Validation(format!(
+            "RGBA8 buffer must be {expected} bytes"
+        )));
+    }
+    let max_dist = (3.0_f64 * 255.0 * 255.0).sqrt();
+    let threshold = (f64::from(fuzz_pct) / 100.0) * max_dist;
+    let mut keyed = 0usize;
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let dr = f64::from(px[0]) - f64::from(key_rgb[0]);
+        let dg = f64::from(px[1]) - f64::from(key_rgb[1]);
+        let db = f64::from(px[2]) - f64::from(key_rgb[2]);
+        let dist = (dr * dr + dg * dg + db * db).sqrt();
+        if dist <= threshold && px[3] > 0 {
+            px.fill(0);
+            keyed += 1;
+        }
+    }
+    let passes = erode_diamond_px.min(4);
+    for _ in 0..passes {
+        let prev_alpha: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                let mut a = prev_alpha[idx];
+                if x > 0 {
+                    a = a.min(prev_alpha[idx - 1]);
+                }
+                if x + 1 < w {
+                    a = a.min(prev_alpha[idx + 1]);
+                }
+                if y > 0 {
+                    a = a.min(prev_alpha[idx - w]);
+                }
+                if y + 1 < h {
+                    a = a.min(prev_alpha[idx + w]);
+                }
+                let off = idx * 4;
+                if a == 0 && rgba[off + 3] > 0 {
+                    rgba[off..off + 4].fill(0);
+                    keyed += 1;
+                } else {
+                    rgba[off + 3] = a;
+                }
+            }
+        }
+    }
+    Ok(keyed)
+}
+
+pub fn trim_rgba8_padding(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    alpha_threshold: u8,
+) -> Result<(u32, u32, Vec<u8>), KernelError> {
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w
+        .checked_mul(h)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or_else(|| KernelError::Validation("image dimensions overflow".to_string()))?;
+    if rgba.len() != expected {
+        return Err(KernelError::Validation(format!(
+            "RGBA8 buffer must be {expected} bytes"
+        )));
+    }
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in 0..h {
+        for x in 0..w {
+            let alpha = rgba[(y * w + x) * 4 + 3];
+            if alpha > alpha_threshold {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !found {
+        return Ok((width, height, rgba.to_vec()));
+    }
+    let new_w = max_x - min_x + 1;
+    let new_h = max_y - min_y + 1;
+    let mut out = Vec::with_capacity(new_w * new_h * 4);
+    for y in min_y..=max_y {
+        let start = (y * w + min_x) * 4;
+        let end = start + new_w * 4;
+        out.extend_from_slice(&rgba[start..end]);
+    }
+    Ok((new_w as u32, new_h as u32, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,5 +651,29 @@ mod tests {
         assert_eq!(islands.len(), 2);
         assert_eq!(islands[0].width, 2);
         assert_eq!(islands[1].x, 2);
+    }
+
+    #[test]
+    fn chroma_keys_erodes_and_trims_rgba8_sprites() {
+        let w = 6u32;
+        let h = 6u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let off = (y * w as usize + x) * 4;
+                if (1..=4).contains(&x) && (1..=4).contains(&y) {
+                    rgba[off..off + 4].copy_from_slice(&[220, 40, 40, 255]);
+                } else {
+                    rgba[off..off + 4].copy_from_slice(&[0, 255, 0, 255]);
+                }
+            }
+        }
+        let keyed = chroma_key_rgba8(w, h, &mut rgba, [0, 255, 0], 25, 1).unwrap();
+        assert!(keyed > 20);
+        let (tw, th, trimmed) = trim_rgba8_padding(w, h, &rgba, 0).unwrap();
+        assert_eq!(tw, 2);
+        assert_eq!(th, 2);
+        assert_eq!(trimmed.len(), 2 * 2 * 4);
+        assert_eq!(trimmed[0..4], [220, 40, 40, 255]);
     }
 }

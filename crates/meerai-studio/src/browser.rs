@@ -66,6 +66,16 @@ pub struct StudioBrowserProbeRequest {
     pub save_snapshots: bool,
     #[serde(default)]
     pub asset_id: Option<String>,
+    #[serde(default)]
+    pub device_scale_factor: Option<f64>,
+    #[serde(default)]
+    pub mobile: bool,
+    #[serde(default)]
+    pub burst_frames: u32,
+    #[serde(default)]
+    pub measure_frame_times_ms: u32,
+    #[serde(default)]
+    pub target_fps: Option<f64>,
 }
 
 fn default_width() -> u32 {
@@ -117,6 +127,10 @@ pub struct StudioBrowserProbeReport {
     pub console_warnings: Vec<String>,
     pub page_exceptions: Vec<String>,
     pub captures: Vec<StudioBrowserCapture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flicker_analysis: Option<meerai_studio_core::qa::FlickerAnalysisReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_time_report: Option<meerai_studio_core::qa::FrameTimeReport>,
 }
 
 pub fn current_cft_platform() -> &'static str {
@@ -1066,6 +1080,26 @@ impl StudioEngine {
         } else {
             1.0 / 60.0
         };
+        let dpr = req
+            .device_scale_factor
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(1.0, 3.0);
+        let burst_frames = if req.burst_frames >= 4 {
+            req.burst_frames.clamp(4, 30)
+        } else {
+            0
+        };
+        let measure_frame_times_ms = if req.measure_frame_times_ms > 0 {
+            req.measure_frame_times_ms.clamp(100, 5000)
+        } else {
+            0
+        };
+        let target_fps = req
+            .target_fps
+            .filter(|v| v.is_finite())
+            .unwrap_or(60.0)
+            .clamp(15.0, 240.0);
         let cameras: Vec<String> = if req.cameras.is_empty() {
             vec!["default".to_string()]
         } else {
@@ -1085,8 +1119,8 @@ impl StudioEngine {
                     json!({
                         "width": width,
                         "height": height,
-                        "deviceScaleFactor": 1,
-                        "mobile": false
+                        "deviceScaleFactor": dpr,
+                        "mobile": req.mobile
                     }),
                 )
                 .await?;
@@ -1257,6 +1291,106 @@ impl StudioEngine {
                 let _ = self.reindex_project(project_id);
             }
 
+            let flicker_analysis = if burst_frames >= 4 {
+                let burst_expr = format!(
+                    "(async () => {{\
+                        const src = document.querySelector('canvas');\
+                        if (!src || src.width === 0 || src.height === 0) return null;\
+                        const tw = Math.max(16, Math.min(320, src.width));\
+                        const th = Math.max(16, Math.round(src.height * (tw / src.width)));\
+                        const off = document.createElement('canvas');\
+                        off.width = tw; off.height = th;\
+                        const ctx = off.getContext('2d', {{ willReadFrequently: true }});\
+                        if (!ctx) return null;\
+                        const frames = [];\
+                        const count = {burst_frames};\
+                        const stepDt = {step_dt};\
+                        for (let i = 0; i < count; i++) {{\
+                            if (i > 0) {{\
+                                if (window.__MEERAI_STUDIO__?.step) window.__MEERAI_STUDIO__.step(stepDt);\
+                                await new Promise(r => requestAnimationFrame(() => r()));\
+                            }}\
+                            ctx.drawImage(src, 0, 0, tw, th);\
+                            const img = ctx.getImageData(0, 0, tw, th).data;\
+                            const luma = new Uint8Array(tw * th);\
+                            for (let p = 0, q = 0; p < img.length; p += 4, q++) {{\
+                                luma[q] = Math.round(0.299 * img[p] + 0.587 * img[p + 1] + 0.114 * img[p + 2]);\
+                            }}\
+                            let bin = '';\
+                            const chunk = 8192;\
+                            for (let j = 0; j < luma.length; j += chunk) {{\
+                                bin += String.fromCharCode.apply(null, luma.subarray(j, j + chunk));\
+                            }}\
+                            frames.push(btoa(bin));\
+                        }}\
+                        return {{ width: tw, height: th, frames }};\
+                    }})()"
+                );
+                let burst_val = cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({ "expression": burst_expr, "awaitPromise": true, "returnByValue": true }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|res| res.pointer("/result/value").cloned())
+                    .filter(|v| !v.is_null());
+                if let Some(val) = burst_val {
+                    let bw = val.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let bh = val.get("height").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let decoded: Vec<Vec<u8>> = val
+                        .get("frames")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .filter_map(|s| BASE64.decode(s).ok())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    meerai_studio_core::qa::analyze_luma_frame_burst(bw, bh, &decoded, 12.0).ok()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let frame_time_report = if measure_frame_times_ms > 0 {
+                let ft_expr = format!(
+                    "(async () => {{\
+                        const durationMs = {measure_frame_times_ms};\
+                        const deltas = [];\
+                        await new Promise(resolve => {{\
+                            const start = performance.now();\
+                            let prev = start;\
+                            function tick(now) {{\
+                                const dt = now - prev;\
+                                prev = now;\
+                                if (deltas.length > 0 || dt > 0) deltas.push(dt);\
+                                if (now - start >= durationMs) return resolve();\
+                                requestAnimationFrame(tick);\
+                            }}\
+                            requestAnimationFrame(tick);\
+                        }});\
+                        return deltas;\
+                    }})()"
+                );
+                let deltas: Vec<f64> = cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({ "expression": ft_expr, "awaitPromise": true, "returnByValue": true }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|res| res.pointer("/result/value").cloned())
+                    .and_then(|v| serde_json::from_value::<Vec<f64>>(v).ok())
+                    .unwrap_or_default();
+                meerai_studio_core::qa::grade_frame_times(&deltas, target_fps, 0.0).ok()
+            } else {
+                None
+            };
+
             Ok(StudioBrowserProbeReport {
                 url,
                 browser_path: binary_path,
@@ -1265,6 +1399,8 @@ impl StudioEngine {
                 console_warnings: cdp.console_warnings,
                 page_exceptions: cdp.page_exceptions,
                 captures,
+                flicker_analysis,
+                frame_time_report,
             })
         }
         .await;
@@ -1463,6 +1599,11 @@ mod tests {
                     step_dt_sec: 1.0 / 60.0,
                     save_snapshots: true,
                     asset_id: None,
+                    device_scale_factor: None,
+                    mobile: false,
+                    burst_frames: 0,
+                    measure_frame_times_ms: 0,
+                    target_fps: None,
                 },
             )
             .await

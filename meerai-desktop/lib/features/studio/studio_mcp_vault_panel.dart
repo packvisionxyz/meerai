@@ -197,7 +197,6 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
       ('audio_voice', 'Audio & Voice'),
       ('dev_web', 'Dev & Web'),
     ];
-    String normalizeCat(String raw) => raw == 'ai_dev_web' ? 'dev_web' : raw;
     final scopeValue = _activeProjectId ?? _globalScopeValue;
     final scopeItems = <SelectOption<String>>[
       const SelectOption<String>(
@@ -260,7 +259,7 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
         (
           label: label,
           items: _presets
-              .where((p) => normalizeCat(p.category) == catId)
+              .where((p) => p.category == catId)
               .toList(growable: false),
         ),
     ].where((g) => g.items.isNotEmpty).toList(growable: false);

@@ -40,4 +40,5 @@ Expose named camera presets via URL query parameters or debug hooks (`?cam=hero`
 
 - Capture fixed angles into `studio/renders/` (via `studio_capture_turntable` for 3D staging specs or headless browser screenshots when running the web app).
 - Inspect silhouette separation, horizon haze, contact grounding, specular glare, and frame-time stability.
+- Treat the first finished scene as a draft: run a fresh blind critique (pass the captures and look brief without builder commentary) and name the single worst defect first before polish.
 - Raise anchored review pins (`studio_create_review`) for visual defects before requesting final sign-off.

@@ -4,7 +4,7 @@ Design responsive, cohesive, genre-appropriate game HUDs, menus, overlays, and m
 
 ## 1. Visual Hierarchy & World Cohesion
 
-- **Match the world:** Mirror active lighting palette, accent hue, material finish, and typography mood instead of slapping generic dark SaaS cards over a game canvas.
+- **Match the world:** Mirror active lighting palette, accent hue, material finish, and typography mood instead of slapping generic dark SaaS cards over a game canvas. For HUD/menu layout references, operators can optionally enable the read-only `opengame-gui` MCP preset.
 - **Uncluttered center:** Reserve the central `60%` of the viewport for gameplay sightlines. Pin persistent status (health, score, objective, minimap) tightly to outer corners with consistent safe-area padding.
 - **Zero-HTML option:** When targeting `threejs_webgpu` game specs using `.screen.json`, keep runtime HUDs on MSDF Canvas UI rather than mixing DOM/CSS overlays over the canvas.
 

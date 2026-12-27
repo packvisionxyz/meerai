@@ -173,7 +173,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
                 'design' => 'Design Tokens & Component Exports',
                 'video' => 'Timeline & Media Exports',
                 'audio' => 'Audio Stem & Master Exports',
-                'dev' || 'ai_dev' => 'Prompt & SDK Exports',
+                'dev' => 'Prompt & SDK Exports',
                 _ => 'Project Exports',
               },
             ),

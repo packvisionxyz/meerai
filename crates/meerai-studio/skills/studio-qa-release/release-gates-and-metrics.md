@@ -11,6 +11,8 @@ When inspecting captured screenshots automatically (via `studio_browser_probe`, 
 | Shannon color entropy | `>= 2.5 bits` | `< 0.8 bits` | Blank, blown-out white, or pitch-black frame |
 | Luminance mean (`0..255`) | `35..200` | `< 12` or `> 245` | Broken exposure, double-gamma, or missing sky/lights |
 | Edge density (Sobel gradient) | `>= 0.03` | `< 0.005` | Flat untextured frame or blurred/missing geometry |
+| Flicker reversal hotspots (`burst_frames`) | `0` tiles > `0.5%` | Repeating tile reversals | Z-fighting, shimmering alpha, or un-clamped temporal noise |
+| Frame-time `p99` (`measure_frame_times_ms`) | `<= 1.1x` frame budget, `0` hitches | `> 1.1x` budget or hitch > `1.6x` budget & `p50` | GC stalls, shader compile stutter, or GPU overdraw |
 
 ## 2. Static-Hosting & Packaging Checklist
 

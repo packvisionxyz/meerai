@@ -10,14 +10,14 @@ use meerai_store::{
     StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioEdgeRelation, StudioParseState,
     StudioProjectPatch, UpsertStudioAsset,
 };
-use meerai_studio_core::ai_dev::{
-    audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
-    parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
-};
 use meerai_studio_core::audio::{
     inspect_wav_header, parse_daw_project, parse_sfx_bank, validate_sfx_bank,
 };
 use meerai_studio_core::design::{parse_design_doc, parse_design_tokens};
+use meerai_studio_core::dev::{
+    audit_mcp_tool_budgets, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
+    parse_prompt_yaml, summarize_otel_trace, validate_a2a_card,
+};
 use meerai_studio_core::graph::{parse_graph, validate_graph};
 use meerai_studio_core::kernel::{
     MAX_ASSET_BYTES, STUDIO_RENDERS_DIR, StudioBudgets, parse_manifest, sha256_hex,
@@ -219,24 +219,23 @@ impl StudioEngine {
             return Ok(None);
         };
         let file_size = meta.len();
-        let (sha, metadata_json, diagnostics_json, mut parse_state, edges) = if file_size
-            > MAX_ASSET_BYTES
-        {
-            (
-                sha256_hex(format!("{rel_str}:{file_size}").as_bytes()),
-                serde_json::json!({ "oversized": true, "sizeBytes": file_size }).to_string(),
-                "[]".to_string(),
-                StudioParseState::Warning,
-                Vec::new(),
-            )
-        } else {
-            let Ok(bytes) = fs::read(path) else {
-                return Ok(None);
+        let (sha, metadata_json, diagnostics_json, mut parse_state, edges) =
+            if file_size > MAX_ASSET_BYTES {
+                (
+                    sha256_hex(format!("{rel_str}:{file_size}").as_bytes()),
+                    serde_json::json!({ "oversized": true, "sizeBytes": file_size }).to_string(),
+                    "[]".to_string(),
+                    StudioParseState::Warning,
+                    Vec::new(),
+                )
+            } else {
+                let Ok(bytes) = fs::read(path) else {
+                    return Ok(None);
+                };
+                let sha = sha256_hex(&bytes);
+                let (m, d, ps, e) = inspect_asset(kind, rel_str, &bytes);
+                (sha, m, d, ps, e)
             };
-            let sha = sha256_hex(&bytes);
-            let (m, d, ps, e) = inspect_asset(kind, rel_str, &bytes);
-            (sha, m, d, ps, e)
-        };
         let is_render_output = rel_str.starts_with(&format!("{STUDIO_RENDERS_DIR}/"));
         let mut diags: Vec<serde_json::Value> =
             serde_json::from_str(&diagnostics_json).unwrap_or_default();

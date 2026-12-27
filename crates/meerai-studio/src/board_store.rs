@@ -65,7 +65,10 @@ fn resolve_and_validate_cr_depends_on(
                 "change request '{cr_id}' cannot depend on itself"
             )));
         }
-        if !resolved.iter().any(|existing_id: &String| existing_id == &dep_id) {
+        if !resolved
+            .iter()
+            .any(|existing_id: &String| existing_id == &dep_id)
+        {
             resolved.push(dep_id);
         }
     }

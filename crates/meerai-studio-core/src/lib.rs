@@ -1,10 +1,11 @@
-pub mod ai_dev;
 pub mod audio;
 pub mod design;
+pub mod dev;
 pub mod extended;
 pub mod game;
 pub mod graph;
 pub mod kernel;
+pub mod qa;
 pub mod screen;
 pub mod sprite;
 pub mod timeline;

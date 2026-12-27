@@ -235,13 +235,13 @@ async fn dispatch_get(
             )
         }
         _ => {
-            if let Some((project_id, run_id)) = extract_project_pair(path, "/ai-dev/evals/", "") {
+            if let Some((project_id, run_id)) = extract_project_pair(path, "/dev/evals/", "") {
                 return match mount.engine.get_eval_run(project_id, run_id) {
                     Ok(run) => json_response(StatusCode::OK, &map_eval_run(run)),
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/ai-dev/evals") {
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/dev/evals") {
                 let limit = query
                     .get("limit")
                     .and_then(|s| s.parse::<usize>().ok())
@@ -256,7 +256,7 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
-            if let Some((project_id, asset_id)) = extract_project_pair(path, "/ai-dev/traces/", "")
+            if let Some((project_id, asset_id)) = extract_project_pair(path, "/dev/traces/", "")
             {
                 return match mount.engine.inspect_otel_trace(project_id, asset_id) {
                     Ok(insp) => json_response(
@@ -1207,7 +1207,7 @@ async fn dispatch_post(
                 return providers::handle_chatgpt_cancel(state, provider_id, attempt_id);
             }
             if let Some(project_id) =
-                extract_segment(path, "/api/studio/projects/", "/ai-dev/arena/run")
+                extract_segment(path, "/api/studio/projects/", "/dev/arena/run")
             {
                 let body: RunPromptArenaRequest = match parse_json(req).await {
                     Ok(v) => v,
@@ -1280,7 +1280,7 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) =
-                extract_segment(path, "/api/studio/projects/", "/ai-dev/evals/run")
+                extract_segment(path, "/api/studio/projects/", "/dev/evals/run")
             {
                 let body: RunEvalSuiteRequest = match parse_json(req).await {
                     Ok(v) => v,
@@ -1315,7 +1315,7 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) =
-                extract_segment(path, "/api/studio/projects/", "/ai-dev/a2a/validate")
+                extract_segment(path, "/api/studio/projects/", "/dev/a2a/validate")
             {
                 let body: ValidateA2aCardRequest = match parse_json(req).await {
                     Ok(v) => v,
@@ -1338,7 +1338,7 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) =
-                extract_segment(path, "/api/studio/projects/", "/ai-dev/mcp-lab/probe")
+                extract_segment(path, "/api/studio/projects/", "/dev/mcp-lab/probe")
             {
                 let body: McpLabProbeRequest = match parse_json(req).await {
                     Ok(v) => v,
@@ -1401,7 +1401,7 @@ async fn dispatch_post(
                 };
             }
             if let Some(project_id) =
-                extract_segment(path, "/api/studio/projects/", "/ai-dev/codegen/preview")
+                extract_segment(path, "/api/studio/projects/", "/dev/codegen/preview")
             {
                 let body: AiSdkCodegenRequest = match parse_json(req).await {
                     Ok(v) => v,
@@ -5227,7 +5227,7 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(catalog.presets.len(), 29);
+        assert_eq!(catalog.presets.len(), 30);
         assert!(catalog.presets.iter().all(|p| !p.enabled));
 
         let workers: StudioWorkersResponse = client
@@ -5597,7 +5597,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ai_dev_routes_serve_arena_evals_traces_a2a_mcp_lab_and_codegen() {
+    async fn dev_routes_serve_arena_evals_traces_a2a_mcp_lab_and_codegen() {
         let tmp = tempfile::tempdir().unwrap();
         let proj_dir = tmp.path().join("ai_http");
         std::fs::create_dir_all(proj_dir.join("assets/ai")).unwrap();
@@ -5653,7 +5653,7 @@ mod tests {
 
         let arena: RunPromptArenaResponse = client
             .post(format!(
-                "{base}/api/studio/projects/{}/ai-dev/arena/run",
+                "{base}/api/studio/projects/{}/dev/arena/run",
                 project.id
             ))
             .header("Origin", &origin)
@@ -5698,7 +5698,7 @@ mod tests {
         assert_eq!(arena.outputs.len(), 2);
 
         let eval_run: StudioEvalRunDto = client
-            .post(format!("{base}/api/studio/projects/{}/ai-dev/evals/run", project.id))
+            .post(format!("{base}/api/studio/projects/{}/dev/evals/run", project.id))
             .header("Origin", &origin)
             .json(&RunEvalSuiteRequest {
                 suite_asset_id: None,
@@ -5723,7 +5723,7 @@ mod tests {
 
         let trace: InspectOtelTraceResponse = client
             .get(format!(
-                "{base}/api/studio/projects/{}/ai-dev/traces/{}",
+                "{base}/api/studio/projects/{}/dev/traces/{}",
                 project.id, trace_asset.id
             ))
             .send()
@@ -5736,7 +5736,7 @@ mod tests {
 
         let a2a: ValidateA2aCardResponse = client
             .post(format!(
-                "{base}/api/studio/projects/{}/ai-dev/a2a/validate",
+                "{base}/api/studio/projects/{}/dev/a2a/validate",
                 project.id
             ))
             .header("Origin", &origin)
@@ -5757,7 +5757,7 @@ mod tests {
 
         let mcp: McpLabProbeResponse = client
             .post(format!(
-                "{base}/api/studio/projects/{}/ai-dev/mcp-lab/probe",
+                "{base}/api/studio/projects/{}/dev/mcp-lab/probe",
                 project.id
             ))
             .header("Origin", &origin)
@@ -5783,7 +5783,7 @@ mod tests {
 
         let sdk: AiSdkCodegenResponse = client
             .post(format!(
-                "{base}/api/studio/projects/{}/ai-dev/codegen/preview",
+                "{base}/api/studio/projects/{}/dev/codegen/preview",
                 project.id
             ))
             .header("Origin", &origin)

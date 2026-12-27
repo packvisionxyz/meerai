@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use meerai_core::env::now_millis;
 use meerai_store::{CreateStudioEvalRun, StudioEvalRun, StudioEvalStatus};
-use meerai_studio_core::ai_dev::{
+use meerai_studio_core::dev::{
     A2aValidationReport, AiSdkTarget, DiffLine, EvalCaseResult, EvalModelSummary, EvalRunSummary,
-    McpAppSanitizedPayload, McpBudgetAudit, McpSpec, McpToolSpec, OtelGenAiTrace,
-    TraceFlamegraphSummary, audit_mcp_tool_budgets, compute_line_diff, compute_pareto_frontier,
-    compute_regression_heatmap, evaluate_case_assertions, export_otel_trace_json,
-    generate_prompt_sdk, parse_a2a_card, parse_eval_suite, parse_mcp_spec, parse_otel_trace,
-    parse_prompt_yaml, render_prompt, sanitize_mcp_app_payload, summarize_otel_trace,
-    validate_a2a_card, validate_json_schema_basic,
+    McpAppSanitizedPayload, McpBudgetAudit, McpSpec, McpToolSpec, OtelCacheDiagnostics,
+    OtelGenAiTrace, TraceFlamegraphSummary, analyze_otel_cache_and_errors, audit_mcp_tool_budgets,
+    compute_line_diff, compute_pareto_frontier, compute_regression_heatmap,
+    evaluate_case_assertions, export_otel_trace_json, generate_prompt_sdk, parse_a2a_card,
+    parse_eval_suite, parse_mcp_spec, parse_otel_trace, parse_prompt_yaml, render_prompt,
+    sanitize_mcp_app_payload, summarize_otel_trace, validate_a2a_card, validate_json_schema_basic,
 };
 use meerai_studio_core::kernel::sha256_hex;
 
@@ -75,6 +75,7 @@ pub struct EvalRunInput {
 pub struct OtelTraceInspection {
     pub trace: OtelGenAiTrace,
     pub summary: TraceFlamegraphSummary,
+    pub cache_diagnostics: OtelCacheDiagnostics,
     pub exported_json: String,
 }
 
@@ -395,10 +396,12 @@ impl StudioEngine {
         let doc = self.read_asset_document(project_id, asset_id)?;
         let trace = parse_otel_trace(&doc.content)?;
         let summary = summarize_otel_trace(&trace);
+        let cache_diagnostics = analyze_otel_cache_and_errors(&trace, 300_000);
         let exported_json = export_otel_trace_json(&trace)?;
         Ok(OtelTraceInspection {
             trace,
             summary,
+            cache_diagnostics,
             exported_json,
         })
     }
