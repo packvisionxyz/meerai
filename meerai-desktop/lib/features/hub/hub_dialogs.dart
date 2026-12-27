@@ -287,7 +287,7 @@ class _WorkerTypeBehaviorDialogState extends State<_WorkerTypeBehaviorDialog> {
             controller: _ctrl,
             minLines: 8,
             maxLines: 14,
-            style: AppTypography.monoStyle(12.5),
+            style: AppTypography.monoStyle(13.5),
             decoration: const InputDecoration(
               hintText: 'Define role behavior, constraints, and style…',
             ),
@@ -747,7 +747,7 @@ class _CreateWorkspaceWizardDialogState
                   const Text(
                     'Default AI model',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
@@ -801,7 +801,7 @@ class _CreateWorkspaceWizardDialogState
                   const Text(
                     'Extra folders (optional)',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                     ),
                   ),

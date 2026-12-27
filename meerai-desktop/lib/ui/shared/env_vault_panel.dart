@@ -137,7 +137,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
             final keyField = TextField(
               key: const Key('env-vault-key-input'),
               controller: _keyCtrl,
-              style: AppTypography.monoStyle(12.5),
+              style: AppTypography.monoStyle(13.5),
               decoration: const InputDecoration(hintText: 'KEY_NAME'),
             );
             final valueField = TextField(
@@ -186,7 +186,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      const Text('Secret', style: TextStyle(fontSize: 13.0)),
+                      const Text('Secret', style: TextStyle(fontSize: 13.5)),
                     ],
                   ),
                 ),
@@ -282,7 +282,7 @@ class _EnvVaultPanelState extends State<EnvVaultPanel> {
                           widget.entries[i].key,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: AppTypography.monoStyle(12.5),
+                          style: AppTypography.monoStyle(13.5),
                         ),
                         if (widget.entries[i].description.isNotEmpty) ...[
                           const SizedBox(height: 2),

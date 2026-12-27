@@ -370,7 +370,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                         ),
                         Text(
                           'Describe what you want to craft. Studio sets up your team, constitution, and milestones.',
-                          style: TextStyle(fontSize: 12.5),
+                          style: TextStyle(fontSize: 13.5),
                         ),
                       ],
                     ),
@@ -415,7 +415,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                     Text(
                       'Studio Preset',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         fontWeight: FontWeight.w600,
                         color: colors.mutedForeground,
                       ),
@@ -441,7 +441,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                     Text(
                       'Starter Template',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         fontWeight: FontWeight.w600,
                         color: colors.mutedForeground,
                       ),
@@ -465,7 +465,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                     Text(
                       'Choose a starter template, or select None to configure your stack with Director.',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -543,7 +543,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                             setState(() => _kickoffInterview = v ?? true),
                         title: const Text(
                           'Draft initial Constitution & starter Milestones (Kickoff)',
-                          style: TextStyle(fontSize: 12.5),
+                          style: TextStyle(fontSize: 13.5),
                         ),
                       ),
                     ),
@@ -552,7 +552,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                       Text(
                         _error!,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           color: colors.destructive,
                         ),
                       ),

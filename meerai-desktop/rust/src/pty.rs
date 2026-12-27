@@ -93,6 +93,14 @@ struct ReadOutput {
     exit_code: Option<i32>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ForegroundProcessOutput {
+    pid: Option<u32>,
+    running: bool,
+    command: Option<String>,
+}
+
 fn resolve_cwd(raw_cwd: &str) -> String {
     let trimmed = raw_cwd.trim();
     if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
@@ -326,4 +334,100 @@ pub fn close(id: u64) -> Result<String, String> {
         .remove(&id);
     drop(session);
     Ok("{}".to_string())
+}
+
+#[cfg(unix)]
+fn normalize_command_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = Path::new(trimmed)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed)
+        .trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn lookup_process_command(pid: u32) -> Option<String> {
+    let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    normalize_command_name(&raw)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn lookup_process_command(pid: u32) -> Option<String> {
+    let pid_arg = pid.to_string();
+    let by_pid = std::process::Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid_arg])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.lines().find_map(normalize_command_name));
+    if by_pid.is_some() {
+        return by_pid;
+    }
+    std::process::Command::new("ps")
+        .args(["-o", "comm=", "-g", &pid_arg])
+        .output()
+        .ok()
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|text| text.lines().find_map(normalize_command_name))
+}
+
+#[cfg(not(unix))]
+fn lookup_process_command(_pid: u32) -> Option<String> {
+    None
+}
+
+pub fn foreground_process(id: u64) -> Result<String, String> {
+    let output = with_session(id, |session| {
+        let exited_child = session
+            .child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten())
+            .is_some();
+        let exited_state = session
+            .state
+            .lock()
+            .map_err(|_| "pty read state poisoned".to_string())
+            .map(|guard| guard.child_exited_at.is_some() || guard.reader_done)?;
+        if exited_child || exited_state {
+            return Ok(ForegroundProcessOutput {
+                pid: None,
+                running: false,
+                command: None,
+            });
+        }
+        #[cfg(unix)]
+        {
+            let shell_pid = session.child.as_ref().and_then(|c| c.process_id());
+            let fg_pgrp = session
+                .master
+                .as_ref()
+                .and_then(|m| m.process_group_leader());
+            if let (Some(shell_pid), Some(fg_pid)) = (shell_pid, fg_pgrp)
+                && fg_pid > 0
+                && (fg_pid as u32) != shell_pid
+            {
+                let pid = fg_pid as u32;
+                return Ok(ForegroundProcessOutput {
+                    pid: Some(pid),
+                    running: true,
+                    command: lookup_process_command(pid),
+                });
+            }
+        }
+        Ok(ForegroundProcessOutput {
+            pid: None,
+            running: false,
+            command: None,
+        })
+    })?;
+    serde_json::to_string(&output).map_err(|err| err.to_string())
 }

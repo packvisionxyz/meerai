@@ -91,7 +91,7 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
                     unawaited(widget.controller.selectWorkspace(workspace)),
                 child: Text(
                   'Open workspace',
-                  style: TextStyle(fontSize: 11.5, color: colors.info),
+                  style: TextStyle(fontSize: 12.5, color: colors.info),
                 ),
               ),
             ],
@@ -327,7 +327,7 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

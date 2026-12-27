@@ -234,6 +234,22 @@ pub enum BreakerKind {
     NoProgress,
     RepeatedRead,
     ReadOnlyDrift,
+    StreamRepetition,
+}
+
+impl BreakerKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::RepeatedToolFailure => "repeated tool failure",
+            Self::RepeatedSameToolError => "repeated tool error",
+            Self::RepeatedFailingSteps => "consecutive failing steps",
+            Self::RepeatedIdenticalEdit => "repeated identical edit",
+            Self::NoProgress => "no progress",
+            Self::RepeatedRead => "repeated read",
+            Self::ReadOnlyDrift => "read-only drift",
+            Self::StreamRepetition => "stream repetition",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

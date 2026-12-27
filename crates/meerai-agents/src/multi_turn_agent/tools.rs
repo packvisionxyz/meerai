@@ -10,12 +10,14 @@ use std::sync::atomic::AtomicU64;
 const FAILURE_WINDOW_LEN: usize = 16;
 pub(super) const LOOP_RESUME_BUSY: &str =
     "Wait for the current turn to end before resuming the loop.";
-const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
+pub(super) const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
     "loop-status",
     "hub-observe",
     "hub-follow",
     "lsp-get_diagnostics",
 ];
+const BATCH_CYCLE_WINDOW: usize = 12;
+const PAGINATED_READ_NOVEL_CHUNKS: usize = 4;
 
 #[derive(Default)]
 struct ToolFailureStreak {
@@ -82,10 +84,11 @@ fn normalized_failure(failure: &str) -> String {
 
 impl FailureTracker {
     fn record_failure(&mut self, name: &str, args: &str, failure: &str) -> BreakerSignal {
+        let norm_args = crate::tool_args::canonical_json_args(args);
         let norm_err = normalized_failure(failure);
         let entry = self.per_tool.entry(name.to_string()).or_default();
 
-        let id_key = (args.to_string(), norm_err.clone());
+        let id_key = (norm_args.clone(), norm_err.clone());
         if entry.last.as_ref() == Some(&id_key) {
             entry.consecutive += 1;
         } else {
@@ -102,7 +105,7 @@ impl FailureTracker {
             entry.same_error_injected = false;
         }
 
-        let window_key = (name.to_string(), args.to_string(), norm_err.clone());
+        let window_key = (name.to_string(), norm_args, norm_err.clone());
         if self.recent.len() == FAILURE_WINDOW_LEN {
             self.recent.pop_front();
         }
@@ -173,40 +176,236 @@ impl FailureTracker {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ReadDriftSnapshot {
+    pub(super) drift_steps: usize,
+    pub(super) redundant_steps: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReadDriftDiagnosticKind {
+    Redundant,
+    Exploration,
+}
+
 #[derive(Default)]
 pub(super) struct ReadTracker {
-    seen: HashMap<String, usize>,
+    seen_exact: HashMap<String, usize>,
+    seen_targets: HashMap<String, usize>,
+    target_labels: HashMap<String, String>,
     drift_steps: usize,
+    redundant_steps: usize,
     drift_diagnosed: bool,
+    redundant_diagnosed: bool,
+    step_novel_reads: usize,
+    step_redundant_reads: usize,
+    streak_target_counts: HashMap<String, usize>,
+    streak_repeated_reads: usize,
 }
 
 impl ReadTracker {
+    pub(super) fn begin_step(&mut self) {
+        self.step_novel_reads = 0;
+        self.step_redundant_reads = 0;
+    }
+
     pub(super) fn record_read(&mut self, name: &str, args: &str) -> usize {
-        let count = self.seen.entry(format!("{name}:{args}")).or_insert(0);
-        *count += 1;
-        *count
+        let exact_key = format!("{name}:{}", crate::tool_args::canonical_json_args(args));
+        let exact_count = self.seen_exact.entry(exact_key).or_insert(0);
+        *exact_count += 1;
+        let exact_count = *exact_count;
+
+        let (target_key, label, is_paginated) = crate::tool_args::read_target_key(name, args);
+        let target_count = self.seen_targets.entry(target_key.clone()).or_insert(0);
+        *target_count += 1;
+        let target_count = *target_count;
+        self.target_labels
+            .entry(target_key.clone())
+            .or_insert(label);
+
+        let novel = exact_count == 1
+            && (target_count == 1 || (is_paginated && target_count <= PAGINATED_READ_NOVEL_CHUNKS));
+        if novel {
+            self.step_novel_reads += 1;
+        } else {
+            self.step_redundant_reads += 1;
+            self.streak_repeated_reads += 1;
+        }
+        *self.streak_target_counts.entry(target_key).or_insert(0) += 1;
+
+        exact_count
     }
 
     pub(super) fn invalidate_seen(&mut self) {
-        self.seen.clear();
+        self.seen_exact.clear();
+        self.seen_targets.clear();
+        self.target_labels.clear();
     }
 
-    pub(super) fn record_step(&mut self, read_only: bool) -> usize {
+    pub(super) fn record_step(&mut self, read_only: bool) -> ReadDriftSnapshot {
         if !read_only {
             self.drift_steps = 0;
+            self.redundant_steps = 0;
             self.drift_diagnosed = false;
-            return 0;
+            self.redundant_diagnosed = false;
+            self.step_novel_reads = 0;
+            self.step_redundant_reads = 0;
+            self.streak_target_counts.clear();
+            self.streak_repeated_reads = 0;
+            return ReadDriftSnapshot {
+                drift_steps: 0,
+                redundant_steps: 0,
+            };
         }
         self.drift_steps += 1;
-        self.drift_steps
+        if self.step_novel_reads == 0 && self.step_redundant_reads > 0 {
+            self.redundant_steps += 1;
+        }
+        ReadDriftSnapshot {
+            drift_steps: self.drift_steps,
+            redundant_steps: self.redundant_steps,
+        }
     }
 
-    pub(super) fn take_drift_diagnostic(&mut self) -> bool {
-        if self.drift_diagnosed || self.drift_steps < READ_ONLY_DRIFT_DIAGNOSTIC_STEPS {
-            return false;
+    pub(super) fn take_drift_diagnostic(
+        &mut self,
+        drift_diag_steps: usize,
+        redundant_diag_steps: usize,
+    ) -> Option<ReadDriftDiagnosticKind> {
+        if !self.redundant_diagnosed && self.redundant_steps >= redundant_diag_steps {
+            self.redundant_diagnosed = true;
+            return Some(ReadDriftDiagnosticKind::Redundant);
         }
-        self.drift_diagnosed = true;
-        true
+        if !self.drift_diagnosed && self.drift_steps >= drift_diag_steps {
+            self.drift_diagnosed = true;
+            return Some(ReadDriftDiagnosticKind::Exploration);
+        }
+        None
+    }
+
+    pub(super) fn evidence_summary(&self) -> String {
+        let unique = self.streak_target_counts.len();
+        let repeated = self.streak_repeated_reads;
+        let mut top: Vec<(&str, usize)> = self
+            .streak_target_counts
+            .iter()
+            .map(|(key, count)| {
+                let label = self
+                    .target_labels
+                    .get(key)
+                    .map(String::as_str)
+                    .unwrap_or(key.as_str());
+                (label, *count)
+            })
+            .collect();
+        top.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        top.truncate(2);
+        let base = format!(
+            "{} redundant steps; {unique} unique targets, {repeated} repeated reads",
+            self.redundant_steps
+        );
+        if top.is_empty() {
+            base
+        } else {
+            let formatted = top
+                .into_iter()
+                .map(|(label, count)| format!("{label} x{count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{base}; top: {formatted}")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BatchCycleSignal {
+    None,
+    DiagnoseIdentical,
+    FailIdentical,
+    DiagnoseOscillation { period: usize, repetitions: usize },
+    FailOscillation { period: usize, repetitions: usize },
+}
+
+#[derive(Default)]
+pub(super) struct BatchCycleTracker {
+    recent: VecDeque<String>,
+    consecutive_repeats: usize,
+    oscillation_diagnosed: Option<Vec<String>>,
+}
+
+impl BatchCycleTracker {
+    pub(super) fn reset(&mut self) {
+        self.recent.clear();
+        self.consecutive_repeats = 0;
+        self.oscillation_diagnosed = None;
+    }
+
+    pub(super) fn record(
+        &mut self,
+        signature: String,
+        check_oscillation: bool,
+        multi_call_batch: bool,
+    ) -> BatchCycleSignal {
+        if self.recent.back().map(String::as_str) == Some(signature.as_str()) {
+            self.consecutive_repeats += 1;
+        } else {
+            self.consecutive_repeats = 0;
+        }
+        if self.recent.len() == BATCH_CYCLE_WINDOW {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(signature);
+
+        let fail_threshold = if multi_call_batch { 3 } else { 4 };
+        if self.consecutive_repeats >= fail_threshold {
+            return BatchCycleSignal::FailIdentical;
+        }
+        if self.consecutive_repeats == 2 {
+            return BatchCycleSignal::DiagnoseIdentical;
+        }
+
+        if check_oscillation && self.consecutive_repeats == 0 {
+            let len = self.recent.len();
+            for period in 2..=3 {
+                if len < period * 3 {
+                    continue;
+                }
+                let start = len - period;
+                let pattern: Vec<String> = self.recent.range(start..len).cloned().collect();
+                if pattern.iter().all(|entry| entry == &pattern[0]) {
+                    continue;
+                }
+                let mut repetitions = 1usize;
+                while len >= (repetitions + 1) * period {
+                    let block_start = len - (repetitions + 1) * period;
+                    let matches = (0..period).all(|offset| {
+                        self.recent
+                            .get(block_start + offset)
+                            .is_some_and(|entry| entry == &pattern[offset])
+                    });
+                    if matches {
+                        repetitions += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if repetitions >= 4 {
+                    return BatchCycleSignal::FailOscillation {
+                        period,
+                        repetitions,
+                    };
+                }
+                if repetitions == 3 && self.oscillation_diagnosed.as_ref() != Some(&pattern) {
+                    self.oscillation_diagnosed = Some(pattern);
+                    return BatchCycleSignal::DiagnoseOscillation {
+                        period,
+                        repetitions,
+                    };
+                }
+            }
+        }
+
+        BatchCycleSignal::None
     }
 }
 
@@ -225,12 +424,14 @@ impl MultiTurnAgent {
             return ReadSignal::Fail;
         }
         if count == REPEATED_READ_DIAGNOSTIC_COUNT {
-            self.log_event(
+            let detail = crate::tool_args::tool_target_preview(args)
+                .map(|target| format!("{name} ({target}) x{count}"))
+                .unwrap_or_else(|| format!("{name} x{count}"));
+            self.emit_circuit_breaker(
                 event_tx,
-                SessionEvent::CircuitBreaker {
-                    kind: BreakerKind::RepeatedRead,
-                    action: BreakerAction::DiagnosticInjected,
-                },
+                BreakerKind::RepeatedRead,
+                BreakerAction::DiagnosticInjected,
+                Some(detail),
             )
             .await;
             return ReadSignal::Diagnostic;
@@ -807,6 +1008,7 @@ impl MultiTurnAgent {
         } = channel;
         let mut inbox = inbox;
         self.file_changes_this_step = 0;
+        self.read_tracker.begin_step();
         let mut plans: Vec<CallPlan> = Vec::with_capacity(tool_calls.len());
 
         for tc in tool_calls {
@@ -1363,12 +1565,14 @@ impl MultiTurnAgent {
                     ReadSignal::None => {}
                     ReadSignal::Diagnostic => batch_notes.push(REPEATED_READ_NOTICE.to_string()),
                     ReadSignal::Fail => {
-                        self.log_event(
+                        let detail = crate::tool_args::tool_target_preview(&args_str)
+                            .map(|target| format!("{} ({target})", tool_call.fn_name))
+                            .unwrap_or_else(|| tool_call.fn_name.clone());
+                        self.emit_circuit_breaker(
                             event_tx,
-                            SessionEvent::CircuitBreaker {
-                                kind: BreakerKind::RepeatedRead,
-                                action: BreakerAction::TurnFailed,
-                            },
+                            BreakerKind::RepeatedRead,
+                            BreakerAction::TurnFailed,
+                            Some(detail),
                         )
                         .await;
                         return Err(TurnError::loop_detected(anyhow!(
@@ -1487,12 +1691,11 @@ impl MultiTurnAgent {
                         ) {
                             BreakerSignal::None => {}
                             BreakerSignal::InjectDiagnostic(reason) => {
-                                self.log_event(
+                                self.emit_circuit_breaker(
                                     event_tx,
-                                    SessionEvent::CircuitBreaker {
-                                        kind: reason.kind(),
-                                        action: BreakerAction::DiagnosticInjected,
-                                    },
+                                    reason.kind(),
+                                    BreakerAction::DiagnosticInjected,
+                                    Some(tool_call.fn_name.clone()),
                                 )
                                 .await;
                                 let notice = match reason {
@@ -1518,12 +1721,11 @@ impl MultiTurnAgent {
                                 batch_notes.push(notice);
                             }
                             BreakerSignal::FailTurn(kind) => {
-                                self.log_event(
+                                self.emit_circuit_breaker(
                                     event_tx,
-                                    SessionEvent::CircuitBreaker {
-                                        kind,
-                                        action: BreakerAction::TurnFailed,
-                                    },
+                                    kind,
+                                    BreakerAction::TurnFailed,
+                                    Some(tool_call.fn_name.clone()),
                                 )
                                 .await;
                                 let msg = match kind {
@@ -1562,12 +1764,15 @@ impl MultiTurnAgent {
                 BreakerSignal::InjectDiagnostic(DiagnosticReason::ConsecutiveFailingSteps(
                     count,
                 )) => {
-                    self.log_event(
+                    let detail_name = step_last_failure
+                        .as_ref()
+                        .map(|(name, _)| format!("{count} steps (latest: {name})"))
+                        .unwrap_or_else(|| format!("{count} steps"));
+                    self.emit_circuit_breaker(
                         event_tx,
-                        SessionEvent::CircuitBreaker {
-                            kind: BreakerKind::RepeatedFailingSteps,
-                            action: BreakerAction::DiagnosticInjected,
-                        },
+                        BreakerKind::RepeatedFailingSteps,
+                        BreakerAction::DiagnosticInjected,
+                        Some(detail_name),
                     )
                     .await;
                     let detail = match &step_last_failure {
@@ -1581,18 +1786,17 @@ impl MultiTurnAgent {
                 }
                 BreakerSignal::InjectDiagnostic(_) => {}
                 BreakerSignal::FailTurn(kind) => {
-                    self.log_event(
-                        event_tx,
-                        SessionEvent::CircuitBreaker {
-                            kind,
-                            action: BreakerAction::TurnFailed,
-                        },
-                    )
-                    .await;
                     let name = step_last_failure
                         .as_ref()
                         .map(|(name, _)| name.as_str())
                         .unwrap_or("tool");
+                    self.emit_circuit_breaker(
+                        event_tx,
+                        kind,
+                        BreakerAction::TurnFailed,
+                        Some(name.to_string()),
+                    )
+                    .await;
                     return Err(TurnError::loop_detected(anyhow!(
                         "loop detected: consecutive failing tool steps ({name})"
                     )));
@@ -2980,8 +3184,7 @@ async fn run_tool_from(
                 | "hub-request_permission"
                 | "hub-request_network"
                 | "hub-request_binary"
-        )
-    {
+        ) {
         None
     } else {
         timeout_ms.filter(|&ms| ms > 0)
@@ -3467,8 +3670,9 @@ mod breaker_tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        BreakerSignal, DiagnosticReason, FailureTracker, ToolRunLimits, normalized_failure,
-        run_tool_from, unknown_tool_error,
+        BatchCycleSignal, BatchCycleTracker, BreakerSignal, DiagnosticReason, FailureTracker,
+        ReadDriftDiagnosticKind, ReadTracker, ToolRunLimits, normalized_failure, run_tool_from,
+        unknown_tool_error,
     };
 
     struct NamedTool;
@@ -3552,6 +3756,130 @@ mod breaker_tests {
         assert_eq!(
             tracker.record_failure("tool-a", "{\"p\":1}", "timeout at 0x44444444"),
             BreakerSignal::FailTurn(BreakerKind::RepeatedToolFailure)
+        );
+    }
+
+    #[test]
+    fn canonical_args_and_target_preview_normalize_paths_and_keys() {
+        let a = crate::tool_args::canonical_json_args(r#"{"b":2,"a":{"y":1,"x":0}}"#);
+        let b = crate::tool_args::canonical_json_args(r#"{"a":{"x":0,"y":1},"b":2}"#);
+        assert_eq!(a, b);
+
+        let (key_a, label_a, paginated_a) =
+            crate::tool_args::read_target_key("code-read_file", r#"{"path":"./src/a.rs"}"#);
+        let (key_b, label_b, paginated_b) =
+            crate::tool_args::read_target_key("code-read_file", r#"{"path":"src/a.rs"}"#);
+        assert_eq!(key_a, key_b);
+        assert_eq!(label_a, "code-read_file(src/a.rs)");
+        assert_eq!(label_a, label_b);
+        assert!(!paginated_a && !paginated_b);
+
+        let (_, _, paginated) = crate::tool_args::read_target_key(
+            "code-read_file",
+            r#"{"path":"src/a.rs","offset":1,"limit":100}"#,
+        );
+        assert!(paginated);
+
+        assert_eq!(
+            crate::tool_args::tool_target_preview(r#"{"path":"./src/main.rs"}"#).as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(
+            crate::tool_args::tool_target_preview(r#"{"pattern":"TODO","path":"src/"}"#).as_deref(),
+            Some("TODO in src")
+        );
+        let long = "a".repeat(120);
+        let preview = crate::tool_args::tool_target_preview(
+            &serde_json::json!({ "command": long }).to_string(),
+        )
+        .unwrap();
+        assert!(preview.ends_with("..."));
+        assert!(preview.chars().count() <= 80);
+    }
+
+    #[test]
+    fn read_tracker_distinguishes_novel_paginated_and_redundant_reads() {
+        let mut tracker = ReadTracker::default();
+        for chunk in 0..4 {
+            tracker.begin_step();
+            let offset = chunk * 100 + 1;
+            tracker.record_read(
+                "code-read_file",
+                &format!(r#"{{"path":"src/big.rs","offset":{offset},"limit":100}}"#),
+            );
+            let snap = tracker.record_step(true);
+            assert_eq!(snap.redundant_steps, 0);
+        }
+        tracker.begin_step();
+        tracker.record_read(
+            "code-read_file",
+            r#"{"path":"src/big.rs","offset":401,"limit":100}"#,
+        );
+        let snap = tracker.record_step(true);
+        assert_eq!(snap.drift_steps, 5);
+        assert_eq!(snap.redundant_steps, 1);
+
+        tracker.begin_step();
+        tracker.record_read("code-read_file", r#"{"path":"./src/big.rs"}"#);
+        let snap = tracker.record_step(true);
+        assert_eq!(snap.redundant_steps, 2);
+
+        assert_eq!(
+            tracker.take_drift_diagnostic(10, 2),
+            Some(ReadDriftDiagnosticKind::Redundant)
+        );
+        let summary = tracker.evidence_summary();
+        assert!(summary.contains("2 redundant steps"), "{summary}");
+        assert!(summary.contains("1 unique targets"), "{summary}");
+        assert!(summary.contains("2 repeated reads"), "{summary}");
+        assert!(
+            summary.contains("code-read_file(src/big.rs) x6"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn batch_cycle_tracker_detects_period_2_and_period_3_oscillations() {
+        let mut p2 = BatchCycleTracker::default();
+        let mut signals = Vec::new();
+        for i in 0..8 {
+            let sig = if i % 2 == 0 { "A" } else { "B" }.to_string();
+            signals.push(p2.record(sig, true, false));
+        }
+        assert_eq!(
+            signals[5],
+            BatchCycleSignal::DiagnoseOscillation {
+                period: 2,
+                repetitions: 3
+            }
+        );
+        assert_eq!(
+            signals[7],
+            BatchCycleSignal::FailOscillation {
+                period: 2,
+                repetitions: 4
+            }
+        );
+
+        let mut p3 = BatchCycleTracker::default();
+        let mut signals3 = Vec::new();
+        for i in 0..12 {
+            let sig = ["A", "B", "C"][i % 3].to_string();
+            signals3.push(p3.record(sig, true, false));
+        }
+        assert_eq!(
+            signals3[8],
+            BatchCycleSignal::DiagnoseOscillation {
+                period: 3,
+                repetitions: 3
+            }
+        );
+        assert_eq!(
+            signals3[11],
+            BatchCycleSignal::FailOscillation {
+                period: 3,
+                repetitions: 4
+            }
         );
     }
 

@@ -4,6 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/protocol_models.dart';
+import 'package:meerai_desktop/bridge/rust_bridge.dart';
 import 'package:meerai_desktop/features/hub/hub_agent_inspector.dart';
 import 'package:meerai_desktop/features/hub/hub_controller.dart';
 import 'package:meerai_desktop/shell/shell_chrome_state.dart';
@@ -22,6 +23,7 @@ import 'package:meerai_desktop/ui/widgets/rail_session_summary.dart';
 import 'package:meerai_desktop/ui/widgets/review_card.dart';
 import 'package:meerai_desktop/ui/widgets/split_desk.dart';
 import 'package:meerai_desktop/ui/widgets/status_badge.dart';
+import 'package:meerai_desktop/ui/widgets/tabbed_drawer_shell.dart';
 import 'package:meerai_desktop/ui/widgets/workbench_header.dart';
 import 'package:meerai_desktop/daemon/daemon_controller.dart';
 
@@ -799,6 +801,101 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'TabbedDrawerShell confirms closing terminal only when foreground runs',
+    (tester) async {
+      final foregroundById = <String, PtyForegroundProcess>{
+        'term-idle': PtyForegroundProcess.idle,
+        'term-busy': const PtyForegroundProcess(
+          pid: 4242,
+          running: true,
+          command: 'npm',
+        ),
+      };
+      final tabs = <DrawerTabInstance<_TestDrawerKind>>[
+        const DrawerTabInstance(
+          id: 'files-1',
+          kind: _TestDrawerKind.files,
+          title: 'Files',
+        ),
+        const DrawerTabInstance(
+          id: 'term-idle',
+          kind: _TestDrawerKind.terminal,
+          title: 'Terminal',
+        ),
+        const DrawerTabInstance(
+          id: 'term-busy',
+          kind: _TestDrawerKind.terminal,
+          title: 'Terminal 2',
+        ),
+      ];
+      final closed = <String>[];
+
+      Widget buildShell(StateSetter setState) {
+        return TabbedDrawerShell<_TestDrawerKind>(
+          tabs: List<DrawerTabInstance<_TestDrawerKind>>.from(tabs),
+          activeTabId: tabs.isNotEmpty ? tabs.first.id : null,
+          onSelectTab: (_) {},
+          onCloseTab: (id) {
+            closed.add(id);
+            setState(() {
+              tabs.removeWhere((t) => t.id == id);
+            });
+          },
+          onNewLauncherTab: () {},
+          onClosePane: () {},
+          iconForKind: (kind) => kind == _TestDrawerKind.terminal
+              ? Icons.terminal
+              : Icons.folder_outlined,
+          terminalKind: _TestDrawerKind.terminal,
+          workingDirectory: '/tmp',
+          launcherBuilder: (_) => const Text('LAUNCHER'),
+          tabContentBuilder: (_, tab, _) => Text(tab.title),
+          closeKeyBuilder: (tab) => Key('close-${tab.id}'),
+          terminalFallbackBuilder: (_) => const Text('TERMINAL'),
+          extraTerminalCheck: () => true,
+          inspectTerminalForeground: (id) =>
+              foregroundById[id] ?? PtyForegroundProcess.idle,
+        );
+      }
+
+      await tester.pumpWidget(
+        _wrap(
+          StatefulBuilder(
+            builder: (_, setState) => buildShell(setState),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('close-files-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Close terminal?'), findsNothing);
+      expect(closed, ['files-1']);
+
+      await tester.tap(find.byKey(const Key('close-term-idle')));
+      await tester.pumpAndSettle();
+      expect(find.text('Close terminal?'), findsNothing);
+      expect(closed, ['files-1', 'term-idle']);
+
+      await tester.tap(find.byKey(const Key('close-term-busy')));
+      await tester.pumpAndSettle();
+      expect(find.text('Close terminal?'), findsOneWidget);
+      expect(find.textContaining('"npm"'), findsOneWidget);
+      expect(closed, ['files-1', 'term-idle']);
+
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Close terminal?'), findsNothing);
+      expect(closed, ['files-1', 'term-idle']);
+
+      await tester.tap(find.byKey(const Key('close-term-busy')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('confirm-close-terminal-button')));
+      await tester.pumpAndSettle();
+      expect(closed, ['files-1', 'term-idle', 'term-busy']);
     },
   );
 }

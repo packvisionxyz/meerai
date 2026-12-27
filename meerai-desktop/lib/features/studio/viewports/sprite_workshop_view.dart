@@ -156,7 +156,6 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                 width: 220,
                 child: Select<String>(
                   dropdownKey: const Key('sprite-asset-select'),
-                  dense: true,
                   value: activeImage!.id,
                   options: [
                     for (final img in images)
@@ -176,8 +175,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
               child: TextField(
                 controller: _atlasName,
                 decoration: const InputDecoration(
-                  labelText: 'Atlas name',
-                  isDense: true,
+                  hintText: 'Atlas name',
                 ),
               ),
             ),
@@ -185,7 +183,6 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
               width: 84,
               child: Select<int>(
                 dropdownKey: const Key('sprite-zoom-dropdown'),
-                dense: true,
                 value: _zoom,
                 options: const [
                   SelectOption(value: 1, label: '1x'),
@@ -199,13 +196,15 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                 },
               ),
             ),
-            FilledButton.tonal(
+            OutlinedButton(
               key: const Key('sprite-slice-btn'),
+              style: AppButtonStyles.fieldOutlined(context),
               onPressed: widget.client == null ? null : () => unawaited(_slice()),
               child: const Text('Slice Grid'),
             ),
             FilledButton(
               key: const Key('sprite-pack-btn'),
+              style: AppButtonStyles.fieldFilled(context),
               onPressed: widget.client == null ? null : () => unawaited(_pack()),
               child: const Text('Pack Atlas'),
             ),
@@ -215,7 +214,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
           const SizedBox(height: 6),
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),
@@ -282,7 +281,7 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                       Text(
                         'Slices (${_slices.length})',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           fontWeight: FontWeight.w600,
                           color: colors.foregroundStrong,
                         ),
@@ -291,21 +290,21 @@ class _SpriteWorkshopViewState extends State<SpriteWorkshopView> {
                       if (_packed != null) ...[
                         Text(
                           'Atlas: ${_packed!.pages.length} page(s), util ${_packed!.pages.first.utilizationPct.toStringAsFixed(1)}%',
-                          style: TextStyle(fontSize: 11.5, color: colors.primary),
+                          style: TextStyle(fontSize: 12.5, color: colors.primary),
                         ),
                         const SizedBox(height: 6),
                         SelectableText(
                           _packed!.libgdxAtlas,
                           style: const TextStyle(
                             fontFamily: 'monospace',
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                           ),
                         ),
                       ] else
                         Text(
                           'Click Slice Grid to inspect rects or Pack Atlas to generate deterministic LibGDX & TexturePacker descriptors.',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.mutedForeground,
                           ),
                         ),

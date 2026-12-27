@@ -106,7 +106,7 @@ Future<void> main(List<String> args) async {
 
   late final TrayBridge trayBridge;
   final attentionNotifier = AttentionNotifier(
-    service: const OsNotificationService(),
+    service: OsNotificationService(),
     onOpenAttention: () {
       unawaited(trayBridge.showHubInbox());
     },

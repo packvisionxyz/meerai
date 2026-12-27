@@ -286,7 +286,7 @@ class _StatusLogsTabState extends State<StatusLogsTab> {
                           Text(
                             'Auto-scroll',
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),

@@ -88,6 +88,7 @@ pub struct StudioTextFile {
     pub project_id: String,
     pub rel_path: String,
     pub content: String,
+    pub sha256: Option<String>,
     pub truncated: bool,
     pub size_bytes: u64,
 }
@@ -590,13 +591,104 @@ impl StudioEngine {
                 "binary file cannot be previewed as text".to_string(),
             ));
         }
+        let sha256 = if truncated {
+            None
+        } else {
+            Some(sha256_hex(&buf))
+        };
         let content = String::from_utf8_lossy(&buf).to_string();
         Ok(StudioTextFile {
             project_id: project.id,
             rel_path: normalized,
             content,
+            sha256,
             truncated,
             size_bytes: safe.size_bytes,
+        })
+    }
+
+    pub fn write_project_text_file(
+        &self,
+        project_id: &str,
+        rel_path: &str,
+        content: &str,
+        base_sha256: Option<&str>,
+        create_if_missing: bool,
+    ) -> Result<StudioTextFile, StudioError> {
+        let project = self.get_project(project_id)?;
+        let normalized = normalize_rel_subpath(rel_path)?;
+        if normalized.is_empty() || is_sensitive_rel_path(&normalized) {
+            return Err(StudioError::Forbidden(
+                "access to sensitive or invalid path is forbidden".to_string(),
+            ));
+        }
+        let bytes = content.as_bytes();
+        if bytes.len() as u64 > MAX_ASSET_BYTES {
+            return Err(StudioError::InvalidInput(format!(
+                "file exceeds MAX_ASSET_BYTES ({MAX_ASSET_BYTES})"
+            )));
+        }
+        let canonical_root = fs::canonicalize(&project.root_path)?;
+        let candidate = canonical_root.join(&normalized);
+        let written_path = match fs::symlink_metadata(&candidate) {
+            Ok(_) => {
+                let safe = resolve_safe_path(&project.root_path, &normalized)?;
+                let current_bytes = fs::read(&safe.path)?;
+                let current_sha = sha256_hex(&current_bytes);
+                if let Some(expected) = base_sha256
+                    && current_sha != expected
+                {
+                    return Err(StudioError::Conflict(
+                        "file changed on disk (base_sha256 mismatch)".to_string(),
+                    ));
+                }
+                write_file_atomic(&safe.path, bytes)?;
+                safe.path
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if !create_if_missing {
+                    return Err(StudioError::NotFound(format!("file '{normalized}'")));
+                }
+                let mut cursor = canonical_root.clone();
+                for component in Path::new(&normalized).components() {
+                    cursor.push(component);
+                    if let Ok(meta) = fs::symlink_metadata(&cursor)
+                        && meta.file_type().is_symlink()
+                    {
+                        return Err(StudioError::Forbidden(
+                            "symlink path access is forbidden".to_string(),
+                        ));
+                    }
+                }
+                if let Some(parent) = candidate.parent() {
+                    fs::create_dir_all(parent)?;
+                    let canonical_parent = fs::canonicalize(parent)?;
+                    if !canonical_parent.starts_with(&canonical_root) {
+                        return Err(StudioError::Forbidden(
+                            "path escapes project root".to_string(),
+                        ));
+                    }
+                }
+                write_file_atomic(&candidate, bytes)?;
+                candidate
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        let budgets = self
+            .read_manifest(project_id)
+            .ok()
+            .map(|doc| doc.manifest.budgets)
+            .unwrap_or_default();
+        let _ = self.index_single_file(project_id, &written_path, &normalized, &budgets);
+
+        Ok(StudioTextFile {
+            project_id: project.id,
+            rel_path: normalized,
+            content: content.to_string(),
+            sha256: Some(sha256_hex(bytes)),
+            truncated: false,
+            size_bytes: bytes.len() as u64,
         })
     }
 }
@@ -1805,6 +1897,68 @@ mod tests {
             .unwrap();
         assert!(readme.content.contains("Hello Studio"));
         assert!(!readme.truncated);
+        assert!(readme.sha256.is_some());
+
+        let updated_readme = engine
+            .write_project_text_file(
+                &project.id,
+                "README.md",
+                "# Updated\nHello World\n",
+                readme.sha256.as_deref(),
+                false,
+            )
+            .unwrap();
+        assert_eq!(updated_readme.content, "# Updated\nHello World\n");
+        assert!(updated_readme.sha256.is_some());
+
+        assert!(matches!(
+            engine.write_project_text_file(
+                &project.id,
+                "README.md",
+                "# Stale\n",
+                readme.sha256.as_deref(),
+                false,
+            ),
+            Err(StudioError::Conflict(_))
+        ));
+
+        assert!(matches!(
+            engine.write_project_text_file(
+                &project.id,
+                "assets/design/new.tokens.json",
+                "{}",
+                None,
+                false,
+            ),
+            Err(StudioError::NotFound(_))
+        ));
+
+        let created_tokens = engine
+            .write_project_text_file(
+                &project.id,
+                "assets/design/new.tokens.json",
+                r##"{"color":{"primary":{"$type":"color","$value":"#2563EB"}}}"##,
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(created_tokens.rel_path, "assets/design/new.tokens.json");
+        assert!(
+            engine
+                .list_assets(&project.id, None)
+                .unwrap()
+                .iter()
+                .any(|a| a.rel_path == "assets/design/new.tokens.json")
+        );
+
+        assert!(matches!(
+            engine.write_project_text_file(&project.id, ".env", "KEY=1", None, true),
+            Err(StudioError::Forbidden(_))
+        ));
+        assert!(matches!(
+            engine.write_project_text_file(&project.id, "../escape.txt", "x", None, true),
+            Err(StudioError::Forbidden(_))
+        ));
 
         assert!(matches!(
             engine.read_project_text_file(&project.id, ".env"),

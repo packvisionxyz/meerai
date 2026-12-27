@@ -722,7 +722,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                 child: Text(
                   'No sessions yet.',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     color: colors.mutedForeground.withValues(alpha: 0.72),
                   ),
                 ),
@@ -801,7 +801,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w500,
                     color: colors.mutedForeground,
                   ),
@@ -837,7 +837,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
             child: Text(
               'No workers yet.',
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 color: colors.mutedForeground.withValues(alpha: 0.7),
               ),
             ),
@@ -857,7 +857,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                       ? 'Hide stopped (${stoppedWorkers.length})'
                       : 'Show stopped (${stoppedWorkers.length})',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -1047,7 +1047,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                   child: Text(
                     'No chats yet · Start a chat',
                     style: TextStyle(
-                      fontSize: 12.0,
+                      fontSize: 13.0,
                       color: colors.mutedForeground.withValues(alpha: 0.85),
                     ),
                   ),
@@ -1194,7 +1194,7 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         child: Text(
                           'Workspaces',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w500,
                             color: colors.mutedForeground,
                           ),

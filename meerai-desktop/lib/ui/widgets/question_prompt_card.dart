@@ -225,7 +225,7 @@ class _InteractiveQuestionCardState extends State<InteractiveQuestionCard> {
             const SizedBox(height: 8),
             Text(
               _validationError!,
-              style: TextStyle(fontSize: 12.5, color: colors.destructive),
+              style: TextStyle(fontSize: 13.5, color: colors.destructive),
             ),
           ],
         ],

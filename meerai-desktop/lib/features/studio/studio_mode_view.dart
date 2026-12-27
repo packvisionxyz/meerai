@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/client_factories.dart';
+import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
@@ -25,6 +26,7 @@ import 'studio_project_settings_modal.dart';
 import 'studio_stage.dart';
 import 'studio_thread_scope.dart';
 import 'template_gallery_dialog.dart';
+import 'viewports/studio_chat_view.dart';
 
 export '../../api/client_factories.dart' show StudioClientFactory;
 
@@ -121,10 +123,6 @@ class _StudioModeViewState extends State<StudioModeView> {
   String? _lastTargetKey;
   bool _backendInitialized = false;
   int _explorerTab = 0;
-  bool _splitDeskEnabled = false;
-  bool _chatOnLeft = false;
-  double _splitChatWidth = 420;
-  bool _narrowShowChat = false;
   String? _contextOverrideLabel;
   String? _pendingContextPrompt;
   String? _pendingContextRoleId;
@@ -137,6 +135,91 @@ class _StudioModeViewState extends State<StudioModeView> {
   List<StudioChangeRequestInfo> _pausedTickets = const [];
   final Map<String, Set<String>> _dismissedPausedIdsByProject = {};
   String? _continuingPausedId;
+  List<AgentFileChange> _gitChanges = const [];
+  String? _gitChangesLoadedProjectId;
+  int _gitChangesLoadedRevision = -1;
+
+  Future<void> _loadGitChanges(StudioProjectInfo project) async {
+    final client = _controller.client;
+    if (client == null) return;
+    _gitChangesLoadedProjectId = project.id;
+    _gitChangesLoadedRevision = _controller.boardRevision;
+    try {
+      final info = await client.listGitChanges(project.id);
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() {
+        _gitChanges = info.entries
+            .map(
+              (entry) => AgentFileChange(
+                status: entry.status,
+                path: entry.path,
+                staged: entry.staged,
+                unstaged: entry.unstaged,
+              ),
+            )
+            .toList(growable: false);
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleWorkspaceLock() async {
+    if (_controller.isWorkspaceLocked) {
+      _controller.setWorkspaceEditMode(StudioWorkspaceEditMode.editing);
+      return;
+    }
+    if (_controller.hasDirtyFiles && mounted) {
+      final count = _controller.dirtyFileCount;
+      final discard = await showConfirmDialog(
+        context,
+        title: 'Lock workspace?',
+        message:
+            'Discard unsaved edits in $count ${count == 1 ? 'file' : 'files'} and switch workspace to Read-only?',
+        confirmLabel: 'Discard & Lock',
+        destructive: true,
+      );
+      if (!discard || !mounted) return;
+    }
+    _controller.setWorkspaceEditMode(StudioWorkspaceEditMode.readOnly);
+  }
+
+  Future<void> _createStudioFileFromTemplate(
+    StudioNewFileTemplate template,
+  ) async {
+    final project = _controller.activeProject;
+    if (project == null || !mounted) return;
+    final path = await showTextPromptDialog(
+      context,
+      title: template.label,
+      label: 'Project-relative path',
+      initialValue: template.defaultPath,
+      confirmLabel: 'Create',
+      icon: Icons.note_add_outlined,
+      inputKey: const Key('studio-create-file-path-input'),
+      confirmKey: const Key('studio-create-file-confirm-btn'),
+      validator: (value) {
+        final normalized = normalizeStudioRelPath(value);
+        if (normalized.isEmpty) return 'Enter a file path.';
+        if (normalized.contains('..')) return 'Path cannot contain "..".';
+        return null;
+      },
+    );
+    if (path == null || !mounted) return;
+    try {
+      await _controller.createAndOpenFile(
+        relPath: path,
+        content: template.content,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Created ${normalizeStudioRelPath(path)}.')),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to create file: $err')),
+      );
+    }
+  }
 
   List<StudioThreadInfo> _threadsForScope(String scope) => _projectThreads
       .where((t) => studioThreadMatchesScope(t, scope))
@@ -306,11 +389,11 @@ class _StudioModeViewState extends State<StudioModeView> {
       setState(() {
         _projectThreads = [created, ..._projectThreads];
         _activeThreadByScope[scope] = created.id;
-        if (scope != 'chat') {
-          _splitDeskEnabled = true;
-        }
       });
       _controller.selectTab(scope);
+      if (scope != 'chat') {
+        _openDrawerTab(StudioDrawerTab.chat);
+      }
     } catch (err) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -322,11 +405,11 @@ class _StudioModeViewState extends State<StudioModeView> {
   void _selectSidebarSession(String scope, String threadId) {
     setState(() {
       _activeThreadByScope[scope] = threadId;
-      if (scope != 'chat') {
-        _splitDeskEnabled = true;
-      }
     });
     _controller.selectTab(scope);
+    if (scope != 'chat') {
+      _openDrawerTab(StudioDrawerTab.chat);
+    }
   }
 
   Future<void> _compactSidebarSession(
@@ -362,11 +445,11 @@ class _StudioModeViewState extends State<StudioModeView> {
           ..._projectThreads.where((t) => t.id != thread.id),
         ];
         _activeThreadByScope[scope] = result.thread.id;
-        if (scope != 'chat') {
-          _splitDeskEnabled = true;
-        }
       });
       _controller.selectTab(scope);
+      if (scope != 'chat') {
+        _openDrawerTab(StudioDrawerTab.chat);
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -416,11 +499,11 @@ class _StudioModeViewState extends State<StudioModeView> {
             ..._projectThreads.where((t) => t.id != thread.id),
           ];
           _activeThreadByScope[scope] = result.thread.id;
-          if (scope != 'chat') {
-            _splitDeskEnabled = true;
-          }
         });
         _controller.selectTab(scope);
+        if (scope != 'chat') {
+          _openDrawerTab(StudioDrawerTab.chat);
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -482,6 +565,108 @@ class _StudioModeViewState extends State<StudioModeView> {
     if (mounted) setState(() {});
   }
 
+  bool get _isChatDrawerOpen =>
+      widget.chrome.studioRightRailOpen &&
+      _drawerCtrl.activeTab?.kind == StudioDrawerTab.chat;
+
+  void _openChatInRightDrawer() {
+    if (_controller.activeTab == 'chat') return;
+    _openDrawerTab(StudioDrawerTab.chat);
+  }
+
+  void _toggleChatInRightDrawer() {
+    if (_isChatDrawerOpen) {
+      widget.chrome.toggleStudioRightRail(open: false);
+      if (mounted) setState(() {});
+      return;
+    }
+    _openChatInRightDrawer();
+  }
+
+  void _closeChatTabIfOnChatStage() {
+    if (_controller.activeTab != 'chat') return;
+    final chatTabIds = _drawerCtrl.tabs
+        .where((t) => t.kind == StudioDrawerTab.chat)
+        .map((t) => t.id)
+        .toList(growable: false);
+    if (chatTabIds.isEmpty) return;
+    var empty = false;
+    for (final id in chatTabIds) {
+      empty = _drawerCtrl.closeTab(id);
+    }
+    if (empty) {
+      widget.chrome.toggleStudioRightRail(open: false);
+    }
+  }
+
+  String? _activeChatContextLabel() {
+    final tabId = _controller.activeTab;
+    if (tabId == 'chat') return null;
+    if (_contextOverrideLabel != null && _contextOverrideLabel!.isNotEmpty) {
+      return _contextOverrideLabel;
+    }
+    if ((tabId == 'files' || tabId == 'asset_preview') &&
+        _controller.activeFilePath != null) {
+      return 'File · ${_controller.activeFilePath}';
+    }
+    return _controller.activeTabLabel;
+  }
+
+  Widget _buildStudioChatPane(StudioProjectInfo project) {
+    final chatScope = _controller.activeTab;
+    return StudioChatView(
+      key: ValueKey('studio-chat-${project.id}-$chatScope'),
+      client: _controller.client,
+      project: project,
+      surfaceScope: chatScope,
+      showThreadBar: false,
+      activeThreadId: _activeThreadByScope[chatScope],
+      workersOpen:
+          widget.chrome.studioRightRailOpen &&
+          _drawerCtrl.activeTab?.kind == StudioDrawerTab.workers,
+      onThreadCreated: (thread) {
+        if (!mounted) return;
+        setState(() {
+          if (!_projectThreads.any((t) => t.id == thread.id)) {
+            _projectThreads = [thread, ..._projectThreads];
+          }
+          _activeThreadByScope[chatScope] = thread.id;
+        });
+      },
+      onThreadsChanged: () {
+        final current = _controller.activeProject;
+        if (current != null) {
+          unawaited(_loadProjectThreads(current));
+        }
+      },
+      manifest: _controller.activeManifest,
+      bridge: widget.bridge,
+      onOpenWorkers: _toggleWorkersDrawer,
+      onOpenStudioDefaults: widget.onOpenStudioDefaults,
+      onOpenProviders: widget.onOpenProviders,
+      onOpenHfModels: widget.onOpenHfModels,
+      pickDirectory: _pickDirectory,
+      pickFile: widget.pickFile,
+      chrome: widget.chrome,
+      onOpenFile: _handleTranscriptFileTap,
+      activeContextLabel: _activeChatContextLabel(),
+      pendingContextPrompt: _pendingContextPrompt,
+      pendingContextRoleId: _pendingContextRoleId,
+      onClearPendingContextPrompt: () {
+        if (!mounted) return;
+        setState(() {
+          _pendingContextPrompt = null;
+          _pendingContextRoleId = null;
+        });
+      },
+      onDismissContext: () {
+        if (!mounted) return;
+        setState(() => _contextOverrideLabel = null);
+      },
+      draftStore: widget.draftStore,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -494,6 +679,7 @@ class _StudioModeViewState extends State<StudioModeView> {
         unawaited(_openProjectSettings());
     widget.chrome.onStudioToggleTerminal = () =>
         _openDrawerTab(StudioDrawerTab.terminal);
+    widget.chrome.onStudioOpenChat = _openChatInRightDrawer;
     widget.chrome.onStudioOpenReview = () =>
         _openDrawerTab(StudioDrawerTab.review);
     widget.chrome.onStudioOpenFiles = () =>
@@ -581,6 +767,7 @@ class _StudioModeViewState extends State<StudioModeView> {
     widget.chrome.onStudioOpenSearch = null;
     widget.chrome.onStudioOpenProjectSettings = null;
     widget.chrome.onStudioToggleTerminal = null;
+    widget.chrome.onStudioOpenChat = null;
     widget.chrome.onStudioOpenReview = null;
     widget.chrome.onStudioOpenFiles = null;
     widget.chrome.onStudioOpenWorkers = null;
@@ -659,12 +846,16 @@ class _StudioModeViewState extends State<StudioModeView> {
       activeTabLabel: _controller.activeTabLabel,
     );
     widget.onNavStateChanged?.call();
+    _closeChatTabIfOnChatStage();
     if (project == null) {
       _threadsLoadedProjectId = null;
       _needsReviewLoadedProjectId = null;
       _pausedLoadedProjectId = null;
       _pausedLoadedBoardRevision = -1;
       _pausedTickets = const [];
+      _gitChanges = const [];
+      _gitChangesLoadedProjectId = null;
+      _gitChangesLoadedRevision = -1;
       _projectThreads = const [];
       _activeThreadByScope.clear();
       widget.chrome.updateStudioRuntimeState(needsReviewCount: 0);
@@ -680,6 +871,10 @@ class _StudioModeViewState extends State<StudioModeView> {
       if (project.id != _pausedLoadedProjectId ||
           _controller.boardRevision != _pausedLoadedBoardRevision) {
         unawaited(_loadPausedTickets(project));
+      }
+      if (project.id != _gitChangesLoadedProjectId ||
+          _controller.boardRevision != _gitChangesLoadedRevision) {
+        unawaited(_loadGitChanges(project));
       }
     }
     if (mounted) setState(() {});
@@ -812,12 +1007,15 @@ class _StudioModeViewState extends State<StudioModeView> {
             sidebarHeader: widget.sidebarHeader,
             ideLauncher: widget.ideLauncher,
             assetSearchController: _assetSearchCtrl,
-            explorerTab: _explorerTab,
+            explorerTab: _explorerTab.clamp(0, 1),
             onExplorerTabChanged: (next) =>
-                setState(() => _explorerTab = next),
+                setState(() => _explorerTab = next.clamp(0, 1)),
+            gitChanges: _gitChanges,
+            onCreateStudioFile: (tpl) =>
+                unawaited(_createStudioFileFromTemplate(tpl)),
             threadsForScope: _threadsForScope,
             activeThreadByScope: _activeThreadByScope,
-            splitDeskEnabled: _splitDeskEnabled,
+            chatSidebarOpen: _isChatDrawerOpen,
             onNewProject: () => unawaited(_openTemplateGallery()),
             onOpenExistingProject: () => unawaited(_openExistingProject()),
             onRevealFolder: (path) => unawaited(_revealInFileManager(path)),
@@ -847,31 +1045,26 @@ class _StudioModeViewState extends State<StudioModeView> {
             ),
             bridge: widget.bridge,
             chrome: widget.chrome,
+            ideLauncher: widget.ideLauncher,
+            gitChanges: _gitChanges,
             pickDirectory: _pickDirectory,
             pickFile: widget.pickFile,
             draftStore: widget.draftStore,
-            splitDesk: StudioSplitDeskState(
-              enabled: _splitDeskEnabled,
-              chatOnLeft: _chatOnLeft,
-              chatWidth: _splitChatWidth,
-              narrowShowChat: _narrowShowChat,
-              workersOpen:
-                  widget.chrome.studioRightRailOpen &&
-                  _drawerCtrl.activeTab?.kind == StudioDrawerTab.workers,
-              activeThreadByScope: _activeThreadByScope,
-            ),
+            chatPane: project != null && _controller.activeTab == 'chat'
+                ? _buildStudioChatPane(project)
+                : null,
+            chatSidebarOpen: _isChatDrawerOpen,
             chatContext: StudioChatContextBridge(
               pendingPrompt: _pendingContextPrompt,
               pendingRoleId: _pendingContextRoleId,
               overrideLabel: _contextOverrideLabel,
               onAskDirectorWithContext: (contextLabel, {prompt, roleId}) {
                 setState(() {
-                  _splitDeskEnabled = true;
-                  _narrowShowChat = true;
                   _contextOverrideLabel = contextLabel;
                   _pendingContextPrompt = prompt;
                   _pendingContextRoleId = roleId;
                 });
+                _openChatInRightDrawer();
               },
               onClearPendingPrompt: () {
                 if (!mounted) return;
@@ -898,31 +1091,12 @@ class _StudioModeViewState extends State<StudioModeView> {
               onOpenProject: () => unawaited(_openExistingProject()),
               onNewProject: () => unawaited(_openTemplateGallery()),
               onOpenFolder: (path) => unawaited(_revealInFileManager(path)),
-              onThreadCreated: (scope, thread) {
-                if (!mounted) return;
-                setState(() {
-                  if (!_projectThreads.any((t) => t.id == thread.id)) {
-                    _projectThreads = [thread, ..._projectThreads];
-                  }
-                  _activeThreadByScope[scope] = thread.id;
-                });
-              },
-              onThreadsChanged: () {
-                final current = _controller.activeProject;
-                if (current != null) {
-                  unawaited(_loadProjectThreads(current));
-                }
-              },
-              onToggleSplitDesk: () =>
-                  setState(() => _splitDeskEnabled = !_splitDeskEnabled),
-              onToggleChatSide: () =>
-                  setState(() => _chatOnLeft = !_chatOnLeft),
-              onSplitChatWidthChanged: (w) =>
-                  setState(() => _splitChatWidth = w),
-              onToggleWorkers: _toggleWorkersDrawer,
-              onSetNarrowShowChat: (showChat) =>
-                  setState(() => _narrowShowChat = showChat),
+              onToggleChatSidebar: _toggleChatInRightDrawer,
               onOpenFile: _handleTranscriptFileTap,
+              onCreateStudioFile: () => unawaited(
+                _createStudioFileFromTemplate(studioNewFileTemplates.first),
+              ),
+              onToggleWorkspaceLock: () => unawaited(_toggleWorkspaceLock()),
             ),
           ),
           rightOpen: widget.chrome.studioRightRailOpen && project != null,
@@ -939,6 +1113,10 @@ class _StudioModeViewState extends State<StudioModeView> {
                   manifest: _controller.activeManifest,
                   tabs: drawerTabs,
                   activeTabId: _drawerCtrl.activeTabId,
+                  showChatTab: _controller.activeTab != 'chat',
+                  chatTabContent: _controller.activeTab != 'chat'
+                      ? _buildStudioChatPane(project)
+                      : null,
                   onSelectTab: (id) {
                     _drawerCtrl.selectTab(id);
                     if (mounted) setState(() {});

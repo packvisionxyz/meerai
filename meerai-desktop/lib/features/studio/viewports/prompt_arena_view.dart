@@ -14,21 +14,28 @@ class PromptArenaView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialResult,
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final ArenaRunResult? initialResult;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<PromptArenaView> createState() => _PromptArenaViewState();
 }
 
 class _PromptArenaViewState extends State<PromptArenaView> {
-  final TextEditingController _promptCtrl = TextEditingController(
-    text:
-        'id: triage\nsystem: "You are a concise assistant."\nuser: "Classify: {{ticket}}"\nvariables:\n  - name: ticket\n    required: true\n',
-  );
+  static const _defaultPrompt =
+      'id: triage\nsystem: "You are a concise assistant."\nuser: "Classify: {{ticket}}"\nvariables:\n  - name: ticket\n    required: true\n';
+  late final TextEditingController _promptCtrl;
   final TextEditingController _varCtrl = TextEditingController(
     text: 'User cannot reset password',
   );
@@ -36,6 +43,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
   ArenaRunResult? _result;
   String? _error;
   bool _running = false;
+  bool _syncing = false;
   String _sdkTarget = 'typescript';
   String? _sdkCode;
   List<ModelItem> _catalogModels = const [];
@@ -43,8 +51,28 @@ class _PromptArenaViewState extends State<PromptArenaView> {
   @override
   void initState() {
     super.initState();
+    _promptCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultPrompt,
+    );
+    _promptCtrl.addListener(_handlePromptChanged);
     _result = widget.initialResult;
     unawaited(_loadCatalog());
+  }
+
+  @override
+  void didUpdateWidget(covariant PromptArenaView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialContent;
+    if (next != null && next != _promptCtrl.text) {
+      _syncing = true;
+      _promptCtrl.text = next;
+      _syncing = false;
+    }
+  }
+
+  void _handlePromptChanged() {
+    if (_syncing) return;
+    widget.onContentChanged?.call(_promptCtrl.text);
   }
 
   Future<void> _loadCatalog() async {
@@ -59,6 +87,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
 
   @override
   void dispose() {
+    _promptCtrl.removeListener(_handlePromptChanged);
     _promptCtrl.dispose();
     _varCtrl.dispose();
     _budgetCtrl.dispose();
@@ -153,8 +182,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
               child: TextField(
                 controller: _budgetCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Max USD',
-                  isDense: true,
+                  hintText: 'Max USD',
                 ),
               ),
             ),
@@ -162,7 +190,6 @@ class _PromptArenaViewState extends State<PromptArenaView> {
             SizedBox(
               width: 130,
               child: Select<String>(
-                dense: true,
                 value: _sdkTarget,
                 options: const [
                   SelectOption(value: 'typescript', label: 'TypeScript'),
@@ -177,12 +204,14 @@ class _PromptArenaViewState extends State<PromptArenaView> {
             const SizedBox(width: 6),
             OutlinedButton(
               key: const Key('ai-arena-codegen-btn'),
+              style: AppButtonStyles.fieldOutlined(context),
               onPressed: widget.client == null ? null : () => unawaited(_previewSdk()),
               child: const Text('Export SDK'),
             ),
             const SizedBox(width: 6),
             FilledButton(
               key: const Key('ai-arena-run-btn'),
+              style: AppButtonStyles.fieldFilled(context),
               onPressed: widget.client == null || _running
                   ? null
                   : () => unawaited(_runArena()),
@@ -193,26 +222,28 @@ class _PromptArenaViewState extends State<PromptArenaView> {
         const SizedBox(height: 10),
         Row(
           children: [
-            Expanded(
-              flex: 2,
-              child: SizedBox(
-                height: 108,
-                child: TextField(
-                  controller: _promptCtrl,
-                  maxLines: null,
-                  expands: true,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                  decoration: const InputDecoration(
-                    labelText: '.prompt.yaml',
-                    border: OutlineInputBorder(),
+            if (widget.showRawEditor) ...[
+              Expanded(
+                flex: 2,
+                child: SizedBox(
+                  height: 108,
+                  child: TextField(
+                    controller: _promptCtrl,
+                    maxLines: null,
+                    expands: true,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    decoration: const InputDecoration(
+                      labelText: '.prompt.yaml',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
+              const SizedBox(width: 10),
+            ],
             Expanded(
               child: SizedBox(
-                height: 108,
+                height: widget.showRawEditor ? 108 : 56,
                 child: TextField(
                   controller: _varCtrl,
                   maxLines: null,
@@ -230,7 +261,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
           const SizedBox(height: 6),
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),
@@ -251,7 +282,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                   child: SingleChildScrollView(
                     child: SelectableText(
                       _sdkCode!,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                     ),
                   ),
                 )
@@ -259,7 +290,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
               ? Center(
                   child: Text(
                     'Run Arena to compare outputs, TTFT, tokens, cache reads, and USD cost.',
-                    style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
                   ),
                 )
               : Row(
@@ -280,7 +311,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                               Text(
                                 '${out.provider}/${out.model}',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 13.0,
                                   fontWeight: FontWeight.w600,
                                   color: colors.foregroundStrong,
                                 ),
@@ -289,7 +320,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                               Text(
                                 'TTFT ${out.ttftMs}ms • ${out.inputTokens}/${out.outputTokens} tok • \$${out.costUsd.toStringAsFixed(3)}',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -300,7 +331,7 @@ class _PromptArenaViewState extends State<PromptArenaView> {
                                     out.outputText,
                                     style: const TextStyle(
                                       fontFamily: 'monospace',
-                                      fontSize: 11.5,
+                                      fontSize: 12.5,
                                     ),
                                   ),
                                 ),

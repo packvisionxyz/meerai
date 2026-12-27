@@ -1,10 +1,18 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../bridge/rust_bridge.dart';
 import 'app_divider.dart';
+import 'app_terminal_view.dart';
+import 'confirm_dialog.dart';
 import 'drawer_tab_bar.dart';
 import 'drawer_tab_controller.dart';
 import 'drawer_terminal_pane.dart';
+
+typedef TerminalForegroundInspector = PtyForegroundProcess Function(
+  String tabId,
+);
 
 class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
   const TabbedDrawerShell({
@@ -31,6 +39,7 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
     this.terminalKeys,
     this.terminalFallbackBuilder,
     this.extraTerminalCheck,
+    this.inspectTerminalForeground,
   });
 
   final List<DrawerTabInstance<K>> tabs;
@@ -59,6 +68,7 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
   final Map<String, GlobalKey>? terminalKeys;
   final WidgetBuilder? terminalFallbackBuilder;
   final bool Function()? extraTerminalCheck;
+  final TerminalForegroundInspector? inspectTerminalForeground;
 
   @override
   State<TabbedDrawerShell<K>> createState() => _TabbedDrawerShellState<K>();
@@ -67,6 +77,60 @@ class TabbedDrawerShell<K extends Enum> extends StatefulWidget {
 class _TabbedDrawerShellState<K extends Enum>
     extends State<TabbedDrawerShell<K>> {
   final TerminalTabMountTracker _terminalTracker = TerminalTabMountTracker();
+  final Set<String> _confirmingCloseIds = <String>{};
+
+  PtyForegroundProcess _inspectTerminalForeground(String tabId) {
+    final override = widget.inspectTerminalForeground;
+    if (override != null) {
+      return override(tabId);
+    }
+    if (!_terminalTracker.isMounted(tabId)) {
+      return PtyForegroundProcess.idle;
+    }
+    final state = _terminalTracker
+        .keyFor(tabId, externalKeys: widget.terminalKeys)
+        .currentState;
+    if (state is AppTerminalViewState) {
+      return state.checkForegroundProcess();
+    }
+    return PtyForegroundProcess.idle;
+  }
+
+  Future<void> _handleCloseTab(String tabId) async {
+    if (!_confirmingCloseIds.add(tabId)) return;
+    try {
+      DrawerTabInstance<K>? tab;
+      for (final item in widget.tabs) {
+        if (item.id == tabId) {
+          tab = item;
+          break;
+        }
+      }
+      if (tab != null && tab.kind == widget.terminalKind) {
+        final fg = _inspectTerminalForeground(tabId);
+        if (fg.running && mounted) {
+          final cmd = fg.command?.trim();
+          final message = (cmd != null && cmd.isNotEmpty)
+              ? '"$cmd" is still running in "${tab.title}". Terminate it and close this terminal?'
+              : 'A foreground process is still running in "${tab.title}". Terminate it and close this terminal?';
+          final confirmed = await showConfirmDialog(
+            context,
+            title: 'Close terminal?',
+            message: message,
+            confirmLabel: 'Terminate & Close',
+            confirmKey: const Key('confirm-close-terminal-button'),
+            destructive: true,
+          );
+          if (!confirmed || !mounted) return;
+        }
+      }
+      if (widget.tabs.any((item) => item.id == tabId)) {
+        widget.onCloseTab(tabId);
+      }
+    } finally {
+      _confirmingCloseIds.remove(tabId);
+    }
+  }
 
   DrawerTabInstance<K>? get _activeTab {
     final activeId = widget.activeTabId;
@@ -142,7 +206,7 @@ class _TabbedDrawerShellState<K extends Enum>
             ],
             activeTabId: active?.id,
             onSelectTab: widget.onSelectTab,
-            onCloseTab: widget.onCloseTab,
+            onCloseTab: (id) => unawaited(_handleCloseTab(id)),
             onNewTab: widget.onNewLauncherTab,
             newTabButtonKey: widget.newTabButtonKey,
             quickActions: widget.quickActions,

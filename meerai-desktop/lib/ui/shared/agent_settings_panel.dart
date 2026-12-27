@@ -402,7 +402,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                                   child: TextField(
                                     controller: _ctxCtrl,
                                     onChanged: (_) => setState(() {}),
-                                    style: AppTypography.monoStyle(12.5),
+                                    style: AppTypography.monoStyle(13.5),
                                     decoration: const InputDecoration(
                                       hintText: 'Model default',
                                     ),
@@ -414,7 +414,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                                       'Recent turns kept verbatim in context.',
                                   child: TextField(
                                     controller: _verbatimCtrl,
-                                    style: AppTypography.monoStyle(12.5),
+                                    style: AppTypography.monoStyle(13.5),
                                     decoration: const InputDecoration(
                                       hintText: '4',
                                     ),
@@ -425,7 +425,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                                   helperText: 'Maximum stored sessions to keep.',
                                   child: TextField(
                                     controller: _keepCtrl,
-                                    style: AppTypography.monoStyle(12.5),
+                                    style: AppTypography.monoStyle(13.5),
                                     decoration: const InputDecoration(
                                       hintText: 'Unlimited',
                                     ),
@@ -437,7 +437,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                                       'Prune older inactive sessions automatically.',
                                   child: TextField(
                                     controller: _pruneCtrl,
-                                    style: AppTypography.monoStyle(12.5),
+                                    style: AppTypography.monoStyle(13.5),
                                     decoration: const InputDecoration(
                                       hintText: '30',
                                     ),
@@ -499,7 +499,7 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                                   child: Text(
                                     rule,
                                     style: AppTypography.monoStyle(
-                                      12.5,
+                                      13.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),

@@ -12,32 +12,61 @@ class AgentFlowView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialValidation,
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final A2aValidationInfo? initialValidation;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<AgentFlowView> createState() => _AgentFlowViewState();
 }
 
 class _AgentFlowViewState extends State<AgentFlowView> {
-  final TextEditingController _cardCtrl = TextEditingController(
-    text:
-        '{"name":"Studio Helper","url":"https://example.com/a2a","version":"1.0.0","skills":[{"id":"search","name":"Search"}]}',
-  );
+  static const _defaultCard =
+      '{"name":"Studio Helper","url":"https://example.com/a2a","version":"1.0.0","skills":[{"id":"search","name":"Search"}]}';
+  late final TextEditingController _cardCtrl;
   A2aValidationInfo? _validation;
   String? _error;
+  bool _syncing = false;
 
   @override
   void initState() {
     super.initState();
+    _cardCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultCard,
+    );
+    _cardCtrl.addListener(_handleCardChanged);
     _validation = widget.initialValidation;
   }
 
   @override
+  void didUpdateWidget(covariant AgentFlowView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialContent;
+    if (next != null && next != _cardCtrl.text) {
+      _syncing = true;
+      _cardCtrl.text = next;
+      _syncing = false;
+    }
+  }
+
+  void _handleCardChanged() {
+    if (_syncing) return;
+    widget.onContentChanged?.call(_cardCtrl.text);
+  }
+
+  @override
   void dispose() {
+    _cardCtrl.removeListener(_handleCardChanged);
     _cardCtrl.dispose();
     super.dispose();
   }
@@ -88,76 +117,77 @@ class _AgentFlowViewState extends State<AgentFlowView> {
         ),
         const SizedBox(height: 10),
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _cardCtrl,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                  decoration: const InputDecoration(
-                    labelText: '.agent-card.json',
-                    border: OutlineInputBorder(),
+          child: () {
+            final validationCard = Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.card,
+                border: Border.all(color: colors.hairline),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (_error != null)
+                    Text(
+                      _error!,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: colors.destructive,
+                      ),
+                    ),
+                  if (v != null) ...[
+                    StatusBadge(label: v.valid ? 'Valid A2A Card' : 'Invalid'),
+                    const SizedBox(height: 8),
+                    for (final err in v.errors)
+                      Text(
+                        'Error: $err',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colors.destructive,
+                        ),
+                      ),
+                    for (final warn in v.warnings)
+                      Text(
+                        'Warning: $warn',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                  ] else
+                    Text(
+                      'Validate A2A Agent Card schema, URLs, and skills.',
+                      style: TextStyle(
+                        fontSize: 13.0,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                ],
+              ),
+            );
+            if (!widget.showRawEditor) return validationCard;
+            return Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: _cardCtrl,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 13.0),
+                    decoration: const InputDecoration(
+                      labelText: '.agent-card.json',
+                      border: OutlineInputBorder(),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    border: Border.all(color: colors.hairline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (_error != null)
-                        Text(
-                          _error!,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: colors.destructive,
-                          ),
-                        ),
-                      if (v != null) ...[
-                        StatusBadge(label: v.valid ? 'Valid A2A Card' : 'Invalid'),
-                        const SizedBox(height: 8),
-                        for (final err in v.errors)
-                          Text(
-                            'Error: $err',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: colors.destructive,
-                            ),
-                          ),
-                        for (final warn in v.warnings)
-                          Text(
-                            'Warning: $warn',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: colors.mutedForeground,
-                            ),
-                          ),
-                      ] else
-                        Text(
-                          'Validate A2A Agent Card schema, URLs, and skills.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
+                const SizedBox(width: 12),
+                Expanded(flex: 2, child: validationCard),
+              ],
+            );
+          }(),
         ),
       ],
     );

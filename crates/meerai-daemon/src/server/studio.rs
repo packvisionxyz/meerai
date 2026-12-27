@@ -34,7 +34,7 @@ use meerai_protocol::studio::{
     StudioConstitutionResponse, StudioCrDiffResponse, StudioCrLogEntryDto, StudioCrSubtaskDto,
     StudioCustomRoleRequest, StudioCustomToolDto, StudioCustomToolsResponse,
     StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse, StudioFileEntryDto,
-    StudioFileReadResponse, StudioGitChangesResponse, StudioGitCommitRequest,
+    StudioFileReadResponse, StudioFileWriteRequest, StudioGitChangesResponse, StudioGitCommitRequest,
     StudioGitCommitResponse, StudioGitDefaultsResponse, StudioGitStageRequest, StudioGraphResponse,
     StudioIndexSummaryDto, StudioJobDto, StudioJobsResponse, StudioManifestResponse,
     StudioMcpAuthStatusDto, StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest,
@@ -729,6 +729,7 @@ async fn dispatch_get(
                             project_id: file.project_id,
                             rel_path: file.rel_path,
                             content: file.content,
+                            sha256: file.sha256,
                             truncated: file.truncated,
                             size_bytes: file.size_bytes,
                         },
@@ -3902,6 +3903,32 @@ async fn dispatch_put(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files/write") {
+        let body: StudioFileWriteRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount.engine.write_project_text_file(
+            id,
+            &body.rel_path,
+            &body.content,
+            body.base_sha256.as_deref(),
+            body.create_if_missing,
+        ) {
+            Ok(file) => json_response(
+                StatusCode::OK,
+                &StudioFileReadResponse {
+                    project_id: file.project_id,
+                    rel_path: file.rel_path,
+                    content: file.content,
+                    sha256: file.sha256,
+                    truncated: file.truncated,
+                    size_bytes: file.size_bytes,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, asset_id)) = extract_project_pair(path, "/assets/", "/document") {
         let body: UpdateStudioDocumentRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -5609,6 +5636,66 @@ mod tests {
             .await
             .unwrap();
         assert!(!const_file.content.is_empty());
+        assert!(const_file.sha256.is_some());
+
+        let created_res = client
+            .put(format!("{base}/api/studio/projects/{}/files/write", project.id))
+            .header("Origin", &origin)
+            .json(&StudioFileWriteRequest {
+                rel_path: "assets/design/palette.tokens.json".to_string(),
+                content: r##"{"color":{"bg":{"$type":"color","$value":"#111114"}}}"##.to_string(),
+                base_sha256: None,
+                create_if_missing: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created_res.status(), StatusCode::OK);
+        let created_file: StudioFileReadResponse = created_res.json().await.unwrap();
+        assert_eq!(created_file.rel_path, "assets/design/palette.tokens.json");
+        assert!(created_file.sha256.is_some());
+
+        let updated_res = client
+            .put(format!("{base}/api/studio/projects/{}/files/write", project.id))
+            .header("Origin", &origin)
+            .json(&StudioFileWriteRequest {
+                rel_path: "assets/design/palette.tokens.json".to_string(),
+                content: r##"{"color":{"bg":{"$type":"color","$value":"#060608"}}}"##.to_string(),
+                base_sha256: created_file.sha256.clone(),
+                create_if_missing: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(updated_res.status(), StatusCode::OK);
+
+        let conflict_res = client
+            .put(format!("{base}/api/studio/projects/{}/files/write", project.id))
+            .header("Origin", &origin)
+            .json(&StudioFileWriteRequest {
+                rel_path: "assets/design/palette.tokens.json".to_string(),
+                content: "{}".to_string(),
+                base_sha256: created_file.sha256,
+                create_if_missing: false,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(conflict_res.status(), StatusCode::CONFLICT);
+
+        let forbidden_res = client
+            .put(format!("{base}/api/studio/projects/{}/files/write", project.id))
+            .header("Origin", &origin)
+            .json(&StudioFileWriteRequest {
+                rel_path: ".env".to_string(),
+                content: "SECRET=1".to_string(),
+                base_sha256: None,
+                create_if_missing: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forbidden_res.status(), StatusCode::FORBIDDEN);
 
         let update_worker = client
             .put(format!(

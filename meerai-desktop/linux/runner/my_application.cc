@@ -9,6 +9,7 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   FlMethodChannel* file_drop_channel;
   FlMethodChannel* file_ops_channel;
+  FlMethodChannel* notifications_channel;
   gint64 file_clipboard_seq;
   gboolean file_drag_active;
   gint last_drag_x;
@@ -270,6 +271,80 @@ static void handle_file_ops_method_call(FlMethodChannel* channel,
   fl_method_call_respond_not_implemented(method_call, nullptr);
 }
 
+static void on_open_notification_action(GSimpleAction* action,
+                                        GVariant* parameter,
+                                        gpointer user_data) {
+  (void)action;
+  MyApplication* self = MY_APPLICATION(user_data);
+  GList* windows = gtk_application_get_windows(GTK_APPLICATION(self));
+  if (windows != nullptr) {
+    GtkWindow* existing = GTK_WINDOW(windows->data);
+    gtk_widget_show(GTK_WIDGET(existing));
+    gtk_window_deiconify(existing);
+    gtk_window_present(existing);
+  }
+  const gchar* id =
+      (parameter != nullptr && g_variant_is_of_type(parameter, G_VARIANT_TYPE_STRING))
+          ? g_variant_get_string(parameter, nullptr)
+          : "";
+  if (self->notifications_channel != nullptr) {
+    g_autoptr(FlValue) payload = fl_value_new_string(id);
+    fl_method_channel_invoke_method(self->notifications_channel,
+                                    "notificationClicked", payload, nullptr,
+                                    nullptr, nullptr);
+  }
+}
+
+static void handle_notifications_method_call(FlMethodChannel* channel,
+                                             FlMethodCall* method_call,
+                                             gpointer user_data) {
+  (void)channel;
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  if (g_strcmp0(method, "show") != 0) {
+    fl_method_call_respond_not_implemented(method_call, nullptr);
+    return;
+  }
+  FlValue* args = fl_method_call_get_args(method_call);
+  const gchar* title = "";
+  const gchar* body = "";
+  const gchar* id = "meerai-notification";
+  if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+    FlValue* title_val = fl_value_lookup_string(args, "title");
+    if (title_val != nullptr &&
+        fl_value_get_type(title_val) == FL_VALUE_TYPE_STRING) {
+      title = fl_value_get_string(title_val);
+    }
+    FlValue* body_val = fl_value_lookup_string(args, "body");
+    if (body_val != nullptr &&
+        fl_value_get_type(body_val) == FL_VALUE_TYPE_STRING) {
+      body = fl_value_get_string(body_val);
+    }
+    FlValue* id_val = fl_value_lookup_string(args, "id");
+    if (id_val != nullptr &&
+        fl_value_get_type(id_val) == FL_VALUE_TYPE_STRING) {
+      const gchar* raw_id = fl_value_get_string(id_val);
+      if (raw_id != nullptr && raw_id[0] != '\0') {
+        id = raw_id;
+      }
+    }
+  }
+  if (title == nullptr || title[0] == '\0') {
+    g_autoptr(FlValue) res = fl_value_new_bool(FALSE);
+    fl_method_call_respond_success(method_call, res, nullptr);
+    return;
+  }
+  g_autoptr(GNotification) notification = g_notification_new(title);
+  if (body != nullptr && body[0] != '\0') {
+    g_notification_set_body(notification, body);
+  }
+  g_notification_set_default_action_and_target(
+      notification, "app.open-notification", "s", id);
+  g_application_send_notification(G_APPLICATION(self), id, notification);
+  g_autoptr(FlValue) res = fl_value_new_bool(TRUE);
+  fl_method_call_respond_success(method_call, res, nullptr);
+}
+
 static gboolean on_drag_motion(GtkWidget* widget, GdkDragContext* context,
                                gint x, gint y, guint time, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
@@ -403,16 +478,22 @@ static void my_application_activate(GApplication* application) {
   g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
   g_clear_object(&self->file_ops_channel);
   g_clear_object(&self->file_drop_channel);
+  g_clear_object(&self->notifications_channel);
   self->file_drop_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(engine), "meerai/file_drop",
       FL_METHOD_CODEC(codec));
-  g_clear_object(&self->file_ops_channel);
   self->file_ops_channel = fl_method_channel_new(
       fl_engine_get_binary_messenger(engine), "meerai/file_ops",
       FL_METHOD_CODEC(codec));
   self->file_clipboard_seq = 0;
   fl_method_channel_set_method_call_handler(
       self->file_ops_channel, handle_file_ops_method_call, self, nullptr);
+  self->notifications_channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(engine), "meerai/notifications",
+      FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(
+      self->notifications_channel, handle_notifications_method_call, self,
+      nullptr);
   self->file_drag_active = FALSE;
 
   static const GtkTargetEntry drop_targets[] = {
@@ -452,9 +533,12 @@ static gboolean my_application_local_command_line(GApplication* application,
 
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
-  // MyApplication* self = MY_APPLICATION(object);
-
-  // Perform any actions required at application startup.
+  MyApplication* self = MY_APPLICATION(application);
+  g_autoptr(GSimpleAction) open_action =
+      g_simple_action_new("open-notification", G_VARIANT_TYPE_STRING);
+  g_signal_connect(open_action, "activate",
+                   G_CALLBACK(on_open_notification_action), self);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(open_action));
 
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
 }
@@ -471,6 +555,7 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  g_clear_object(&self->notifications_channel);
   g_clear_object(&self->file_ops_channel);
   g_clear_object(&self->file_drop_channel);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);

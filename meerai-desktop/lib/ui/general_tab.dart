@@ -245,7 +245,7 @@ class _GeneralTabState extends State<GeneralTab> {
                   controller: _portController,
                   focusNode: _portFocus,
                   style: AppTypography.monoStyle(
-                    12.5,
+                    13.5,
                     color: colors.foreground,
                   ),
                   decoration: const InputDecoration(hintText: '28860'),
@@ -330,7 +330,7 @@ class _GeneralTabState extends State<GeneralTab> {
       controller: _workspaceController,
       focusNode: _workspaceFocus,
       style: AppTypography.monoStyle(
-        12.5,
+        13.5,
         color: colors.foreground,
       ),
       decoration: InputDecoration(

@@ -159,7 +159,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         const SizedBox(height: 10),
         Expanded(
@@ -172,7 +172,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                   decoration: const InputDecoration(
                     labelText: '.screen.json',
                     border: OutlineInputBorder(),
@@ -193,7 +193,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                       ? Text(
                           'Compute layout to check safe areas, overflow warnings, and threejs_canvas_ui output.',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             color: colors.mutedForeground,
                           ),
                         )
@@ -202,7 +202,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                             Text(
                               'Safe area: ${layout.safeWidth.round()}x${layout.safeHeight.round()} (${layout.warnings.length} warnings)',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                                 color: colors.foregroundStrong,
                               ),
@@ -211,7 +211,7 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                               Text(
                                 'Warning: $w',
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12.0,
                                   color: colors.destructive,
                                 ),
                               ),
@@ -219,14 +219,14 @@ class _ScreenDesignerViewState extends State<ScreenDesignerView> {
                             for (final widgetRect in layout.widgets)
                               Text(
                                 '${widgetRect.id}: "${widgetRect.label}" @ (${widgetRect.x.round()}, ${widgetRect.y.round()}) ${widgetRect.overflows ? "[OVERFLOW]" : ""}',
-                                style: const TextStyle(fontSize: 11),
+                                style: const TextStyle(fontSize: 12.0),
                               ),
                             const SizedBox(height: 8),
                             SelectableText(
                               layout.threejsCanvasUiCode,
                               style: const TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                               ),
                             ),
                           ],

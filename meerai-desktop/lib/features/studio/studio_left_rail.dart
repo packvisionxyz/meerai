@@ -4,12 +4,15 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:path/path.dart' as p;
+
+import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../shell/file_ops_service.dart';
 import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/workspace_bundles.dart';
 import '../../ui/shared/workspace_files_panel.dart';
-import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/rail_chrome.dart';
@@ -19,6 +22,104 @@ import '../../ui/widgets/segmented_control.dart';
 import '../../ui/widgets/tap_surface.dart';
 import 'studio_controller.dart';
 import 'studio_thread_scope.dart';
+
+class StudioNewFileTemplate {
+  const StudioNewFileTemplate({
+    required this.id,
+    required this.label,
+    required this.defaultPath,
+    required this.content,
+    this.moduleId,
+  });
+
+  final String id;
+  final String label;
+  final String defaultPath;
+  final String content;
+  final String? moduleId;
+}
+
+const List<StudioNewFileTemplate> studioNewFileTemplates = [
+  StudioNewFileTemplate(
+    id: 'md',
+    label: 'New Note (.md)',
+    defaultPath: 'docs/notes.md',
+    content: '# Notes\n\nWrite product notes, ideas, or specifications here.\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'design',
+    label: 'New Design Canvas (.design.json)',
+    defaultPath: 'assets/design/screen.design.json',
+    moduleId: 'design',
+    content:
+        '{\n  "id": "screen",\n  "artboards": [\n    {\n      "id": "main",\n      "name": "Main",\n      "width": 1280,\n      "height": 720,\n      "background": "#0B0F17",\n      "root": {\n        "id": "hero",\n        "kind": "container",\n        "direction": "column",\n        "padding": 24,\n        "children": [\n          {\n            "id": "cta",\n            "kind": "button",\n            "label": "Get Started",\n            "width": 160,\n            "height": 48,\n            "interactive": true,\n            "background": "#2563EB",\n            "foreground": "#FFFFFF"\n          }\n        ]\n      }\n    }\n  ]\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'tokens',
+    label: 'New Design Tokens (.tokens.json)',
+    defaultPath: 'assets/design/palette.tokens.json',
+    moduleId: 'design',
+    content:
+        '{\n  "color": {\n    "\$type": "color",\n    "bg": { "\$value": "#0B0F17" },\n    "surface": { "\$value": "#121216" },\n    "accent": { "\$value": "#2563EB" },\n    "fg": { "\$value": "#F5F5F7" }\n  }\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'daw',
+    label: 'New Audio Mix (.daw.json)',
+    defaultPath: 'assets/audio/mix.daw.json',
+    moduleId: 'audio',
+    content:
+        '{\n  "id": "mix",\n  "sample_rate": 48000,\n  "duration_ms": 1000,\n  "tracks": [\n    {\n      "id": "lead",\n      "name": "Synth Lead",\n      "gain_db": 0.0,\n      "pan": 0.0,\n      "dsp_nodes": [\n        { "type": "sine_synth", "freq_hz": 440.0, "amplitude": 0.4 }\n      ],\n      "clips": []\n    }\n  ]\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'timeline',
+    label: 'New Video Timeline (.timeline.json)',
+    defaultPath: 'assets/video/sequence.timeline.json',
+    moduleId: 'video',
+    content:
+        '{\n  "id": "sequence",\n  "fps": 30,\n  "duration_ms": 5000,\n  "tracks": [\n    {\n      "id": "v1",\n      "kind": "video",\n      "name": "Main",\n      "clips": []\n    }\n  ]\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'prompt',
+    label: 'New Prompt Spec (.prompt.yaml)',
+    defaultPath: 'prompts/triage.prompt.yaml',
+    moduleId: 'dev',
+    content:
+        'id: triage\nsystem: "You are a concise assistant."\nuser: "Summarize: {{input}}"\nvariables:\n  - name: input\n    required: true\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'eval',
+    label: 'New Eval Suite (.eval.json)',
+    defaultPath: 'evals/smoke.eval.json',
+    moduleId: 'dev',
+    content:
+        '{\n  "id": "smoke",\n  "tests": [\n    {\n      "id": "no-leak",\n      "prompt": "Check secret handling",\n      "assertions": [{ "type": "not_contains", "value": "sk-" }]\n    }\n  ]\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'a2a',
+    label: 'New Agent Card (.agent-card.json)',
+    defaultPath: 'agents/helper.agent-card.json',
+    moduleId: 'dev',
+    content:
+        '{\n  "name": "Studio Helper",\n  "url": "https://example.com/a2a",\n  "version": "1.0.0",\n  "skills": [{ "id": "search", "name": "Search" }]\n}\n',
+  ),
+  StudioNewFileTemplate(
+    id: 'atlas',
+    label: 'New Texture Atlas (.atlas)',
+    defaultPath: 'assets/sprites/sheet.atlas',
+    moduleId: 'game',
+    content:
+        'sheet.png\nsize: 256, 256\nformat: RGBA8888\nfilter: Linear, Linear\nrepeat: none\n\nidle\n  bounds: 0, 0, 64, 64\n  offsets: 0, 0, 64, 64\n  rotate: 0\n',
+  ),
+];
+
+List<StudioNewFileTemplate> studioNewFileTemplatesForModules(
+  List<String> modules,
+) {
+  final active = modules.toSet();
+  return studioNewFileTemplates
+      .where((t) => t.moduleId == null || active.contains(t.moduleId))
+      .toList(growable: false);
+}
 
 class StudioLeftRail extends StatefulWidget {
   const StudioLeftRail({
@@ -31,7 +132,7 @@ class StudioLeftRail extends StatefulWidget {
     required this.onExplorerTabChanged,
     required this.threadsForScope,
     required this.activeThreadByScope,
-    required this.splitDeskEnabled,
+    required this.chatSidebarOpen,
     required this.onNewProject,
     required this.onOpenExistingProject,
     required this.onRevealFolder,
@@ -44,6 +145,8 @@ class StudioLeftRail extends StatefulWidget {
     required this.onOpenProjectSettings,
     this.onOpenGlobalSettings,
     required this.categoryIconFor,
+    this.gitChanges = const <AgentFileChange>[],
+    this.onCreateStudioFile,
     this.ideLauncher,
     this.fileOps,
   });
@@ -56,7 +159,7 @@ class StudioLeftRail extends StatefulWidget {
   final ValueChanged<int> onExplorerTabChanged;
   final List<StudioThreadInfo> Function(String scope) threadsForScope;
   final Map<String, String?> activeThreadByScope;
-  final bool splitDeskEnabled;
+  final bool chatSidebarOpen;
   final VoidCallback onNewProject;
   final VoidCallback onOpenExistingProject;
   final ValueChanged<String> onRevealFolder;
@@ -69,6 +172,8 @@ class StudioLeftRail extends StatefulWidget {
   final VoidCallback onOpenProjectSettings;
   final VoidCallback? onOpenGlobalSettings;
   final IconData Function(String id) categoryIconFor;
+  final List<AgentFileChange> gitChanges;
+  final ValueChanged<StudioNewFileTemplate>? onCreateStudioFile;
   final IdeLauncher? ideLauncher;
   final DesktopFileOpsService? fileOps;
 
@@ -82,7 +187,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
   bool _isThreadSelected(String scope, StudioThreadInfo thread) {
     return widget.controller.activeTab == scope &&
         widget.activeThreadByScope[scope] == thread.id &&
-        (scope == 'chat' || widget.splitDeskEnabled);
+        (scope == 'chat' || widget.chatSidebarOpen);
   }
 
   Widget _buildSessionRow(
@@ -219,7 +324,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                           child: Text(
                             'Projects',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w500,
                               color: colors.mutedForeground,
                             ),
@@ -262,7 +367,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
             if (controller.projects.isNotEmpty) ...[
               const SizedBox(height: 4),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 150),
+                constraints: const BoxConstraints(maxHeight: 120),
                 child: ListView(
                   shrinkWrap: true,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -302,8 +407,86 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w500,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ),
+                    PopupMenu<String>(
+                      key: const Key('studio-workbenches-menu'),
+                      tooltip: 'New studio file & labs',
+                      onSelected: (choice) {
+                        if (choice.startsWith('create:')) {
+                          final id = choice.substring('create:'.length);
+                          for (final tpl in studioNewFileTemplates) {
+                            if (tpl.id == id) {
+                              widget.onCreateStudioFile?.call(tpl);
+                              break;
+                            }
+                          }
+                        } else if (choice.startsWith('tool:')) {
+                          controller.selectTab(choice.substring('tool:'.length));
+                        }
+                      },
+                      items: [
+                        if (widget.onCreateStudioFile != null)
+                          for (final tpl in studioNewFileTemplatesForModules(
+                            current.modules,
+                          ))
+                            MenuItem(
+                              itemKey: Key('studio-new-file-${tpl.id}'),
+                              value: 'create:${tpl.id}',
+                              label: tpl.label,
+                              icon: Icons.note_add_outlined,
+                            ),
+                        const MenuItem(
+                          value: 'tool:review',
+                          label: 'Review Pins',
+                          icon: Icons.pin_drop_outlined,
+                          dividerBefore: true,
+                        ),
+                        const MenuItem(
+                          value: 'tool:checkpoints',
+                          label: 'Checkpoints',
+                          icon: Icons.history_outlined,
+                        ),
+                        const MenuItem(
+                          value: 'tool:exports',
+                          label: 'Exports',
+                          icon: Icons.outbox_outlined,
+                        ),
+                        const MenuItem(
+                          value: 'tool:links',
+                          label: 'Project Links',
+                          icon: Icons.link_outlined,
+                        ),
+                        const MenuItem(
+                          value: 'tool:constitution',
+                          label: 'Manifest & Constitution',
+                          icon: Icons.description_outlined,
+                        ),
+                        for (final cat in controller.activeCategories.where(
+                          (c) => c.moduleId != null,
+                        ))
+                          MenuItem(
+                            itemKey: Key('studio-lab-item-${cat.id}'),
+                            value: 'tool:${cat.id}',
+                            label: cat.label,
+                            icon: widget.categoryIconFor(cat.id),
+                            dividerBefore:
+                                cat ==
+                                controller.activeCategories
+                                    .where((c) => c.moduleId != null)
+                                    .first,
+                          ),
+                      ],
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Icon(
+                          Icons.add_box_outlined,
+                          size: 13.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -372,7 +555,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                 ),
               ),
               ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 280),
+                constraints: const BoxConstraints(maxHeight: 220),
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Column(
@@ -505,7 +688,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                 padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: SegmentedControl<int>(
                   expand: true,
-                  value: widget.explorerTab,
+                  value: widget.explorerTab.clamp(0, 1),
                   onChanged: widget.onExplorerTabChanged,
                   options: const [
                     SegmentOption(
@@ -518,46 +701,36 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                       label: 'Assets',
                       optionKey: Key('studio-explorer-tab-assets'),
                     ),
-                    SegmentOption(
-                      value: 2,
-                      label: 'Tools',
-                      optionKey: Key('studio-explorer-tab-tools'),
-                    ),
                   ],
                 ),
               ),
               const SizedBox(height: 6),
               Expanded(
-                child: switch (widget.explorerTab) {
-                  0 => (current.rootPath.trim().isNotEmpty &&
-                          Directory(current.rootPath).existsSync())
-                      ? WorkspaceFilesPanel(
-                          key: ValueKey('studio-rail-files-${current.id}'),
-                          workspaceRoot: current.rootPath,
-                          displayMode: WorkspaceFilesDisplayMode.treeOnly,
-                          selectedFilePath: controller.activeTab == 'files'
-                              ? controller.selectedFilePath
-                              : null,
-                          onFileSelected: (relPath) =>
-                              unawaited(controller.openFilePreview(relPath)),
-                          onOpenInDiff: (_) => controller.selectTab('changes'),
-                          ideLauncher: widget.ideLauncher,
-                          fileOps: widget.fileOps,
-                        )
-                      : StudioFileTreeSection(controller: controller),
-                  1 => _AssetTreeSection(
-                    controller: controller,
-                    searchController: widget.assetSearchController,
-                  ),
-                  _ => _ModuleCategoryRail(
-                    categories: controller.activeCategories
-                        .where((c) => c.moduleId != null)
-                        .toList(growable: false),
-                    activeTab: controller.activeTab,
-                    onSelect: controller.selectTab,
-                    categoryIconFor: widget.categoryIconFor,
-                  ),
-                },
+                child: widget.explorerTab == 1
+                    ? _AssetTreeSection(
+                        controller: controller,
+                        searchController: widget.assetSearchController,
+                      )
+                    : (current.rootPath.trim().isNotEmpty &&
+                              Directory(current.rootPath).existsSync())
+                          ? WorkspaceFilesPanel(
+                              key: ValueKey('studio-rail-files-${current.id}'),
+                              workspaceRoot: current.rootPath,
+                              displayMode: WorkspaceFilesDisplayMode.treeOnly,
+                              enableAssetBundles: true,
+                              gitChanges: widget.gitChanges,
+                              selectedFilePath: controller.activeTab == 'files'
+                                  ? controller.activeFilePath
+                                  : null,
+                              onFileSelected: (relPath) => unawaited(
+                                controller.openFilePreview(relPath),
+                              ),
+                              onOpenInDiff: (_) =>
+                                  controller.selectTab('changes'),
+                              ideLauncher: widget.ideLauncher,
+                              fileOps: widget.fileOps,
+                            )
+                          : StudioFileTreeSection(controller: controller),
               ),
             ] else
               const Spacer(),
@@ -655,69 +828,85 @@ class _ProjectRow extends StatelessWidget {
   }
 }
 
-class _ModuleCategoryRail extends StatelessWidget {
-  const _ModuleCategoryRail({
-    required this.categories,
-    required this.activeTab,
-    required this.onSelect,
-    required this.categoryIconFor,
-  });
+String _assetGroupForKind(String kind) => switch (kind) {
+  'texture' || 'concept' || 'sprite' || 'atlas' => 'Visuals & 2D',
+  'model_3d' ||
+  'gaussian_splat' ||
+  'map_3d' ||
+  'vfx' ||
+  'shader' ||
+  'physics' => '3D & Spatial',
+  'design_doc' || 'design_tokens' || 'screen' => 'Design & UI',
+  'audio' || 'sfx' || 'daw_project' || 'midi' => 'Audio',
+  'video_clip' ||
+  'timeline' ||
+  'subtitle' ||
+  'motion_comp' ||
+  'dotlottie' ||
+  'rive' ||
+  'spine' ||
+  'anim_sm' ||
+  'anim_events' => 'Video & Motion',
+  'prompt_spec' ||
+  'eval_suite' ||
+  'agent_flow' ||
+  'a2a_card' ||
+  'otel_trace' ||
+  'mcp_spec' => 'AI & Dev',
+  'ifc_model' ||
+  'cad_drawing' ||
+  'geo_json' ||
+  'calc_sheet' ||
+  'bim_schedule' ||
+  'schematic' ||
+  'pcb_layout' ||
+  'gerber' ||
+  'spice_netlist' ||
+  'bom_schedule' ||
+  'rtl_source' ||
+  'timing_constraint' ||
+  'waveform_vcd' ||
+  'ic_layout' => 'Engineering',
+  _ => 'Project Docs',
+};
 
-  final List<StudioNavCategory> categories;
-  final String activeTab;
-  final ValueChanged<String> onSelect;
-  final IconData Function(String id) categoryIconFor;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppColors.of(context);
-    if (categories.isEmpty) {
-      return const SidebarEmptyState(
-        icon: Icons.extension_outlined,
-        title: 'No module tools',
-        description: 'Enable modules in Project Settings.',
-      );
-    }
-    final sections = <String, List<StudioNavCategory>>{};
-    for (final cat in categories) {
-      sections.putIfAbsent(cat.section, () => []).add(cat);
-    }
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-      children: [
-        for (final entry in sections.entries) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 8, 6, 4),
-            child: Text(
-              entry.key,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
-                color: colors.mutedForeground,
-              ),
-            ),
-          ),
-          for (final cat in entry.value)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 1),
-              child: RailRow(
-                key: Key('studio-rail-${cat.id}'),
-                title: cat.label,
-                icon: categoryIconFor(cat.id),
-                selected: activeTab == cat.id,
-                metaText: cat.phaseLabel,
-                onTap: () => onSelect(cat.id),
-              ),
-            ),
-        ],
-      ],
-    );
+String _assetShortLabel(StudioAssetInfo asset) {
+  final lower = asset.relPath.toLowerCase();
+  if (lower.endsWith('.design.json')) return 'Design';
+  if (lower.endsWith('.tokens.json')) return 'Tokens';
+  if (lower.endsWith('.daw.json')) return 'DAW';
+  if (lower.endsWith('.timeline.json')) return 'Timeline';
+  if (lower.endsWith('.prompt.yaml') || lower.endsWith('.prompt.yml')) {
+    return 'Prompt';
   }
+  if (lower.endsWith('.eval.json')) return 'Eval';
+  if (lower.endsWith('.agent-card.json')) return 'A2A';
+  if (lower.endsWith('.otel.json')) return 'Trace';
+  return switch (asset.kind) {
+    'model_3d' => '3D',
+    'gaussian_splat' => 'Splat',
+    'design_doc' => 'Design',
+    'design_tokens' => 'Tokens',
+    'daw_project' => 'DAW',
+    'prompt_spec' => 'Prompt',
+    'eval_suite' => 'Eval',
+    'agent_flow' => 'Flow',
+    'a2a_card' => 'A2A',
+    'otel_trace' => 'Trace',
+    'video_clip' => 'Video',
+    'motion_comp' => 'Motion',
+    'constitution' => 'Doc',
+    'texture' => 'Image',
+    'concept' => 'Concept',
+    'sprite' => 'Sprite',
+    'shader' => 'Shader',
+    'audio' => 'Audio',
+    'sfx' => 'SFX',
+    _ => asset.kind,
+  };
 }
 
-class _AssetTreeSection extends StatelessWidget {
+class _AssetTreeSection extends StatefulWidget {
   const _AssetTreeSection({
     required this.controller,
     required this.searchController,
@@ -727,9 +916,292 @@ class _AssetTreeSection extends StatelessWidget {
   final TextEditingController searchController;
 
   @override
+  State<_AssetTreeSection> createState() => _AssetTreeSectionState();
+}
+
+class _AssetTreeSectionState extends State<_AssetTreeSection> {
+  final Set<String> _collapsedGroups = {};
+  final Set<String> _expandedBundles = {};
+  bool _bundlesEnabled = true;
+
+  String? _readAssetMetaSync(String relPath) {
+    final root = widget.controller.activeProject?.rootPath.trim() ?? '';
+    if (root.isEmpty) return null;
+    final full = p.normalize(p.join(root, relPath));
+    final normRoot = p.normalize(root);
+    if (full != normRoot && !p.isWithin(normRoot, full)) return null;
+    try {
+      final type = FileSystemEntity.typeSync(full, followLinks: false);
+      if (type != FileSystemEntityType.file) return null;
+      final file = File(full);
+      final stat = file.statSync();
+      if (stat.size <= 0 || stat.size > maxBundleMetaReadBytes) return null;
+      return file.readAsStringSync();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Widget _buildAssetRow(
+    AppColors colors,
+    StudioController controller,
+    StudioAssetInfo asset, {
+    double indent = 10,
+  }) {
+    final active =
+        (controller.activeTab == 'files' &&
+            controller.activeFilePath == normalizeStudioRelPath(asset.relPath)) ||
+        (controller.activeTab == 'asset_preview' &&
+            controller.activeAssetId == asset.id);
+    final hasWarning = asset.parseState != 'ok';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 1),
+      child: TapSurface(
+        key: Key('studio-asset-row-${asset.id}'),
+        borderRadius: AppRadii.radiusSm,
+        selected: active,
+        selectedColor: colors.sidebarAccent,
+        onTap: () => controller.openAsset(asset, pin: false),
+        onDoubleTap: () => controller.openAsset(asset, pin: true),
+        child: SizedBox(
+          height: 30,
+          child: Padding(
+            padding: EdgeInsets.only(left: indent, right: 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.perm_media_outlined,
+                  size: 13,
+                  color: colors.mutedForeground,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    asset.fileName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.0,
+                      color: active
+                          ? colors.foregroundStrong
+                          : colors.foreground,
+                    ),
+                  ),
+                ),
+                if (hasWarning) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 5),
+                    decoration: BoxDecoration(
+                      color: asset.parseState == 'error'
+                          ? colors.destructive
+                          : colors.warning,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+                Text(
+                  _assetShortLabel(asset),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildGroupChildren(
+    AppColors colors,
+    StudioController controller,
+    List<StudioAssetInfo> groupAssets,
+    Map<String, WorkspaceAssetBundle> bundleByPrimary,
+    Set<String> bundledPaths,
+    Map<String, StudioAssetInfo> assetByNormPath,
+  ) {
+    if (!_bundlesEnabled) {
+      return [
+        for (final asset in groupAssets)
+          _buildAssetRow(colors, controller, asset),
+      ];
+    }
+    final widgets = <Widget>[];
+    for (final asset in groupAssets) {
+      final norm = normalizeStudioRelPath(asset.relPath);
+      if (bundledPaths.contains(norm)) {
+        final bundle = bundleByPrimary[norm];
+        if (bundle == null) continue;
+        final expanded = _expandedBundles.contains(bundle.id);
+        final active =
+            controller.activeTab == 'files' &&
+            controller.activeFilePath == bundle.primaryRelPath;
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 1),
+            child: TapSurface(
+              key: Key('studio-asset-bundle-${bundle.id}'),
+              borderRadius: AppRadii.radiusSm,
+              selected: active,
+              selectedColor: colors.sidebarAccent,
+              onTap: () => controller.openAsset(asset, pin: false),
+              onDoubleTap: () => controller.openAsset(asset, pin: true),
+              child: SizedBox(
+                height: 30,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Row(
+                    children: [
+                      TapSurface(
+                        key: Key('studio-asset-bundle-chevron-${bundle.id}'),
+                        borderRadius: AppRadii.radiusXs,
+                        tooltip: expanded ? 'Collapse bundle' : 'Expand bundle',
+                        onTap: () => setState(() {
+                          if (expanded) {
+                            _expandedBundles.remove(bundle.id);
+                          } else {
+                            _expandedBundles.add(bundle.id);
+                          }
+                        }),
+                        child: Icon(
+                          expanded ? Icons.expand_more : Icons.chevron_right,
+                          size: 13.5,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.inventory_2_outlined,
+                        size: 13,
+                        color: active ? colors.foreground : colors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          bundle.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w500,
+                            color: active
+                                ? colors.foregroundStrong
+                                : colors.foreground,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${workspaceBundleKindLabel(bundle.kind)} · ${bundle.fileCount}',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: colors.mutedForeground,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        if (expanded) {
+          for (final memberPath in bundle.memberRelPaths) {
+            final memberAsset = assetByNormPath[memberPath];
+            if (memberAsset != null) {
+              widgets.add(
+                _buildAssetRow(colors, controller, memberAsset, indent: 24),
+              );
+            } else {
+              final memberActive =
+                  controller.activeTab == 'files' &&
+                  controller.activeFilePath == memberPath;
+              widgets.add(
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 1),
+                  child: TapSurface(
+                    borderRadius: AppRadii.radiusSm,
+                    selected: memberActive,
+                    selectedColor: colors.sidebarAccent,
+                    onTap: () => unawaited(
+                      controller.openFilePreview(memberPath, pin: false),
+                    ),
+                    child: SizedBox(
+                      height: 28,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 24, right: 10),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.insert_drive_file_outlined,
+                              size: 12.5,
+                              color: colors.mutedForeground,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                p.posix.basename(memberPath),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: memberActive
+                                      ? colors.foregroundStrong
+                                      : colors.foreground,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+        }
+        continue;
+      }
+      widgets.add(_buildAssetRow(colors, controller, asset));
+    }
+    return widgets;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final controller = widget.controller;
     final items = controller.filteredAssets;
+    final grouped = <String, List<StudioAssetInfo>>{};
+    final assetByNormPath = <String, StudioAssetInfo>{};
+    final pathsByParentDir = <String, List<String>>{};
+    for (final asset in items) {
+      grouped.putIfAbsent(_assetGroupForKind(asset.kind), () => []).add(asset);
+      final norm = normalizeStudioRelPath(asset.relPath);
+      assetByNormPath[norm] = asset;
+      final parent = p.posix.dirname(norm);
+      pathsByParentDir.putIfAbsent(parent, () => []).add(norm);
+    }
+
+    final bundleByPrimary = <String, WorkspaceAssetBundle>{};
+    final bundledPaths = <String>{};
+    if (_bundlesEnabled) {
+      for (final dirPaths in pathsByParentDir.values) {
+        final detected = detectSiblingBundles(
+          dirPaths,
+          readSmallTextSync: _readAssetMetaSync,
+        );
+        for (final bundle in detected.bundles) {
+          bundleByPrimary[bundle.primaryRelPath] = bundle;
+        }
+        bundledPaths.addAll(detected.bundledPaths);
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -741,10 +1213,26 @@ class _AssetTreeSection extends StatelessWidget {
                 child: Text(
                   'Assets (${items.length})',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w500,
                     color: colors.mutedForeground,
                   ),
+                ),
+              ),
+              IconButton(
+                key: const Key('studio-assets-bundle-toggle'),
+                tooltip: _bundlesEnabled
+                    ? 'Show flat assets'
+                    : 'Group asset bundles',
+                iconSize: 14,
+                visualDensity: VisualDensity.compact,
+                onPressed: () =>
+                    setState(() => _bundlesEnabled = !_bundlesEnabled),
+                icon: Icon(
+                  Icons.inventory_2_outlined,
+                  color: _bundlesEnabled
+                      ? colors.primary
+                      : colors.mutedForeground,
                 ),
               ),
               IconButton(
@@ -764,13 +1252,13 @@ class _AssetTreeSection extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
           child: SearchField(
             fieldKey: const Key('studio-asset-search'),
-            controller: searchController,
+            controller: widget.searchController,
             hintText: 'Filter assets…',
             compact: true,
             pill: false,
             onChanged: controller.setAssetFilter,
             onClear: () {
-              searchController.clear();
+              widget.searchController.clear();
               controller.setAssetFilter('');
             },
           ),
@@ -782,62 +1270,71 @@ class _AssetTreeSection extends StatelessWidget {
                   child: Text(
                     'No indexed assets yet.',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       color: colors.mutedForeground,
                     ),
                   ),
                 )
-              : ListView.builder(
+              : ListView(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
-                  itemCount: items.length,
-                  itemBuilder: (context, idx) {
-                    final asset = items[idx];
-                    final active =
-                        controller.activeTab == 'asset_preview' &&
-                        controller.activeAssetId == asset.id;
-                    return TapSurface(
-                      key: Key('studio-asset-row-${asset.id}'),
-                      borderRadius: AppRadii.radiusSm,
-                      selected: active,
-                      selectedColor: colors.sidebarAccent,
-                      onTap: () => controller.openAsset(asset, pin: false),
-                      onDoubleTap: () => controller.openAsset(asset, pin: true),
-                      child: Container(
-                        height: 28,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.perm_media_outlined,
-                              size: 13.5,
-                              color: colors.mutedForeground,
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                asset.fileName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: active
-                                      ? colors.foregroundStrong
-                                      : colors.foreground,
-                                ),
-                              ),
-                            ),
-                            Text(
-                              asset.kind,
-                              style: TextStyle(
-                                fontSize: 11,
+                  children: [
+                    for (final entry in grouped.entries) ...[
+                      TapSurface(
+                        key: Key('studio-asset-group-${entry.key}'),
+                        borderRadius: AppRadii.radiusSm,
+                        onTap: () => setState(() {
+                          if (_collapsedGroups.contains(entry.key)) {
+                            _collapsedGroups.remove(entry.key);
+                          } else {
+                            _collapsedGroups.add(entry.key);
+                          }
+                        }),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _collapsedGroups.contains(entry.key)
+                                    ? Icons.chevron_right
+                                    : Icons.expand_more,
+                                size: 13.5,
                                 color: colors.mutedForeground,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  entry.key,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.0,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.mutedForeground,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${entry.value.length}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: colors.mutedForeground,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    );
-                  },
+                      if (!_collapsedGroups.contains(entry.key))
+                        ..._buildGroupChildren(
+                          colors,
+                          controller,
+                          entry.value,
+                          bundleByPrimary,
+                          bundledPaths,
+                          assetByNormPath,
+                        ),
+                    ],
+                  ],
                 ),
         ),
       ],
@@ -868,7 +1365,7 @@ class StudioFileTreeSection extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 12.0,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -915,7 +1412,7 @@ class StudioFileTreeSection extends StatelessWidget {
                   child: Text(
                     controller.dirError!,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       color: colors.destructive,
                     ),
                   ),
@@ -942,7 +1439,7 @@ class StudioFileTreeSection extends StatelessWidget {
                               Text(
                                 '..',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 13.0,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -984,7 +1481,7 @@ class StudioFileTreeSection extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     color: colors.foreground,
                                   ),
                                 ),

@@ -111,7 +111,7 @@ class _SelectState<T> extends State<Select<T>> {
     if (!_isEnabled || widget.options.isEmpty) return;
     final anchorRect = anchorRectForContext(context);
     if (anchorRect == null) return;
-    final fontSize = widget.dense ? 12.5 : 13.0;
+    final fontSize = widget.dense ? 13.0 : 14.0;
     final currentValue = _selectedOption?.value;
     setState(() => _menuOpen = true);
     final result = await showFadeMenu<T>(
@@ -189,7 +189,7 @@ class _SelectState<T> extends State<Select<T>> {
     final height = widget.dense
         ? AppControlSize.compact
         : AppControlSize.field;
-    final fontSize = widget.dense ? 12.5 : 13.0;
+    final fontSize = widget.dense ? 13.0 : 14.0;
     final isEnabled = _isEnabled;
     final selected = _selectedOption;
 

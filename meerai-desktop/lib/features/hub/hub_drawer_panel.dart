@@ -135,9 +135,23 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
     return null;
   }
 
+  ({int sessionCount, int memCount}) _agentCounts() {
+    final agent = widget.activeAgent;
+    if (agent == null) return (sessionCount: 0, memCount: 0);
+    final sessionCount = widget.controller.threadsForAgent(agent.id).length;
+    final memScope =
+        (!agent.isOrchestrator &&
+            (agent.workerType?.trim().isNotEmpty == true))
+        ? 'worker_type:${agent.workerType!.trim()}'
+        : 'workspace';
+    final memCount = widget.controller.memoriesForScope(memScope).length;
+    return (sessionCount: sessionCount, memCount: memCount);
+  }
+
   Widget _buildLauncher(BuildContext context) {
     final total = widget.controller.totalAttentionCount;
     final hasAgent = widget.activeAgent != null;
+    final counts = _agentCounts();
     final wsPath = widget.controller.currentWorkspace?.workspace ?? '';
     final agents = widget.controller.agents
         .where((a) => wsPath.isEmpty || a.workspace == wsPath)
@@ -170,6 +184,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
           subtitle: hasAgent
               ? 'Switch or manage threads for this agent.'
               : 'Select a workspace agent to inspect sessions.',
+          badge: counts.sessionCount > 0 ? '${counts.sessionCount}' : null,
           onTap: () => widget.onOpenKind(HubDrawerTab.sessions),
         ),
         DrawerLauncherAction(
@@ -184,6 +199,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
           icon: Icons.psychology_outlined,
           title: 'Memory',
           subtitle: 'Inspect workspace or role memory entries.',
+          badge: counts.memCount > 0 ? '${counts.memCount}' : null,
           onTap: () => widget.onOpenKind(HubDrawerTab.memory),
         ),
         DrawerLauncherAction(
@@ -286,6 +302,13 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
         ),
     ];
 
+    final counts = _agentCounts();
+    final sessionsLabel = counts.sessionCount > 0
+        ? 'Sessions (${counts.sessionCount})'
+        : 'Sessions';
+    final memoryLabel = counts.memCount > 0
+        ? 'Memory (${counts.memCount})'
+        : 'Memory';
     return Container(
       key: const Key('hub-drawer-panel'),
       color: Colors.transparent,
@@ -314,7 +337,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
             buttonKey: const Key('hub-drawer-tab-review'),
             tooltip: 'Needs Review',
             icon: Icons.inbox_outlined,
-            iconSize: 14.5,
+            iconSize: 15,
             active: active?.kind == HubDrawerTab.review,
             onPressed: () => widget.onOpenKind(HubDrawerTab.review),
           ),
@@ -322,23 +345,39 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
             buttonKey: const Key('hub-drawer-tab-files'),
             tooltip: 'Files',
             icon: Icons.folder_outlined,
-            iconSize: 14.5,
+            iconSize: 15,
             active: active?.kind == HubDrawerTab.files,
             onPressed: () => widget.onOpenKind(HubDrawerTab.files),
           ),
           DrawerTabIconButton(
             buttonKey: const Key('hub-drawer-tab-sessions'),
-            tooltip: 'Sessions',
+            tooltip: sessionsLabel,
             icon: Icons.chat_bubble_outline,
-            iconSize: 14.5,
+            iconSize: 15,
             active: active?.kind == HubDrawerTab.sessions,
             onPressed: () => widget.onOpenKind(HubDrawerTab.sessions),
+          ),
+          DrawerTabIconButton(
+            buttonKey: const Key('hub-drawer-tab-behaviors'),
+            tooltip: 'Behaviors',
+            icon: Icons.tune_outlined,
+            iconSize: 15,
+            active: active?.kind == HubDrawerTab.behaviors,
+            onPressed: () => widget.onOpenKind(HubDrawerTab.behaviors),
+          ),
+          DrawerTabIconButton(
+            buttonKey: const Key('hub-drawer-tab-memory'),
+            tooltip: memoryLabel,
+            icon: Icons.psychology_outlined,
+            iconSize: 15,
+            active: active?.kind == HubDrawerTab.memory,
+            onPressed: () => widget.onOpenKind(HubDrawerTab.memory),
           ),
           DrawerTabIconButton(
             buttonKey: const Key('hub-drawer-tab-terminal'),
             tooltip: 'Terminal',
             icon: Icons.terminal,
-            iconSize: 14.5,
+            iconSize: 15,
             active: active?.kind == HubDrawerTab.terminal,
             onPressed: () => widget.onOpenKind(HubDrawerTab.terminal),
           ),
@@ -379,7 +418,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
             ),
             MenuItem(
               value: _HubMoreChoice.sessions,
-              label: 'Sessions',
+              label: sessionsLabel,
               selected: active?.kind == HubDrawerTab.sessions,
             ),
             MenuItem(
@@ -389,7 +428,7 @@ class _HubDrawerPanelState extends State<HubDrawerPanel> {
             ),
             MenuItem(
               value: _HubMoreChoice.memory,
-              label: 'Memory',
+              label: memoryLabel,
               selected: active?.kind == HubDrawerTab.memory,
             ),
             const MenuItem(

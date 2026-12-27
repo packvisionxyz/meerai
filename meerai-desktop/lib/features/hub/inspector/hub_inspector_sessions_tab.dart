@@ -102,7 +102,7 @@ class HubInspectorSessionsTab extends StatelessWidget {
             child: Text(
               'Sessions (${sessions.length})',
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
               ),
             ),

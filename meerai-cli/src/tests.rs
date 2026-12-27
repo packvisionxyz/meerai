@@ -662,6 +662,8 @@ fn harness_config_uses_defaults_and_context_overrides() {
         rollback_on_verify_failure: Some(true),
         max_steps_per_turn: Some(48),
         no_progress_fail_steps: Some(24),
+        read_only_drift_fail_steps: Some(48),
+        redundant_read_fail_steps: Some(12),
         tool_timeout_ms: Some(60_000),
         max_session_tokens: Some(2_000_000),
         max_turn_secs: Some(600),

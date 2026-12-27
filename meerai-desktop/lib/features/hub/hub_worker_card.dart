@@ -194,7 +194,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
                       Text(
                         roleLabel,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
@@ -219,7 +219,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
                         child: Text(
                           roleLabel,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             fontWeight: FontWeight.w500,
                             color: colors.foreground,
                           ),
@@ -369,7 +369,7 @@ class _WorkerTranscriptLine extends StatelessWidget {
       source: entry.text,
       bridge: bridge,
       textStyle: AppTypography.proseStyle(colors.foreground).copyWith(
-        fontSize: 13.0,
+        fontSize: 13.5,
       ),
     );
   }

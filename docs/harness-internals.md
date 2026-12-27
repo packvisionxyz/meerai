@@ -513,8 +513,10 @@ implementation invariants.
   and is disabled in `plan` mode and without mutating tools. Dynamic polling
   tools (`loop-status`, `hub-observe`, `hub-follow`, `lsp-get_diagnostics`) do
   not trip `RepeatedRead`; other repeated reads diagnose at 4 and fail at 6.
-  `ReadOnlyDrift` diagnoses at 16 consecutive read-only steps and fails at 24
-  (exempt in `ApprovalMode::Plan`). Both fail the turn with or without a
+  `ReadOnlyDrift` diagnoses at 24 and fails at 40 consecutive read-only steps
+  by default (`read_only_drift_fail_steps`), and diagnoses at 6 and fails at
+  10 redundant read-only steps (`redundant_read_fail_steps`), both exempt in
+  `ApprovalMode::Plan`. Both fail the turn with or without a
   harness; `log_event` is a no-op without one, so `CircuitBreaker` events
   appear only in a harnessed session. Tool retries (`run_tool_from`) apply only
   to `EffectClass::Read`, and `timeout_ms == Some(0)` is treated as no timeout.
@@ -588,11 +590,31 @@ implementation invariants.
   The value is clamped to at least 3 so the notice always stays reachable.
 - Read-only breakers: `RepeatedRead` and `ReadOnlyDrift` close the gap that
   `NoProgress` leaves open, because a loop of *different* successful reads
-  trips neither the identical-batch check nor `NoProgress`. Thresholds are
-  fixed constants (`REPEATED_READ_DIAGNOSTIC_COUNT` 4,
-  `REPEATED_READ_FAIL_COUNT` 6, `READ_ONLY_DRIFT_DIAGNOSTIC_STEPS` 16,
-  `READ_ONLY_DRIFT_FAIL_STEPS` 24), not settings. The drift thresholds stay
-  above the 13-step read-only case that `tests/policy.rs` pins.
+  trips neither the identical-batch check nor `NoProgress`. `RepeatedRead`
+  uses fixed constants (`REPEATED_READ_DIAGNOSTIC_COUNT` 4,
+  `REPEATED_READ_FAIL_COUNT` 6) with canonicalized JSON arguments.
+  `ReadOnlyDrift` defaults to `DEFAULT_READ_ONLY_DRIFT_FAIL_STEPS` 40
+  (diagnoses at 24) and `DEFAULT_REDUNDANT_READ_FAIL_STEPS` 10 (diagnoses at
+  6), overridable via `context.read_only_drift_fail_steps` and
+  `context.redundant_read_fail_steps` (clamped to at least 3 and tighten-only
+  in project settings). `ReadTracker` distinguishes novel reads (new target
+  or up to 4 paginated chunks of `code-read_file`) from redundant re-reads
+  (normalized path/query targets) and reports unique/repeated target counts
+  in the error and warning `AgentEvent::CircuitBreaker` payloads.
+  `BatchCycleTracker` tracks a 12-step canonical batch window to catch
+  period-2 and period-3 non-read oscillation cycles (diagnose at 3, fail at
+  4). `StreamRepetitionDetector` (`multi_turn_agent/repetition.rs`) checks
+  both text and reasoning streams over bounded 8 KiB rolling tails every
+  64 bytes: exact suffix periods (doubled thresholds inside fenced code
+  blocks), digit-normalized line loops (10+ lines outside fences/tables),
+  fuzzy clause similarity (Jaccard >= 0.60 with low-diversity and
+  new-code-token guards), and 5-gram diversity collapse (<= 22% unique over
+  800 chars with <= 15% second-half novelty). On a hit, `collect_stream`
+  aborts immediately and `request_step` emits `AgentEvent::ItemDiscarded`,
+  retries once with `STREAM_REPETITION_NOTICE`, and fails on a second hit.
+  `ToollessStepRepetitionTracker` also fails the turn after 3 consecutive
+  similar tool-less replies. The drift thresholds stay above the 13-step
+  read-only case that `tests/policy.rs` pins.
 - Context telemetry: `ContextBreakdown` is computed from the projected
   event log plus `tool_schema_tokens` and the system/memory prompt split.
   `MultiTurnAgent` emits `AgentEvent::ContextUpdated` after each step,

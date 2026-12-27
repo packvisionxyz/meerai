@@ -112,7 +112,7 @@ class _MergeContextDialogState extends State<_MergeContextDialog> {
                 const Expanded(
                   child: Text(
                     'Compact target first',
-                    style: TextStyle(fontSize: 13.0),
+                    style: TextStyle(fontSize: 13.5),
                   ),
                 ),
               ],

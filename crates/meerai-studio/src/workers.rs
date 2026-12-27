@@ -679,19 +679,20 @@ impl StudioEngine {
                     .map(|(name, _)| name.clone())
                     .collect();
                 let embedded_files = pskill.supporting_files.into_iter().collect();
-                defs.skills.push(meerai_common::definitions::SkillDefinition {
-                    id: pskill.id.clone(),
-                    source: meerai_common::definitions::DefinitionSource::Builtin,
-                    description: Some(pskill.description),
-                    model_invocable: true,
-                    token_estimate: meerai_common::definitions::token_estimate(&pskill.body),
-                    body: pskill.body,
-                    path: PathBuf::from(format!("<pack:{pid}>/{}/SKILL.md", pskill.id)),
-                    directory: PathBuf::from(format!("<pack:{pid}>/{}", pskill.id)),
-                    warnings: Vec::new(),
-                    supporting_files,
-                    embedded_files,
-                });
+                defs.skills
+                    .push(meerai_common::definitions::SkillDefinition {
+                        id: pskill.id.clone(),
+                        source: meerai_common::definitions::DefinitionSource::Builtin,
+                        description: Some(pskill.description),
+                        model_invocable: true,
+                        token_estimate: meerai_common::definitions::token_estimate(&pskill.body),
+                        body: pskill.body,
+                        path: PathBuf::from(format!("<pack:{pid}>/{}/SKILL.md", pskill.id)),
+                        directory: PathBuf::from(format!("<pack:{pid}>/{}", pskill.id)),
+                        warnings: Vec::new(),
+                        supporting_files,
+                        embedded_files,
+                    });
             }
             defs.skills.sort_by(|a, b| a.id.cmp(&b.id));
         }
@@ -2148,6 +2149,7 @@ impl StudioEngine {
         let mut assistant_text = String::new();
         let mut current_step_text = String::new();
         let mut last_assistant_message = String::new();
+        let mut active_text_item: Option<(meerai_agents::ItemId, usize)> = None;
         let mut final_error: Option<String> = None;
 
         loop {
@@ -2188,7 +2190,13 @@ impl StudioEngine {
                     current_step_text.push_str(&text);
                 }
                 AgentEvent::ItemStarted {
-                    item: meerai_agents::SessionItem::ToolCall { name, .. },
+                    item: meerai_agents::SessionItem::AgentMessage { id, .. },
+                    ..
+                } => {
+                    active_text_item = Some((id, assistant_text.len()));
+                }
+                AgentEvent::ItemStarted {
+                    item: meerai_agents::SessionItem::ToolCall { name, args, .. },
                     ..
                 } => {
                     if !current_step_text.trim().is_empty() {
@@ -2196,7 +2204,11 @@ impl StudioEngine {
                     } else {
                         current_step_text.clear();
                     }
-                    push_log(job_logs, "tool", format!("Running tool: {name}"));
+                    let msg = match meerai_agents::tool_target_preview(&args) {
+                        Some(target) => format!("Running tool: {name} ({target})"),
+                        None => format!("Running tool: {name}"),
+                    };
+                    push_log(job_logs, "tool", msg);
                     if let Some(cr_id) = cr_id_opt {
                         self.emit(StudioEvent::ChangeRequestUpdated {
                             project_id: project_id.to_string(),
@@ -2208,6 +2220,7 @@ impl StudioEngine {
                 AgentEvent::ItemCompleted {
                     item: meerai_agents::SessionItem::AgentMessage { text, .. },
                 } => {
+                    active_text_item = None;
                     if !text.trim().is_empty() {
                         last_assistant_message = text.clone();
                     }
@@ -2215,6 +2228,16 @@ impl StudioEngine {
                         assistant_text.push_str(&text);
                     }
                     current_step_text.clear();
+                }
+                AgentEvent::ItemDiscarded { item_id } => {
+                    if active_text_item
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == item_id)
+                        && let Some((_, start)) = active_text_item.take()
+                    {
+                        assistant_text.truncate(start.min(assistant_text.len()));
+                        current_step_text.clear();
+                    }
                 }
                 AgentEvent::ApprovalRequested { request } => {
                     if is_acp
@@ -2295,6 +2318,26 @@ impl StudioEngine {
                         session_id: session_id.to_string(),
                         request_id: request.request_id.to_string(),
                     });
+                }
+                AgentEvent::CircuitBreaker {
+                    kind,
+                    action: meerai_agents::BreakerAction::DiagnosticInjected,
+                    detail,
+                } => {
+                    let msg = match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(detail) => {
+                            format!("Circuit breaker warning ({}): {detail}", kind.label())
+                        }
+                        None => format!("Circuit breaker warning ({})", kind.label()),
+                    };
+                    push_log(job_logs, "warning", msg);
+                    if let Some(cr_id) = cr_id_opt {
+                        self.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: project_id.to_string(),
+                            change_request_id: cr_id.to_string(),
+                            status: "log".to_string(),
+                        });
+                    }
                 }
                 AgentEvent::TurnCompleted { .. } => break,
                 AgentEvent::Error { message, .. } => {
@@ -4795,5 +4838,191 @@ mod tests {
                 .prompt_text
                 .contains("Keep deliverables in visible project directories")
         );
+    }
+
+    #[tokio::test]
+    async fn await_job_turn_output_logs_tool_target_and_breaker_warnings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(tmp.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let sid = SessionId::from_raw("ses-log-test".to_string());
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemStarted {
+                item: meerai_agents::SessionItem::ToolCall {
+                    id: meerai_agents::ItemId::from("item-1"),
+                    call_id: meerai_agents::CallId::from("call-1"),
+                    name: "code-read_file".to_string(),
+                    args: r#"{"path":"./src/a.rs"}"#.to_string(),
+                    effect: EffectClass::Read,
+                    status: meerai_agents::ItemStatus::InProgress,
+                    output: None,
+                },
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::CircuitBreaker {
+                kind: meerai_agents::BreakerKind::ReadOnlyDrift,
+                action: meerai_agents::BreakerAction::DiagnosticInjected,
+                detail: Some("6 redundant steps".to_string()),
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::CircuitBreaker {
+                kind: meerai_agents::BreakerKind::ReadOnlyDrift,
+                action: meerai_agents::BreakerAction::TurnFailed,
+                detail: Some("10 redundant steps".to_string()),
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::TurnCompleted {
+                turn_id: TurnId::from("t1"),
+                reason: meerai_agents::TurnEndReason::Completed,
+            },
+        ))
+        .unwrap();
+
+        let mut logs = Vec::new();
+        engine
+            .await_job_turn_output(
+                &mut rx,
+                &sid,
+                "proj-1",
+                "job-1",
+                "tech-artist-3d",
+                None,
+                None,
+                &proj_dir,
+                None,
+                StudioApprovalMode::Auto,
+                &mut logs,
+            )
+            .await;
+
+        assert_eq!(logs.len(), 2, "unexpected logs: {logs:?}");
+        assert_eq!(logs[0].level, "tool");
+        assert_eq!(logs[0].message, "Running tool: code-read_file (src/a.rs)");
+        assert_eq!(logs[1].level, "warning");
+        assert_eq!(
+            logs[1].message,
+            "Circuit breaker warning (read-only drift): 6 redundant steps"
+        );
+    }
+
+    #[tokio::test]
+    async fn await_job_turn_output_truncates_discarded_agent_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(tmp.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let sid = SessionId::from_raw("ses-discard-test".to_string());
+        let bad_id = meerai_agents::ItemId::from("item-bad");
+        let good_id = meerai_agents::ItemId::from("item-good");
+        let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemStarted {
+                item: meerai_agents::SessionItem::AgentMessage {
+                    id: bad_id.clone(),
+                    text: String::new(),
+                },
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemDelta {
+                item_id: bad_id.clone(),
+                delta: ItemDelta::AgentText("I will do it I will do it ".to_string()),
+            },
+        ))
+        .unwrap();
+        tx.send((sid.clone(), AgentEvent::ItemDiscarded { item_id: bad_id }))
+            .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemStarted {
+                item: meerai_agents::SessionItem::AgentMessage {
+                    id: good_id.clone(),
+                    text: String::new(),
+                },
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemDelta {
+                item_id: good_id.clone(),
+                delta: ItemDelta::AgentText("Clean answer.".to_string()),
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::ItemCompleted {
+                item: meerai_agents::SessionItem::AgentMessage {
+                    id: good_id,
+                    text: "Clean answer.".to_string(),
+                },
+            },
+        ))
+        .unwrap();
+        tx.send((
+            sid.clone(),
+            AgentEvent::TurnCompleted {
+                turn_id: TurnId::from("t1"),
+                reason: meerai_agents::TurnEndReason::Completed,
+            },
+        ))
+        .unwrap();
+
+        let mut logs = Vec::new();
+        let (assistant_text, last_msg, err) = engine
+            .await_job_turn_output(
+                &mut rx,
+                &sid,
+                "proj-1",
+                "job-1",
+                "tech-artist-3d",
+                None,
+                None,
+                &proj_dir,
+                None,
+                StudioApprovalMode::Auto,
+                &mut logs,
+            )
+            .await;
+
+        assert!(err.is_none());
+        assert_eq!(assistant_text, "Clean answer.");
+        assert_eq!(last_msg, "Clean answer.");
     }
 }

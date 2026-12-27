@@ -54,8 +54,9 @@ use crate::subagent::{
 };
 
 use meerai_core::prompt::{
-    NO_PROGRESS_NOTICE, READ_ONLY_DRIFT_NOTICE, REPEATED_READ_NOTICE, STEP_CONTINUE_NOTICE,
-    STEP_LIMIT_NOTICE, SUMMARY_INSTRUCTION,
+    NO_PROGRESS_NOTICE, OSCILLATING_BATCH_NOTICE, READ_ONLY_DRIFT_NOTICE,
+    REDUNDANT_READ_DRIFT_NOTICE, REPEATED_READ_NOTICE, STEP_CONTINUE_NOTICE, STEP_LIMIT_NOTICE,
+    STREAM_REPETITION_NOTICE, SUMMARY_INSTRUCTION,
 };
 
 const SUMMARY_MESSAGE_TOKEN_LIMIT: u64 = 2_000;
@@ -81,8 +82,8 @@ const NO_PROGRESS_FAIL_STEPS: usize = 12;
 
 const REPEATED_READ_DIAGNOSTIC_COUNT: usize = 4;
 const REPEATED_READ_FAIL_COUNT: usize = 6;
-const READ_ONLY_DRIFT_DIAGNOSTIC_STEPS: usize = 16;
-const READ_ONLY_DRIFT_FAIL_STEPS: usize = 24;
+const DEFAULT_READ_ONLY_DRIFT_FAIL_STEPS: usize = 40;
+const DEFAULT_REDUNDANT_READ_FAIL_STEPS: usize = 10;
 
 const STREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(120);
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(120);
@@ -130,6 +131,7 @@ const PLAN_USAGE_TERMINAL_CODES: [&str; 7] = [
 mod activity;
 mod compaction;
 mod instructions;
+mod repetition;
 mod tools;
 mod turn;
 mod worker;
@@ -208,7 +210,7 @@ pub(super) struct CollectedStream {
     pub(super) cache_write_reported: bool,
 }
 
-pub(super) enum StreamFailure {
+pub(in crate::multi_turn_agent) enum StreamFailure {
     Cancelled,
     WallClock,
     Provider {
@@ -218,6 +220,10 @@ pub(super) enum StreamFailure {
     EmptyStream {
         detail: String,
         retryable: bool,
+    },
+    RepetitionLoop {
+        hit: repetition::RepetitionHit,
+        items: Vec<ItemId>,
     },
 }
 
@@ -1951,6 +1957,22 @@ impl MultiTurnAgent {
             },
         )
         .await;
+    }
+
+    pub(super) async fn emit_circuit_breaker(
+        &self,
+        event_tx: &mpsc::UnboundedSender<AgentEvent>,
+        kind: BreakerKind,
+        action: BreakerAction,
+        detail: Option<String>,
+    ) {
+        self.log_event(event_tx, SessionEvent::CircuitBreaker { kind, action })
+            .await;
+        let _ = event_tx.send(AgentEvent::CircuitBreaker {
+            kind,
+            action,
+            detail,
+        });
     }
 
     pub(super) async fn log_event(

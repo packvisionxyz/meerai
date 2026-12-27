@@ -267,7 +267,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                       child: Text(
                         '${f.kind.toUpperCase()}  ${f.path}',
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.foreground,
                         ),
                       ),
@@ -277,7 +277,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                   InlineDiffBox(
                     lines: diff.patch!.split('\n'),
                     maxHeight: 180,
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                   ),
                 ],
               ],
@@ -300,7 +300,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           Text(
             'More',
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13.5,
               fontWeight: FontWeight.w500,
               color: fg,
             ),
@@ -724,7 +724,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                 child: Text(
                   'Needs Review (${_needsReview.totalCount})',
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foregroundStrong,
                   ),

@@ -776,7 +776,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                           TextAlignVertical.center,
                                       onSubmitted: (_) => _applyTemp(),
                                       style: AppTypography.monoStyle(
-                                        12.5,
+                                        13.5,
                                         color: colors.foreground,
                                       ),
                                       decoration: const InputDecoration(
@@ -824,7 +824,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                   onChanged: (_) => setState(() {}),
                                   onSubmitted: (_) => _applyContext(),
                                   style: AppTypography.monoStyle(
-                                    12.5,
+                                    13.5,
                                     color: colors.foreground,
                                   ),
                                   decoration: InputDecoration(
@@ -959,7 +959,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                           Text(
                             _probeMessage!,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -1040,7 +1040,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                               )
                                               ? m.ollamaRef
                                               : m.id,
-                                          style: AppTypography.monoStyle(11),
+                                          style: AppTypography.monoStyle(12.0),
                                         ),
                                         onPressed: () {
                                           final targetProv =
@@ -1082,7 +1082,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                   child: Text(
                                     'Use ${customChoice.$1}/${customChoice.$2}',
                                     style: AppTypography.monoStyle(
-                                      13,
+                                      13.5,
                                       color: colors.foreground,
                                     ),
                                   ),
@@ -1149,7 +1149,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                                 '${pair.$1}/${pair.$2}',
                                                 style:
                                                     AppTypography.monoStyle(
-                                                      12.0,
+                                                      13.0,
                                                       color: colors.foreground,
                                                     ),
                                               ),
@@ -1304,7 +1304,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                             Text(
                                               m.provider,
                                               style: TextStyle(
-                                                fontSize: 12.5,
+                                                fontSize: 13.5,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),
@@ -1338,7 +1338,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                       child: Text(
                                         m.loadState!,
                                         style: AppTypography.monoStyle(
-                                          11.5,
+                                          12.5,
                                           color: m.loadState == 'loaded'
                                               ? colors.success
                                               : colors.mutedForeground,
@@ -1390,7 +1390,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
                                         '${(m.contextWindowTokens! / 1000).round()}k',
                                         textAlign: TextAlign.right,
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.mutedForeground,
                                         ),
                                       ),

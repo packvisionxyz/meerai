@@ -249,7 +249,7 @@ class DiagnoseDialog extends StatelessWidget {
                               '${ContextStats.formatTokens(ctxEst)} / '
                               '${ContextStats.formatTokens(ctxWindow)} tokens',
                               style: AppTypography.monoStyle(
-                                13,
+                                13.5,
                                 color: colors.mutedForeground,
                               ),
                             ),

@@ -174,7 +174,7 @@ class _PromptDiffApplyDialogState extends State<PromptDiffApplyDialog> {
                             _ => ' ${line.text}',
                           },
                           style: AppTypography.monoStyle(
-                            12,
+                            13.0,
                             color: switch (line.kind) {
                               'added' => colors.successText,
                               'removed' => colors.destructiveText,

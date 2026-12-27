@@ -526,7 +526,7 @@ Future<void> showSkillsPickerDialog(
         body: Text(
           emptyHint,
           style: TextStyle(
-            fontSize: 13,
+            fontSize: 13.5,
             color: AppColors.of(dialogContext).mutedForeground,
           ),
         ),
@@ -606,7 +606,7 @@ Future<void> showChatHelpDialog(
                     child: Text(
                       entry.key.toUpperCase(),
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.6,
                         color: colors.mutedForeground,
@@ -635,7 +635,7 @@ Future<void> showChatHelpDialog(
                               child: Text(
                                 cmd.displayLabel,
                                 style: AppTypography.monoStyle(
-                                  12.5,
+                                  13.5,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
@@ -645,7 +645,7 @@ Future<void> showChatHelpDialog(
                               child: Text(
                                 cmd.description,
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -662,7 +662,7 @@ Future<void> showChatHelpDialog(
                     child: Text(
                       'DISCOVERED SKILLS',
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w600,
                         letterSpacing: 0.6,
                         color: colors.mutedForeground,
@@ -695,7 +695,7 @@ Future<void> showChatHelpDialog(
                             Text(
                               '@skill/${skill.id}',
                               style: AppTypography.monoStyle(
-                                12,
+                                13.0,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -704,7 +704,7 @@ Future<void> showChatHelpDialog(
                               Text(
                                 skill.source,
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12.0,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -716,7 +716,7 @@ Future<void> showChatHelpDialog(
                                   skill.description,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     color: colors.mutedForeground,
                                   ),
                                 ),

@@ -9,11 +9,14 @@ import '../../ui/shared/governance_forms.dart';
 import '../../ui/shared/network_policy_editor.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/confirm_dialog.dart';
+import '../../ui/widgets/copy_button.dart';
 import '../../ui/widgets/field.dart';
 import '../../ui/widgets/page_body.dart';
 import '../../ui/widgets/select.dart';
 import '../../ui/widgets/settings_group.dart';
 import '../../ui/widgets/shells.dart';
+import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/switch_row.dart';
 import 'studio_controller.dart';
 import 'viewports/constitution_view.dart';
 import 'viewports/game_workbench_views.dart';
@@ -171,6 +174,11 @@ class _StudioProjectSettingsModalState
   bool _savingNetwork = false;
   String? _installingBinaryId;
   bool _savingName = false;
+  String _defaultProvider = '';
+  String _defaultModel = '';
+  String _defaultEffort = '';
+  bool _savingDefaults = false;
+  late Set<String> _modules;
   String _instructionsRole = 'director';
   List<StudioCustomToolInfo> _tools = const [];
   List<StudioSkillInfo> _skills = const [];
@@ -184,6 +192,10 @@ class _StudioProjectSettingsModalState
   void initState() {
     super.initState();
     _projectNameCtrl.text = widget.project.name;
+    _defaultProvider = widget.manifest?.defaultProvider ?? '';
+    _defaultModel = widget.manifest?.defaultModel ?? '';
+    _defaultEffort = widget.manifest?.defaultEffort ?? '';
+    _modules = widget.project.modules.toSet();
     unawaited(_loadMetadata());
   }
 
@@ -371,9 +383,45 @@ class _StudioProjectSettingsModalState
     }
   }
 
-  Future<void> _removeBinary(String binaryId) async {
+  Future<void> _saveProjectDefaults() async {
+    final saveDefaults = widget.onSaveDefaults;
+    if (saveDefaults == null || _savingDefaults) return;
+    setState(() {
+      _savingDefaults = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      await saveDefaults(
+        provider: _defaultProvider.isEmpty ? null : _defaultProvider,
+        model: _defaultModel.isEmpty ? null : _defaultModel,
+        effort: _defaultEffort.isEmpty ? null : _defaultEffort,
+      );
+      if (!mounted) return;
+      setState(() {
+        _savingDefaults = false;
+        _status = 'Saved project default model.';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _savingDefaults = false;
+        _error = err.toString();
+      });
+    }
+  }
+
+  Future<void> _removeBinary(String binaryId, String label) async {
     final client = widget.client;
     if (client == null) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Remove $label?',
+      message: 'Remove "$label" from this project\'s .meerai/bin/ folder?',
+      confirmLabel: 'Remove',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
     try {
       await client.removeProjectBinary(widget.project.id, binaryId);
       await _loadEnvironment();
@@ -556,6 +604,14 @@ class _StudioProjectSettingsModalState
   Future<void> _deleteTool(String toolId) async {
     final client = widget.client;
     if (client == null) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Delete custom tool?',
+      message: 'Delete "$toolId" from this project?',
+      confirmLabel: 'Delete',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
     try {
       await client.deleteCustomTool(widget.project.id, toolId);
       final tools = await client.listCustomTools(widget.project.id);
@@ -595,7 +651,7 @@ class _StudioProjectSettingsModalState
           title: 'Outbound Network Policy',
           children: [
             Padding(
-              padding: const EdgeInsets.all(14),
+              padding: AppInsets.card,
               child: NetworkPolicyEditor(
                 mode: _networkMode,
                 allowlistController: _networkAllowlistCtrl,
@@ -609,121 +665,68 @@ class _StudioProjectSettingsModalState
             ),
           ],
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.xl),
         SettingsGroup(
           title: 'Standalone Binaries (.meerai/bin/)',
           children: [
             if (_binaries.isEmpty)
               Padding(
-                padding: const EdgeInsets.all(14),
+                padding: AppInsets.card,
                 child: Text(
                   'Connect a project daemon to inspect standalone binaries.',
-                  style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                  style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
                 ),
               )
             else
               for (final bin in _binaries)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${bin.label} (${bin.executable}) · replaces ${bin.replaces}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              switch (bin.source) {
-                                'project' =>
-                                  'Project: ${bin.preferredRelPath}',
-                                'studio_cache' =>
-                                  'Studio cache: ${bin.resolvedPath ?? ''}',
-                                'system' =>
-                                  'System PATH: ${bin.resolvedPath ?? ''}',
-                                _ =>
-                                  'Not installed · target ${bin.preferredRelPath}',
-                              },
-                              style: AppTypography.monoStyle(
-                                11,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (bin.isInstalledInProject)
-                        OutlinedButton(
+                SettingsRow(
+                  title:
+                      '${bin.label} (${bin.executable}) · replaces ${bin.replaces}',
+                  subtitle: switch (bin.source) {
+                    'project' => 'Project: ${bin.preferredRelPath}',
+                    'studio_cache' => 'Studio cache: ${bin.resolvedPath ?? ''}',
+                    'system' => 'System PATH: ${bin.resolvedPath ?? ''}',
+                    _ => 'Not installed · target ${bin.preferredRelPath}',
+                  },
+                  trailing: bin.isInstalledInProject
+                      ? OutlinedButton(
                           key: Key('studio-binary-remove-${bin.id}'),
                           style: AppButtonStyles.compactOutlined(context),
-                          onPressed: () => unawaited(_removeBinary(bin.id)),
+                          onPressed: () =>
+                              unawaited(_removeBinary(bin.id, bin.label)),
                           child: const Text('Remove'),
                         )
-                      else if (bin.installable)
-                        FilledButton(
-                          key: Key('studio-binary-install-${bin.id}'),
-                          style: AppButtonStyles.compactFilled(context),
-                          onPressed: _installingBinaryId != null
-                              ? null
-                              : () => unawaited(_installBinary(bin.id)),
-                          child: Text(
-                            _installingBinaryId == bin.id
-                                ? 'Installing…'
-                                : 'Install',
-                          ),
-                        ),
-                    ],
-                  ),
+                      : (bin.installable
+                            ? FilledButton(
+                                key: Key('studio-binary-install-${bin.id}'),
+                                style: AppButtonStyles.compactFilled(context),
+                                onPressed: _installingBinaryId != null
+                                    ? null
+                                    : () => unawaited(_installBinary(bin.id)),
+                                child: Text(
+                                  _installingBinaryId == bin.id
+                                      ? 'Installing…'
+                                      : 'Install',
+                                ),
+                              )
+                            : const SizedBox.shrink()),
                 ),
           ],
         ),
         if (_pendingPermissions.isNotEmpty) ...[
-          const SizedBox(height: AppSpacing.lg),
+          const SizedBox(height: AppSpacing.xl),
           SettingsGroup(
             title: 'Pending Worker Requests (${_pendingPermissions.length})',
             children: [
               for (final req in _pendingPermissions)
-                Padding(
+                SettingsRow(
                   key: Key('studio-settings-perm-${req.id}'),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  child: Row(
+                  title:
+                      '${req.roleId} · ${req.kind.toUpperCase()} · ${req.target}',
+                  subtitle: req.reason.isNotEmpty ? req.reason : null,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${req.roleId} · ${req.kind.toUpperCase()} · ${req.target}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (req.reason.isNotEmpty)
-                              Text(
-                                req.reason,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
                       FilledButton(
                         key: Key('studio-settings-perm-approve-${req.id}'),
                         style: AppButtonStyles.compactFilled(context),
@@ -771,31 +774,21 @@ class _StudioProjectSettingsModalState
                 title: 'Project',
                 children: [
                   Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
+                    padding: AppInsets.card,
                     child: Field(
                       label: 'Project name',
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              key: const Key('studio-settings-project-name-input'),
-                              controller: _projectNameCtrl,
-                              onSubmitted: (_) => unawaited(_saveProjectName()),
-                            ),
-                          ),
-                          const SizedBox(width: AppSpacing.sm),
-                          FilledButton(
-                            key: const Key('studio-settings-project-name-save'),
-                            style: AppButtonStyles.fieldFilled(context),
-                            onPressed: _savingName
-                                ? null
-                                : () => unawaited(_saveProjectName()),
-                            child: const Text('Save'),
-                          ),
-                        ],
+                      trailing: FilledButton(
+                        key: const Key('studio-settings-project-name-save'),
+                        style: AppButtonStyles.fieldFilled(context),
+                        onPressed: _savingName
+                            ? null
+                            : () => unawaited(_saveProjectName()),
+                        child: const Text('Save'),
+                      ),
+                      child: TextField(
+                        key: const Key('studio-settings-project-name-input'),
+                        controller: _projectNameCtrl,
+                        onSubmitted: (_) => unawaited(_saveProjectName()),
                       ),
                     ),
                   ),
@@ -862,9 +855,153 @@ class _StudioProjectSettingsModalState
         children: [
           const SettingsPageHeader(
             title: 'Models & Routing',
-            subtitle: 'Assign default provider/model pairs per role tier.',
+            subtitle:
+                'Choose project defaults and assign provider/model pairs per role tier.',
           ),
           const SizedBox(height: AppSpacing.xl),
+          if (widget.onSaveDefaults != null) ...[
+            SettingsGroup(
+              title: 'Project Default Model',
+              children: [
+                Padding(
+                  padding: AppInsets.card,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Field(
+                              label: 'Provider',
+                              child: Select<String>(
+                                dropdownKey: const Key(
+                                  'studio-settings-default-provider',
+                                ),
+                                value: _defaultProvider,
+                                options: [
+                                  const SelectOption(
+                                    value: '',
+                                    label: 'Studio default',
+                                  ),
+                                  for (final p in _catalog?.providers ??
+                                      const <ProviderSummary>[])
+                                    SelectOption(
+                                      value: p.id,
+                                      label: p.displayName,
+                                    ),
+                                  if (_defaultProvider.isNotEmpty &&
+                                      !(_catalog?.providers ??
+                                              const <ProviderSummary>[])
+                                          .any((p) => p.id == _defaultProvider))
+                                    SelectOption(
+                                      value: _defaultProvider,
+                                      label: _defaultProvider,
+                                    ),
+                                ],
+                                onChanged: (next) => setState(() {
+                                  _defaultProvider = next ?? '';
+                                  _defaultModel = '';
+                                }),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(
+                            child: Field(
+                              label: 'Model',
+                              child: Select<String>(
+                                dropdownKey: const Key(
+                                  'studio-settings-default-model',
+                                ),
+                                value: _defaultModel,
+                                options: [
+                                  const SelectOption(
+                                    value: '',
+                                    label: 'Studio default',
+                                  ),
+                                  for (final m in (_catalog?.models ??
+                                          const <ModelItem>[])
+                                      .where(
+                                        (m) =>
+                                            _defaultProvider.isEmpty ||
+                                            m.provider == _defaultProvider,
+                                      ))
+                                    SelectOption(
+                                      value: m.id,
+                                      label: m.displayName,
+                                    ),
+                                  if (_defaultModel.isNotEmpty &&
+                                      !(_catalog?.models ??
+                                              const <ModelItem>[])
+                                          .where(
+                                            (m) =>
+                                                _defaultProvider.isEmpty ||
+                                                m.provider == _defaultProvider,
+                                          )
+                                          .any((m) => m.id == _defaultModel))
+                                    SelectOption(
+                                      value: _defaultModel,
+                                      label: _defaultModel,
+                                    ),
+                                ],
+                                onChanged: (next) =>
+                                    setState(() => _defaultModel = next ?? ''),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: Field(
+                              label: 'Effort',
+                              child: Select<String>(
+                                dropdownKey: const Key(
+                                  'studio-settings-default-effort',
+                                ),
+                                value: _defaultEffort,
+                                options: const [
+                                  SelectOption(value: '', label: 'Default'),
+                                  SelectOption(value: 'low', label: 'Low'),
+                                  SelectOption(
+                                    value: 'medium',
+                                    label: 'Medium',
+                                  ),
+                                  SelectOption(value: 'high', label: 'High'),
+                                  SelectOption(
+                                    value: 'extrahigh',
+                                    label: 'Extra High',
+                                  ),
+                                  SelectOption(value: 'max', label: 'Max'),
+                                ],
+                                onChanged: (next) =>
+                                    setState(() => _defaultEffort = next ?? ''),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.md),
+                          FilledButton(
+                            key: const Key('studio-settings-save-defaults-btn'),
+                            style: AppButtonStyles.fieldFilled(context),
+                            onPressed: _savingDefaults
+                                ? null
+                                : () => unawaited(_saveProjectDefaults()),
+                            child: Text(
+                              _savingDefaults ? 'Saving…' : 'Save defaults',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xl),
+          ],
           SettingsGroup(
             title: 'Role-Tier Routing',
             children: [
@@ -884,7 +1021,7 @@ class _StudioProjectSettingsModalState
                     width: 260,
                     child: TextField(
                       controller: _tierCtrls[tier],
-                      style: AppTypography.monoStyle(12.5),
+                      style: AppTypography.monoStyle(13.5),
                       decoration: InputDecoration(
                         hintText: _catalog?.models.isNotEmpty == true
                             ? '${_catalog!.models.first.provider}/${_catalog!.models.first.id}'
@@ -1005,9 +1142,8 @@ class _StudioProjectSettingsModalState
                         ),
                       ),
                       SizedBox(
-                        width: 190,
+                        width: 210,
                         child: Select<String>(
-                          dense: true,
                           value: _instructionsRole,
                           options: [
                             if (_workers.isNotEmpty)
@@ -1050,7 +1186,7 @@ class _StudioProjectSettingsModalState
                         expands: true,
                         textAlignVertical: TextAlignVertical.top,
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.foreground,
                         ),
                         decoration: const InputDecoration(
@@ -1081,12 +1217,7 @@ class _StudioProjectSettingsModalState
                           runSpacing: 6,
                           children: [
                             for (final s in _skills)
-                              Chip(
-                                label: Text(
-                                  s.id,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
+                              StatusBadge(label: s.id),
                           ],
                         ),
                 ),
@@ -1117,7 +1248,7 @@ class _StudioProjectSettingsModalState
                     keyboardType: const TextInputType.numberWithOptions(
                       decimal: true,
                     ),
-                    style: AppTypography.monoStyle(12.5),
+                    style: AppTypography.monoStyle(13.5),
                     decoration: const InputDecoration(
                       hintText: 'e.g. 25.00',
                     ),
@@ -1136,23 +1267,13 @@ class _StudioProjectSettingsModalState
                     'Autonomous runs AI review, loops fixes, applies, and optionally commits.',
                 trailing: SizedBox(
                   width: 260,
-                  child: DropdownButtonFormField<String>(
-                    key: const Key('studio-automation-mode-dropdown'),
-                    isExpanded: true,
-                    initialValue: _automationMode,
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'autonomous',
-                        child: Text('Autonomous'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'review_only',
-                        child: Text('Review Only'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'manual',
-                        child: Text('Manual'),
-                      ),
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-automation-mode-dropdown'),
+                    value: _automationMode,
+                    options: const [
+                      SelectOption(value: 'autonomous', label: 'Autonomous'),
+                      SelectOption(value: 'review_only', label: 'Review Only'),
+                      SelectOption(value: 'manual', label: 'Manual'),
                     ],
                     onChanged: (val) {
                       if (val != null) setState(() => _automationMode = val);
@@ -1160,17 +1281,16 @@ class _StudioProjectSettingsModalState
                   ),
                 ),
               ),
-              SettingsRow(
+              SwitchRow(
+                padding: AppInsets.settingsRow,
+                switchKey: const Key('studio-automation-autocommit-switch'),
                 title: 'Auto-Commit Touched Files',
                 subtitle:
                     'Commit only files modified by the ticket (plus studio/plan.json) when approved.',
-                trailing: Switch(
-                  key: const Key('studio-automation-autocommit-switch'),
-                  value: _autoCommit,
-                  onChanged: _automationMode == 'autonomous'
-                      ? (val) => setState(() => _autoCommit = val)
-                      : null,
-                ),
+                value: _autoCommit,
+                onChanged: _automationMode == 'autonomous'
+                    ? (val) => setState(() => _autoCommit = val)
+                    : null,
               ),
               SettingsRow(
                 title: 'Max Review Rounds',
@@ -1182,7 +1302,7 @@ class _StudioProjectSettingsModalState
                     key: const Key('studio-automation-rounds-field'),
                     controller: _maxReviewRoundsCtrl,
                     keyboardType: TextInputType.number,
-                    style: AppTypography.monoStyle(12.5),
+                    style: AppTypography.monoStyle(13.5),
                   ),
                 ),
               ),
@@ -1191,23 +1311,19 @@ class _StudioProjectSettingsModalState
                 subtitle: 'Read-only worker role that reviews completed tickets.',
                 trailing: SizedBox(
                   width: 260,
-                  child: DropdownButtonFormField<String>(
-                    key: const Key('studio-automation-reviewer-dropdown'),
-                    isExpanded: true,
-                    initialValue: _workers.any((w) => w.roleId == _reviewerRole)
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-automation-reviewer-dropdown'),
+                    value: _workers.any((w) => w.roleId == _reviewerRole)
                         ? _reviewerRole
                         : 'critic-qa',
-                    items: [
+                    options: [
                       if (!_workers.any((w) => w.roleId == 'critic-qa'))
-                        const DropdownMenuItem(
+                        const SelectOption(
                           value: 'critic-qa',
-                          child: Text('critic-qa'),
+                          label: 'critic-qa',
                         ),
                       for (final w in _workers)
-                        DropdownMenuItem(
-                          value: w.roleId,
-                          child: Text(w.roleId),
-                        ),
+                        SelectOption(value: w.roleId, label: w.roleId),
                     ],
                     onChanged: (val) {
                       if (val != null) setState(() => _reviewerRole = val);
@@ -1216,11 +1332,12 @@ class _StudioProjectSettingsModalState
                 ),
               ),
               Padding(
-                padding: AppInsets.card,
+                padding: AppInsets.settingsRow,
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: FilledButton(
                     key: const Key('studio-automation-save-btn'),
+                    style: AppButtonStyles.fieldFilled(context),
                     onPressed: _savingAutomation
                         ? null
                         : () => unawaited(_saveAutomationPolicy()),
@@ -1233,7 +1350,7 @@ class _StudioProjectSettingsModalState
           const SizedBox(height: AppSpacing.xl),
           SettingsGroup(
             title:
-                'Active Modules (${widget.project.modules.length}/${allStudioModules.length})',
+                'Active Modules (${_modules.length}/${allStudioModules.length})',
             children: [
               Padding(
                 padding: AppInsets.card,
@@ -1256,12 +1373,19 @@ class _StudioProjectSettingsModalState
                             message: studioModuleDescription(moduleId),
                             child: FilterChip(
                               label: Text(studioModuleLabel(moduleId)),
-                              selected: widget.project.modules.contains(
-                                moduleId,
-                              ),
+                              selected: _modules.contains(moduleId),
                               onSelected: widget.onToggleModule == null
                                   ? null
-                                  : (_) => widget.onToggleModule!(moduleId),
+                                  : (_) {
+                                      setState(() {
+                                        if (_modules.contains(moduleId)) {
+                                          _modules.remove(moduleId);
+                                        } else {
+                                          _modules.add(moduleId);
+                                        }
+                                      });
+                                      widget.onToggleModule!(moduleId);
+                                    },
                             ),
                           ),
                       ],
@@ -1373,22 +1497,40 @@ class _StudioProjectSettingsModalState
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: Row(
           children: [
-            Icon(
-              Icons.workspaces_outlined,
-              size: 13.5,
-              color: colors.mutedForeground,
+            PulsingDot(
+              color: widget.client != null
+                  ? colors.success
+                  : colors.mutedForeground,
+              size: 6,
+              pulse: false,
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: Text(
-                'Studio · ${studioModuleLabel(widget.project.studioKind)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: colors.mutedForeground,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Studio Project',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w500,
+                      color: colors.foreground,
+                    ),
+                  ),
+                  Text(
+                    studioModuleLabel(widget.project.studioKind),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.monoStyle(
+                      12.5,
+                      color: colors.mutedForeground,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

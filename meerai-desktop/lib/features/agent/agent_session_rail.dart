@@ -651,7 +651,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                         child: Text(
                           'Projects',
                           style: TextStyle(
-                            fontSize: 11.0,
+                            fontSize: 12.0,
                             fontWeight: FontWeight.w500,
                             color: colors.mutedForeground,
                           ),
@@ -925,7 +925,7 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
               child: Text(
                 'No tasks yet.',
                 style: TextStyle(
-                  fontSize: 12.0,
+                  fontSize: 13.0,
                   color: colors.mutedForeground.withValues(alpha: 0.72),
                 ),
               ),

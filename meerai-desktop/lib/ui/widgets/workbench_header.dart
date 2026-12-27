@@ -138,13 +138,13 @@ class NoticeBanner extends StatelessWidget {
                     child: SingleChildScrollView(
                       child: SelectableText(
                         message,
-                        style: TextStyle(fontSize: 13.0, color: fg),
+                        style: TextStyle(fontSize: 13.5, color: fg),
                       ),
                     ),
                   )
                 : Text(
                     message,
-                    style: TextStyle(fontSize: 13.0, color: fg),
+                    style: TextStyle(fontSize: 13.5, color: fg),
                   ),
           ),
           for (final action in actions) ...[

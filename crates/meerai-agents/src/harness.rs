@@ -56,6 +56,8 @@ pub struct HarnessConfig {
     pub max_steps_per_turn: usize,
     pub no_progress_fail_steps: usize,
     pub read_only_drift: ReadOnlyDriftPolicy,
+    pub read_only_drift_fail_steps: usize,
+    pub redundant_read_fail_steps: usize,
     pub step_limit_continuations: usize,
     pub auto_memory: bool,
     pub auto_title: bool,
@@ -86,6 +88,8 @@ impl Default for HarnessConfig {
             max_steps_per_turn: 0,
             no_progress_fail_steps: 12,
             read_only_drift: ReadOnlyDriftPolicy::Enforce,
+            read_only_drift_fail_steps: 40,
+            redundant_read_fail_steps: 10,
             step_limit_continuations: 2,
             auto_memory: true,
             auto_title: false,
@@ -141,6 +145,12 @@ impl HarnessConfig {
         if let Some(value) = context.no_progress_fail_steps {
             // The diagnostic notice must still fire before the turn fails.
             cfg.no_progress_fail_steps = value.max(3);
+        }
+        if let Some(value) = context.read_only_drift_fail_steps {
+            cfg.read_only_drift_fail_steps = value.max(3);
+        }
+        if let Some(value) = context.redundant_read_fail_steps {
+            cfg.redundant_read_fail_steps = value.max(3);
         }
         if let Some(value) = context.max_steps_per_turn {
             cfg.max_steps_per_turn = value;
@@ -417,6 +427,31 @@ mod tests {
                 ..ContextSettings::default()
             }));
             assert_eq!(config.no_progress_fail_steps, 3, "requested {requested}");
+        }
+    }
+
+    #[test]
+    fn read_only_drift_limits_default_and_flow_from_context_settings() {
+        let defaults = HarnessConfig::default();
+        assert_eq!(defaults.read_only_drift_fail_steps, 40);
+        assert_eq!(defaults.redundant_read_fail_steps, 10);
+
+        let custom = HarnessConfig::from_context_settings(Some(&ContextSettings {
+            read_only_drift_fail_steps: Some(60),
+            redundant_read_fail_steps: Some(14),
+            ..ContextSettings::default()
+        }));
+        assert_eq!(custom.read_only_drift_fail_steps, 60);
+        assert_eq!(custom.redundant_read_fail_steps, 14);
+
+        for requested in [0, 1, 2] {
+            let clamped = HarnessConfig::from_context_settings(Some(&ContextSettings {
+                read_only_drift_fail_steps: Some(requested),
+                redundant_read_fail_steps: Some(requested),
+                ..ContextSettings::default()
+            }));
+            assert_eq!(clamped.read_only_drift_fail_steps, 3);
+            assert_eq!(clamped.redundant_read_fail_steps, 3);
         }
     }
 

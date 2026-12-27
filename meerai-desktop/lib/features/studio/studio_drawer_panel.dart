@@ -19,6 +19,7 @@ import 'viewports/worker_jobs_view.dart';
 
 enum StudioDrawerTab {
   launcher('New Tab', Icons.search),
+  chat('Chat', Icons.chat_bubble_outline),
   review('Review', Icons.inbox_outlined),
   files('Files', Icons.folder_outlined),
   workers('Workers & Models', Icons.groups_outlined),
@@ -43,7 +44,15 @@ class StudioRightTabInstance {
   final String title;
 }
 
-enum _StudioMoreChoice { review, files, workers, runs, project, newTerminal }
+enum _StudioMoreChoice {
+  chat,
+  review,
+  files,
+  workers,
+  runs,
+  project,
+  newTerminal,
+}
 
 class StudioDrawerPanel extends StatefulWidget {
   const StudioDrawerPanel({
@@ -73,6 +82,8 @@ class StudioDrawerPanel extends StatefulWidget {
     this.onOpenProjectSettings,
     required this.onClose,
     this.terminalKeys,
+    this.chatTabContent,
+    this.showChatTab = true,
   });
 
   final StudioApiClient? client;
@@ -104,6 +115,8 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback? onOpenProjectSettings;
   final VoidCallback onClose;
   final Map<String, GlobalKey>? terminalKeys;
+  final Widget? chatTabContent;
+  final bool showChatTab;
 
   @override
   State<StudioDrawerPanel> createState() => _StudioDrawerPanelState();
@@ -225,6 +238,15 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
       searchKey: const Key('studio-drawer-launcher-search'),
       searchHint: 'Jump to tool or pending review item…',
       actions: [
+        if (widget.showChatTab)
+          DrawerLauncherAction(
+            tileKey: const Key('studio-launcher-open-chat'),
+            icon: Icons.chat_bubble_outline,
+            title: 'Chat',
+            subtitle:
+                'Talk to Director, Product Manager, or specialist workers about this view.',
+            onTap: () => widget.onOpenKind(StudioDrawerTab.chat),
+          ),
         DrawerLauncherAction(
           tileKey: const Key('studio-launcher-open-review'),
           icon: Icons.inbox_outlined,
@@ -306,7 +328,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           child: Text(
             'Local terminal runs under your OS user account. This is NOT a sandbox.',
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12.0,
               fontWeight: FontWeight.w500,
               color: colors.warning,
             ),
@@ -320,7 +342,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
                 'Connect the desktop bridge to open a live PTY inside ${widget.project.rootPath}.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -338,6 +360,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
   ) {
     return switch (tab.kind) {
       StudioDrawerTab.launcher => _buildLauncher(),
+      StudioDrawerTab.chat => widget.chatTabContent ?? const SizedBox.shrink(),
       StudioDrawerTab.review => StudioReviewDrawerTab(
         client: widget.client,
         projectId: widget.project.id,
@@ -430,6 +453,15 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         launcherBuilder: (_) => _buildLauncher(),
         tabContentBuilder: _buildTabContent,
         quickActions: [
+          if (widget.showChatTab)
+            DrawerTabIconButton(
+              buttonKey: const Key('studio-drawer-tab-chat'),
+              tooltip: 'Chat',
+              icon: Icons.chat_bubble_outline,
+              iconSize: 14.5,
+              active: active?.kind == StudioDrawerTab.chat,
+              onPressed: () => widget.onOpenKind(StudioDrawerTab.chat),
+            ),
           DrawerTabIconButton(
             buttonKey: const Key('studio-drawer-tab-review'),
             tooltip: 'Review',
@@ -484,6 +516,8 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
           tooltip: 'Open tool',
           onSelected: (choice) {
             switch (choice) {
+              case _StudioMoreChoice.chat:
+                widget.onOpenKind(StudioDrawerTab.chat);
               case _StudioMoreChoice.review:
                 widget.onOpenKind(StudioDrawerTab.review);
               case _StudioMoreChoice.files:
@@ -503,6 +537,12 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
             }
           },
           items: [
+            if (widget.showChatTab)
+              MenuItem(
+                value: _StudioMoreChoice.chat,
+                label: 'Chat',
+                selected: active?.kind == StudioDrawerTab.chat,
+              ),
             MenuItem(
               value: _StudioMoreChoice.review,
               label: 'Review',

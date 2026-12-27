@@ -570,7 +570,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.foreground,
                       ),
@@ -580,7 +580,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: colors.mutedForeground,
                         height: 1.2,
                       ),
@@ -592,7 +592,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
                 Text(
                   versionLabel,
                   style: AppTypography.monoStyle(
-                    11,
+                    12.0,
                     color: colors.mutedForeground,
                     height: 1.2,
                   ),

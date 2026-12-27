@@ -219,7 +219,7 @@ class _NotificationRow extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         color: colors.mutedForeground,
                       ),
                     ),

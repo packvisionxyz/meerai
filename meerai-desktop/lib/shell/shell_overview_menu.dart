@@ -62,7 +62,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
       child: Text(
         '$count',
         style: TextStyle(
-          fontSize: 11.0,
+          fontSize: 12.0,
           fontWeight: FontWeight.w500,
           color: colors.mutedForeground,
           fontFeatures: AppTypography.tabularFeatures,
@@ -91,7 +91,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.0,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w400,
                   color: colors.foreground,
                 ),
@@ -122,7 +122,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
       child: Text(
         'Overview',
         style: TextStyle(
-          fontSize: 12.0,
+          fontSize: 13.0,
           fontWeight: FontWeight.w500,
           color: colors.mutedForeground,
         ),
@@ -137,7 +137,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
                   Text(
                     '+${chrome.agentDiffAdditions}',
                     style: AppTypography.monoStyle(
-                      12.0,
+                      13.0,
                       color: colors.successText,
                       fontWeight: FontWeight.w500,
                     ),
@@ -146,7 +146,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
                   Text(
                     '-${chrome.agentDiffDeletions}',
                     style: AppTypography.monoStyle(
-                      12.0,
+                      13.0,
                       color: colors.destructiveText,
                       fontWeight: FontWeight.w500,
                     ),
@@ -242,7 +242,7 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13.0,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w400,
                       color: colors.foreground,
                     ),
@@ -260,6 +260,16 @@ class _OverviewMenuButtonState extends State<OverviewMenuButton> {
     if (widget.mode == DesktopAppMode.studio) {
       return [
         header,
+        if (chrome.studioActiveTab != 'chat')
+          _menuRow(
+            menuContext,
+            _OverviewItemSpec(
+              key: const Key('overview-menu-studio-chat'),
+              icon: Icons.chat_bubble_outline,
+              label: 'Chat',
+              onSelect: () => chrome.onStudioOpenChat?.call(),
+            ),
+          ),
         _menuRow(
           menuContext,
           _OverviewItemSpec(

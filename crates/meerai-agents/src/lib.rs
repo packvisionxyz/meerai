@@ -20,10 +20,10 @@ pub mod workspace;
 
 pub use acp_subagent::{AcpChild, AcpRunToolset, AcpSpawner};
 pub use events::{
-    AbortCause, AgentCommand, AgentEvent, ApprovalRequest, CallId, ErrorCode, ItemDelta, ItemId,
-    ItemStatus, PlanStep, PlanStepStatus, PromptImage, QuestionAnswer, QuestionOption,
-    QuestionPrompt, QuestionRequest, RewindScope, SessionItem, StreamProbe, SubagentSpec,
-    TurnActivity, TurnEndReason, TurnId, TurnPhase, Usage,
+    AbortCause, AgentCommand, AgentEvent, ApprovalRequest, BreakerAction, BreakerKind, CallId,
+    ErrorCode, ItemDelta, ItemId, ItemStatus, PlanStep, PlanStepStatus, PromptImage,
+    QuestionAnswer, QuestionOption, QuestionPrompt, QuestionRequest, RewindScope, SessionItem,
+    StreamProbe, SubagentSpec, TurnActivity, TurnEndReason, TurnId, TurnPhase, Usage,
 };
 pub use harness::{AgentHarness, HarnessConfig, ReadOnlyDriftPolicy, TokenPricing};
 pub use history::{HISTORY_GET, HISTORY_SEARCH, HISTORY_TOOLSET, HistoryToolset};
@@ -51,6 +51,7 @@ pub use subagent::{
     BuiltinAgent, ModelPricingResolver, READ_ONLY_SUBAGENT_TOOLS, SubagentToolFactory,
     SubagentToolset, builtin_agents, find_builtin_agent,
 };
+pub use tool_args::tool_target_preview;
 pub use workspace::{
     WORKSPACE_CD_TOOL, WorkspaceAction, WorkspaceCd, WorkspaceToolset, action_from_answer,
     decision_question, format_decision, parse_workspace_cd,

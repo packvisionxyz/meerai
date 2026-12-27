@@ -506,7 +506,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                     : 'Artifacts',
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 13,
+                                  fontSize: 13.5,
                                   fontWeight: FontWeight.w600,
                                   color: colors.foreground,
                                 ),
@@ -629,7 +629,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                         child: Text(
                                           _loadError!,
                                           style: TextStyle(
-                                            fontSize: 13,
+                                            fontSize: 13.5,
                                             color: colors.destructiveText,
                                           ),
                                         ),
@@ -686,7 +686,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             color: colors.secondaryForeground,
                             fontStyle: FontStyle.italic,
                           ),
@@ -837,7 +837,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 Text(
                   'Review comments',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foreground,
                   ),
@@ -855,7 +855,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                   child: Text(
                     '$unresolvedCount/${comments.length}',
                     style: AppTypography.monoStyle(
-                      11.5,
+                      12.5,
                       color: colors.mutedForeground,
                       height: 1.2,
                     ),
@@ -923,7 +923,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                       ? 'Commenting on selection · $_selectedSection'
                                       : 'Commenting on selection',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12.0,
                                     fontWeight: FontWeight.w600,
                                     color: colors.infoText,
                                   ),
@@ -937,7 +937,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     fontStyle: FontStyle.italic,
                                     color: colors.foreground,
                                   ),
@@ -1007,7 +1007,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                       focusNode: _commentFocusNode,
                       minLines: 2,
                       maxLines: 4,
-                      style: TextStyle(fontSize: 13, color: colors.foreground),
+                      style: TextStyle(fontSize: 13.5, color: colors.foreground),
                       decoration: InputDecoration(
                         hintText: _pendingQuote.isNotEmpty
                             ? 'Comment on selected text… (⌘/Ctrl+Enter)'
@@ -1106,7 +1106,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.0,
                         fontWeight: FontWeight.w600,
                         color: comment.section.isNotEmpty
                             ? colors.infoText
@@ -1119,7 +1119,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 Text(
                   _formatTimestamp(comment.createdAtMs),
                   style: AppTypography.monoStyle(
-                    11.5,
+                    12.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -1191,7 +1191,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                   maxLines: 3,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontStyle: FontStyle.italic,
                     color: colors.secondaryForeground,
                   ),
@@ -1205,7 +1205,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
                 minLines: 2,
                 maxLines: 5,
                 autofocus: true,
-                style: TextStyle(fontSize: 13, color: colors.foreground),
+                style: TextStyle(fontSize: 13.5, color: colors.foreground),
                 decoration: InputDecoration(
                   filled: true,
                   fillColor: colors.surfaceInput,
@@ -1240,7 +1240,7 @@ class _ArtifactTabState extends State<AgentArtifactTab> {
               SelectableText(
                 comment.text,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   height: 1.45,
                   decoration:
                       comment.resolved ? TextDecoration.lineThrough : null,

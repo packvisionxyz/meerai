@@ -162,7 +162,7 @@ class _RunsTabState extends State<AgentRunsTab> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 12.5,
+                                            fontSize: 13.5,
                                             fontWeight: FontWeight.w500,
                                             color: colors.foreground,
                                           ),
@@ -172,7 +172,7 @@ class _RunsTabState extends State<AgentRunsTab> {
                                         Text(
                                           '${sub.stepsUsed} steps',
                                           style: TextStyle(
-                                            fontSize: 11.5,
+                                            fontSize: 12.5,
                                             color: colors.mutedForeground,
                                           ),
                                         ),
@@ -201,7 +201,7 @@ class _RunsTabState extends State<AgentRunsTab> {
                                     maxLines: 8,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 13.0,
                                       height: 1.45,
                                       color: colors.mutedForeground,
                                     ),
@@ -295,7 +295,7 @@ class _RunsTabState extends State<AgentRunsTab> {
                     'Session ${summary!.id}',
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.monoStyle(
-                      11,
+                      12.0,
                       color: colors.mutedForeground.withValues(alpha: 0.72),
                     ),
                   ),

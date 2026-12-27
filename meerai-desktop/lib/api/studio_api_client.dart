@@ -300,11 +300,44 @@ class StudioDirListing {
   }
 }
 
+class StudioShaderValidationInfo {
+  const StudioShaderValidationInfo({
+    required this.language,
+    required this.valid,
+    required this.errors,
+  });
+
+  final String language;
+  final bool valid;
+  final List<String> errors;
+
+  factory StudioShaderValidationInfo.fromJson(Map<String, dynamic> json) {
+    final diags = json['diagnostics'];
+    final errors = <String>[];
+    if (diags is List) {
+      for (final d in diags) {
+        if (d is Map) {
+          final msg = d['message']?.toString() ?? d.toString();
+          errors.add(msg);
+        } else {
+          errors.add(d.toString());
+        }
+      }
+    }
+    return StudioShaderValidationInfo(
+      language: json['language']?.toString() ?? 'unknown',
+      valid: json['valid'] == true,
+      errors: errors,
+    );
+  }
+}
+
 class StudioTextFile {
   const StudioTextFile({
     required this.projectId,
     required this.relPath,
     required this.content,
+    this.sha256,
     required this.truncated,
     required this.sizeBytes,
   });
@@ -312,6 +345,7 @@ class StudioTextFile {
   final String projectId;
   final String relPath;
   final String content;
+  final String? sha256;
   final bool truncated;
   final int sizeBytes;
 
@@ -320,6 +354,7 @@ class StudioTextFile {
       projectId: json['projectId']?.toString() ?? '',
       relPath: json['relPath']?.toString() ?? '',
       content: json['content']?.toString() ?? '',
+      sha256: json['sha256']?.toString(),
       truncated: json['truncated'] == true,
       sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
     );
@@ -512,6 +547,24 @@ class StudioApiClient
     return StudioDirListing.fromJson(json);
   }
 
+  Future<StudioShaderValidationInfo> validateShader(
+    String projectId,
+    String assetId, {
+    String? stage,
+  }) async {
+    final stageQuery = stage == null || stage.isEmpty
+        ? ''
+        : '?stage=${Uri.encodeQueryComponent(stage)}';
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/shaders/${Uri.encodeComponent(assetId)}/validate$stageQuery',
+      ),
+      'validateShader',
+    );
+    return StudioShaderValidationInfo.fromJson(json);
+  }
+
   Future<StudioTextFile> readProjectFile(String projectId, String path) async {
     final encodedPath = Uri.encodeQueryComponent(path);
     final json = _expectMap(
@@ -520,6 +573,29 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/read?path=$encodedPath',
       ),
       'readProjectFile',
+    );
+    return StudioTextFile.fromJson(json);
+  }
+
+  Future<StudioTextFile> writeProjectFile(
+    String projectId, {
+    required String path,
+    required String content,
+    String? baseSha256,
+    bool createIfMissing = false,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/write',
+        body: {
+          'relPath': path,
+          'content': content,
+          'baseSha256': ?baseSha256,
+          'createIfMissing': createIfMissing,
+        },
+      ),
+      'writeProjectFile',
     );
     return StudioTextFile.fromJson(json);
   }

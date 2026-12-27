@@ -170,7 +170,7 @@ class SidebarEmptyState extends StatelessWidget {
                 title,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w500,
                   color: colors.foreground,
                 ),
@@ -181,7 +181,7 @@ class SidebarEmptyState extends StatelessWidget {
                   description!,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.0,
                     height: 1.4,
                     color: colors.mutedForeground,
                   ),

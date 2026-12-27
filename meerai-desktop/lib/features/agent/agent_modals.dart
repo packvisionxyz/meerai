@@ -88,7 +88,7 @@ class CommandPaletteDialog extends StatelessWidget {
       maxHeight: 520,
       footer: Text(
         '↑↓ navigate · Enter run · Esc close',
-        style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+        style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
       ),
       entries: entries,
       onSelected: (value) {
@@ -250,7 +250,7 @@ class _WorkspaceSearchDialogState extends State<WorkspaceSearchDialog> {
                         title: Text(
                           loc,
                           style: AppTypography.monoStyle(
-                            13,
+                            13.5,
                             color: colors.foreground,
                           ),
                         ),
@@ -260,7 +260,7 @@ class _WorkspaceSearchDialogState extends State<WorkspaceSearchDialog> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  12,
+                                  13.0,
                                   color: colors.mutedForeground,
                                 ),
                               )

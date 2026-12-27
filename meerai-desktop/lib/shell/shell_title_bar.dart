@@ -98,15 +98,17 @@ class WindowTitleBar extends StatelessWidget {
         enabled = ready;
         onPressed = ready ? chrome.toggleAgentRightRail : null;
       case DesktopAppMode.hub:
-        key = const Key('hub-toggle-attention-button');
+        key = const Key('shell-toggle-right-rail');
         tooltip = Platform.isMacOS
-            ? 'Needs Review (⌘⌥G)'
-            : 'Needs Review (Alt+G)';
+            ? 'Toggle side pane (⌘⌥G)'
+            : 'Toggle side pane (Alt+G)';
         enabled = ready;
-        onPressed = ready ? chrome.onHubToggleAttention : null;
+        onPressed = ready ? chrome.toggleHubRightRail : null;
       case DesktopAppMode.studio:
         key = const Key('shell-toggle-right-rail');
-        tooltip = rightOpen ? 'Hide inspector' : 'Show inspector';
+        tooltip = Platform.isMacOS
+            ? 'Toggle side pane (⌘⌥G)'
+            : 'Toggle side pane (Alt+G)';
         enabled = ready && chrome.studioActiveProjectId != null;
         onPressed = enabled ? chrome.toggleStudioRightRail : null;
     }
@@ -280,7 +282,7 @@ class WindowTitleBar extends StatelessWidget {
                                 ? Text.rich(
                                     TextSpan(
                                       style: const TextStyle(
-                                        fontSize: 13,
+                                        fontSize: 13.5,
                                         fontWeight: FontWeight.w500,
                                       ),
                                       children: [
@@ -314,7 +316,7 @@ class WindowTitleBar extends StatelessWidget {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 13,
+                                      fontSize: 13.5,
                                       fontWeight: FontWeight.w500,
                                       color: colors.mutedForeground,
                                     ),
@@ -326,7 +328,7 @@ class WindowTitleBar extends StatelessWidget {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 13,
+                                      fontSize: 13.5,
                                       fontWeight: FontWeight.w400,
                                       color: colors.mutedForeground,
                                     ),
@@ -389,7 +391,7 @@ class WindowTitleBar extends StatelessWidget {
                                 Text(
                                   compact ? '$pending' : '$pending Attention',
                                   style: TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w600,
                                     color: colors.warning,
                                     fontFeatures:
@@ -442,7 +444,7 @@ class WindowTitleBar extends StatelessWidget {
                                 Text(
                                   offlineLabel,
                                   style: TextStyle(
-                                    fontSize: 11.5,
+                                    fontSize: 12.5,
                                     fontWeight: FontWeight.w500,
                                     color:
                                         controller.status == DaemonStatus.error

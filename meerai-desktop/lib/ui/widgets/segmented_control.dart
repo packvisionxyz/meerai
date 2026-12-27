@@ -221,7 +221,7 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
                 borderRadius: itemRadius,
                 child: Container(
                   height: AppControlSize.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                   alignment: Alignment.center,
                   child: ExcludeSemantics(
                     child: Row(
@@ -237,7 +237,7 @@ class _SegmentItemState<T> extends State<_SegmentItem<T>> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               fontWeight: selected
                                   ? FontWeight.w500
                                   : FontWeight.w400,

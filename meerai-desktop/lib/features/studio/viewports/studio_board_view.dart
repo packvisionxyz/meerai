@@ -1411,7 +1411,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                             controller: _editSubtaskCtrl,
                             autofocus: true,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               color: colors.foreground,
                             ),
                             onSubmitted: (v) {
@@ -1455,7 +1455,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13.0,
                       color: st.status == 'failed'
                           ? colors.toneTextColor(AppTone.destructive)
                           : (st.status == 'completed'
@@ -1498,7 +1498,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   child: Text(
                     subtaskMiniStatusLabel(miniStatusValue),
                     style: TextStyle(
-                      fontSize: 11.0,
+                      fontSize: 12.0,
                       color: colors.mutedForeground,
                       fontWeight: FontWeight.w500,
                     ),
@@ -1524,7 +1524,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.0,
+                        fontSize: 12.0,
                         color: colors.mutedForeground,
                         fontWeight: FontWeight.w500,
                       ),
@@ -1617,7 +1617,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foregroundStrong,
                   ),
@@ -1886,7 +1886,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         issueKey,
                         key: Key('studio-cr-key-${cr.id}'),
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -2000,7 +2000,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13.0,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 height: 1.3,
                 color: colors.foregroundStrong,
@@ -2018,7 +2018,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     Text(
                       'AI Review R${cr.reviewRound > 0 ? cr.reviewRound : 1}',
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.0,
                         fontWeight: FontWeight.w600,
                         color: colors.info,
                       ),
@@ -2032,7 +2032,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         _ => 'AI Review R${cr.reviewRound}',
                       },
                       style: TextStyle(
-                        fontSize: 11,
+                        fontSize: 12.0,
                         fontWeight: FontWeight.w600,
                         color: switch (cr.lastReviewVerdict) {
                           'approved' => colors.success,
@@ -2046,7 +2046,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     Text(
                       cr.commitSha!.substring(0, 7),
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -2059,7 +2059,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 child: Text(
                   'Drop to move subtask here',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: colors.info,
                   ),
@@ -2085,7 +2085,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     '$doneCount/${subtasks.length}',
                     key: Key('studio-cr-progress-${cr.id}'),
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w600,
                       color: hasFailedSubtask
                           ? colors.toneTextColor(AppTone.destructive)
@@ -2162,7 +2162,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                                           controller: _addSubtaskCtrl,
                                           autofocus: true,
                                           style: TextStyle(
-                                            fontSize: 12,
+                                            fontSize: 13.0,
                                             color: colors.foreground,
                                           ),
                                           onSubmitted: (_) => unawaited(
@@ -2249,7 +2249,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                           Text(
                             'Add subtask',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -2394,7 +2394,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w700,
                           letterSpacing: 0.2,
                           color: colors.foregroundStrong,
@@ -2414,7 +2414,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       child: Text(
                         '${items.length}',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: colors.mutedForeground,
                           fontWeight: FontWeight.w600,
                         ),
@@ -2509,7 +2509,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       _emptyHintForColumn(col.id),
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: isHovered
                             ? colors.info
                             : colors.mutedForeground.withValues(alpha: 0.8),
@@ -2548,7 +2548,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                             controller: _quickAddCtrl,
                             autofocus: true,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.foreground,
                             ),
                             onSubmitted: (_) => unawaited(_submitQuickAdd(col)),
@@ -2639,7 +2639,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     icon: const Icon(Icons.add, size: 15),
                     label: const Text(
                       'Add a task',
-                      style: TextStyle(fontSize: 12.5),
+                      style: TextStyle(fontSize: 13.5),
                     ),
                   ),
               ],
@@ -2709,7 +2709,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               key: const Key('studio-board-new-column-input'),
               controller: _newColumnCtrl,
               autofocus: true,
-              style: TextStyle(fontSize: 12.5, color: colors.foreground),
+              style: TextStyle(fontSize: 13.5, color: colors.foreground),
               onSubmitted: (_) => unawaited(_createColumn()),
               decoration: boardInputDecoration(
                 colors,
@@ -2853,7 +2853,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     },
                     child: const Text(
                       'Clear filters',
-                      style: TextStyle(fontSize: 12.5),
+                      style: TextStyle(fontSize: 13.5),
                     ),
                   ),
                 ChoiceChip(
@@ -3012,7 +3012,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                               child: Text(
                                 '${(_zoom * 100).round()}%',
                                 style: AppTypography.monoStyle(
-                                  12,
+                                  13.0,
                                   color: colors.foregroundStrong,
                                 ),
                               ),
@@ -3066,14 +3066,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           const SizedBox(height: 8),
           Text(
             _notice!,
-            style: TextStyle(fontSize: 12.5, color: colors.success),
+            style: TextStyle(fontSize: 13.5, color: colors.success),
           ),
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
           Text(
             _error!,
-            style: TextStyle(fontSize: 12.5, color: colors.destructive),
+            style: TextStyle(fontSize: 13.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),
@@ -3083,7 +3083,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   child: Text(
                     'Loading board…',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       color: colors.mutedForeground,
                     ),
                   ),

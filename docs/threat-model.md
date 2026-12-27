@@ -454,8 +454,13 @@ diagnoses and the 4th reports `loop detected`); `NoProgress` is disabled in
 `plan` and without mutating tools. Dynamic polling tools
 (`loop-status`, `hub-observe`, `hub-follow`, `lsp-get_diagnostics`) are
 exempt from `RepeatedRead`; `RepeatedRead` diagnoses on the 4th repeat and
-fails the 6th; `ReadOnlyDrift` diagnoses at 16 and fails at 24 (exempt in
-`plan` mode); `LoopState::total_rounds` enforces a monotonic cap
+fails the 6th; `ReadOnlyDrift` diagnoses at 24 and fails at 40 consecutive
+read-only steps (or diagnoses at 6 and fails at 10 redundant read-only steps;
+both configurable via tighten-only settings and exempt in `plan` mode);
+`StreamRepetition` aborts runaway text/reasoning repetition mid-stream,
+discards the partial item, retries once with `STREAM_REPETITION_NOTICE`, and
+fails on a second hit or after 3 consecutive similar tool-less replies;
+`LoopState::total_rounds` enforces a monotonic cap
 (`MAX_TOTAL_LOOP_ROUNDS = 96`) even when `loop-plan` resets `rounds`. Provider
 retries are status-classified, 3 attempts, jittered backoff capped to remaining
 turn time; `MAX_RECOVERY_ATTEMPTS` (`1`) and `Budget`/`StepLimit` tracking

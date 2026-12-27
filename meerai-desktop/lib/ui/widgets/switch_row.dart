@@ -11,27 +11,30 @@ class SwitchRow extends StatelessWidget {
     this.subtitle,
     required this.value,
     required this.onChanged,
+    this.switchKey,
     this.padding = const EdgeInsets.symmetric(vertical: AppSpacing.md),
   });
 
   final String title;
   final String? subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
+  final Key? switchKey;
   final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
+    final enabled = onChanged != null;
 
     return Semantics(
       toggled: value,
-      enabled: true,
+      enabled: enabled,
       label: title,
       hint: subtitle,
       child: TapSurface(
         borderRadius: AppRadii.radiusMd,
-        onTap: () => onChanged(!value),
+        onTap: enabled ? () => onChanged!(!value) : null,
         child: Padding(
           padding: padding,
           child: Row(
@@ -64,6 +67,7 @@ class SwitchRow extends StatelessWidget {
               ExcludeFocus(
                 child: ExcludeSemantics(
                   child: AppSwitch(
+                    key: switchKey,
                     value: value,
                     onChanged: onChanged,
                   ),

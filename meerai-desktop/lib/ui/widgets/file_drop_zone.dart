@@ -227,7 +227,7 @@ class _FileDropTargetState extends State<FileDropTarget> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12.0,
+                                    fontSize: 13.0,
                                     fontWeight: FontWeight.w500,
                                     color: colors.foreground,
                                   ),
@@ -332,7 +332,7 @@ class _FileDropTargetState extends State<FileDropTarget> {
                                         subtitle,
                                         textAlign: TextAlign.center,
                                         style: TextStyle(
-                                          fontSize: 12.0,
+                                          fontSize: 13.0,
                                           color: colors.mutedForeground,
                                         ),
                                       ),

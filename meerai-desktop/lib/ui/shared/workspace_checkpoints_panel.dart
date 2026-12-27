@@ -510,7 +510,7 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
                 child: Text(
                   'No checkpoints saved yet. Create one before large edits or worker runs.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -546,7 +546,7 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
                   child: Text(
                     'No git_worktree workers configured in this workspace.',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -625,7 +625,7 @@ class _CheckpointRow extends StatelessWidget {
                         Text(
                           checkpoint.label,
                           style: TextStyle(
-                            fontSize: 13.0,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             color: colors.foregroundStrong,
                           ),
@@ -650,7 +650,7 @@ class _CheckpointRow extends StatelessWidget {
                         '${checkpoint.filesChanged} changed',
                       ].join(' · '),
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -660,7 +660,7 @@ class _CheckpointRow extends StatelessWidget {
                       Text(
                         checkpoint.reason!,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -759,7 +759,7 @@ class _WorktreeRow extends StatelessWidget {
                         Text(
                           item.label,
                           style: TextStyle(
-                            fontSize: 13.0,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             color: colors.foregroundStrong,
                           ),
@@ -785,7 +785,7 @@ class _WorktreeRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.monoStyle(
-                        11.0,
+                        12.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -864,7 +864,7 @@ class _DiffDetailsBlock extends StatelessWidget {
     if (files.isEmpty) {
       return Text(
         emptyMessage,
-        style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+        style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
       );
     }
     return Container(
@@ -892,7 +892,7 @@ class _DiffDetailsBlock extends StatelessWidget {
                         _ => 'M',
                       },
                       style: AppTypography.monoStyle(
-                        11.0,
+                        12.0,
                         color: switch (file.kind) {
                           'added' => colors.success,
                           'deleted' => colors.destructive,
@@ -907,7 +907,7 @@ class _DiffDetailsBlock extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: colors.foreground,
                       ),
                     ),
@@ -916,7 +916,7 @@ class _DiffDetailsBlock extends StatelessWidget {
                     Text(
                       '+${file.addedLines ?? 0} -${file.deletedLines ?? 0}',
                       style: AppTypography.monoStyle(
-                        11.0,
+                        12.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -929,13 +929,13 @@ class _DiffDetailsBlock extends StatelessWidget {
             const SizedBox(height: 8),
             SelectableText(
               patch!,
-              style: AppTypography.monoStyle(11.0, color: colors.foreground),
+              style: AppTypography.monoStyle(12.0, color: colors.foreground),
             ),
             if (patchTruncated) ...[
               const SizedBox(height: 4),
               Text(
                 'Patch output truncated at 24 KiB.',
-                style: TextStyle(fontSize: 11.0, color: colors.warning),
+                style: TextStyle(fontSize: 12.0, color: colors.warning),
               ),
             ],
           ],

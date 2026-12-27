@@ -1532,7 +1532,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12,
+                                      fontSize: 13.0,
                                       fontWeight: FontWeight.w600,
                                       color: colors.foregroundStrong,
                                     ),
@@ -1542,7 +1542,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 11.5,
+                                      fontSize: 12.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
@@ -1561,7 +1561,7 @@ class _StudioChatViewState extends State<StudioChatView> {
           const SizedBox(height: 6),
           Text(
             'Or switch to any specialist in the role menu below or with /role.',
-            style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
           ),
         ],
       ],
@@ -2013,7 +2013,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                     Text(
                       widget.project.name,
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -2041,11 +2041,16 @@ class _StudioChatViewState extends State<StudioChatView> {
                               color: colors.mutedForeground,
                             ),
                             const SizedBox(width: 4),
-                            Text(
-                              'Context: $_visibleContextLabel',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: colors.foreground,
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 260),
+                              child: Text(
+                                'Context: $_visibleContextLabel',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: colors.foreground,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 2),
@@ -2101,7 +2106,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                               Text(
                                 'Context: $_availableContextLabel',
                                 style: TextStyle(
-                                  fontSize: 11.5,
+                                  fontSize: 12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -2221,7 +2226,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                           key: Key('studio-thread-chip-${thread.id}'),
                           label: Text(
                             _displayTitleForThread(thread),
-                            style: const TextStyle(fontSize: 11.5),
+                            style: const TextStyle(fontSize: 12.5),
                           ),
                           selected: thread.id == _activeThreadId,
                           onSelected: (_) => unawaited(_selectThread(thread.id)),
@@ -2240,7 +2245,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                       avatar: const Icon(Icons.add, size: 14),
                       label: const Text(
                         'New session',
-                        style: TextStyle(fontSize: 11.5),
+                        style: TextStyle(fontSize: 12.5),
                       ),
                       onPressed: widget.client == null
                           ? null

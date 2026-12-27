@@ -152,7 +152,7 @@ class ReviewCard extends StatelessWidget {
           ),
           child: SelectableText(
             detail!,
-            style: AppTypography.monoStyle(12.5, color: colors.foreground),
+            style: AppTypography.monoStyle(13.5, color: colors.foreground),
           ),
         ),
       );

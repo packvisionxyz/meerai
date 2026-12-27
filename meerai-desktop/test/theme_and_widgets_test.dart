@@ -22,6 +22,7 @@ import 'package:meerai_desktop/ui/widgets/app_banner.dart';
 import 'package:meerai_desktop/ui/widgets/brand_mark.dart';
 import 'package:meerai_desktop/ui/widgets/app_card.dart';
 import 'package:meerai_desktop/ui/widgets/app_icons.dart';
+import 'package:meerai_desktop/ui/widgets/approval_mode_menu.dart';
 import 'package:meerai_desktop/ui/widgets/chat_scroll.dart';
 import 'package:meerai_desktop/ui/widgets/code_box.dart';
 import 'package:meerai_desktop/ui/widgets/resizable_pane.dart';
@@ -132,10 +133,10 @@ void main() {
       expect(colors, isNotNull);
       expect(colors!.brightness, brightness);
       expect(theme.cardTheme.elevation, 0);
-      expect(theme.textTheme.bodyMedium?.fontSize, 14.0);
-      expect(theme.textTheme.bodyLarge?.fontSize, 13.5);
-      expect(theme.inputDecorationTheme.hintStyle?.fontSize, 13.5);
-      expect(theme.inputDecorationTheme.labelStyle?.fontSize, 13.5);
+      expect(theme.textTheme.bodyMedium?.fontSize, 14.5);
+      expect(theme.textTheme.bodyLarge?.fontSize, 14.0);
+      expect(theme.inputDecorationTheme.hintStyle?.fontSize, 14.0);
+      expect(theme.inputDecorationTheme.labelStyle?.fontSize, 14.0);
       expect(
         theme.scaffoldBackgroundColor,
         brightness == Brightness.dark
@@ -600,10 +601,10 @@ void main() {
         .hintStyle!
         .fontSize!;
 
-    expect(labelSize, 14.0);
-    expect(titleSize, 14.0);
-    expect(inputSize, 13.5);
-    expect(hintSize, 13.5);
+    expect(labelSize, 14.5);
+    expect(titleSize, 14.5);
+    expect(inputSize, 14.0);
+    expect(hintSize, 14.0);
     expect(inputSize, lessThan(labelSize));
     expect(hintSize, lessThan(labelSize));
     expect(titleSize, labelSize);
@@ -806,12 +807,12 @@ void main() {
     expect(tapped, isTrue);
   });
 
-  test('buildAppTheme enforces 14.0px body scale and selection accent', () {
+  test('buildAppTheme enforces 14.5px body scale and selection accent', () {
     for (final brightness in [Brightness.light, Brightness.dark]) {
       final theme = buildAppTheme(brightness);
       final colors = theme.extension<AppColors>()!;
-      expect(theme.textTheme.bodyMedium?.fontSize, 14.0);
-      expect(theme.textTheme.bodyLarge?.fontSize, 13.5);
+      expect(theme.textTheme.bodyMedium?.fontSize, 14.5);
+      expect(theme.textTheme.bodyLarge?.fontSize, 14.0);
       expect(
         theme.textTheme.bodyLarge!.fontSize!,
         lessThanOrEqualTo(theme.textTheme.bodyMedium!.fontSize!),
@@ -852,7 +853,7 @@ void main() {
     );
     expect(find.text('status_check'), findsOneWidget);
     final codeText = tester.widget<Text>(find.text('status_check'));
-    expect(codeText.style?.fontSize, lessThan(14.0));
+    expect(codeText.style?.fontSize, lessThan(14.5));
     expect(chipFinder, findsWidgets);
     final chipBox = tester.widget<Container>(chipFinder.first);
     final decoration = chipBox.decoration;
@@ -3319,6 +3320,70 @@ void main() {
       colors.hoverSurface,
     );
   });
+
+  testWidgets(
+    'Composer scrolls leading and trailing controls without overflow at narrow width',
+    (tester) async {
+      final ctrl = TextEditingController(text: 'Draft prompt');
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 294,
+                child: Composer(
+                  controller: ctrl,
+                  hintText: 'Message…',
+                  isRunning: true,
+                  allowQueueWhileRunning: true,
+                  sendButtonKey: const Key('narrow-composer-send'),
+                  stopButtonKey: const Key('narrow-composer-stop'),
+                  onSend: () {},
+                  onStop: () {},
+                  attachments: ComposerAttachmentsConfig(onAdd: () {}),
+                  diagnostics: ComposerDiagnosticsConfig(
+                    contextBreakdown: const {'used': 1000, 'limit': 8000},
+                    onOpenDiagnose: () {},
+                  ),
+                  leadingControls: const [
+                    ComposerChip(
+                      label: 'claude-sonnet-4-20250514 · high',
+                      maxWidth: 200,
+                    ),
+                  ],
+                  trailingControls: [
+                    ApprovalModeMenu(
+                      menuKey: const Key('narrow-composer-approval'),
+                      currentMode: 'auto',
+                      onSelected: (_) {},
+                    ),
+                    const ComposerChip(
+                      leading: Icon(Icons.smart_toy_outlined),
+                      label: 'Director',
+                      showChevron: true,
+                      tone: ComposerChipTone.muted,
+                      maxWidth: 136,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const Key('narrow-composer-send')), findsOneWidget);
+      expect(find.byKey(const Key('narrow-composer-stop')), findsOneWidget);
+      expect(find.byKey(const Key('narrow-composer-approval')), findsOneWidget);
+      expect(find.text('Director'), findsOneWidget);
+    },
+  );
 }
 
 class _MountCounterItem extends StatefulWidget {

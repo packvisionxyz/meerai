@@ -118,7 +118,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                         child: Text(
                           'Select a file to preview.',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -127,7 +127,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                     ? Text(
                         controller.fileReadError!,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           color: colors.destructive,
                         ),
                       )
@@ -144,7 +144,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     fontWeight: FontWeight.w600,
                                     color: colors.foregroundStrong,
                                   ),
@@ -168,7 +168,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                             Text(
                               'Preview truncated at 256 KiB.',
                               style: TextStyle(
-                                fontSize: 11,
+                                fontSize: 12.0,
                                 color: colors.warning,
                               ),
                             ),
@@ -177,7 +177,7 @@ class _StudioProjectFilesViewState extends State<StudioProjectFilesView> {
                             child: SingleChildScrollView(
                               child: SelectableText(
                                 controller.selectedFile!.content,
-                                style: AppTypography.monoStyle(11.5),
+                                style: AppTypography.monoStyle(12.5),
                               ),
                             ),
                           ),

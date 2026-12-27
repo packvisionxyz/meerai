@@ -252,6 +252,11 @@ pub extern "C" fn meerai_pty_close(id: u64) -> BridgeBuf {
     guard_bridge(|| pty::close(id))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn meerai_pty_foreground_process(id: u64) -> BridgeBuf {
+    guard_bridge(|| pty::foreground_process(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +353,73 @@ mod tests {
         let _ = pty::read(id_b).unwrap();
         let _ = pty::close(id_a);
         let _ = pty::close(id_b);
+    }
+
+    #[test]
+    fn pty_reports_idle_and_foreground_process() {
+        let spawned_raw = pty::spawn(".", 80, 24).unwrap();
+        let spawned: serde_json::Value = serde_json::from_str(&spawned_raw).unwrap();
+        let id = spawned["id"].as_u64().unwrap();
+
+        pty::write(id, b"echo ready-marker\n").unwrap();
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        let mut collected = String::new();
+        while Instant::now() < ready_deadline {
+            let chunk_raw = pty::read(id).unwrap();
+            let chunk: serde_json::Value = serde_json::from_str(&chunk_raw).unwrap();
+            let b64 = chunk["data"].as_str().unwrap_or("");
+            if !b64.is_empty()
+                && let Ok(bytes) = STANDARD.decode(b64)
+            {
+                collected.push_str(&String::from_utf8_lossy(&bytes));
+            }
+            if collected.contains("ready-marker") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let idle_deadline = Instant::now() + Duration::from_secs(2);
+        let mut idle_state = serde_json::json!({ "running": true });
+        while Instant::now() < idle_deadline {
+            let raw = pty::foreground_process(id).unwrap();
+            idle_state = serde_json::from_str(&raw).unwrap();
+            if idle_state["running"] == false {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(idle_state["running"], false, "expected idle shell: {idle_state}");
+
+        #[cfg(unix)]
+        {
+            pty::write(id, b"sleep 5\n").unwrap();
+            let fg_deadline = Instant::now() + Duration::from_secs(3);
+            let mut fg_state = serde_json::json!({ "running": false });
+            while Instant::now() < fg_deadline {
+                let raw = pty::foreground_process(id).unwrap();
+                fg_state = serde_json::from_str(&raw).unwrap();
+                if fg_state["running"] == true {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            assert_eq!(
+                fg_state["running"], true,
+                "expected foreground process running: {fg_state}"
+            );
+            assert!(
+                fg_state["pid"].as_u64().is_some(),
+                "expected foreground pid: {fg_state}"
+            );
+            let cmd = fg_state["command"].as_str().unwrap_or("");
+            assert!(
+                cmd.contains("sleep"),
+                "expected command to contain sleep, got: {fg_state}"
+            );
+        }
+
+        let _ = pty::close(id);
     }
 
     #[test]

@@ -269,12 +269,12 @@ fn main() {}
       return false;
     }
 
-    expect(hasSpanWithSize('First paragraph', 14.0), isTrue);
+    expect(hasSpanWithSize('First paragraph', 14.5), isTrue);
     final sendMsgFinder = find.text('sendMessage');
     expect(sendMsgFinder, findsOneWidget);
     final sendMsgText = tester.widget<Text>(sendMsgFinder);
-    expect(sendMsgText.style?.fontSize, 12.5);
-    expect(hasSpanWithSize('Bullet item one', 14.0), isTrue);
+    expect(sendMsgText.style?.fontSize, 13.0);
+    expect(hasSpanWithSize('Bullet item one', 14.5), isTrue);
     expect(hasSpanWithSize('fn', 13.0), isTrue);
     expect(
       texts.any((t) => (t.textSpan?.toPlainText() ?? '').contains('fn main()')),
@@ -906,19 +906,13 @@ fn main() {}
       expect(fileIcon.path, 'logging.rs');
 
       final typeText = tester.widget<Text>(find.text('SessionHost'));
-      expect(typeText.style?.color, AppSyntaxColors.forKind('type', dark: true));
+      expect(typeText.style?.color, AppColors.dark.foregroundStrong);
 
       final fnText = tester.widget<Text>(find.text('resolve_model'));
-      expect(
-        fnText.style?.color,
-        AppSyntaxColors.forKind('function', dark: true),
-      );
+      expect(fnText.style?.color, AppColors.dark.foregroundStrong);
 
       final constText = tester.widget<Text>(find.text('HF_HOME'));
-      expect(
-        constText.style?.color,
-        AppSyntaxColors.forKind('number', dark: true),
-      );
+      expect(constText.style?.color, AppColors.dark.foregroundStrong);
 
       await tester.tap(find.byType(FileLanguageIcon));
       await tester.pump();
@@ -1169,6 +1163,14 @@ fn main() {}
 
     expect(tester.takeException(), isNull);
     expect(find.byKey(const Key('markdown-table-scroll')), findsOneWidget);
+
+    final table = tester.widget<Table>(find.byType(Table));
+    final colors = AppColors.of(tester.element(find.byType(Table)));
+    expect(table.border, isNotNull);
+    expect(table.border!.horizontalInside, table.border!.verticalInside);
+    expect(table.border!.verticalInside.color, colors.border);
+    final headerDecoration = table.children.first.decoration as BoxDecoration?;
+    expect(headerDecoration?.border, isNull);
   });
 
   testWidgets('MarkdownView preformatted block, long inline code, and long file pill handle 380px width', (

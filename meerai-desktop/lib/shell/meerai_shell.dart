@@ -757,7 +757,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   color: colors.foreground,
                                 ),
                               ),

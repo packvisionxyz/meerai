@@ -270,6 +270,16 @@ pub(super) fn merge_context(
             project.no_progress_fail_steps,
             12,
         ),
+        read_only_drift_fail_steps: tighten_limit(
+            user.read_only_drift_fail_steps,
+            project.read_only_drift_fail_steps,
+            40,
+        ),
+        redundant_read_fail_steps: tighten_limit(
+            user.redundant_read_fail_steps,
+            project.redundant_read_fail_steps,
+            10,
+        ),
         step_limit_continuations: tighten_limit(
             user.step_limit_continuations,
             project.step_limit_continuations,

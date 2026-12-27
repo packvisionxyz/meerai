@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
+
+import 'package:flutter/services.dart';
 
 abstract interface class DesktopNotificationService {
   Future<void> show({
@@ -10,7 +13,58 @@ abstract interface class DesktopNotificationService {
 }
 
 class OsNotificationService implements DesktopNotificationService {
-  const OsNotificationService();
+  OsNotificationService({
+    MethodChannel? channel,
+    this._fallbackShow,
+  }) : _channel = channel ?? defaultChannel;
+
+  static const MethodChannel defaultChannel = MethodChannel(
+    'meerai/notifications',
+  );
+  static const int _maxPendingTaps = 32;
+
+  final MethodChannel _channel;
+  final Future<void> Function(
+    String title,
+    String body,
+    void Function()? onTap,
+  )? _fallbackShow;
+
+  final LinkedHashMap<String, void Function()> _pendingTaps =
+      LinkedHashMap<String, void Function()>();
+  void Function()? _lastTap;
+  int _nextId = 0;
+  bool _handlerBound = false;
+
+  void _ensureHandlerBound() {
+    if (_handlerBound) return;
+    _handlerBound = true;
+    _channel.setMethodCallHandler(_handleNativeCall);
+  }
+
+  Future<void> _handleNativeCall(MethodCall call) async {
+    if (call.method != 'notificationClicked') return;
+    String? id;
+    final args = call.arguments;
+    if (args is String && args.isNotEmpty) {
+      id = args;
+    } else if (args is Map) {
+      final raw = args['id']?.toString();
+      if (raw != null && raw.isNotEmpty) {
+        id = raw;
+      }
+    }
+    final callback = (id != null ? _pendingTaps.remove(id) : null) ?? _lastTap;
+    callback?.call();
+  }
+
+  void _recordTap(String id, void Function() onTap) {
+    _pendingTaps[id] = onTap;
+    while (_pendingTaps.length > _maxPendingTaps) {
+      _pendingTaps.remove(_pendingTaps.keys.first);
+    }
+    _lastTap = onTap;
+  }
 
   @override
   Future<void> show({
@@ -18,16 +72,38 @@ class OsNotificationService implements DesktopNotificationService {
     required String body,
     void Function()? onTap,
   }) async {
+    _ensureHandlerBound();
+    final id = 'meerai-notif-${++_nextId}';
+    if (onTap != null) {
+      _recordTap(id, onTap);
+    }
     try {
-      if (Platform.isMacOS) {
-        await Process.run('osascript', [
-          '-e',
-          'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run',
-          '--',
-          title,
-          body,
-        ]);
-      } else if (Platform.isLinux) {
+      final handled = await _channel.invokeMethod<bool>('show', {
+        'id': id,
+        'title': title,
+        'body': body,
+      });
+      if (handled == true) return;
+    } catch (_) {}
+
+    _pendingTaps.remove(id);
+    if (Platform.isMacOS) return;
+
+    final fallback = _fallbackShow;
+    if (fallback != null) {
+      await fallback(title, body, onTap);
+      return;
+    }
+    await _runCliFallback(title: title, body: body, onTap: onTap);
+  }
+
+  Future<void> _runCliFallback({
+    required String title,
+    required String body,
+    void Function()? onTap,
+  }) async {
+    try {
+      if (Platform.isLinux) {
         if (onTap != null) {
           final result = await Process.run('notify-send', [
             '--wait',

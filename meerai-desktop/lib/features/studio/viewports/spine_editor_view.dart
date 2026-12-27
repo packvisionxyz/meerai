@@ -15,20 +15,28 @@ class SpineEditorView extends StatefulWidget {
     super.key,
     required this.client,
     required this.projectId,
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<SpineEditorView> createState() => _SpineEditorViewState();
 }
 
 class _SpineEditorViewState extends State<SpineEditorView> {
-  final TextEditingController _skelCtrl = TextEditingController(
-    text:
-        '{"version":"4.2","bones":[{"name":"root","x":0,"y":0,"length":18},{"name":"arm","parent":"root","x":18,"y":0,"length":22,"rotation":25}],"path":[],"physics":[],"clipping":[],"animations":{"idle":{"bones":{"arm":{"rotate":[{"time":0,"value":0},{"time":1,"value":30},{"time":2,"value":0}]}}}}}',
-  );
+  static const String _defaultSample =
+      '{"version":"4.2","bones":[{"name":"root","x":0,"y":0,"length":18},{"name":"arm","parent":"root","x":18,"y":0,"length":22,"rotation":25}],"path":[],"physics":[],"clipping":[],"animations":{"idle":{"bones":{"arm":{"rotate":[{"time":0,"value":0},{"time":1,"value":30},{"time":2,"value":0}]}}}}}';
+  late final TextEditingController _skelCtrl;
+  bool _suppressNotify = false;
   double _timeS = 0.0;
   String? _selectedAnim;
   List<Map<String, dynamic>> _evaluatedBones = const [];
@@ -38,7 +46,26 @@ class _SpineEditorViewState extends State<SpineEditorView> {
   @override
   void initState() {
     super.initState();
+    _skelCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultSample,
+    );
     _skelCtrl.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant SpineEditorView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final incoming = widget.initialContent;
+    if (incoming != null &&
+        incoming != oldWidget.initialContent &&
+        incoming != _skelCtrl.text) {
+      _suppressNotify = true;
+      _skelCtrl.text = incoming;
+      _suppressNotify = false;
+      _evaluatedBones = const [];
+      _summary = null;
+      _error = null;
+    }
   }
 
   @override
@@ -49,6 +76,9 @@ class _SpineEditorViewState extends State<SpineEditorView> {
   }
 
   void _onChanged() {
+    if (!_suppressNotify) {
+      widget.onContentChanged?.call(_skelCtrl.text);
+    }
     if (mounted) setState(() {});
   }
 
@@ -125,12 +155,14 @@ class _SpineEditorViewState extends State<SpineEditorView> {
             ),
             FilledButton(
               key: const Key('spine-eval-btn'),
+              style: AppButtonStyles.compactFilled(context),
               onPressed: widget.client == null ? null : () => unawaited(_eval()),
               child: const Text('Evaluate Pose'),
             ),
             if (widget.client != null)
               OutlinedButton.icon(
                 key: const Key('spine-open-preview-btn'),
+                style: AppButtonStyles.compactOutlined(context),
                 onPressed: () => unawaited(
                   launchStudioPreview(
                     widget.client!,
@@ -146,32 +178,58 @@ class _SpineEditorViewState extends State<SpineEditorView> {
         const SizedBox(height: 6),
         Text(
           'Contains zero Esoteric Software Spine Runtime code. Supports FK, animation timelines, 2-bone IK, and lossless Path/Physics/Clipping blocks.',
-          style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
         ),
         if (_error != null)
-          Text(_error!, style: TextStyle(fontSize: 11.5, color: colors.destructive)),
+          Text(_error!, style: TextStyle(fontSize: 12.5, color: colors.destructive)),
         const SizedBox(height: 10),
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _skelCtrl,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                  decoration: const InputDecoration(
-                    labelText: '.spine.json',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: Container(
+          child: widget.showRawEditor
+              ? Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: TextField(
+                        controller: _skelCtrl,
+                        maxLines: null,
+                        expands: true,
+                        textAlignVertical: TextAlignVertical.top,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12.5,
+                        ),
+                        decoration: InputDecoration(
+                          labelText: widget.filePath ?? '.spine.json',
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: colors.card,
+                          border: Border.all(color: colors.hairline),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: CustomPaint(
+                          key: const Key('spine-bone-canvas'),
+                          painter: _SpineBonePainter(
+                            skel: skel,
+                            evaluatedBones: _evaluatedBones,
+                            primary: colors.primary,
+                            textColor: colors.foregroundStrong,
+                            backgroundColor: colors.background,
+                            gridColor: colors.border,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                )
+              : Container(
                   decoration: BoxDecoration(
                     color: colors.card,
                     border: Border.all(color: colors.hairline),
@@ -185,16 +243,15 @@ class _SpineEditorViewState extends State<SpineEditorView> {
                       evaluatedBones: _evaluatedBones,
                       primary: colors.primary,
                       textColor: colors.foregroundStrong,
+                      backgroundColor: colors.background,
+                      gridColor: colors.border,
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
         ),
         if (_summary != null) ...[
           const SizedBox(height: 8),
-          Text(_summary!, style: TextStyle(fontSize: 12, color: colors.foregroundStrong)),
+          Text(_summary!, style: TextStyle(fontSize: 13.0, color: colors.foregroundStrong)),
         ],
       ],
     );
@@ -207,20 +264,24 @@ class _SpineBonePainter extends CustomPainter {
     required this.evaluatedBones,
     required this.primary,
     required this.textColor,
+    required this.backgroundColor,
+    required this.gridColor,
   });
 
   final Map<String, dynamic>? skel;
   final List<Map<String, dynamic>> evaluatedBones;
   final Color primary;
   final Color textColor;
+  final Color backgroundColor;
+  final Color gridColor;
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF0A0C11));
+    canvas.drawRect(Offset.zero & size, Paint()..color = backgroundColor);
     final ox = size.width * 0.5;
     final oy = size.height * 0.65;
     const scale = 3.0;
-    final gridPaint = Paint()..color = const Color(0xFF283042);
+    final gridPaint = Paint()..color = gridColor;
     canvas.drawLine(Offset(0, oy), Offset(size.width, oy), gridPaint);
     canvas.drawLine(Offset(ox, 0), Offset(ox, size.height), gridPaint);
 
@@ -275,7 +336,7 @@ class _SpineBonePainter extends CustomPainter {
       );
       canvas.drawCircle(Offset(sx, sy), 3.5, Paint()..color = const Color(0xFFFBBF24));
       final tp = TextPainter(
-        text: TextSpan(text: entry.key, style: TextStyle(fontSize: 11, color: textColor)),
+        text: TextSpan(text: entry.key, style: TextStyle(fontSize: 12.0, color: textColor)),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 5, sy - 12));
@@ -284,5 +345,9 @@ class _SpineBonePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SpineBonePainter oldDelegate) =>
-      oldDelegate.skel != skel || oldDelegate.evaluatedBones != evaluatedBones;
+      oldDelegate.skel != skel ||
+      oldDelegate.evaluatedBones != evaluatedBones ||
+      oldDelegate.backgroundColor != backgroundColor ||
+      oldDelegate.gridColor != gridColor ||
+      oldDelegate.textColor != textColor;
 }

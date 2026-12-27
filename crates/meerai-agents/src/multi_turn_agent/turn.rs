@@ -748,9 +748,29 @@ impl MultiTurnAgent {
             })
             .max(3);
         let no_progress_diagnostic_steps = (no_progress_fail_steps * 2 / 3).max(1);
+        let read_only_drift_fail_steps = self
+            .harness
+            .as_ref()
+            .map_or(DEFAULT_READ_ONLY_DRIFT_FAIL_STEPS, |harness| {
+                harness.config.read_only_drift_fail_steps
+            })
+            .max(3);
+        let read_only_drift_diagnostic_steps = (read_only_drift_fail_steps * 3 / 5)
+            .max(1)
+            .min(read_only_drift_fail_steps - 1);
+        let redundant_read_fail_steps = self
+            .harness
+            .as_ref()
+            .map_or(DEFAULT_REDUNDANT_READ_FAIL_STEPS, |harness| {
+                harness.config.redundant_read_fail_steps
+            })
+            .max(3);
+        let redundant_read_diagnostic_steps = (redundant_read_fail_steps * 3 / 5)
+            .max(1)
+            .min(redundant_read_fail_steps - 1);
         let mut stop_hook_used = false;
-        let mut last_tool_signature: Option<String> = None;
-        let mut repeated_tool_batches = 0usize;
+        let mut batch_cycles = super::tools::BatchCycleTracker::default();
+        let mut toolless_text_tracker = super::repetition::ToollessStepRepetitionTracker::default();
 
         for step_index in 0..total_steps {
             self.set_activity_step(step_index + 1);
@@ -1170,71 +1190,134 @@ impl MultiTurnAgent {
             }
 
             if tool_calls.is_empty() {
-                last_tool_signature = None;
-                repeated_tool_batches = 0;
+                batch_cycles.reset();
             } else {
+                toolless_text_tracker.reset();
                 let edit_batch = tool_calls.iter().all(|call| {
                     matches!(call.fn_name.as_str(), "code-edit_file" | "code-write_file")
                 });
+                let all_read_only = tool_calls.iter().all(|call| {
+                    let args = call.fn_arguments.to_string();
+                    self.tools.iter().any(|tool| {
+                        tool.contain(&call.fn_name)
+                            && tool.effect_of_call(&call.fn_name, &args) == EffectClass::Read
+                    })
+                });
+                let has_polling = tool_calls.iter().any(|call| {
+                    super::tools::DYNAMIC_POLLING_TOOLS.contains(&call.fn_name.as_str())
+                });
                 let mut parts: Vec<String> = tool_calls
                     .iter()
-                    .map(|call| format!("{}:{}", call.fn_name, call.fn_arguments))
+                    .map(|call| {
+                        format!(
+                            "{}:{}",
+                            call.fn_name,
+                            crate::tool_args::canonical_json_value(&call.fn_arguments)
+                        )
+                    })
                     .collect();
                 parts.sort();
                 let signature = parts.join("|");
-                if last_tool_signature.as_deref() == Some(signature.as_str()) {
-                    repeated_tool_batches += 1;
-                } else {
-                    repeated_tool_batches = 0;
-                    last_tool_signature = Some(signature);
-                }
-                if repeated_tool_batches == 2 {
-                    if edit_batch {
-                        self.log_event(
-                            event_tx,
-                            SessionEvent::CircuitBreaker {
-                                kind: BreakerKind::RepeatedIdenticalEdit,
-                                action: BreakerAction::DiagnosticInjected,
-                            },
-                        )
-                        .await;
-                    }
-                    self.log_event(
-                        event_tx,
-                        SessionEvent::UserMessage {
-                            source: InputSource::RuntimeContext,
-                            content: vec![ContentBlock::Text(REPEATED_BATCH_NOTICE.to_string())],
-                        },
-                    )
-                    .await;
-                }
-                let batch_fail_threshold = if tool_calls.len() > 1 { 3 } else { 4 };
-                if repeated_tool_batches >= batch_fail_threshold {
-                    if edit_batch {
-                        self.log_event(
-                            event_tx,
-                            SessionEvent::CircuitBreaker {
-                                kind: BreakerKind::RepeatedIdenticalEdit,
-                                action: BreakerAction::TurnFailed,
-                            },
-                        )
-                        .await;
-                    }
+                let signal = batch_cycles.record(
+                    signature,
+                    !all_read_only && !has_polling,
+                    tool_calls.len() > 1,
+                );
+                let offender_summary = || {
                     let mut names: Vec<&str> = tool_calls
                         .iter()
                         .map(|call| call.fn_name.as_str())
                         .collect();
                     names.sort_unstable();
                     names.dedup();
-                    let offender = match names.len() {
+                    match names.len() {
                         0 => String::new(),
                         1 => names[0].to_string(),
                         2..=3 => names.join(", "),
                         count => format!("{} (+{} more)", names[0], count - 1),
-                    };
-                    return Err(TurnError::loop_detected(anyhow!(
-                        "loop detected: repeated identical tool calls ({offender})"
-                    )));
+                    }
+                };
+                match signal {
+                    super::tools::BatchCycleSignal::None => {}
+                    super::tools::BatchCycleSignal::DiagnoseIdentical => {
+                        if edit_batch {
+                            self.emit_circuit_breaker(
+                                event_tx,
+                                BreakerKind::RepeatedIdenticalEdit,
+                                BreakerAction::DiagnosticInjected,
+                                Some(offender_summary()),
+                            )
+                            .await;
+                        }
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::UserMessage {
+                                source: InputSource::RuntimeContext,
+                                content: vec![ContentBlock::Text(
+                                    REPEATED_BATCH_NOTICE.to_string(),
+                                )],
+                            },
+                        )
+                        .await;
+                    }
+                    super::tools::BatchCycleSignal::FailIdentical => {
+                        let offender = offender_summary();
+                        if edit_batch {
+                            self.emit_circuit_breaker(
+                                event_tx,
+                                BreakerKind::RepeatedIdenticalEdit,
+                                BreakerAction::TurnFailed,
+                                Some(offender.clone()),
+                            )
+                            .await;
+                        }
+                        return Err(TurnError::loop_detected(anyhow!(
+                            "loop detected: repeated identical tool calls ({offender})"
+                        )));
+                    }
+                    super::tools::BatchCycleSignal::DiagnoseOscillation {
+                        period,
+                        repetitions,
+                    } => {
+                        let offender = offender_summary();
+                        if edit_batch {
+                            self.emit_circuit_breaker(
+                                event_tx,
+                                BreakerKind::RepeatedIdenticalEdit,
+                                BreakerAction::DiagnosticInjected,
+                                Some(format!("{offender}; period {period}, {repetitions} cycles")),
+                            )
+                            .await;
+                        }
+                        self.log_event(
+                            event_tx,
+                            SessionEvent::UserMessage {
+                                source: InputSource::RuntimeContext,
+                                content: vec![ContentBlock::Text(
+                                    OSCILLATING_BATCH_NOTICE.to_string(),
+                                )],
+                            },
+                        )
+                        .await;
+                    }
+                    super::tools::BatchCycleSignal::FailOscillation {
+                        period,
+                        repetitions,
+                    } => {
+                        let offender = offender_summary();
+                        if edit_batch {
+                            self.emit_circuit_breaker(
+                                event_tx,
+                                BreakerKind::RepeatedIdenticalEdit,
+                                BreakerAction::TurnFailed,
+                                Some(format!("{offender}; period {period}, {repetitions} cycles")),
+                            )
+                            .await;
+                        }
+                        return Err(TurnError::loop_detected(anyhow!(
+                            "loop detected: oscillating tool calls ({offender}; period {period}, {repetitions} cycles)"
+                        )));
+                    }
                 }
             }
 
@@ -1330,37 +1413,55 @@ impl MultiTurnAgent {
                             && tool.effect_of_call(&call.fn_name, &args) == EffectClass::Read
                     })
                 });
-                let drift = self.read_tracker.record_step(read_only_step);
-                if self.read_tracker.take_drift_diagnostic() {
-                    self.log_event(
+                let snapshot = self.read_tracker.record_step(read_only_step);
+                if let Some(kind) = self.read_tracker.take_drift_diagnostic(
+                    read_only_drift_diagnostic_steps,
+                    redundant_read_diagnostic_steps,
+                ) {
+                    let evidence = self.read_tracker.evidence_summary();
+                    let notice = match kind {
+                        super::tools::ReadDriftDiagnosticKind::Redundant => {
+                            REDUNDANT_READ_DRIFT_NOTICE
+                        }
+                        super::tools::ReadDriftDiagnosticKind::Exploration => {
+                            READ_ONLY_DRIFT_NOTICE
+                        }
+                    };
+                    self.emit_circuit_breaker(
                         event_tx,
-                        SessionEvent::CircuitBreaker {
-                            kind: BreakerKind::ReadOnlyDrift,
-                            action: BreakerAction::DiagnosticInjected,
-                        },
+                        BreakerKind::ReadOnlyDrift,
+                        BreakerAction::DiagnosticInjected,
+                        Some(format!(
+                            "{} read-only steps ({evidence})",
+                            snapshot.drift_steps
+                        )),
                     )
                     .await;
                     self.log_event(
                         event_tx,
                         SessionEvent::UserMessage {
                             source: InputSource::RuntimeContext,
-                            content: vec![ContentBlock::Text(READ_ONLY_DRIFT_NOTICE.to_string())],
+                            content: vec![ContentBlock::Text(notice.to_string())],
                         },
                     )
                     .await;
                 }
-                if drift >= READ_ONLY_DRIFT_FAIL_STEPS {
-                    self.log_event(
+                if snapshot.redundant_steps >= redundant_read_fail_steps
+                    || snapshot.drift_steps >= read_only_drift_fail_steps
+                {
+                    let evidence = self.read_tracker.evidence_summary();
+                    let msg = format!(
+                        "loop detected: {} consecutive read-only steps without a change ({evidence})",
+                        snapshot.drift_steps
+                    );
+                    self.emit_circuit_breaker(
                         event_tx,
-                        SessionEvent::CircuitBreaker {
-                            kind: BreakerKind::ReadOnlyDrift,
-                            action: BreakerAction::TurnFailed,
-                        },
+                        BreakerKind::ReadOnlyDrift,
+                        BreakerAction::TurnFailed,
+                        Some(evidence),
                     )
                     .await;
-                    return Err(TurnError::loop_detected(anyhow!(
-                        "loop detected: {drift} consecutive read-only steps without a change"
-                    )));
+                    return Err(TurnError::loop_detected(anyhow!(msg)));
                 }
             }
 
@@ -1377,12 +1478,17 @@ impl MultiTurnAgent {
                     no_progress_steps += 1;
                     if no_progress_steps == no_progress_diagnostic_steps && !no_progress_diagnosed {
                         no_progress_diagnosed = true;
-                        self.log_event(
+                        let offender = write_call_summary(&tool_calls, &self.tools);
+                        let detail = if offender.is_empty() {
+                            format!("{no_progress_steps} steps without progress")
+                        } else {
+                            format!("{no_progress_steps} steps without file change ({offender})")
+                        };
+                        self.emit_circuit_breaker(
                             event_tx,
-                            SessionEvent::CircuitBreaker {
-                                kind: BreakerKind::NoProgress,
-                                action: BreakerAction::DiagnosticInjected,
-                            },
+                            BreakerKind::NoProgress,
+                            BreakerAction::DiagnosticInjected,
+                            Some(detail),
                         )
                         .await;
                         self.log_event(
@@ -1395,15 +1501,21 @@ impl MultiTurnAgent {
                         .await;
                     }
                     if no_progress_steps >= no_progress_fail_steps {
-                        self.log_event(
+                        let offender = write_call_summary(&tool_calls, &self.tools);
+                        let detail = if offender.is_empty() {
+                            format!("{no_progress_steps} steps without progress")
+                        } else {
+                            format!(
+                                "{no_progress_steps} write steps without file change ({offender})"
+                            )
+                        };
+                        self.emit_circuit_breaker(
                             event_tx,
-                            SessionEvent::CircuitBreaker {
-                                kind: BreakerKind::NoProgress,
-                                action: BreakerAction::TurnFailed,
-                            },
+                            BreakerKind::NoProgress,
+                            BreakerAction::TurnFailed,
+                            Some(detail),
                         )
                         .await;
-                        let offender = write_call_summary(&tool_calls, &self.tools);
                         let message = if offender.is_empty() {
                             format!("no progress: {} steps without progress", no_progress_steps)
                         } else {
@@ -1451,6 +1563,19 @@ impl MultiTurnAgent {
                     self.emit_loop_updated(event_tx).await;
                 }
                 if let Some(reason) = reason.as_mut() {
+                    if let Some(sample) = toolless_text_tracker.record(&final_text) {
+                        let detail = format!(
+                            "repeated tool-less reply 3 times without progress (\"{sample}\")"
+                        );
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            BreakerKind::StreamRepetition,
+                            BreakerAction::TurnFailed,
+                            Some(detail.clone()),
+                        )
+                        .await;
+                        return Err(TurnError::loop_detected(anyhow!("loop detected: {detail}")));
+                    }
                     if blocked {
                         stop_hook_used = true;
                         if let Some(notice) =
@@ -1533,6 +1658,12 @@ impl MultiTurnAgent {
         let started = Instant::now();
         let mut first_token_at: Option<Instant> = None;
         let mut generation_ms: Option<u64> = None;
+        let mut text_detector = super::repetition::StreamRepetitionDetector::new(
+            super::repetition::StreamChannel::Text,
+        );
+        let mut reasoning_detector = super::repetition::StreamRepetitionDetector::new(
+            super::repetition::StreamChannel::Reasoning,
+        );
         let streamer = self.streamer.clone();
         let mut stream = match clock.remaining() {
             Some(remaining) => tokio::select! {
@@ -1611,6 +1742,13 @@ impl MultiTurnAgent {
                                     );
                                 }
                                 text.push_str(&chunk.content);
+                                if let Some(hit) = text_detector.push(&chunk.content) {
+                                    let items = [reasoning_item_id.clone(), text_item_id.clone()]
+                                        .into_iter()
+                                        .flatten()
+                                        .collect();
+                                    return Err(StreamFailure::RepetitionLoop { hit, items });
+                                }
                                 let item_id =
                                     text_item_id.get_or_insert_with(|| start_text_item(event_tx));
                                 let _ = event_tx.send(AgentEvent::ItemDelta {
@@ -1632,6 +1770,13 @@ impl MultiTurnAgent {
                                     );
                                 }
                                 reasoning.push_str(&chunk.content);
+                                if let Some(hit) = reasoning_detector.push(&chunk.content) {
+                                    let items = [reasoning_item_id.clone(), text_item_id.clone()]
+                                        .into_iter()
+                                        .flatten()
+                                        .collect();
+                                    return Err(StreamFailure::RepetitionLoop { hit, items });
+                                }
                                 let item_id = reasoning_item_id
                                     .get_or_insert_with(|| start_reasoning_item(event_tx));
                                 let _ = event_tx.send(AgentEvent::ItemDelta {
@@ -1709,6 +1854,17 @@ impl MultiTurnAgent {
             }
         }
 
+        if let Some(hit) = text_detector
+            .finish()
+            .or_else(|| reasoning_detector.finish())
+        {
+            let items = [reasoning_item_id.clone(), text_item_id.clone()]
+                .into_iter()
+                .flatten()
+                .collect();
+            return Err(StreamFailure::RepetitionLoop { hit, items });
+        }
+
         let end = end.unwrap_or_default();
         if reasoning.is_empty()
             && let Some(captured) = end.captured_reasoning_content.as_deref()
@@ -1768,6 +1924,7 @@ impl MultiTurnAgent {
     ) -> Result<CollectedStream, StepFailure> {
         let mut overflow_retried = false;
         let mut transient_failures = 0usize;
+        let mut repetition_retries = 0usize;
         let mut use_flex = *flex_allowed;
         let mut flex_transient_failures = 0usize;
 
@@ -1799,6 +1956,56 @@ impl MultiTurnAgent {
                 Err(StreamFailure::Cancelled) => return Err(StepFailure::Cancelled),
                 Err(StreamFailure::WallClock) => {
                     return Err(StepFailure::Error(clock.wall_clock_error()));
+                }
+                Err(StreamFailure::RepetitionLoop { hit, items }) => {
+                    discard_partial_items(event_tx, &items);
+                    let summary = hit.summary();
+                    self.log_event(
+                        event_tx,
+                        SessionEvent::AssistantAttempt {
+                            provider: provider_of(&self.model),
+                            model: self.model.clone(),
+                            error: summary.clone(),
+                            usage: Usage::default(),
+                        },
+                    )
+                    .await;
+                    if repetition_retries == 0 {
+                        repetition_retries += 1;
+                        self.emit_circuit_breaker(
+                            event_tx,
+                            BreakerKind::StreamRepetition,
+                            BreakerAction::DiagnosticInjected,
+                            Some(summary),
+                        )
+                        .await;
+                        if self.harness.is_some() {
+                            self.log_event(
+                                event_tx,
+                                SessionEvent::UserMessage {
+                                    source: InputSource::RuntimeContext,
+                                    content: vec![ContentBlock::Text(
+                                        STREAM_REPETITION_NOTICE.to_string(),
+                                    )],
+                                },
+                            )
+                            .await;
+                        } else {
+                            self.chat_history
+                                .push(ChatMessage::user(STREAM_REPETITION_NOTICE));
+                        }
+                        continue;
+                    }
+                    self.emit_circuit_breaker(
+                        event_tx,
+                        BreakerKind::StreamRepetition,
+                        BreakerAction::TurnFailed,
+                        Some(summary.clone()),
+                    )
+                    .await;
+                    return Err(StepFailure::Error(TurnError::loop_detected(anyhow!(
+                        "loop detected: {summary}"
+                    ))));
                 }
                 Err(StreamFailure::EmptyStream { detail, retryable }) => {
                     self.log_event(

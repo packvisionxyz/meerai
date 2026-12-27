@@ -78,7 +78,7 @@ class PromptCard extends StatelessWidget {
                           pinned ? 'PROMPT' : 'FOLLOW-UP',
                           style: AppTypography.sectionLabelStyle(
                             colors.mutedForeground,
-                          ).copyWith(fontSize: 11.5),
+                          ).copyWith(fontSize: 12.5),
                         ),
                         if (repoBranchLabel != null &&
                             repoBranchLabel!.isNotEmpty) ...[
@@ -97,7 +97,7 @@ class PromptCard extends StatelessWidget {
                                 repoBranchLabel!,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -193,7 +193,7 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
                       child: Text(
                         label,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
@@ -236,7 +236,7 @@ class _ExploreGroupRowState extends State<ExploreGroupRow> {
                                 target,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  13.0,
+                                  13.5,
                                   color: widget.onOpenFile != null
                                       ? colors.foreground
                                       : colors.mutedForeground,
@@ -311,7 +311,7 @@ class _CommandRowState extends State<CommandRow> {
                       Text(
                         'Ran ',
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -322,7 +322,7 @@ class _CommandRowState extends State<CommandRow> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.foreground,
                           fontWeight: FontWeight.w400,
                         ),
@@ -333,7 +333,7 @@ class _CommandRowState extends State<CommandRow> {
                       Text(
                         item.durationLabel!,
                         style: AppTypography.monoStyle(
-                          12,
+                          13.0,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -342,7 +342,7 @@ class _CommandRowState extends State<CommandRow> {
                     Text(
                       status,
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: isFail
                             ? colors.destructiveText
                             : isRunning
@@ -413,7 +413,7 @@ class _CommandRowState extends State<CommandRow> {
                           '\$ ${item.command}',
                           softWrap: false,
                           style: AppTypography.monoStyle(
-                            13.0,
+                            13.5,
                             color: colors.codeStageMuted,
                           ),
                         ),
@@ -433,7 +433,7 @@ class _CommandRowState extends State<CommandRow> {
                             10,
                           ),
                           style: AppTypography.monoStyle(
-                            13.0,
+                            13.5,
                             color: colors.codeStageForeground,
                           ),
                         )
@@ -443,7 +443,7 @@ class _CommandRowState extends State<CommandRow> {
                           child: Text(
                             'No output captured.',
                             style: AppTypography.monoStyle(
-                              13.0,
+                              13.5,
                               color: colors.codeStageForeground,
                             ),
                           ),
@@ -514,7 +514,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                     Text(
                       label,
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.foreground,
                       ),
@@ -524,7 +524,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                       Text(
                         '+${item.totalAdditions}',
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.successText,
                           fontWeight: FontWeight.w600,
                         ),
@@ -533,7 +533,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                       Text(
                         '-${item.totalDeletions}',
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.destructiveText,
                           fontWeight: FontWeight.w600,
                         ),
@@ -580,7 +580,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                                 item.files[i].path,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  13.0,
+                                  13.5,
                                   color: widget.onOpenFile != null
                                       ? colors.foreground
                                       : colors.mutedForeground,
@@ -598,7 +598,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                               Text(
                                 '+${item.files[i].additions}',
                                 style: AppTypography.monoStyle(
-                                  12,
+                                  13.0,
                                   color: colors.successText,
                                 ),
                               ),
@@ -606,7 +606,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                               Text(
                                 '-${item.files[i].deletions}',
                                 style: AppTypography.monoStyle(
-                                  12,
+                                  13.0,
                                   color: colors.destructiveText,
                                 ),
                               ),
@@ -624,7 +624,7 @@ class _EditGroupRowState extends State<EditGroupRow> {
                         scrollKey: const Key('edit-diff-scroll'),
                         maxLines: _diffLineCap,
                         maxHeight: 220,
-                        fontSize: 13.0,
+                        fontSize: 13.5,
                         backgroundColor: colors.background,
                       ),
                   ],
@@ -729,7 +729,7 @@ class _OtherToolRowState extends State<OtherToolRow> {
                     Text(
                       humanizeToolName(entry.name ?? entry.type),
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         color: colors.foreground,
                         fontWeight: FontWeight.w500,
                       ),
@@ -742,7 +742,7 @@ class _OtherToolRowState extends State<OtherToolRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.monoStyle(
-                            12,
+                            13.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -778,7 +778,7 @@ class _OtherToolRowState extends State<OtherToolRow> {
                       text: entry.args,
                       maxChars: 4000,
                       style: AppTypography.monoStyle(
-                        13.0,
+                        13.5,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -791,7 +791,7 @@ class _OtherToolRowState extends State<OtherToolRow> {
                       wrapHorizontally: true,
                       maxHeight: 200,
                       style: AppTypography.monoStyle(
-                        13.0,
+                        13.5,
                         color: colors.foreground,
                       ),
                     ),
@@ -957,7 +957,7 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
                                 TextSpan(
                                   text: '  $durationText',
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 13.5,
                                     height: 1.2,
                                     fontWeight: FontWeight.w400,
                                     color: colors.mutedForeground.withValues(
@@ -1091,7 +1091,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                       Text(
                         'Thought',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
@@ -1103,7 +1103,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 13.5,
                             color: colors.foreground,
                           ),
                         ),
@@ -1115,7 +1115,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w500,
                             color: colors.foreground,
                           ),
@@ -1130,7 +1130,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                       Text(
                         '${phase.failedCount} failed',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           fontWeight: FontWeight.w500,
                           color: colors.destructiveText,
                           fontFeatures: AppTypography.tabularFeatures,
@@ -1142,7 +1142,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                       Text(
                         '${phase.stepCount} ${phase.stepCount == 1 ? 'step' : 'steps'}',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           color: colors.mutedForeground.withValues(alpha: 0.72),
                           fontFeatures: AppTypography.tabularFeatures,
                         ),
@@ -1172,7 +1172,7 @@ class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
                     child: Text(
                       thought.reasoning,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         height: 1.48,
                         fontStyle: FontStyle.italic,
                         color: colors.mutedForeground,
@@ -1227,7 +1227,7 @@ class _DigestToolBatchRowState extends State<_DigestToolBatchRow> {
                     Text(
                       step.groupLabel,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -1240,7 +1240,7 @@ class _DigestToolBatchRowState extends State<_DigestToolBatchRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.monoStyle(
-                            12,
+                            13.0,
                             color: colors.secondaryForeground,
                           ),
                         ),
@@ -1255,7 +1255,7 @@ class _DigestToolBatchRowState extends State<_DigestToolBatchRow> {
                       Text(
                         '${step.failedCount} failed',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w500,
                           color: colors.destructiveText,
                         ),
@@ -1334,7 +1334,7 @@ class _DigestThoughtRowState extends State<_DigestThoughtRow> {
                     Text(
                       'Thought',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -1347,7 +1347,7 @@ class _DigestThoughtRowState extends State<_DigestThoughtRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             color: colors.mutedForeground.withValues(alpha: 0.65),
                           ),
                         ),
@@ -1372,7 +1372,7 @@ class _DigestThoughtRowState extends State<_DigestThoughtRow> {
             child: Text(
               widget.reasoning,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 height: 1.48,
                 fontStyle: FontStyle.italic,
                 color: colors.mutedForeground,
@@ -1423,7 +1423,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                     Text(
                       'Ran',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -1435,7 +1435,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTypography.monoStyle(
-                          12,
+                          13.0,
                           color: isFail
                               ? colors.destructiveText
                               : colors.secondaryForeground,
@@ -1447,7 +1447,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                       Text(
                         item.durationLabel!,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: colors.mutedForeground.withValues(alpha: 0.72),
                           fontFeatures: AppTypography.tabularFeatures,
                         ),
@@ -1460,7 +1460,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                       Text(
                         'Failed',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w500,
                           color: colors.destructiveText,
                         ),
@@ -1503,7 +1503,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                     '\$ ${item.command}',
                     softWrap: false,
                     style: AppTypography.monoStyle(
-                      12,
+                      13.0,
                       color: colors.codeStageMuted,
                     ),
                   ),
@@ -1517,7 +1517,7 @@ class _DigestCommandRowState extends State<_DigestCommandRow> {
                     maxHeight: 190,
                     contentPadding: const EdgeInsets.fromLTRB(10, 2, 10, 10),
                     style: AppTypography.monoStyle(
-                      12,
+                      13.0,
                       color: colors.codeStageForeground,
                     ),
                   ),
@@ -1609,7 +1609,7 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
                           Text(
                             row.verb,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -1644,7 +1644,7 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   color: colors.secondaryForeground,
                                 ),
                               ),
@@ -1655,7 +1655,7 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
                             Text(
                               row.range!,
                               style: AppTypography.monoStyle(
-                                11.5,
+                                12.5,
                                 color: colors.mutedForeground.withValues(
                                   alpha: 0.72,
                                 ),
@@ -1683,7 +1683,7 @@ class _DigestExploreFlatStepsState extends State<_DigestExploreFlatSteps> {
                 child: Text(
                   _showAll ? 'Show less' : 'Show $hiddenCount more',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.0,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -1759,7 +1759,7 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                 applyHeightToLastDescent: false,
                               ),
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 height: 1.2,
                                 color: colors.mutedForeground,
                               ),
@@ -1777,7 +1777,7 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                   applyHeightToLastDescent: false,
                                 ),
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   height: 1.2,
                                   color: colors.secondaryForeground,
                                 ),
@@ -1792,7 +1792,7 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                   applyHeightToLastDescent: false,
                                 ),
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   height: 1.2,
                                   color: colors.successText,
                                 ),
@@ -1805,7 +1805,7 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                   applyHeightToLastDescent: false,
                                 ),
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   height: 1.2,
                                   color: colors.destructiveText,
                                 ),
@@ -1853,7 +1853,7 @@ class _DigestEditFlatStepsState extends State<_DigestEditFlatSteps> {
                                       line.text,
                                       softWrap: false,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: switch (line.kind) {
                                           'added' => colors.successText,
                                           'removed' => colors.destructiveText,
@@ -1943,7 +1943,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                       Text(
                         'Delegated',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -1960,7 +1960,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.secondaryForeground,
                           ),
                         ),
@@ -1970,7 +1970,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                         Text(
                           '${entry.stepsUsed} steps',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.mutedForeground.withValues(
                               alpha: 0.72,
                             ),
@@ -1988,7 +1988,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                         Text(
                           'Failed',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.destructiveText,
                           ),
                         )
@@ -1996,7 +1996,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                         Text(
                           entry.status!,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -2021,7 +2021,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                 text: detail,
                 maxChars: 4000,
                 style: AppTypography.monoStyle(
-                  12,
+                  13.0,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -2054,7 +2054,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                     Text(
                       verb,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -2066,7 +2066,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.monoStyle(
-                            12,
+                            13.0,
                             color: colors.secondaryForeground,
                           ),
                         ),
@@ -2103,7 +2103,7 @@ class _DigestOtherRowState extends State<_DigestOtherRow> {
               maxHeight: 220,
               contentPadding: const EdgeInsets.all(10),
               style: AppTypography.monoStyle(
-                12,
+                13.0,
                 color: colors.codeStageForeground,
               ),
             ),

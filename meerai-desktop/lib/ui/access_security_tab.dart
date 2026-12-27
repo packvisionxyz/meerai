@@ -510,7 +510,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                         controller: _bindAddrController,
                         focusNode: _bindAddrFocus,
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.foreground,
                         ),
                         decoration: const InputDecoration(hintText: '127.0.0.1'),
@@ -552,7 +552,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       child: TextField(
                         controller: _newOriginController,
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.foreground,
                         ),
                         decoration: InputDecoration(
@@ -594,7 +594,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       child: TextField(
                         controller: _newCorsOriginController,
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.foreground,
                         ),
                         decoration: InputDecoration(
@@ -634,7 +634,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                   controller: _remoteUrlController,
                   focusNode: _remoteUrlFocus,
                   style: AppTypography.monoStyle(
-                    12.5,
+                    13.5,
                     color: colors.foreground,
                   ),
                   decoration: InputDecoration(
@@ -792,7 +792,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       controller: _cfDomainController,
                       focusNode: _cfDomainFocus,
                       style: AppTypography.monoStyle(
-                        12.5,
+                        13.5,
                         color: colors.foreground,
                       ),
                       decoration: const InputDecoration(
@@ -808,7 +808,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       controller: _cfAudienceController,
                       focusNode: _cfAudienceFocus,
                       style: AppTypography.monoStyle(
-                        12.5,
+                        13.5,
                         color: colors.foreground,
                       ),
                       decoration: const InputDecoration(
@@ -855,7 +855,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                           child: Text(
                             _jwksResult!.message,
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w500,
                               color: _jwksResult!.ok
                                   ? colors.success

@@ -110,7 +110,7 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
           ],
         ),
         if (_error != null)
-          Text(_error!, style: TextStyle(fontSize: 11.5, color: colors.destructive)),
+          Text(_error!, style: TextStyle(fontSize: 12.5, color: colors.destructive)),
         const SizedBox(height: 10),
         Expanded(
           child: Row(
@@ -122,7 +122,7 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                   decoration: const InputDecoration(
                     labelText: '.physics.json',
                     border: OutlineInputBorder(),
@@ -157,7 +157,7 @@ class _PhysicsSandboxViewState extends State<PhysicsSandboxView> {
           const SizedBox(height: 8),
           SelectableText(
             _result!,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12.0),
           ),
         ],
       ],
@@ -243,7 +243,7 @@ class _PhysicsCanvasPainter extends CustomPainter {
         canvas.drawRect(rect, stroke);
       }
       final tp = TextPainter(
-        text: TextSpan(text: id, style: TextStyle(fontSize: 11, color: textColor)),
+        text: TextSpan(text: id, style: TextStyle(fontSize: 12.0, color: textColor)),
         textDirection: TextDirection.ltr,
       )..layout();
       tp.paint(canvas, Offset(sx + 6, sy - 6));

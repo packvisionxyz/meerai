@@ -337,6 +337,7 @@ class StudioChromeActions {
   VoidCallback? onOpenModelPicker;
   VoidCallback? onOpenProjectSettings;
   VoidCallback? onToggleTerminal;
+  VoidCallback? onOpenChat;
   VoidCallback? onOpenReview;
   VoidCallback? onOpenFiles;
   VoidCallback? onOpenWorkers;
@@ -351,6 +352,7 @@ class StudioChromeActions {
     onOpenModelPicker = null;
     onOpenProjectSettings = null;
     onToggleTerminal = null;
+    onOpenChat = null;
     onOpenReview = null;
     onOpenFiles = null;
     onOpenWorkers = null;
@@ -609,6 +611,8 @@ class ShellChromeState extends ChangeNotifier {
   VoidCallback? get onStudioToggleTerminal => studioActions.onToggleTerminal;
   set onStudioToggleTerminal(VoidCallback? v) =>
       studioActions.onToggleTerminal = v;
+  VoidCallback? get onStudioOpenChat => studioActions.onOpenChat;
+  set onStudioOpenChat(VoidCallback? v) => studioActions.onOpenChat = v;
   VoidCallback? get onStudioOpenReview => studioActions.onOpenReview;
   set onStudioOpenReview(VoidCallback? v) => studioActions.onOpenReview = v;
   VoidCallback? get onStudioOpenFiles => studioActions.onOpenFiles;

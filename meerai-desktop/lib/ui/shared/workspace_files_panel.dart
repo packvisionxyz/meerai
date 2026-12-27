@@ -27,6 +27,7 @@ import '../widgets/resizable_pane.dart';
 import '../widgets/search_field.dart';
 import '../widgets/segmented_control.dart';
 import '../widgets/tap_surface.dart';
+import 'workspace_bundles.dart';
 import 'workspace_file_operations.dart';
 
 const int _maxPreviewBytes = 512 * 1024;
@@ -1005,6 +1006,8 @@ class WorkspaceFilesPanel extends StatefulWidget {
     this.ideLauncher,
     this.fileOps,
     this.watchDirectory,
+    this.enableAssetBundles = false,
+    this.initialBundlesEnabled = true,
   });
 
   final String workspaceRoot;
@@ -1019,6 +1022,8 @@ class WorkspaceFilesPanel extends StatefulWidget {
   final IdeLauncher? ideLauncher;
   final DesktopFileOpsService? fileOps;
   final Stream<FileSystemEvent> Function(String directoryPath)? watchDirectory;
+  final bool enableAssetBundles;
+  final bool initialBundlesEnabled;
 
   @override
   State<WorkspaceFilesPanel> createState() => _WorkspaceFilesPanelState();
@@ -1029,11 +1034,15 @@ class _TreeRow {
     required this.entry,
     required this.depth,
     required this.state,
+    this.bundle,
+    this.isBundlePackageDir = false,
   });
 
   final WorkspaceFsEntry entry;
   final int depth;
   final _TreeRowState state;
+  final WorkspaceAssetBundle? bundle;
+  final bool isBundlePackageDir;
 
   bool get expanded => state == _TreeRowState.expanded;
   bool get loading => state == _TreeRowState.loading;
@@ -1047,7 +1056,9 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   final Map<String, List<WorkspaceFsEntry>> _childrenByDir =
       <String, List<WorkspaceFsEntry>>{};
   final Set<String> _expandedDirs = <String>{};
+  final Set<String> _expandedBundles = <String>{};
   final Set<String> _loadingDirs = <String>{};
+  late bool _bundlesEnabled;
   final Map<String, int> _dirSeqByPath = <String, int>{};
   final Map<String, StreamSubscription<FileSystemEvent>> _watchersByDir =
       <String, StreamSubscription<FileSystemEvent>>{};
@@ -1099,6 +1110,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   @override
   void initState() {
     super.initState();
+    _bundlesEnabled = widget.initialBundlesEnabled;
     _rebuildGitMap();
     unawaited(_loadDirectory(''));
     final initialOpen = widget.openRequest;
@@ -1117,6 +1129,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       _disposeWatchers();
       _childrenByDir.clear();
       _expandedDirs.clear();
+      _expandedBundles.clear();
       _loadingDirs.clear();
       _dirSeqByPath.clear();
       _canonicalRoot = null;
@@ -2685,8 +2698,11 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   void _collapseAll() {
-    if (_expandedDirs.isEmpty) return;
-    setState(_expandedDirs.clear);
+    if (_expandedDirs.isEmpty && _expandedBundles.isEmpty) return;
+    setState(() {
+      _expandedDirs.clear();
+      _expandedBundles.clear();
+    });
     _syncWatchers();
   }
 
@@ -2728,6 +2744,113 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     return filtered;
   }
 
+  String? _readBundleMetaSync(String relPath) {
+    final root = _canonicalRoot;
+    if (root == null) return null;
+    final full = p.normalize(p.join(root, relPath));
+    if (!_isPathInsideRoot(root, full)) return null;
+    try {
+      final type = FileSystemEntity.typeSync(full, followLinks: false);
+      if (type != FileSystemEntityType.file) return null;
+      final file = File(full);
+      final stat = file.statSync();
+      if (stat.size <= 0 || stat.size > maxBundleMetaReadBytes) return null;
+      return file.readAsStringSync();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  WorkspaceAssetBundle? _packageBundleForDir(WorkspaceFsEntry dirEntry) {
+    final cached = _childrenByDir[dirEntry.relativePath];
+    final files = <String>[];
+    if (cached != null) {
+      for (final child in cached) {
+        if (child.isDirectory) continue;
+        if (!_showHidden && child.isHidden) continue;
+        files.add(child.relativePath);
+      }
+    } else {
+      final root = _canonicalRoot;
+      if (root == null) return null;
+      final full = p.normalize(p.join(root, dirEntry.relativePath));
+      if (!_isPathInsideRoot(root, full)) return null;
+      try {
+        final entities = Directory(full).listSync(
+          recursive: false,
+          followLinks: false,
+        );
+        for (final entity in entities) {
+          if (entity is! File) continue;
+          final name = p.basename(entity.path);
+          if (!_showHidden && name.startsWith('.')) continue;
+          files.add('${dirEntry.relativePath}/$name');
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    if (files.isEmpty) return null;
+    final primary = pickBundlePackageEntry(files);
+    if (primary == null) return null;
+    final rest = files.where((f) => f != primary).toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return WorkspaceAssetBundle(
+      id: dirEntry.relativePath,
+      displayName: dirEntry.name,
+      kind: WorkspaceBundleKind.package,
+      primaryRelPath: primary,
+      packageDirRelPath: dirEntry.relativePath,
+      memberRelPaths: List.unmodifiable([primary, ...rest]),
+    );
+  }
+
+  void _toggleBundle(WorkspaceAssetBundle bundle) {
+    setState(() {
+      if (_expandedBundles.contains(bundle.id)) {
+        _expandedBundles.remove(bundle.id);
+      } else {
+        _expandedBundles.add(bundle.id);
+      }
+    });
+    if (bundle.isPackage &&
+        _expandedBundles.contains(bundle.id) &&
+        !_childrenByDir.containsKey(bundle.packageDirRelPath)) {
+      unawaited(_loadDirectory(bundle.packageDirRelPath!));
+    }
+  }
+
+  void _openBundlePrimary(WorkspaceAssetBundle bundle, WorkspaceFsEntry fallback) {
+    final target = bundle.primaryRelPath;
+    if (widget.displayMode == WorkspaceFilesDisplayMode.treeOnly &&
+        widget.onFileSelected != null) {
+      widget.onFileSelected!(target);
+      return;
+    }
+    final parent = _parentDirOf(target);
+    final match = _childrenByDir[parent]
+        ?.where((e) => e.relativePath == target)
+        .firstOrNull;
+    if (match != null) {
+      unawaited(_openEntry(match));
+      return;
+    }
+    unawaited(_openEntry(fallback));
+  }
+
+  WorkspaceGitStatus? _bundleGitStatus(WorkspaceAssetBundle bundle) {
+    WorkspaceGitStatus? best;
+    for (final member in bundle.memberRelPaths) {
+      final info = _gitFiles[member];
+      if (info == null) continue;
+      if (best == null ||
+          _gitStatusPriority(info.status) > _gitStatusPriority(best)) {
+        best = info.status;
+      }
+    }
+    return best;
+  }
+
   _TreeRowState _rowStateFor(WorkspaceFsEntry entry, {bool forceExpanded = false}) {
     if (!entry.isDirectory) return _TreeRowState.leaf;
     if (_loadingDirs.contains(entry.relativePath)) return _TreeRowState.loading;
@@ -2738,7 +2861,83 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   void _collectNormalRows(String relDir, int depth, List<_TreeRow> out) {
-    for (final entry in _sortedChildren(relDir)) {
+    final children = _sortedChildren(relDir);
+    if (!widget.enableAssetBundles || !_bundlesEnabled) {
+      for (final entry in children) {
+        final state = _rowStateFor(entry);
+        out.add(_TreeRow(entry: entry, depth: depth, state: state));
+        if (state == _TreeRowState.expanded) {
+          _collectNormalRows(entry.relativePath, depth + 1, out);
+        }
+      }
+      return;
+    }
+
+    final fileEntries = <String, WorkspaceFsEntry>{
+      for (final entry in children)
+        if (!entry.isDirectory) entry.relativePath: entry,
+    };
+    final detected = detectSiblingBundles(
+      fileEntries.keys.toList(growable: false),
+      readSmallTextSync: _readBundleMetaSync,
+    );
+    final bundleByPrimary = <String, WorkspaceAssetBundle>{
+      for (final b in detected.bundles) b.primaryRelPath: b,
+    };
+
+    for (final entry in children) {
+      if (entry.isDirectory && entry.name.toLowerCase().endsWith('.bundle')) {
+        final pkgBundle = _packageBundleForDir(entry);
+        if (pkgBundle != null) {
+          final isExpanded = _expandedBundles.contains(pkgBundle.id);
+          final state = _loadingDirs.contains(entry.relativePath)
+              ? _TreeRowState.loading
+              : (isExpanded ? _TreeRowState.expanded : _TreeRowState.collapsed);
+          out.add(
+            _TreeRow(
+              entry: entry,
+              depth: depth,
+              state: state,
+              bundle: pkgBundle,
+              isBundlePackageDir: true,
+            ),
+          );
+          if (isExpanded) {
+            _collectNormalRows(entry.relativePath, depth + 1, out);
+          }
+          continue;
+        }
+      }
+
+      if (!entry.isDirectory && detected.bundledPaths.contains(entry.relativePath)) {
+        final bundle = bundleByPrimary[entry.relativePath];
+        if (bundle == null) continue;
+        final isExpanded = _expandedBundles.contains(bundle.id);
+        out.add(
+          _TreeRow(
+            entry: entry,
+            depth: depth,
+            state: isExpanded ? _TreeRowState.expanded : _TreeRowState.collapsed,
+            bundle: bundle,
+          ),
+        );
+        if (isExpanded) {
+          for (final memberPath in bundle.memberRelPaths) {
+            final memberEntry = fileEntries[memberPath];
+            if (memberEntry != null) {
+              out.add(
+                _TreeRow(
+                  entry: memberEntry,
+                  depth: depth + 1,
+                  state: _TreeRowState.leaf,
+                ),
+              );
+            }
+          }
+        }
+        continue;
+      }
+
       final state = _rowStateFor(entry);
       out.add(_TreeRow(entry: entry, depth: depth, state: state));
       if (state == _TreeRowState.expanded) {
@@ -2753,10 +2952,95 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     String query,
     List<_TreeRow> out,
   ) {
+    final children = _sortedChildren(relDir);
+    if (!widget.enableAssetBundles || !_bundlesEnabled) {
+      var anyMatch = false;
+      for (final entry in children) {
+        final selfMatches = entry.name.toLowerCase().contains(query);
+        if (entry.isDirectory) {
+          final childRows = <_TreeRow>[];
+          final hasChildMatch = _collectFilteredRows(
+            entry.relativePath,
+            depth + 1,
+            query,
+            childRows,
+          );
+          if (selfMatches || hasChildMatch) {
+            anyMatch = true;
+            out.add(
+              _TreeRow(
+                entry: entry,
+                depth: depth,
+                state: _rowStateFor(entry, forceExpanded: hasChildMatch),
+              ),
+            );
+            if (hasChildMatch) {
+              out.addAll(childRows);
+            }
+          }
+        } else if (selfMatches) {
+          anyMatch = true;
+          out.add(_TreeRow(entry: entry, depth: depth, state: _TreeRowState.leaf));
+        }
+      }
+      return anyMatch;
+    }
+
+    final fileEntries = <String, WorkspaceFsEntry>{
+      for (final entry in children)
+        if (!entry.isDirectory) entry.relativePath: entry,
+    };
+    final detected = detectSiblingBundles(
+      fileEntries.keys.toList(growable: false),
+      readSmallTextSync: _readBundleMetaSync,
+    );
+    final bundleByPrimary = <String, WorkspaceAssetBundle>{
+      for (final b in detected.bundles) b.primaryRelPath: b,
+    };
+
     var anyMatch = false;
-    for (final entry in _sortedChildren(relDir)) {
+    for (final entry in children) {
+      if (!entry.isDirectory && detected.bundledPaths.contains(entry.relativePath)) {
+        final bundle = bundleByPrimary[entry.relativePath];
+        if (bundle == null) continue;
+        final headerMatches = bundle.displayName.toLowerCase().contains(query);
+        final matchedMembers = bundle.memberRelPaths
+            .where((m) => p.posix.basename(m).toLowerCase().contains(query))
+            .toList(growable: false);
+        if (headerMatches || matchedMembers.isNotEmpty) {
+          anyMatch = true;
+          final expanded = matchedMembers.isNotEmpty;
+          out.add(
+            _TreeRow(
+              entry: entry,
+              depth: depth,
+              state: expanded ? _TreeRowState.expanded : _TreeRowState.collapsed,
+              bundle: bundle,
+            ),
+          );
+          if (expanded) {
+            for (final memberPath in matchedMembers) {
+              final memberEntry = fileEntries[memberPath];
+              if (memberEntry != null) {
+                out.add(
+                  _TreeRow(
+                    entry: memberEntry,
+                    depth: depth + 1,
+                    state: _TreeRowState.leaf,
+                  ),
+                );
+              }
+            }
+          }
+        }
+        continue;
+      }
+
       final selfMatches = entry.name.toLowerCase().contains(query);
       if (entry.isDirectory) {
+        final pkgBundle = entry.name.toLowerCase().endsWith('.bundle')
+            ? _packageBundleForDir(entry)
+            : null;
         final childRows = <_TreeRow>[];
         final hasChildMatch = _collectFilteredRows(
           entry.relativePath,
@@ -2770,7 +3054,13 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             _TreeRow(
               entry: entry,
               depth: depth,
-              state: _rowStateFor(entry, forceExpanded: hasChildMatch),
+              state: pkgBundle != null
+                  ? (hasChildMatch
+                        ? _TreeRowState.expanded
+                        : _TreeRowState.collapsed)
+                  : _rowStateFor(entry, forceExpanded: hasChildMatch),
+              bundle: pkgBundle,
+              isBundlePackageDir: pkgBundle != null,
             ),
           );
           if (hasChildMatch) {
@@ -2854,7 +3144,8 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       FileSortField.size => 'Size',
     };
     final dirArrow = _sortDirection == FileSortDirection.ascending ? '↑' : '↓';
-    final hasExpanded = _expandedDirs.isNotEmpty;
+    final hasExpanded =
+        _expandedDirs.isNotEmpty || _expandedBundles.isNotEmpty;
     final compactIconStyle = IconButton.styleFrom(
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       minimumSize: const Size.square(26),
@@ -2882,7 +3173,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                   color: colors.foreground,
                 ),
@@ -2890,6 +3181,25 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             ),
           ),
           const SizedBox(width: 6),
+          if (widget.enableAssetBundles)
+            IconButton(
+              key: const Key('files-bundle-toggle'),
+              tooltip: _bundlesEnabled
+                  ? 'Show raw files'
+                  : 'Group asset bundles',
+              onPressed: () =>
+                  setState(() => _bundlesEnabled = !_bundlesEnabled),
+              icon: Icon(
+                Icons.inventory_2_outlined,
+                size: 14.5,
+                color: _bundlesEnabled
+                    ? colors.primary
+                    : colors.mutedForeground,
+              ),
+              style: compactIconStyle,
+              constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+              padding: EdgeInsets.zero,
+            ),
           if (widget.displayMode == WorkspaceFilesDisplayMode.treeOnly)
             IconButton(
               key: const Key('files-toggle-hidden'),
@@ -2940,7 +3250,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                       Text(
                         'Hidden',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight:
                               _showHidden ? FontWeight.w500 : FontWeight.w400,
                           color: _showHidden
@@ -3094,7 +3404,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
-              11,
+              12.0,
               color: colors.mutedForeground,
               height: 1.2,
             ),
@@ -3123,7 +3433,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         color: colors.destructiveText,
                       ),
                     ),
@@ -3181,15 +3491,23 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
 
   Widget _buildTreeRow(AppColors colors, _TreeRow row) {
     final entry = row.entry;
+    final bundle = row.bundle;
     final selectedPath =
         widget.displayMode == WorkspaceFilesDisplayMode.treeOnly
         ? widget.selectedFilePath
         : _selectedEntry?.relativePath;
-    final selected = selectedPath == entry.relativePath;
+    final selected = bundle != null
+        ? selectedPath == bundle.primaryRelPath
+        : selectedPath == entry.relativePath;
     final menuOpen = _menuOpenPath == entry.relativePath;
     final isCut = _isPathCut(entry.relativePath);
-    final fileGit = entry.isDirectory ? null : _gitFiles[entry.relativePath];
-    final dirGit = entry.isDirectory ? _gitDirs[entry.relativePath] : null;
+    final fileGit = (entry.isDirectory || bundle != null)
+        ? null
+        : _gitFiles[entry.relativePath];
+    final bundleGit = bundle != null ? _bundleGitStatus(bundle) : null;
+    final dirGit = bundle != null
+        ? bundleGit
+        : (entry.isDirectory ? _gitDirs[entry.relativePath] : null);
     final effectivelyIgnored =
         entry.isIgnored &&
         (fileGit == null || fileGit.status == WorkspaceGitStatus.untracked);
@@ -3210,10 +3528,15 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
       hasDirGit: dirGit != null,
       gitColor: gitColor,
       effectivelyIgnored: effectivelyIgnored,
+      onToggleExpand: bundle != null ? () => _toggleBundle(bundle) : null,
       onTap: () {
         _treeFocusNode.requestFocus();
         setState(() => _focusedPath = entry.relativePath);
-        unawaited(_openEntry(entry));
+        if (bundle != null) {
+          _openBundlePrimary(bundle, entry);
+        } else {
+          unawaited(_openEntry(entry));
+        }
       },
       onOpenMenuAt: (rect, offset) {
         _treeFocusNode.requestFocus();
@@ -3372,7 +3695,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                             '${index + 1}',
                             textAlign: TextAlign.right,
                             style: AppTypography.monoStyle(
-                              11.5,
+                              12.5,
                               color: isHighlighted
                                   ? colors.infoText
                                   : colors.mutedForeground.withValues(alpha: 0.65),
@@ -3387,7 +3710,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                       child: SelectableText.rich(
                         TextSpan(
                           style: AppTypography.monoStyle(
-                            12.5,
+                            13.5,
                             color: colors.foreground,
                           ),
                           children: _highlightLine(
@@ -3487,7 +3810,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                                     '$parentRel/',
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTypography.monoStyle(
-                                      11.5,
+                                      12.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
@@ -3497,7 +3820,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                                   entry.name,
                                   overflow: TextOverflow.ellipsis,
                                   style: AppTypography.monoStyle(
-                                    12,
+                                    13.0,
                                     color: colors.foreground,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -3607,7 +3930,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
                         Text(
                           metaItems.join(' · '),
                           style: AppTypography.monoStyle(
-                            11,
+                            12.0,
                             color: colors.mutedForeground,
                             height: 1.2,
                           ),
@@ -3655,7 +3978,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
             color: colors.tintFill(colors.warning),
             child: Text(
               'Showing first 512 KB of ${formatWorkspaceFileSize(entry.sizeBytes)}',
-              style: TextStyle(fontSize: 11.5, color: colors.warningText),
+              style: TextStyle(fontSize: 12.5, color: colors.warningText),
             ),
           ),
         Expanded(child: body),
@@ -3742,6 +4065,7 @@ class _FileTreeRow extends StatefulWidget {
     required this.effectivelyIgnored,
     required this.onTap,
     required this.onOpenMenuAt,
+    this.onToggleExpand,
   });
 
   final _TreeRow row;
@@ -3754,6 +4078,7 @@ class _FileTreeRow extends StatefulWidget {
   final Color? gitColor;
   final bool effectivelyIgnored;
   final VoidCallback onTap;
+  final VoidCallback? onToggleExpand;
   final void Function(Rect anchorRect, Offset offset) onOpenMenuAt;
 
   @override
@@ -3815,16 +4140,21 @@ class _FileTreeRowState extends State<_FileTreeRow> {
         'Target: ${entry.symlinkTarget}',
     ];
 
+    final bundle = row.bundle;
+    final rowKey = bundle != null
+        ? Key('files-bundle-${bundle.id}')
+        : Key('files-entry-${entry.relativePath}');
+    final labelText = bundle != null ? bundle.displayName : entry.name;
     return Padding(
       padding: const EdgeInsets.only(bottom: 1),
       child: KeyedSubtree(
-        key: Key('files-entry-${entry.relativePath}'),
+        key: rowKey,
         child: TapSurface(
           borderRadius: AppRadii.radiusSm,
           selected: selected,
           selectedColor: colors.sidebarAccent,
           tooltip: tooltipLines.join('\n'),
-          semanticLabel: entry.name,
+          semanticLabel: labelText,
           onHoverChanged: (hovered) {
             if (_hovered != hovered) setState(() => _hovered = hovered);
           },
@@ -3837,7 +4167,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
             widget.onOpenMenuAt(rect, Offset.zero);
           },
           child: Container(
-            height: 27,
+            height: 29,
             padding: const EdgeInsets.only(left: 4, right: 6),
             decoration: selected || widget.menuOpen
                 ? BoxDecoration(
@@ -3865,7 +4195,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                                   textAlign: TextAlign.right,
                                   maxLines: 1,
                                   style: AppTypography.monoStyle(
-                                    11,
+                                    12.0,
                                     color: colors.mutedForeground,
                                     height: 1.1,
                                   ),
@@ -3877,7 +4207,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                                 dateLabel,
                                 maxLines: 1,
                                 style: AppTypography.monoStyle(
-                                  11,
+                                  12.0,
                                   color: colors.mutedForeground,
                                   height: 1.1,
                                 ),
@@ -3904,7 +4234,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                         ),
                       SizedBox(
                         width: 16,
-                        child: entry.isDirectory
+                        child: bundle != null
                             ? (row.loading
                                   ? const Center(
                                       child: SizedBox(
@@ -3915,17 +4245,51 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                                         ),
                                       ),
                                     )
-                                  : Center(
-                                      child: ChevronIcon.disclosure(
-                                        expanded: row.expanded,
-                                        size: 13,
-                                        color: colors.mutedForeground,
+                                  : TapSurface(
+                                      key: Key(
+                                        'files-bundle-chevron-${bundle.id}',
+                                      ),
+                                      borderRadius: AppRadii.radiusXs,
+                                      tooltip: row.expanded
+                                          ? 'Collapse bundle'
+                                          : 'Expand bundle',
+                                      onTap: widget.onToggleExpand,
+                                      child: Center(
+                                        child: ChevronIcon.disclosure(
+                                          expanded: row.expanded,
+                                          size: 13,
+                                          color: colors.mutedForeground,
+                                        ),
                                       ),
                                     ))
-                            : const SizedBox.shrink(),
+                            : (entry.isDirectory
+                                  ? (row.loading
+                                        ? const Center(
+                                            child: SizedBox(
+                                              width: 11,
+                                              height: 11,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 1.5,
+                                              ),
+                                            ),
+                                          )
+                                        : Center(
+                                            child: ChevronIcon.disclosure(
+                                              expanded: row.expanded,
+                                              size: 13,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ))
+                                  : const SizedBox.shrink()),
                       ),
                       const SizedBox(width: 2),
-                      if (entry.isDirectory)
+                      if (bundle != null)
+                        Icon(
+                          Icons.inventory_2_outlined,
+                          size: 13.5,
+                          color: selected ? colors.foreground : colors.primary,
+                        )
+                      else if (entry.isDirectory)
                         row.expanded
                             ? Icon(
                                 Icons.folder_open_outlined,
@@ -3948,12 +4312,13 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                           children: [
                             Flexible(
                               child: Text(
-                                entry.name,
+                                labelText,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: entry.isDirectory
+                                  fontSize: 13.5,
+                                  fontWeight:
+                                      (entry.isDirectory || bundle != null)
                                       ? FontWeight.w500
                                       : FontWeight.w400,
                                   color: selected
@@ -3964,6 +4329,18 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                                 ),
                               ),
                             ),
+                            if (bundle != null) ...[
+                              const SizedBox(width: 5),
+                              Text(
+                                '${workspaceBundleKindLabel(bundle.kind)} · ${bundle.fileCount}',
+                                maxLines: 1,
+                                style: AppTypography.monoStyle(
+                                  11.5,
+                                  color: colors.mutedForeground,
+                                  height: 1.1,
+                                ),
+                              ),
+                            ],
                             if (entry.isSymlink) ...[
                               const SizedBox(width: 4),
                               Icon(
@@ -3995,7 +4372,7 @@ class _FileTreeRowState extends State<_FileTreeRow> {
                             key: Key('files-git-status-${entry.relativePath}'),
                             textAlign: TextAlign.right,
                             style: AppTypography.monoStyle(
-                              11,
+                              12.0,
                               color: gitColor,
                               fontWeight: FontWeight.w700,
                               height: 1.1,

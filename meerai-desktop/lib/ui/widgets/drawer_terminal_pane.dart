@@ -75,7 +75,7 @@ class DrawerTerminalPane extends StatelessWidget {
                     child: Text(
                       'Local terminal runs under your OS user account. This is NOT a sandbox.',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         color: colors.toneTextColor(AppTone.warning),
                       ),
                     ),

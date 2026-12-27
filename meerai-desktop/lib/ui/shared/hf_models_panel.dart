@@ -80,7 +80,7 @@ class HfDownloadProgressBar extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.monoStyle(
-                      11,
+                      12.0,
                       color: colors.foreground,
                     ),
                   ),
@@ -92,7 +92,7 @@ class HfDownloadProgressBar extends StatelessWidget {
                 Text(
                   detail,
                   style: AppTypography.monoStyle(
-                    11,
+                    12.0,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -119,7 +119,7 @@ class HfDownloadProgressBar extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
-              11.5,
+              12.5,
               color: colors.mutedForeground,
             ),
           ),
@@ -203,7 +203,7 @@ class HfDownloadBackgroundBanner extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           color: colors.foreground,
                         ),
                       ),
@@ -213,7 +213,7 @@ class HfDownloadBackgroundBanner extends StatelessWidget {
                       Text(
                         detail,
                         style: AppTypography.monoStyle(
-                          11,
+                          12.0,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -826,7 +826,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTypography.monoStyle(
-                                      11.5,
+                                      12.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
@@ -841,7 +841,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         ),
                                         controller: _dirCtrl,
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
@@ -915,7 +915,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                     ? 'cli: ${_status!.binaryName ?? 'hf'}'
                                     : 'cli: not found',
                                 style: AppTypography.monoStyle(
-                                  11,
+                                  12.0,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -938,7 +938,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         controller: _repoCtrl,
                                         enabled: !running,
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
@@ -956,7 +956,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         controller: _revisionCtrl,
                                         enabled: !running,
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
@@ -972,7 +972,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                   controller: _includeCtrl,
                                   enabled: !running,
                                   style: AppTypography.monoStyle(
-                                    12,
+                                    13.0,
                                     color: colors.foreground,
                                   ),
                                   decoration: const InputDecoration(
@@ -991,7 +991,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                         controller: _targetDirCtrl,
                                         enabled: !running,
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.foreground,
                                         ),
                                         decoration: const InputDecoration(
@@ -1111,7 +1111,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                   child: Text(
                                     'No local GGUF models discovered yet. Download a repository above or place GGUF files under local-models/.',
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 13.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
@@ -1133,7 +1133,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                                 maxLines: 1,
                                                 overflow: TextOverflow.ellipsis,
                                                 style: AppTypography.monoStyle(
-                                                  12.5,
+                                                  13.5,
                                                   color: colors.foreground,
                                                 ),
                                               ),
@@ -1164,7 +1164,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                             Text(
                                               formatHfBytes(model.sizeBytes),
                                               style: AppTypography.monoStyle(
-                                                11,
+                                                12.0,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),
@@ -1176,7 +1176,7 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: AppTypography.monoStyle(
-                                            11,
+                                            12.0,
                                             color: colors.mutedForeground,
                                           ),
                                         ),

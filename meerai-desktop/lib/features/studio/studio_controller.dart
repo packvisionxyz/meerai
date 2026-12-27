@@ -1,11 +1,39 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../../api/sse_client.dart';
 import '../../api/studio_api_client.dart';
 import '../../core/async_controller_mixin.dart';
+import '../../ui/shared/workspace_file_operations.dart';
 import 'viewports/asset_preview_tabs.dart';
+
+enum StudioWorkspaceEditMode { readOnly, editing }
+
+class StudioOpenFileTab {
+  StudioOpenFileTab({required this.relPath, this.pinned = false});
+
+  final String relPath;
+  bool pinned;
+
+  String get fileName {
+    final parts = relPath.split('/');
+    return parts.isEmpty ? relPath : parts.last;
+  }
+}
+
+String normalizeStudioRelPath(String raw) {
+  var value = raw.trim().replaceAll('\\', '/');
+  while (value.startsWith('./')) {
+    value = value.substring(2);
+  }
+  while (value.startsWith('/')) {
+    value = value.substring(1);
+  }
+  return value;
+}
 
 class StudioNavCategory {
   const StudioNavCategory({
@@ -385,7 +413,44 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   String assetFilter = '';
   final List<StudioAssetTab> openTabs = [];
   String? activeAssetId;
+  final List<StudioOpenFileTab> openFileTabs = [];
+  String? activeFilePath;
+  final Map<String, StudioWorkspaceEditMode> _editModeByProject = {};
+  final Set<String> _dirtyFilePaths = {};
   bool reindexing = false;
+
+  StudioWorkspaceEditMode get workspaceEditMode =>
+      _editModeByProject[activeProject?.id] ?? StudioWorkspaceEditMode.readOnly;
+
+  bool get isWorkspaceLocked =>
+      workspaceEditMode == StudioWorkspaceEditMode.readOnly;
+
+  bool get hasDirtyFiles => _dirtyFilePaths.isNotEmpty;
+
+  int get dirtyFileCount => _dirtyFilePaths.length;
+
+  void setWorkspaceEditMode(StudioWorkspaceEditMode mode) {
+    final projectId = activeProject?.id;
+    if (projectId == null) return;
+    final previous =
+        _editModeByProject[projectId] ?? StudioWorkspaceEditMode.readOnly;
+    _editModeByProject[projectId] = mode;
+    if (mode == StudioWorkspaceEditMode.readOnly) {
+      _dirtyFilePaths.clear();
+    }
+    if (previous != mode || mode == StudioWorkspaceEditMode.readOnly) {
+      safeNotify();
+    }
+  }
+
+  void setFileDirty(String relPath, bool dirty) {
+    final normalized = normalizeStudioRelPath(relPath);
+    if (normalized.isEmpty) return;
+    final changed = dirty
+        ? _dirtyFilePaths.add(normalized)
+        : _dirtyFilePaths.remove(normalized);
+    if (changed) safeNotify();
+  }
   String currentDir = '';
   String? parentDir;
   List<StudioFileEntry> dirEntries = const [];
@@ -427,10 +492,24 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
 
   String get activeTabLabel {
     if (activeTab == 'asset_preview') return 'Asset Preview';
+    if (activeTab == 'files' && activeFilePath != null) {
+      final parts = activeFilePath!.split('/');
+      return parts.isEmpty ? activeFilePath! : parts.last;
+    }
     for (final cat in activeCategories) {
       if (cat.id == activeTab) return cat.label;
     }
     return 'Studio Chat';
+  }
+
+  StudioAssetInfo? assetForPath(String relPath) {
+    final normalized = normalizeStudioRelPath(relPath);
+    for (final asset in assets) {
+      if (normalizeStudioRelPath(asset.relPath) == normalized) {
+        return asset;
+      }
+    }
+    return null;
   }
 
   Future<StudioProjectInfo?> renameProject(
@@ -489,6 +568,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       assets = const [];
       openTabs.clear();
       activeAssetId = null;
+      openFileTabs.clear();
+      activeFilePath = null;
+      _dirtyFilePaths.clear();
       _resetFileBrowser();
       error = null;
       safeNotify();
@@ -629,6 +711,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     activeProjectId = projectId;
     openTabs.clear();
     activeAssetId = null;
+    openFileTabs.clear();
+    activeFilePath = null;
+    _dirtyFilePaths.clear();
     _resetFileBrowser();
     final cats = activeCategories;
     if (tab != null && cats.any((c) => c.id == tab)) {
@@ -682,25 +767,134 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     await navigateDir(currentDir);
   }
 
-  Future<void> openFilePreview(String relPath) async {
-    final client = _client;
-    final project = activeProject;
-    if (client == null || project == null) return;
+  void _upsertOpenFileTab(String normalized, {required bool pin}) {
+    final existingIdx = openFileTabs.indexWhere((t) => t.relPath == normalized);
+    if (existingIdx >= 0) {
+      if (pin) openFileTabs[existingIdx].pinned = true;
+      activeFilePath = normalized;
+      return;
+    }
+    if (pin) {
+      openFileTabs.add(StudioOpenFileTab(relPath: normalized, pinned: true));
+    } else {
+      final transientIdx = openFileTabs.indexWhere((t) => !t.pinned);
+      if (transientIdx >= 0) {
+        openFileTabs[transientIdx] = StudioOpenFileTab(
+          relPath: normalized,
+          pinned: false,
+        );
+      } else {
+        openFileTabs.add(StudioOpenFileTab(relPath: normalized, pinned: false));
+      }
+    }
+    activeFilePath = normalized;
+  }
+
+  Future<void> openFilePreview(String relPath, {bool pin = false}) async {
+    final normalized = normalizeStudioRelPath(relPath);
+    if (normalized.isEmpty) return;
+    _upsertOpenFileTab(normalized, pin: pin);
     activeTab = 'files';
-    selectedFilePath = relPath;
+    selectedFilePath = normalized;
+    final matchingAsset = assetForPath(normalized);
+    if (matchingAsset != null) {
+      activeAssetId = matchingAsset.id;
+    }
     selectedFile = null;
     fileReadError = null;
     safeNotify();
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) return;
     try {
-      final file = await client.readProjectFile(project.id, relPath);
-      if (isDisposed || selectedFilePath != relPath) return;
+      final file = await client.readProjectFile(project.id, normalized);
+      if (isDisposed || selectedFilePath != normalized) return;
       selectedFile = file;
     } catch (err) {
-      if (isDisposed || selectedFilePath != relPath) return;
+      if (isDisposed || selectedFilePath != normalized) return;
       fileReadError = err.toString();
     } finally {
       safeNotify();
     }
+  }
+
+  void pinFileTab(String relPath) {
+    final normalized = normalizeStudioRelPath(relPath);
+    final idx = openFileTabs.indexWhere((t) => t.relPath == normalized);
+    if (idx < 0 || openFileTabs[idx].pinned) return;
+    openFileTabs[idx].pinned = true;
+    safeNotify();
+  }
+
+  void closeFileTab(String relPath) {
+    final normalized = normalizeStudioRelPath(relPath);
+    final removedIdx = openFileTabs.indexWhere((t) => t.relPath == normalized);
+    if (removedIdx < 0) return;
+    openFileTabs.removeAt(removedIdx);
+    _dirtyFilePaths.remove(normalized);
+    if (activeFilePath == normalized) {
+      if (openFileTabs.isEmpty) {
+        activeFilePath = null;
+        selectedFilePath = null;
+        selectedFile = null;
+        fileReadError = null;
+      } else {
+        final nextIdx = (removedIdx - 1).clamp(0, openFileTabs.length - 1);
+        final nextPath = openFileTabs[nextIdx].relPath;
+        activeFilePath = nextPath;
+        selectedFilePath = nextPath;
+      }
+    }
+    safeNotify();
+  }
+
+  Future<void> createAndOpenFile({
+    required String relPath,
+    required String content,
+  }) async {
+    final normalized = normalizeStudioRelPath(relPath);
+    final project = activeProject;
+    if (project == null || normalized.isEmpty) return;
+    final client = _client;
+    StudioTextFile? written;
+    if (client != null) {
+      try {
+        written = await client.writeProjectFile(
+          project.id,
+          path: normalized,
+          content: content,
+          createIfMissing: true,
+        );
+      } catch (_) {
+        written = null;
+      }
+    }
+    if (written == null &&
+        project.rootPath.trim().isNotEmpty &&
+        Directory(project.rootPath).existsSync()) {
+      final canonicalRoot = await Directory(
+        project.rootPath,
+      ).resolveSymbolicLinks();
+      final targetPath = await resolveSafeMutationPath(canonicalRoot, normalized);
+      if (targetPath == null) {
+        throw StateError('Invalid or unsafe path: $normalized');
+      }
+      final file = File(targetPath);
+      await Directory(p.dirname(file.path)).create(recursive: true);
+      await file.writeAsString(content);
+    }
+    await _loadAssets();
+    await navigateDir(currentDir, notifyStart: false);
+    if (written != null) {
+      _upsertOpenFileTab(normalized, pin: true);
+      activeTab = 'files';
+      selectedFilePath = normalized;
+      selectedFile = written;
+      fileReadError = null;
+      safeNotify();
+      return;
+    }
+    await openFilePreview(normalized, pin: true);
   }
 
   void selectTab(String tabId) {
@@ -719,12 +913,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     final existingIdx = openTabs.indexWhere((t) => t.asset.id == asset.id);
     if (existingIdx >= 0) {
       if (pin) openTabs[existingIdx].pinned = true;
-      activeAssetId = asset.id;
-      activeTab = 'asset_preview';
-      safeNotify();
-      return;
-    }
-    if (pin) {
+    } else if (pin) {
       openTabs.add(StudioAssetTab(asset: asset, pinned: true));
     } else {
       final transientIdx = openTabs.indexWhere((t) => !t.pinned);
@@ -735,8 +924,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       }
     }
     activeAssetId = asset.id;
-    activeTab = 'asset_preview';
-    safeNotify();
+    unawaited(openFilePreview(asset.relPath, pin: pin));
   }
 
   void pinTab(String assetId) {

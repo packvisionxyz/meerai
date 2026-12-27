@@ -152,7 +152,7 @@ Future<T?> showPopupMenuAt<T>({
                     Text(
                       item.shortcut!,
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: colors.mutedForeground.withValues(
                           alpha: item.enabled ? 0.78 : 0.4,
                         ),

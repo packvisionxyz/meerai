@@ -134,17 +134,20 @@ class _MotionEditorViewState extends State<MotionEditorView> {
             ),
             FilledButton(
               key: const Key('motion-reframe-btn'),
+              style: AppButtonStyles.compactFilled(context),
               onPressed: widget.client == null ? null : () => unawaited(_reframeComp()),
               child: const Text('Reframe'),
             ),
             OutlinedButton(
               key: const Key('motion-dotlottie-step-btn'),
+              style: AppButtonStyles.compactOutlined(context),
               onPressed: widget.client == null ? null : () => unawaited(_stepSm()),
               child: Text('dotLottie Step ($_smState)'),
             ),
             if (widget.onRequestAiEdit != null)
               OutlinedButton.icon(
                 key: const Key('motion-editor-ai-edit-btn'),
+                style: AppButtonStyles.compactOutlined(context),
                 onPressed: () async {
                   final instruction = await showStudioAiEditDialog(
                     context,
@@ -169,7 +172,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         const SizedBox(height: 10),
         Expanded(
@@ -182,7 +185,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                   maxLines: null,
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                   decoration: const InputDecoration(
                     labelText: '.motion.json',
                     border: OutlineInputBorder(),
@@ -206,7 +209,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                         Text(
                           'Target: ${r.targetWidth.round()}x${r.targetHeight.round()}',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             fontWeight: FontWeight.w600,
                             color: colors.foregroundStrong,
                           ),
@@ -216,7 +219,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                           Text(
                             'Clipped safe-area elements: ${r.clippedIds.join(', ')}',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               color: colors.destructive,
                             ),
                           )
@@ -227,7 +230,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                         Text(
                           'Reframe to check safe-area clipping across 16:9, 9:16, and 1:1.',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -251,7 +254,7 @@ class _MotionEditorViewState extends State<MotionEditorView> {
                             '${(_timeMs / 1000).toStringAsFixed(2)}s',
                             style: TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -363,7 +366,7 @@ class _MotionStagePainter extends CustomPainter {
         final tp = TextPainter(
           text: TextSpan(
             text: label,
-            style: TextStyle(fontSize: 11.0, color: textColor),
+            style: TextStyle(fontSize: 12.0, color: textColor),
           ),
           textDirection: TextDirection.ltr,
           maxLines: 1,

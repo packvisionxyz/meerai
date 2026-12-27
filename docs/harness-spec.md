@@ -447,6 +447,8 @@ Per-model context comes from `ProviderCatalog`. Knobs (`context` in
 | `max_steps_per_turn` | 0 (unlimited) | optional cap; a set cap strips tools and asks for a summary on its final step |
 | `step_limit_continuations` | 2 | automatic continuations granted at each step cap; subagents set `0` |
 | `no_progress_fail_steps` | 12 | fail the turn after this many counted steps without progress; successful external actions reset the counter, read-only steps do not count, and the diagnostic fires at two thirds |
+| `read_only_drift_fail_steps` | 40 | fail the turn after this many consecutive read-only steps during exploration; diagnostic fires at three fifths (exempt in `plan` mode and readonly Studio roles) |
+| `redundant_read_fail_steps` | 10 | fail the turn after this many consecutive read-only steps that only repeat previously inspected targets; diagnostic fires at three fifths |
 | `tool_timeout_ms` | 120 000 | per-tool wall clock |
 | `max_turn_secs` | 1800 | per-turn idle deadline; `0` disables |
 | `max_session_tokens` | unset | session token cap with a Spend approval pause |
@@ -727,10 +729,22 @@ a pass clears the baseline. With `context.rollback_on_verify_failure` in
   and without a write tool. A file diff from an edit, successful mutating
   delegation, or successful non-file write or external action resets it.
   `RepeatedRead` diagnoses
-  the 4th successful repeat of the same read call and fails the 6th;
-  `ReadOnlyDrift` diagnoses the 16th consecutive all-read step and fails
-  the 24th. All breaker counters reset at the start of each turn, so a
-  recovery turn starts clean. Thresholds and implementation:
+  the 4th successful repeat of the same read call (with canonicalized JSON
+  arguments) and fails the 6th;
+  `ReadOnlyDrift` separates novel exploration from redundant re-reading: it
+  diagnoses at 24 and fails at 40 consecutive read-only steps by default
+  (`read_only_drift_fail_steps`), and diagnoses at 6 and fails at 10
+  redundant read-only steps (`redundant_read_fail_steps`). `BatchCycleTracker`
+  also checks non-read batches for period-2/period-3 oscillation cycles
+  (diagnose at 3 cycles, fail at 4). `StreamRepetition` monitors both text
+  and reasoning streams with exact suffix matching, digit-normalized line
+  loops, fuzzy clause similarity, and n-gram diversity collapse (with
+  code-fence and markdown-table guards), plus a cross-step guard for 3
+  consecutive similar tool-less replies. On a stream hit it drops the
+  stream, emits `AgentEvent::ItemDiscarded`, retries once with
+  `STREAM_REPETITION_NOTICE`, and fails on the second hit. All breaker
+  counters reset at the start of each turn, so a recovery turn starts
+  clean. Thresholds and implementation:
   [harness-internals.md](harness-internals.md) §2.4.
 
 #### Inline guardrails

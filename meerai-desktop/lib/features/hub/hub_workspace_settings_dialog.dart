@@ -207,7 +207,7 @@ class _HubWorkspaceSettingsDialogState
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.foreground,
                         ),
@@ -217,7 +217,7 @@ class _HubWorkspaceSettingsDialogState
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.mutedForeground,
                           height: 1.2,
                         ),
@@ -876,7 +876,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
               label: 'Command',
               child: TextField(
                 controller: cmdCtrl,
-                style: AppTypography.monoStyle(12.5),
+                style: AppTypography.monoStyle(13.5),
                 decoration: const InputDecoration(
                   hintText: 'e.g. ./scripts/lint.sh',
                 ),
@@ -931,7 +931,7 @@ class _IntegrationsTrustTab extends StatelessWidget {
             controller: jsonCtrl,
             minLines: 10,
             maxLines: 18,
-            style: AppTypography.monoStyle(12),
+            style: AppTypography.monoStyle(13.0),
           ),
         ),
         actions: [
@@ -1699,7 +1699,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                 child: TextField(
                   controller: timeoutCtrl,
                   keyboardType: TextInputType.number,
-                  style: AppTypography.monoStyle(12.5),
+                  style: AppTypography.monoStyle(13.5),
                   decoration: const InputDecoration(hintText: '30000'),
                 ),
               ),
@@ -1821,7 +1821,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                 controller: envLinesCtrl,
                 minLines: 3,
                 maxLines: 6,
-                style: AppTypography.monoStyle(12),
+                style: AppTypography.monoStyle(13.0),
                 decoration: const InputDecoration(hintText: 'API_KEY=value'),
               ),
             ),
@@ -1914,7 +1914,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                 Expanded(
                   child: Text(
                     'MCP configuration needs approval before servers can be probed, authenticated, or reconnected.',
-                    style: TextStyle(fontSize: 12, color: colors.foreground),
+                    style: TextStyle(fontSize: 13.0, color: colors.foreground),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -2090,7 +2090,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
             SelectableText(
               authDetail,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 color: authStatus == 'failed'
                     ? colors.destructive
                     : colors.warning,
@@ -2243,7 +2243,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                       ),
                       child: SelectableText(
                         tool,
-                        style: AppTypography.monoStyle(11),
+                        style: AppTypography.monoStyle(12.0),
                       ),
                     ),
                 ],

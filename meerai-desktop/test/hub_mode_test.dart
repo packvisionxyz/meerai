@@ -22,6 +22,7 @@ import 'package:meerai_desktop/features/hub/hub_settings_sections.dart';
 import 'package:meerai_desktop/features/hub/hub_tabs.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_rail.dart';
 import 'package:meerai_desktop/features/hub/hub_workspace_settings_dialog.dart';
+import 'package:meerai_desktop/shell/shell_chrome_state.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/shared/network_policy_editor.dart';
 import 'package:meerai_desktop/ui/widgets/composer_draft_store.dart';
@@ -1240,7 +1241,15 @@ void main() {
     expect(fakeHub.spawnedWorkers, [('/repo/pack', 'explorer')]);
     expect(find.textContaining('Explorer'), findsAtLeastNWidgets(1));
 
-    await tester.tap(find.byKey(const Key('hub-inspector-tab-behaviors')));
+    expect(find.byKey(const Key('hub-inspector-tab-sessions')), findsNothing);
+    expect(find.byKey(const Key('hub-inspector-tab-behaviors')), findsNothing);
+    expect(find.byKey(const Key('hub-inspector-tab-memory')), findsNothing);
+    await tester.tap(find.byKey(const Key('hub-header-inspector-btn')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const Key('hub-drawer-launcher-search')), findsOneWidget);
+    expect(find.byKey(const Key('hub-agent-inspector')), findsNothing);
+    await tester.tap(find.byKey(const Key('hub-drawer-tab-behaviors')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.byKey(const Key('hub-drawer-tab-bar')), findsOneWidget);
@@ -2282,6 +2291,104 @@ void main() {
         client.savedNetwork.first.$3,
         isNot(contains(r'^github\.com$')),
       );
+    },
+  );
+
+  testWidgets(
+    'Hub right sidebar opens empty launcher while attention signal opens Review',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1280, 820));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final wsDir = Directory.systemTemp.createTempSync('meerai_hub_drawer_');
+      addTearDown(() => wsDir.deleteSync(recursive: true));
+
+      late DaemonController daemonController;
+      await tester.runAsync(() async {
+        final paths = MeeraiPaths(
+          configDir: '${wsDir.path}/config/meerai',
+          dataDir: '${wsDir.path}/data/meerai',
+        );
+        final api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28863,
+            exposure: 'local_only',
+            hubEnabled: true,
+          );
+        daemonController = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 5559,
+              port: 28863,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await daemonController.initialize();
+      });
+      addTearDown(daemonController.dispose);
+
+      final chrome = ShellChromeState();
+      final attentionSignal = ValueNotifier<int>(0);
+      addTearDown(chrome.dispose);
+      addTearDown(attentionSignal.dispose);
+
+      final fakeHub = FakeHubApiClient(target: ServerTarget.local(port: 28863));
+      fakeHub.workspaces.add(
+        HubWorkspace(workspace: wsDir.path, name: 'Hub Repo'),
+      );
+      fakeHub.agents.add(
+        HubAgent(
+          id: 'orch-1',
+          name: 'Assistant',
+          role: 'orchestrator',
+          workspace: wsDir.path,
+          state: 'idle',
+          toolProfile: 'full',
+          approvalMode: 'auto',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: HubModeView(
+              daemonController: daemonController,
+              chrome: chrome,
+              openAttentionSignal: attentionSignal,
+              bridge: MeeraiRustBridge.open(),
+              clientFactory: (_) => fakeHub,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      chrome.toggleHubRightRail(open: true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(
+        find.byKey(const Key('hub-drawer-launcher-search')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('hub-agent-inspector')), findsNothing);
+      expect(find.byKey(const Key('hub-attention-drawer')), findsNothing);
+
+      attentionSignal.value++;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byKey(const Key('hub-drawer-launcher-search')), findsNothing);
+      expect(find.byKey(const Key('hub-attention-drawer')), findsOneWidget);
     },
   );
 }

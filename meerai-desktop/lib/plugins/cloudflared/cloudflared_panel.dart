@@ -211,7 +211,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
           ),
           child: TextField(
             controller: _binaryController,
-            style: AppTypography.monoStyle(12.5, color: colors.foreground),
+            style: AppTypography.monoStyle(13.5, color: colors.foreground),
             decoration: const InputDecoration(hintText: 'Auto-detect from PATH'),
             onSubmitted: (raw) {
               final trimmed = raw.trim();
@@ -227,7 +227,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
         Text(
           'Tunnel run mode',
           style: TextStyle(
-            fontSize: 13,
+            fontSize: 13.5,
             fontWeight: FontWeight.w500,
             color: colors.foreground,
           ),
@@ -263,7 +263,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                     Text(
                       'Tunnel token',
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         color: colors.foreground,
                       ),
@@ -276,7 +276,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                               : 'Stored in session memory')
                           : 'Not configured',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -318,7 +318,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
             ),
             child: TextField(
               controller: _configFileController,
-              style: AppTypography.monoStyle(12.5, color: colors.foreground),
+              style: AppTypography.monoStyle(13.5, color: colors.foreground),
               decoration:
                   const InputDecoration(hintText: '~/.cloudflared/config.yml'),
               onSubmitted: (raw) {
@@ -385,7 +385,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               Text(
                 _notice!,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w500,
                   color: colors.info,
                 ),
@@ -412,7 +412,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
         Text(
           'Setup snippets',
           style: TextStyle(
-            fontSize: 13,
+            fontSize: 13.5,
             fontWeight: FontWeight.w600,
             color: colors.foreground,
           ),
@@ -433,7 +433,7 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
         Text(
           bypassNote,
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 13.5,
             height: 1.4,
             color: colors.mutedForeground,
           ),

@@ -257,7 +257,7 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
                       setState(() => _tempError = null);
                     }
                   },
-                  style: AppTypography.monoStyle(12.5),
+                  style: AppTypography.monoStyle(13.5),
                   decoration: InputDecoration(
                     hintText: 'auto (0-2)',
                     errorText: _tempError,
@@ -426,7 +426,7 @@ class _HubBudgetHoldSectionState extends State<HubBudgetHoldSection> {
                     setState(() => _budgetError = null);
                   }
                 },
-                style: AppTypography.monoStyle(12.5),
+                style: AppTypography.monoStyle(13.5),
                 decoration: InputDecoration(
                   hintText: 'Unlimited',
                   errorText: _budgetError,
@@ -611,7 +611,7 @@ class _HubBinariesSectionState extends State<HubBinariesSection> {
         padding: const EdgeInsets.all(14),
         child: Text(
           'No standalone binaries reported for this workspace yet.',
-          style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
         ),
       );
     }
@@ -630,7 +630,7 @@ class _HubBinariesSectionState extends State<HubBinariesSection> {
                       Text(
                         '${bin.label} (${bin.executable}) · replaces ${bin.replaces}',
                         style: const TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -643,7 +643,7 @@ class _HubBinariesSectionState extends State<HubBinariesSection> {
                           _ => 'Not installed · target ${bin.preferredRelPath}',
                         },
                         style: AppTypography.monoStyle(
-                          11,
+                          12.0,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -879,7 +879,7 @@ class _HubTrustSectionState extends State<HubTrustSection> {
               padding: const EdgeInsets.only(bottom: 4),
               child: Text(
                 w,
-                style: TextStyle(fontSize: 13, color: colors.warning),
+                style: TextStyle(fontSize: 13.5, color: colors.warning),
               ),
             ),
         ],
@@ -1021,7 +1021,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
             if (url != null && url.isNotEmpty) ...[
               Field(
                 label: 'Webhook URL',
-                child: SelectableText(url, style: AppTypography.monoStyle(12)),
+                child: SelectableText(url, style: AppTypography.monoStyle(13.0)),
               ),
               if (token != null && token.isNotEmpty)
                 const SizedBox(height: AppSpacing.md),
@@ -1031,7 +1031,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                 label: 'Secret token (shown once — copy now)',
                 child: SelectableText(
                   token,
-                  style: AppTypography.monoStyle(12),
+                  style: AppTypography.monoStyle(13.0),
                 ),
               ),
           ],
@@ -1072,7 +1072,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
               label: trigger.kind == 'webhook' ? 'Event key' : 'Cron',
               child: TextField(
                 controller: specCtrl,
-                style: AppTypography.monoStyle(12.5),
+                style: AppTypography.monoStyle(13.5),
                 decoration: InputDecoration(
                   hintText:
                       trigger.kind == 'webhook' ? 'event-name' : '0 9 * * *',
@@ -1266,7 +1266,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                             child: TextField(
                               key: const Key('hub-automation-custom-spec'),
                               controller: _customSpecCtrl,
-                              style: AppTypography.monoStyle(12.5),
+                              style: AppTypography.monoStyle(13.5),
                               decoration: const InputDecoration(
                                 hintText: '0 * * * *',
                               ),
@@ -1284,7 +1284,7 @@ class _HubSchedulesSectionState extends State<HubSchedulesSection> {
                           width: 170,
                           child: TextField(
                             controller: _customSpecCtrl,
-                            style: AppTypography.monoStyle(12.5),
+                            style: AppTypography.monoStyle(13.5),
                             decoration: const InputDecoration(
                               hintText: 'event-name',
                             ),

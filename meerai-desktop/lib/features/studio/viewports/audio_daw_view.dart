@@ -14,31 +14,51 @@ class AudioDawView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialBounce,
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final AudioBounceInfo? initialBounce;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<AudioDawView> createState() => _AudioDawViewState();
 }
 
 class _AudioDawViewState extends State<AudioDawView> {
-  final TextEditingController _dawCtrl = TextEditingController(
-    text:
-        '{"id":"theme_mix","sample_rate":48000,"duration_ms":500,"tracks":[{"id":"lead","name":"Synth Lead","gain_db":0.0,"pan":0.0,"dsp_nodes":[{"type":"sine_synth","freq_hz":440.0,"amplitude":0.45},{"type":"limiter","ceiling_db":-1.0}],"clips":[{"id":"c1","asset_rel_path":"assets/audio/vo.wav","start_ms":0,"duration_ms":500,"fade_in_ms":10,"fade_out_ms":15}]}]}',
-  );
+  static const _defaultDaw =
+      '{"id":"theme_mix","sample_rate":48000,"duration_ms":500,"tracks":[{"id":"lead","name":"Synth Lead","gain_db":0.0,"pan":0.0,"dsp_nodes":[{"type":"sine_synth","freq_hz":440.0,"amplitude":0.45},{"type":"limiter","ceiling_db":-1.0}],"clips":[{"id":"c1","asset_rel_path":"assets/audio/vo.wav","start_ms":0,"duration_ms":500,"fade_in_ms":10,"fade_out_ms":15}]}]}';
+  late final TextEditingController _dawCtrl;
   AudioBounceInfo? _bounce;
   String? _error;
   bool _bouncing = false;
   bool _exportStems = false;
+  bool _syncing = false;
 
   @override
   void initState() {
     super.initState();
+    _dawCtrl = TextEditingController(text: widget.initialContent ?? _defaultDaw);
     _bounce = widget.initialBounce;
     _dawCtrl.addListener(_onDawChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AudioDawView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialContent;
+    if (next != null && next != _dawCtrl.text) {
+      _syncing = true;
+      _dawCtrl.text = next;
+      _syncing = false;
+    }
   }
 
   @override
@@ -49,6 +69,7 @@ class _AudioDawViewState extends State<AudioDawView> {
   }
 
   void _onDawChanged() {
+    if (!_syncing) widget.onContentChanged?.call(_dawCtrl.text);
     if (mounted) setState(() {});
   }
 
@@ -170,7 +191,7 @@ class _AudioDawViewState extends State<AudioDawView> {
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         if (tracks.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -207,86 +228,87 @@ class _AudioDawViewState extends State<AudioDawView> {
         ],
         const SizedBox(height: 10),
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _dawCtrl,
-                  maxLines: null,
-                  expands: true,
-                  textAlignVertical: TextAlignVertical.top,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                  decoration: const InputDecoration(
-                    labelText: '.daw.json',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
+          child: () {
+            final bounceCard = Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.card,
+                border: Border.all(color: colors.hairline),
+                borderRadius: BorderRadius.circular(6),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                flex: 2,
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    border: Border.all(color: colors.hairline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: b == null
-                      ? Text(
-                          'Bounce WAV to render offline DSP mixdown and inspect K-weighted LUFS / true peak / waveform.',
+              child: b == null
+                  ? Text(
+                      'Bounce WAV to render offline DSP mixdown and inspect K-weighted LUFS / true peak / waveform.',
+                      style: TextStyle(
+                        fontSize: 13.0,
+                        color: colors.mutedForeground,
+                      ),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'LUFS: ${b.integratedLufs.toStringAsFixed(2)} • Peak: ${b.truePeakDbtp.toStringAsFixed(2)} dBTP',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${b.wavSizeBytes} bytes • ${b.sampleRate} Hz • ${b.channels} ch',
+                          style: TextStyle(
+                            fontSize: 12.0,
                             color: colors.mutedForeground,
                           ),
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'LUFS: ${b.integratedLufs.toStringAsFixed(2)} • Peak: ${b.truePeakDbtp.toStringAsFixed(2)} dBTP',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: colors.foregroundStrong,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${b.wavSizeBytes} bytes • ${b.sampleRate} Hz • ${b.channels} ch',
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: colors.mutedForeground,
-                              ),
-                            ),
-                            if (b.stemPaths.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                'Stems: ${b.stemPaths.join(', ')}',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  color: colors.mutedForeground,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            SizedBox(
-                              height: 80,
-                              width: double.infinity,
-                              child: CustomPaint(
-                                painter: _WaveformPainter(
-                                  peaks: b.waveformPeaks,
-                                  color: colors.primary,
-                                ),
-                              ),
-                            ),
-                          ],
                         ),
+                        if (b.stemPaths.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Stems: ${b.stemPaths.join(', ')}',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 80,
+                          width: double.infinity,
+                          child: CustomPaint(
+                            painter: _WaveformPainter(
+                              peaks: b.waveformPeaks,
+                              color: colors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+            );
+            if (!widget.showRawEditor) return bounceCard;
+            return Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: _dawCtrl,
+                    maxLines: null,
+                    expands: true,
+                    textAlignVertical: TextAlignVertical.top,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                    decoration: const InputDecoration(
+                      labelText: '.daw.json',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
+                const SizedBox(width: 12),
+                Expanded(flex: 2, child: bounceCard),
+              ],
+            );
+          }(),
         ),
       ],
     );
@@ -332,7 +354,7 @@ class _TrackStripRow extends StatelessWidget {
               name,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
                 color: colors.foregroundStrong,
               ),
@@ -358,19 +380,19 @@ class _TrackStripRow extends StatelessWidget {
             child: Text(
               'S',
               style: TextStyle(
-                fontSize: 11,
+                fontSize: 12.0,
                 fontWeight: FontWeight.w700,
                 color: solo ? colors.primary : colors.mutedForeground,
               ),
             ),
           ),
           const SizedBox(width: 6),
-          Text('Gain ${gain.toStringAsFixed(1)}dB', style: const TextStyle(fontSize: 11.5)),
+          Text('Gain ${gain.toStringAsFixed(1)}dB', style: const TextStyle(fontSize: 12.5)),
           SizedBox(
             width: 96,
             child: Slider(value: gain, min: -24, max: 12, onChanged: onGainChanged),
           ),
-          Text('Pan ${pan.toStringAsFixed(1)}', style: const TextStyle(fontSize: 11.5)),
+          Text('Pan ${pan.toStringAsFixed(1)}', style: const TextStyle(fontSize: 12.5)),
           SizedBox(
             width: 72,
             child: Slider(value: pan, min: -1, max: 1, onChanged: onPanChanged),
@@ -380,7 +402,7 @@ class _TrackStripRow extends StatelessWidget {
               child: Text(
                 dspNodes.join(' → '),
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
               ),
             ),
         ],

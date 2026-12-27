@@ -19,6 +19,7 @@ class Model3DViewport extends StatefulWidget {
     this.spatialMode = false,
     this.assets = const [],
     this.projectRootPath,
+    this.initialAssetId,
     this.onAskDirector,
   });
 
@@ -27,6 +28,7 @@ class Model3DViewport extends StatefulWidget {
   final bool spatialMode;
   final List<StudioAssetInfo> assets;
   final String? projectRootPath;
+  final String? initialAssetId;
   final ValueChanged<String>? onAskDirector;
 
   @override
@@ -40,6 +42,21 @@ class _Model3DViewportState extends State<Model3DViewport> {
   String? _selectedAssetId;
   String? _selectedRenderId;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedAssetId = widget.initialAssetId;
+  }
+
+  @override
+  void didUpdateWidget(covariant Model3DViewport oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialAssetId != null &&
+        widget.initialAssetId != oldWidget.initialAssetId) {
+      _selectedAssetId = widget.initialAssetId;
+    }
+  }
 
   List<StudioAssetInfo> get _modelAssets => widget.assets.where((a) {
     final lower = a.relPath.toLowerCase();
@@ -208,6 +225,7 @@ class _Model3DViewportState extends State<Model3DViewport> {
             ),
             FilledButton(
               key: const Key('model3d-turntable-btn'),
+              style: AppButtonStyles.compactFilled(context),
               onPressed: widget.client == null
                   ? null
                   : () => unawaited(_captureTurntable()),
@@ -216,6 +234,7 @@ class _Model3DViewportState extends State<Model3DViewport> {
             if (widget.client != null)
               OutlinedButton.icon(
                 key: const Key('model3d-open-preview-btn'),
+                style: AppButtonStyles.compactOutlined(context),
                 onPressed: () => unawaited(
                   launchStudioPreview(
                     widget.client!,
@@ -230,6 +249,7 @@ class _Model3DViewportState extends State<Model3DViewport> {
             if (widget.onAskDirector != null)
               OutlinedButton.icon(
                 key: const Key('model3d-ask-director-btn'),
+                style: AppButtonStyles.compactOutlined(context),
                 onPressed: () => widget.onAskDirector!(
                   activeModel?.relPath ??
                       (widget.spatialMode ? 'Spatial 3D Staging' : '3D Viewport'),
@@ -253,7 +273,7 @@ class _Model3DViewportState extends State<Model3DViewport> {
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         const SizedBox(height: 12),
         Expanded(
@@ -334,13 +354,13 @@ class _Model3DViewportState extends State<Model3DViewport> {
           activeModel == null
               ? 'Colorway: $_colorway • Orbit yaw: ${_yawDeg.round()}°'
               : '${activeModel.relPath} • $_colorway • ${_yawDeg.round()}°',
-          style: TextStyle(fontSize: 12.5, color: colors.foregroundStrong),
+          style: TextStyle(fontSize: 13.5, color: colors.foregroundStrong),
         ),
         if (_capturedCount > 0) ...[
           const SizedBox(height: 6),
           Text(
             'Saved $_capturedCount turntable PNG snapshots (<= 16 MiB).',
-            style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
           ),
         ],
       ],

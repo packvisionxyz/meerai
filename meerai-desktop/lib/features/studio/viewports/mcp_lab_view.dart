@@ -114,7 +114,7 @@ class _McpLabViewState extends State<McpLabView> {
             controller: _appCtrl,
             maxLines: null,
             expands: true,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
             decoration: const InputDecoration(
               labelText: 'MCP Apps HTML payload',
               border: OutlineInputBorder(),
@@ -125,7 +125,7 @@ class _McpLabViewState extends State<McpLabView> {
           const SizedBox(height: 6),
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),
@@ -140,7 +140,7 @@ class _McpLabViewState extends State<McpLabView> {
             child: p == null
                 ? Text(
                     'Run Audit & Sanitize to check LazyToolset token budgets and strip unsafe scripts.',
-                    style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
                   )
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -151,11 +151,15 @@ class _McpLabViewState extends State<McpLabView> {
                             label: p.withinBudget ? 'Within Budget' : 'Budget Warning',
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            '${p.totalEstimatedTokens} / ${p.tokenBudget} est tokens • Stripped ${p.strippedItems} unsafe items',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: colors.mutedForeground,
+                          Flexible(
+                            child: Text(
+                              '${p.totalEstimatedTokens} / ${p.tokenBudget} est tokens • Stripped ${p.strippedItems} unsafe items',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.mutedForeground,
+                              ),
                             ),
                           ),
                         ],
@@ -165,7 +169,7 @@ class _McpLabViewState extends State<McpLabView> {
                         Text(
                           'Flagged tools: ${p.flaggedTools.join(', ')}',
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             color: colors.destructive,
                           ),
                         ),
@@ -176,7 +180,7 @@ class _McpLabViewState extends State<McpLabView> {
                             p.sanitizedAppPayload ?? '',
                             style: const TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                             ),
                           ),
                         ),

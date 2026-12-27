@@ -1,5 +1,128 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
+
+private final class DesktopNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
+  private weak var window: NSWindow?
+  private weak var channel: FlutterMethodChannel?
+  private var pendingClickIds: [String] = []
+
+  private var isBundledApp: Bool {
+    Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+  }
+
+  func attach(window: NSWindow, channel: FlutterMethodChannel) {
+    self.window = window
+    self.channel = channel
+    if isBundledApp {
+      UNUserNotificationCenter.current().delegate = self
+    }
+    if !pendingClickIds.isEmpty {
+      let queued = pendingClickIds
+      pendingClickIds.removeAll()
+      for id in queued {
+        channel.invokeMethod("notificationClicked", arguments: id)
+      }
+    }
+  }
+
+  func handleCall(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "show" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    guard isBundledApp else {
+      result(false)
+      return
+    }
+    let args = call.arguments as? [String: Any]
+    let title = (args?["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let body = args?["body"] as? String ?? ""
+    let rawId = (args?["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let id = rawId.isEmpty ? UUID().uuidString : rawId
+    guard !title.isEmpty else {
+      result(false)
+      return
+    }
+
+    let center = UNUserNotificationCenter.current()
+    center.getNotificationSettings { [weak self] settings in
+      guard let self = self else {
+        DispatchQueue.main.async { result(false) }
+        return
+      }
+      switch settings.authorizationStatus {
+      case .authorized, .provisional:
+        self.postNotification(center: center, id: id, title: title, body: body, result: result)
+      case .notDetermined:
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+          if granted {
+            self.postNotification(center: center, id: id, title: title, body: body, result: result)
+          } else {
+            DispatchQueue.main.async { result(false) }
+          }
+        }
+      default:
+        DispatchQueue.main.async { result(false) }
+      }
+    }
+  }
+
+  private func postNotification(
+    center: UNUserNotificationCenter,
+    id: String,
+    title: String,
+    body: String,
+    result: @escaping FlutterResult
+  ) {
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.sound = .default
+    let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+    center.add(request) { error in
+      DispatchQueue.main.async {
+        result(error == nil)
+      }
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if #available(macOS 11.0, *) {
+      completionHandler([.banner, .sound])
+    } else {
+      completionHandler([.alert, .sound])
+    }
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    let id = response.notification.request.identifier
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      if let window = self.window ?? NSApp.windows.first {
+        if window.isMiniaturized {
+          window.deminiaturize(nil)
+        }
+        window.makeKeyAndOrderFront(nil)
+      }
+      NSApp.activate(ignoringOtherApps: true)
+      if let channel = self.channel {
+        channel.invokeMethod("notificationClicked", arguments: id)
+      } else {
+        self.pendingClickIds.append(id)
+      }
+    }
+    completionHandler()
+  }
+}
 
 private final class FileDropOverlayView: NSView {
   weak var channel: FlutterMethodChannel?
@@ -140,6 +263,8 @@ class MainFlutterWindow: NSWindow {
   private var fileDropChannel: FlutterMethodChannel?
   private var fileDropOverlay: FileDropOverlayView?
   private var fileOpsChannel: FlutterMethodChannel?
+  private var notificationsChannel: FlutterMethodChannel?
+  private let notificationBridge = DesktopNotificationBridge()
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -182,6 +307,16 @@ class MainFlutterWindow: NSWindow {
       self?.handleFileOpsCall(call, result: result)
     }
     self.fileOpsChannel = opsChannel
+
+    let notifChannel = FlutterMethodChannel(
+      name: "meerai/notifications",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    notifChannel.setMethodCallHandler { [weak self] call, result in
+      self?.notificationBridge.handleCall(call, result: result)
+    }
+    self.notificationsChannel = notifChannel
+    self.notificationBridge.attach(window: self, channel: notifChannel)
 
     super.awakeFromNib()
   }

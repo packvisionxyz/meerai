@@ -77,7 +77,7 @@ class _LogBoxState extends State<LogBox> {
                         return Text(
                           widget.lines[index],
                           style: AppTypography.monoStyle(
-                            13,
+                            13.5,
                             color: colors.codeStageForeground,
                           ),
                         );

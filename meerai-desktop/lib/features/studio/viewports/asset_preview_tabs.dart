@@ -206,7 +206,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
       return Center(
         child: Text(
           'Select an asset in the left rail to preview it.',
-          style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
         ),
       );
     }
@@ -295,7 +295,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
             padding: const EdgeInsets.only(top: 6),
             child: Text(
               _error!,
-              style: TextStyle(fontSize: 11.5, color: colors.destructive),
+              style: TextStyle(fontSize: 12.5, color: colors.destructive),
             ),
           ),
         const SizedBox(height: 10),
@@ -351,7 +351,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         maxLines: null,
         expands: true,
         textAlignVertical: TextAlignVertical.top,
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 13.0),
         decoration: InputDecoration(
           border: OutlineInputBorder(
             borderSide: BorderSide(color: colors.hairline),
@@ -368,7 +368,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
       ),
       child: SelectableText(
         'Path: ${tab.asset.relPath}\nKind: ${tab.asset.kind}\nSHA-256: ${tab.asset.contentSha256}\nMetadata: ${tab.asset.metadataJson}\nDiagnostics: ${tab.asset.diagnosticsJson}',
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
       ),
     );
   }
@@ -390,7 +390,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
                 child: Text(
                   tab.asset.relPath,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foregroundStrong,
                   ),
@@ -404,7 +404,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
           const SizedBox(height: 8),
           Text(
             'Size: ${tab.asset.sizeBytes} bytes  •  SHA: ${tab.asset.contentSha256.substring(0, tab.asset.contentSha256.length.clamp(0, 12))}',
-            style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
           ),
           const SizedBox(height: 12),
           Expanded(
@@ -428,7 +428,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
               fit: BoxFit.contain,
               errorBuilder: (_, _, _) => Text(
                 'Image preview unavailable: ${tab.asset.relPath}',
-                style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
               ),
             ),
           ),
@@ -462,7 +462,7 @@ class _AssetPreviewTabsState extends State<AssetPreviewTabs> {
         _isTextKind(tab.asset) && _editors.containsKey(tab.asset.id)
             ? _editors[tab.asset.id]!.text
             : 'Metadata:\n${tab.asset.metadataJson}\n\nDiagnostics:\n${tab.asset.diagnosticsJson}',
-        style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+        style: const TextStyle(fontFamily: 'monospace', fontSize: 13.0),
       ),
     );
   }
@@ -511,7 +511,7 @@ class _TabChip extends StatelessWidget {
               Text(
                 tab.asset.fileName,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   fontStyle: tab.pinned ? FontStyle.normal : FontStyle.italic,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   color: selected ? colors.foregroundStrong : colors.foreground,

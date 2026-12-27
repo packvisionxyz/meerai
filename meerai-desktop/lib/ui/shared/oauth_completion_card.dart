@@ -114,7 +114,7 @@ class _OAuthCompletionCardState extends State<OAuthCompletionCard> {
                 child: Text(
                   widget.title,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foreground,
                   ),
@@ -142,7 +142,7 @@ class _OAuthCompletionCardState extends State<OAuthCompletionCard> {
           SelectableText(
             widget.authorizeUrl,
             maxLines: 2,
-            style: AppTypography.monoStyle(11.5, color: colors.mutedForeground),
+            style: AppTypography.monoStyle(12.5, color: colors.mutedForeground),
           ),
           if (widget.callbackUrl != null &&
               widget.callbackUrl!.isNotEmpty) ...[

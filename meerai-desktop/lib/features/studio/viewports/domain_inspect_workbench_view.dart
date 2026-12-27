@@ -17,6 +17,7 @@ class DomainInspectWorkbenchView extends StatefulWidget {
     required this.title,
     required this.inspectEndpoint,
     required this.assetKinds,
+    this.initialRelPath,
     this.disclaimer,
   });
 
@@ -26,6 +27,7 @@ class DomainInspectWorkbenchView extends StatefulWidget {
   final String title;
   final String inspectEndpoint;
   final Set<String> assetKinds;
+  final String? initialRelPath;
   final String? disclaimer;
 
   @override
@@ -47,6 +49,12 @@ class _DomainInspectWorkbenchViewState
   @override
   void initState() {
     super.initState();
+    final initial = widget.initialRelPath;
+    if (initial != null && initial.isNotEmpty) {
+      _selectedRelPath = initial;
+      unawaited(_inspect(initial));
+      return;
+    }
     final items = _matchingAssets;
     if (items.isNotEmpty) {
       _selectedRelPath = items.first.relPath;
@@ -58,10 +66,17 @@ class _DomainInspectWorkbenchViewState
   void didUpdateWidget(covariant DomainInspectWorkbenchView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.projectId != widget.projectId ||
-        oldWidget.inspectEndpoint != widget.inspectEndpoint) {
+        oldWidget.inspectEndpoint != widget.inspectEndpoint ||
+        oldWidget.initialRelPath != widget.initialRelPath) {
       _selectedRelPath = null;
       _result = null;
       _error = null;
+      final initial = widget.initialRelPath;
+      if (initial != null && initial.isNotEmpty) {
+        _selectedRelPath = initial;
+        unawaited(_inspect(initial));
+        return;
+      }
       final items = _matchingAssets;
       if (items.isNotEmpty) {
         _selectedRelPath = items.first.relPath;
@@ -151,7 +166,7 @@ class _DomainInspectWorkbenchViewState
                 Expanded(
                   child: Text(
                     widget.disclaimer!,
-                    style: TextStyle(fontSize: 12, color: colors.foreground),
+                    style: TextStyle(fontSize: 13.0, color: colors.foreground),
                   ),
                 ),
               ],
@@ -179,7 +194,7 @@ class _DomainInspectWorkbenchViewState
               child: Text(
                 'No matching indexed assets yet.\nGenerate files with a starter template or ask the Director.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
               ),
             ),
           )
@@ -206,11 +221,11 @@ class _DomainInspectWorkbenchViewState
                         title: Text(
                           asset.relPath,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 12),
+                          style: const TextStyle(fontSize: 13.0),
                         ),
                         subtitle: Text(
                           '${asset.kind} · ${asset.parseState}',
-                          style: const TextStyle(fontSize: 10.5),
+                          style: const TextStyle(fontSize: 11.5),
                         ),
                         onTap: () => unawaited(_inspect(asset.relPath)),
                       );
@@ -256,7 +271,7 @@ class _DomainInspectWorkbenchViewState
                                 prettyInspection,
                                 style: const TextStyle(
                                   fontFamily: 'monospace',
-                                  fontSize: 11.5,
+                                  fontSize: 12.5,
                                 ),
                               ),
                             ),

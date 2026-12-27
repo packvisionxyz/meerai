@@ -1252,7 +1252,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                         ? selected.id
                         : '${selected.id} · ${selected.adapter}',
                     style: AppTypography.monoStyle(
-                      12.5,
+                      13.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -1398,7 +1398,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                     Text(
                       'No local Hugging Face GGUF models discovered yet.',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         color: colors.mutedForeground,
                       ),
                     )
@@ -1414,7 +1414,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   color: colors.foreground,
                                 ),
                               ),
@@ -1474,7 +1474,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                   Text(
                     'API Key',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: colors.mutedForeground,
                     ),
@@ -1523,7 +1523,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                     Text(
                       'Credential source env: ${selected.envVars.join(", ")}',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -1539,7 +1539,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                   Text(
                     'Base URL override',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: colors.mutedForeground,
                     ),
@@ -1874,7 +1874,7 @@ class _CustomProviderFormState extends State<_CustomProviderForm> {
               child: TextField(
                 key: const Key('custom-provider-model-input'),
                 controller: _modelCtrl,
-                style: AppTypography.monoStyle(12.5, color: colors.foreground),
+                style: AppTypography.monoStyle(13.5, color: colors.foreground),
                 decoration: const InputDecoration(hintText: 'Model id'),
               ),
             ),
@@ -1884,7 +1884,7 @@ class _CustomProviderFormState extends State<_CustomProviderForm> {
         TextField(
           controller: _ctxCtrl,
           onChanged: (_) => setState(() {}),
-          style: AppTypography.monoStyle(12.5, color: colors.foreground),
+          style: AppTypography.monoStyle(13.5, color: colors.foreground),
           decoration: InputDecoration(
             hintText: 'Max context tokens (e.g. 128000 or 256K)',
             helperText: ctxHint,
@@ -1905,7 +1905,7 @@ class _CustomProviderFormState extends State<_CustomProviderForm> {
                 ActionChip(
                   label: Text(
                     _adapter == 'ollama' ? m.ollamaRef : m.id,
-                    style: AppTypography.monoStyle(11),
+                    style: AppTypography.monoStyle(12.0),
                   ),
                   onPressed: () {
                     setState(() {
@@ -1943,7 +1943,7 @@ class _CustomProviderFormState extends State<_CustomProviderForm> {
                 child: TextField(
                   controller: _tempCtrl,
                   style: AppTypography.monoStyle(
-                    12.5,
+                    13.5,
                     color: colors.foreground,
                   ),
                   decoration: const InputDecoration(
@@ -1958,7 +1958,7 @@ class _CustomProviderFormState extends State<_CustomProviderForm> {
           const SizedBox(height: AppSpacing.sm),
           Text(
             shownError,
-            style: TextStyle(fontSize: 13, color: colors.destructiveText),
+            style: TextStyle(fontSize: 13.5, color: colors.destructiveText),
           ),
         ],
         const SizedBox(height: AppSpacing.lg),

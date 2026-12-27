@@ -62,7 +62,7 @@ class SectionHeader extends StatelessWidget {
                 Text(
                   description!,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.42,
                     color: colors.mutedForeground,
                   ),

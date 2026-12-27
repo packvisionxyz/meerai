@@ -165,7 +165,7 @@ class RailSessionHoverCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -190,7 +190,7 @@ class RailSessionHoverCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -214,7 +214,7 @@ class RailSessionHoverCard extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -238,7 +238,7 @@ class RailSessionHoverCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -374,7 +374,7 @@ Future<void> showRailSessionSummaryDialog(
               Text(
                 'Summary',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13.0,
                   fontWeight: FontWeight.w600,
                   color: colors.mutedForeground,
                 ),
@@ -390,7 +390,7 @@ Future<void> showRailSessionSummaryDialog(
                 child: SelectableText(
                   summaryText,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     color: colors.foreground,
                     height: 1.45,
                   ),
@@ -455,7 +455,7 @@ class _SummaryMetaRow extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 color: colors.mutedForeground,
               ),
             ),
@@ -464,9 +464,9 @@ class _SummaryMetaRow extends StatelessWidget {
             child: SelectableText(
               value,
               style: monospace
-                  ? AppTypography.monoStyle(12, color: colors.foreground)
+                  ? AppTypography.monoStyle(13.0, color: colors.foreground)
                   : TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       color: colors.foreground,
                       fontFeatures: AppTypography.tabularFeatures,
                     ),

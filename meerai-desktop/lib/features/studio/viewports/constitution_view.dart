@@ -143,7 +143,7 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                   Text(
                     _status!,
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -182,7 +182,7 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                       widget.manifest?.content ??
                           'No studio.jsonc found.',
                       style: AppTypography.monoStyle(
-                        12,
+                        13.0,
                         color: colors.foreground,
                       ),
                     ),
@@ -194,7 +194,7 @@ class _ConstitutionViewState extends State<ConstitutionView> {
                   expands: true,
                   textAlignVertical: TextAlignVertical.top,
                   style: AppTypography.monoStyle(
-                    12.5,
+                    13.5,
                     color: colors.foreground,
                   ),
                   decoration: const InputDecoration(

@@ -269,7 +269,7 @@ class AgentChatCanvas extends StatelessWidget {
                     Text(
                       branch,
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: AppColors.of(context).mutedForeground,
                         height: 1.2,
                       ),
@@ -439,7 +439,7 @@ class ChangedFilesSummaryBar extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.foreground,
                         ),
@@ -450,7 +450,7 @@ class ChangedFilesSummaryBar extends StatelessWidget {
                       Text(
                         '+${totals.additions}',
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.successText,
                           fontWeight: FontWeight.w600,
                           height: 1.15,
@@ -460,7 +460,7 @@ class ChangedFilesSummaryBar extends StatelessWidget {
                       Text(
                         '-${totals.deletions}',
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.destructiveText,
                           fontWeight: FontWeight.w600,
                           height: 1.15,

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/app_card.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/field.dart';
@@ -642,7 +643,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                 for (final (tabId, label, icon) in jumpLinks)
                   ActionChip(
                     avatar: Icon(icon, size: 14, color: colors.mutedForeground),
-                    label: Text(label, style: const TextStyle(fontSize: 11.5)),
+                    label: Text(label, style: const TextStyle(fontSize: 12.5)),
                     onPressed: () => widget.onNavigateTab!(tabId),
                   ),
               ],
@@ -652,7 +653,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
             const SizedBox(height: 8),
             Text(
               _launchpadStatus!,
-              style: TextStyle(fontSize: 11.5, color: colors.foregroundStrong),
+              style: TextStyle(fontSize: 12.5, color: colors.foregroundStrong),
             ),
           ],
         ],
@@ -668,7 +669,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     return AppCard(
       title: 'Quick Orchestrate',
       subtitle: 'Run a background task on any specialist worker using its LLM and tools.',
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+      padding: AppInsets.card,
       child: Wrap(
         spacing: 8,
         runSpacing: 8,
@@ -678,7 +679,6 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
             width: 170,
             child: Select<String>(
               dropdownKey: const Key('studio-quick-dispatch-worker'),
-              dense: true,
               value: _quickRole,
               options: roleOptions,
               onChanged: (next) {
@@ -690,7 +690,6 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
             width: 120,
             child: Select<String>(
               dropdownKey: const Key('studio-quick-dispatch-kind'),
-              dense: true,
               value: _quickJobKind,
               options: _kJobKindOptions,
               onChanged: (next) {
@@ -705,13 +704,13 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
               controller: _quickPromptCtrl,
               decoration: const InputDecoration(
                 hintText: 'Describe the task to run…',
-                isDense: true,
               ),
               onSubmitted: (_) => unawaited(_runQuickDispatch()),
             ),
           ),
           FilledButton(
             key: const Key('studio-quick-dispatch-btn'),
+            style: AppButtonStyles.fieldFilled(context),
             onPressed: widget.client == null || _quickDispatchBusy
                 ? null
                 : () => unawaited(_runQuickDispatch()),
@@ -743,7 +742,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
 
     return Container(
       key: Key('studio-worker-${worker.roleId}'),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: AppInsets.settingsRow,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final infoColumn = Column(
@@ -758,7 +757,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   Text(
                     worker.label,
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w600,
                       color: colors.foregroundStrong,
                     ),
@@ -786,7 +785,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -800,7 +799,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   Text(
                     _workerModelLabel(worker),
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12.0,
                       fontWeight: FontWeight.w500,
                       color: colors.foreground,
                     ),
@@ -809,7 +808,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                     'Spend: \$${worker.spentUsd.toStringAsFixed(2)}'
                     '${worker.maxCostUsd != null ? ' / \$${worker.maxCostUsd!.toStringAsFixed(2)}' : ''}',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12.0,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -822,24 +821,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   runSpacing: 4,
                   children: [
                     for (final mcp in worker.mcpServers)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.muted,
-                          borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: colors.hairline),
-                        ),
-                        child: Text(
-                          mcp,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: colors.foreground,
-                          ),
-                        ),
-                      ),
+                      StatusBadge(label: mcp),
                   ],
                 ),
               ],
@@ -889,9 +871,10 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     return ListView(
       children: [
         if (_error != null) ...[
-          Text(
-            _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+          AppBanner(
+            tone: AppTone.destructive,
+            message: _error!,
+            selectable: true,
           ),
           const SizedBox(height: 8),
         ],
@@ -908,11 +891,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                 'Specialist Workers',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: colors.foregroundStrong,
-                ),
+                style: AppTypography.settingsHeadingStyle(colors.foreground),
               ),
             ),
             TextButton.icon(
@@ -954,11 +933,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   'Worker Runs',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: colors.foregroundStrong,
-                  ),
+                  style: AppTypography.settingsHeadingStyle(colors.foreground),
                 ),
               ),
             ],
@@ -1261,7 +1236,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                 ),
                 child: Text(
                   'External ACP agent: meerai permissions, plan mode, path guards, redaction, and sandbox do not apply. Requires Creative/Full tool profile and Ask/Auto approval mode.',
-                  style: TextStyle(fontSize: 12, color: colors.foreground),
+                  style: TextStyle(fontSize: 13.0, color: colors.foreground),
                 ),
               ),
             ],
@@ -1389,7 +1364,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                       ),
                       label: Text(
                         preset.name,
-                        style: const TextStyle(fontSize: 11.5),
+                        style: const TextStyle(fontSize: 12.5),
                       ),
                       selected: _selectedMcps.contains(preset.id),
                       onSelected: (selected) {
@@ -1424,7 +1399,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
             const SizedBox(height: 10),
             Text(
               _error!,
-              style: TextStyle(fontSize: 12, color: colors.destructive),
+              style: TextStyle(fontSize: 13.0, color: colors.destructive),
             ),
           ],
         ],
@@ -1579,14 +1554,14 @@ class _WorkerDispatchDialogState extends State<_WorkerDispatchDialog> {
             contentPadding: EdgeInsets.zero,
             title: const Text(
               'Approve Editor MCP execution',
-              style: TextStyle(fontSize: 12),
+              style: TextStyle(fontSize: 13.0),
             ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
             Text(
               _error!,
-              style: TextStyle(fontSize: 12, color: colors.destructive),
+              style: TextStyle(fontSize: 13.0, color: colors.destructive),
             ),
           ],
         ],
@@ -1760,20 +1735,20 @@ class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
               ),
               child: Text(
                 'External ACP agent: meerai permissions, plan mode, path guards, redaction, and sandbox do not apply. Eligible read-only/plan workers switch to Creative + Auto.',
-                style: TextStyle(fontSize: 12, color: colors.foreground),
+                style: TextStyle(fontSize: 13.0, color: colors.foreground),
               ),
             ),
             const SizedBox(height: 12),
             Text(
               'Updates ${eligible.length} worker(s): ${eligible.map((w) => w.label).join(', ')}',
-              style: TextStyle(fontSize: 12, color: colors.foreground),
+              style: TextStyle(fontSize: 13.0, color: colors.foreground),
             ),
             if (excluded.isNotEmpty) ...[
               const SizedBox(height: 6),
               Text(
                 'Stays on MeerAI Native: ${excluded.map((w) => w.label).join(', ')}',
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 12.5,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -1783,14 +1758,14 @@ class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
               nativeTargets.isEmpty
                   ? 'All eligible workers already use MeerAI Native.'
                   : 'Switches ${nativeTargets.length} worker(s) to MeerAI Native: ${nativeTargets.map((w) => w.label).join(', ')}',
-              style: TextStyle(fontSize: 12, color: colors.foreground),
+              style: TextStyle(fontSize: 13.0, color: colors.foreground),
             ),
           ],
           if (_error != null) ...[
             const SizedBox(height: 10),
             Text(
               _error!,
-              style: TextStyle(fontSize: 12, color: colors.destructive),
+              style: TextStyle(fontSize: 13.0, color: colors.destructive),
             ),
           ],
         ],

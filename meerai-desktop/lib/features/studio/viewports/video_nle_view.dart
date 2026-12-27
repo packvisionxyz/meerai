@@ -13,35 +13,57 @@ class VideoNleView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialPlan,
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final TimelineRenderPlanInfo? initialPlan;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<VideoNleView> createState() => _VideoNleViewState();
 }
 
 class _VideoNleViewState extends State<VideoNleView> {
-  final TextEditingController _tlCtrl = TextEditingController(
-    text:
-        '{"id":"launch_trailer","fps":30,"duration_ms":5000,"tracks":[{"id":"v1","kind":"video","name":"Main","clips":[{"id":"intro","asset_rel_path":"assets/video/intro.mp4","start_ms":0,"duration_ms":2500},{"id":"outro","asset_rel_path":"assets/video/outro.mp4","start_ms":2500,"duration_ms":2500,"transition_in":"cross_dissolve"}]}]}',
-  );
+  static const _defaultTimeline =
+      '{"id":"launch_trailer","fps":30,"duration_ms":5000,"tracks":[{"id":"v1","kind":"video","name":"Main","clips":[{"id":"intro","asset_rel_path":"assets/video/intro.mp4","start_ms":0,"duration_ms":2500},{"id":"outro","asset_rel_path":"assets/video/outro.mp4","start_ms":2500,"duration_ms":2500,"transition_in":"cross_dissolve"}]}]}';
+  late final TextEditingController _tlCtrl;
   final TextEditingController _srtCtrl = TextEditingController(
     text: '1\n00:00:00,500 --> 00:00:02,500\nHost: Welcome to Studio!\n',
   );
   String _output = '';
   double _playheadMs = 0;
   bool _rendering = false;
+  bool _syncing = false;
   TimelineRenderPlanInfo? _plan;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _tlCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultTimeline,
+    );
     _plan = widget.initialPlan;
     _tlCtrl.addListener(_onChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoNleView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialContent;
+    if (next != null && next != _tlCtrl.text) {
+      _syncing = true;
+      _tlCtrl.text = next;
+      _syncing = false;
+    }
   }
 
   @override
@@ -53,6 +75,7 @@ class _VideoNleViewState extends State<VideoNleView> {
   }
 
   void _onChanged() {
+    if (!_syncing) widget.onContentChanged?.call(_tlCtrl.text);
     if (mounted) setState(() {});
   }
 
@@ -184,13 +207,13 @@ class _VideoNleViewState extends State<VideoNleView> {
             padding: const EdgeInsets.only(top: 6),
             child: Text(
               plan.notice,
-              style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+              style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
             ),
           ),
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         if (tracks.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -211,7 +234,7 @@ class _VideoNleViewState extends State<VideoNleView> {
                       '${(clampedHead / 1000.0).toStringAsFixed(2)}s / ${(durMs / 1000.0).toStringAsFixed(2)}s · frame $frame @ ${fps.round()} fps',
                       style: TextStyle(
                         fontFamily: 'monospace',
-                        fontSize: 11,
+                        fontSize: 12.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -245,60 +268,64 @@ class _VideoNleViewState extends State<VideoNleView> {
         ],
         const SizedBox(height: 10),
         Expanded(
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _tlCtrl,
-                        maxLines: null,
-                        expands: true,
-                        textAlignVertical: TextAlignVertical.top,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                        decoration: const InputDecoration(
-                          labelText: '.timeline.json',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      height: 90,
-                      child: TextField(
-                        controller: _srtCtrl,
-                        maxLines: null,
-                        expands: true,
-                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                        decoration: const InputDecoration(
-                          labelText: '.srt captions',
-                          border: OutlineInputBorder(),
-                        ),
-                      ),
-                    ),
-                  ],
+          child: () {
+            final outputCard = Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.card,
+                border: Border.all(color: colors.hairline),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  _output.isEmpty
+                      ? 'Export .otio, build an ffmpeg render plan, or convert captions to inspect output.'
+                      : _output,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                 ),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colors.card,
-                    border: Border.all(color: colors.hairline),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      _output.isEmpty ? 'Export .otio, build an ffmpeg render plan, or convert captions to inspect output.' : _output,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-                    ),
+            );
+            if (!widget.showRawEditor) return outputCard;
+            return Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _tlCtrl,
+                          maxLines: null,
+                          expands: true,
+                          textAlignVertical: TextAlignVertical.top,
+                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                          decoration: const InputDecoration(
+                            labelText: '.timeline.json',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        height: 90,
+                        child: TextField(
+                          controller: _srtCtrl,
+                          maxLines: null,
+                          expands: true,
+                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12.0),
+                          decoration: const InputDecoration(
+                            labelText: '.srt captions',
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
-            ],
-          ),
+                const SizedBox(width: 12),
+                Expanded(child: outputCard),
+              ],
+            );
+          }(),
         ),
       ],
     );
@@ -340,7 +367,7 @@ class _TimelineStripPainter extends CustomPainter {
         _ => primary,
       };
       final tp = TextPainter(
-        text: TextSpan(text: name, style: TextStyle(fontSize: 11.5, color: textColor)),
+        text: TextSpan(text: name, style: TextStyle(fontSize: 12.5, color: textColor)),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',

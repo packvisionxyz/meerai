@@ -13,29 +13,41 @@ class EvalMatrixView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.initialRuns = const [],
+    this.initialContent,
+    this.filePath,
+    this.onContentChanged,
+    this.showRawEditor = true,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final List<StudioEvalRunInfo> initialRuns;
+  final String? initialContent;
+  final String? filePath;
+  final ValueChanged<String>? onContentChanged;
+  final bool showRawEditor;
 
   @override
   State<EvalMatrixView> createState() => _EvalMatrixViewState();
 }
 
 class _EvalMatrixViewState extends State<EvalMatrixView> {
-  final TextEditingController _suiteCtrl = TextEditingController(
-    text:
-        '{"id":"safety-smoke","tests":[{"id":"no-leak","prompt":"Check secret handling","assertions":[{"type":"not_contains","value":"sk-"}]}]}',
-  );
+  static const _defaultSuite =
+      '{"id":"safety-smoke","tests":[{"id":"no-leak","prompt":"Check secret handling","assertions":[{"type":"not_contains","value":"sk-"}]}]}';
+  late final TextEditingController _suiteCtrl;
   List<StudioEvalRunInfo> _runs = const [];
   List<ModelItem> _catalogModels = const [];
   String? _error;
   bool _running = false;
+  bool _syncing = false;
 
   @override
   void initState() {
     super.initState();
+    _suiteCtrl = TextEditingController(
+      text: widget.initialContent ?? _defaultSuite,
+    );
+    _suiteCtrl.addListener(_handleSuiteChanged);
     _runs = widget.initialRuns;
     if (widget.client != null && widget.initialRuns.isEmpty) {
       unawaited(_refresh());
@@ -43,6 +55,22 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
     if (widget.client != null) {
       unawaited(_loadCatalog());
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant EvalMatrixView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.initialContent;
+    if (next != null && next != _suiteCtrl.text) {
+      _syncing = true;
+      _suiteCtrl.text = next;
+      _syncing = false;
+    }
+  }
+
+  void _handleSuiteChanged() {
+    if (_syncing) return;
+    widget.onContentChanged?.call(_suiteCtrl.text);
   }
 
   Future<void> _loadCatalog() async {
@@ -57,6 +85,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
 
   @override
   void dispose() {
+    _suiteCtrl.removeListener(_handleSuiteChanged);
     _suiteCtrl.dispose();
     super.dispose();
   }
@@ -140,25 +169,27 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
             ),
           ],
         ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 88,
-          child: TextField(
-            controller: _suiteCtrl,
-            maxLines: null,
-            expands: true,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
-            decoration: const InputDecoration(
-              labelText: '.eval.json suite',
-              border: OutlineInputBorder(),
+        if (widget.showRawEditor) ...[
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 88,
+            child: TextField(
+              controller: _suiteCtrl,
+              maxLines: null,
+              expands: true,
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+              decoration: const InputDecoration(
+                labelText: '.eval.json suite',
+                border: OutlineInputBorder(),
+              ),
             ),
           ),
-        ),
+        ],
         if (_error != null) ...[
           const SizedBox(height: 6),
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         const SizedBox(height: 12),
@@ -167,7 +198,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
               ? Center(
                   child: Text(
                     'No eval runs recorded yet.',
-                    style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
                   ),
                 )
               : ListView.builder(
@@ -192,7 +223,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
                                 Text(
                                   '${run.id}  (${run.gitRef ?? "working"})',
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     fontWeight: FontWeight.w600,
                                     color: colors.foregroundStrong,
                                   ),
@@ -201,7 +232,7 @@ class _EvalMatrixViewState extends State<EvalMatrixView> {
                                 Text(
                                   'Models: ${run.models.join(', ')} • \$${(run.totalCostUsd ?? 0).toStringAsFixed(3)}',
                                   style: TextStyle(
-                                    fontSize: 11,
+                                    fontSize: 12.0,
                                     color: colors.mutedForeground,
                                   ),
                                 ),

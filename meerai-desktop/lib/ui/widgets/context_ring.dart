@@ -444,7 +444,7 @@ class _ContextPopoverCard extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -475,7 +475,7 @@ class _ContextPopoverCard extends StatelessWidget {
                     Text(
                       '${(frac * 100).round()}% used',
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                         color: pctColor,
                         fontFeatures: AppTypography.tabularFeatures,
@@ -490,7 +490,7 @@ class _ContextPopoverCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         textAlign: TextAlign.right,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           color: colors.mutedForeground,
                           fontFeatures: AppTypography.tabularFeatures,
                         ),
@@ -566,7 +566,7 @@ class _ContextPopoverCard extends StatelessWidget {
                 Text(
                   'Context window unavailable',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -577,7 +577,7 @@ class _ContextPopoverCard extends StatelessWidget {
                 Text(
                   'Usage',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.0,
                     fontWeight: FontWeight.w500,
                     color: colors.mutedForeground,
                   ),
@@ -648,7 +648,7 @@ class _ContextPopoverCard extends StatelessWidget {
                         child: Text(
                           'Details',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             fontWeight: FontWeight.w500,
                             color: colors.mutedForeground,
                           ),
@@ -701,7 +701,7 @@ class _PopoverLegendRow extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13.5,
               color: colors.foreground.withValues(alpha: 0.88),
             ),
           ),
@@ -710,7 +710,7 @@ class _PopoverLegendRow extends StatelessWidget {
         Text(
           value,
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 13.5,
             color: mutedValue ? colors.mutedForeground : colors.foreground,
             fontFeatures: AppTypography.tabularFeatures,
           ),
@@ -740,7 +740,7 @@ class _PopoverMetricRow extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 13.0,
               color: colors.mutedForeground,
             ),
           ),
@@ -749,7 +749,7 @@ class _PopoverMetricRow extends StatelessWidget {
         Text(
           value,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13.0,
             color: colors.foreground,
             fontFeatures: AppTypography.tabularFeatures,
           ),

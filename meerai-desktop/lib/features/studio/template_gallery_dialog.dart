@@ -249,7 +249,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                               child: Text(
                                 widget.bannerMessage!,
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 13.0,
                                   color: colors.foreground,
                                 ),
                               ),
@@ -265,7 +265,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                           child: Text(
                             label.toUpperCase(),
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w600,
                               letterSpacing: 0.7,
                               color: colors.mutedForeground,
@@ -335,13 +335,13 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
               const SizedBox(height: 8),
               Text(
                 _selected!.description,
-                style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
               ),
             ],
             const SizedBox(height: 4),
             Text(
               'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code. Choose None to set up your stack with Director.',
-              style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+              style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -352,7 +352,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                 Text(
                   'Starter:',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: colors.mutedForeground,
                   ),
@@ -375,7 +375,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                 Text(
                   'Modules:',
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                     color: colors.mutedForeground,
                   ),
@@ -404,7 +404,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
               const SizedBox(height: 8),
               Text(
                 _validationError!,
-                style: TextStyle(fontSize: 12, color: colors.destructive),
+                style: TextStyle(fontSize: 13.0, color: colors.destructive),
               ),
             ],
                   ],
@@ -472,7 +472,7 @@ class _TemplateCard extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: colors.foregroundStrong,
               ),
@@ -482,7 +482,7 @@ class _TemplateCard extends StatelessWidget {
               template.tagline,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+              style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
             ),
             const SizedBox(height: 6),
             Wrap(
@@ -530,7 +530,7 @@ class _ModulePill extends StatelessWidget {
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 11,
+          fontSize: 12.0,
           fontWeight: FontWeight.w500,
           color: muted ? colors.mutedForeground : colors.foreground,
         ),

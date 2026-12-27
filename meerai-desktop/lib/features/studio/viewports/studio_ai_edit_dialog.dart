@@ -71,7 +71,7 @@ class _StudioAiEditDialogState extends State<_StudioAiEditDialog> {
             if (widget.targetPath != null && widget.targetPath!.isNotEmpty) ...[
               Text(
                 'Target: ${widget.targetPath}',
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: 13.0),
               ),
               const SizedBox(height: 8),
             ],

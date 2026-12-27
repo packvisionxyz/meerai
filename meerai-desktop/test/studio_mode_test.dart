@@ -4571,35 +4571,45 @@ void registerStudioUpgradeTests() {
       await tester.tap(find.byKey(const Key('studio-nav-board')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-split-desk')), findsNothing);
+      expect(find.byType(StudioChatView), findsNothing);
 
       await tester.tap(find.byKey(const Key('studio-split-desk-toggle')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('studio-split-desk')), findsOneWidget);
+      expect(find.byKey(const Key('studio-split-desk')), findsNothing);
+      expect(find.byKey(const Key('studio-right-drawer')), findsOneWidget);
+      expect(find.byKey(const Key('studio-drawer-tab-chat')), findsOneWidget);
       expect(
-        find.byKey(const Key('studio-split-chat-resizable')),
+        find.descendant(
+          of: find.byKey(const Key('studio-right-drawer')),
+          matching: find.byType(StudioChatView),
+        ),
         findsOneWidget,
       );
-      final boardDxDefault = tester
-          .getTopLeft(find.byType(StudioBoardView))
-          .dx;
-      final chatDxDefault = tester
-          .getTopLeft(find.byType(StudioChatView))
-          .dx;
-      expect(boardDxDefault, lessThan(chatDxDefault));
+      expect(find.byKey(const Key('studio-chat-side-toggle')), findsNothing);
+      final boardDx = tester.getTopLeft(find.byType(StudioBoardView)).dx;
+      final chatDx = tester.getTopLeft(find.byType(StudioChatView)).dx;
+      expect(boardDx, lessThan(chatDx));
 
-      await tester.tap(find.byKey(const Key('studio-chat-side-toggle')));
+      await tester.tap(find.byKey(const Key('studio-drawer-tab-review')));
       await tester.pumpAndSettle();
-      final boardDxSwapped = tester
-          .getTopLeft(find.byType(StudioBoardView))
-          .dx;
-      final chatDxSwapped = tester
-          .getTopLeft(find.byType(StudioChatView))
-          .dx;
-      expect(chatDxSwapped, lessThan(boardDxSwapped));
+      expect(find.byType(StudioChatView), findsNothing);
+      expect(find.byType(StudioReviewDrawerTab), findsOneWidget);
 
-      tester.view.physicalSize = const Size(760, 900);
+      await tester.tap(find.byKey(const Key('studio-split-desk-toggle')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('studio-single-pane-stage')), findsOneWidget);
+      expect(find.byType(StudioChatView), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('studio-split-desk-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-right-drawer')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('studio-split-desk-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.byType(StudioChatView), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-nav-threads')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('studio-drawer-tab-chat')), findsNothing);
+      expect(find.byType(StudioChatView), findsOneWidget);
     },
   );
 
@@ -4788,6 +4798,72 @@ void registerStudioUpgradeTests() {
         find.byKey(const Key('studio-binary-remove-bun')),
         findsOneWidget,
       );
+
+      await tester.tap(find.byKey(const Key('studio-binary-remove-bun')));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove Bun?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('studio-binary-remove-bun')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'Quick Orchestrate aligns Select, TextField, and Run button at field height',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: WorkerJobsView(
+              client: null,
+              project: _Phase4OnboardingMockClient._project,
+              showLaunchpad: false,
+              showJobs: false,
+              initialWorkers: const [
+                StudioWorkerInfo(
+                  projectId: 'proj_1',
+                  roleId: 'director',
+                  label: 'Director',
+                  disciplineGroup: 'shared',
+                  summary: 'Lead director',
+                  toolProfile: 'creative',
+                  approvalMode: 'ask',
+                  mcpServers: [],
+                  spentUsd: 0,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final workerH = tester
+          .getSize(find.byKey(const Key('studio-quick-dispatch-worker')))
+          .height;
+      final kindH = tester
+          .getSize(find.byKey(const Key('studio-quick-dispatch-kind')))
+          .height;
+      final promptH = tester
+          .getSize(find.byKey(const Key('studio-quick-dispatch-prompt')))
+          .height;
+      final runH = tester
+          .getSize(find.byKey(const Key('studio-quick-dispatch-btn')))
+          .height;
+
+      expect(workerH, AppControlSize.field);
+      expect(kindH, AppControlSize.field);
+      expect(promptH, AppControlSize.field);
+      expect(runH, AppControlSize.field);
     },
   );
 
@@ -5241,6 +5317,10 @@ void registerStudioUpgradeTests() {
       expect(find.byKey(const Key('studio-nav-threads')), findsOneWidget);
       expect(find.byKey(const Key('studio-nav-board')), findsOneWidget);
       expect(find.byKey(const Key('studio-nav-changes')), findsOneWidget);
+      expect(
+        find.byKey(const Key('studio-drawer-launcher-search')),
+        findsOneWidget,
+      );
       expect(find.text('Git Changes'), findsOneWidget);
       expect(find.byKey(const Key('studio-chat-thread-bar')), findsNothing);
       expect(find.byKey(const Key('studio-chat-reset-btn')), findsNothing);
@@ -5268,10 +5348,17 @@ void registerStudioUpgradeTests() {
       expect(find.text('STUDIO LAB'), findsNothing);
       expect(find.text('WORKSPACE'), findsNothing);
 
-      await tester.tap(find.byKey(const Key('studio-explorer-tab-tools')));
+      expect(find.byKey(const Key('studio-explorer-tab-files')), findsOneWidget);
+      expect(find.byKey(const Key('studio-explorer-tab-assets')), findsOneWidget);
+      expect(find.byKey(const Key('studio-explorer-tab-tools')), findsNothing);
+      await tester.tap(find.byKey(const Key('studio-workbenches-menu')));
       await tester.pumpAndSettle();
-      expect(find.text('Game'), findsWidgets);
-      expect(find.text('Dev'), findsWidgets);
+      expect(find.text('Review Pins'), findsOneWidget);
+      expect(find.text('Checkpoints'), findsOneWidget);
+      expect(find.text('Exports'), findsOneWidget);
+      expect(find.text('Prompt Arena'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('studio-rail-chat')), findsNothing);
       expect(find.byKey(const Key('studio-rail-board')), findsNothing);
       expect(find.byKey(const Key('studio-rail-files')), findsNothing);
@@ -5781,7 +5868,7 @@ void registerStudioUpgradeTests() {
               onExplorerTabChanged: (_) {},
               threadsForScope: (_) => const [],
               activeThreadByScope: const {},
-              splitDeskEnabled: false,
+              chatSidebarOpen: false,
               onNewProject: () {},
               onOpenExistingProject: () {},
               onRevealFolder: (_) {},
@@ -5849,7 +5936,7 @@ void registerStudioUpgradeTests() {
                 threadsForScope: (scope) =>
                     scope == 'chat' ? client.threads : const [],
                 activeThreadByScope: const {'chat': 't_1'},
-                splitDeskEnabled: false,
+                chatSidebarOpen: false,
                 onNewProject: () {},
                 onOpenExistingProject: () {},
                 onRevealFolder: (_) {},
@@ -6654,6 +6741,8 @@ void registerStudioUpgradeTests() {
       await tester.pumpAndSettle();
 
       expect(find.text('Review & Automation'), findsOneWidget);
+      expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+      expect(find.byType(Switch), findsNothing);
       expect(
         find.byKey(const Key('studio-automation-mode-dropdown')),
         findsOneWidget,
@@ -6665,6 +6754,18 @@ void registerStudioUpgradeTests() {
       expect(
         find.byKey(const Key('studio-automation-rounds-field')),
         findsOneWidget,
+      );
+      expect(
+        tester
+            .getSize(find.byKey(const Key('studio-automation-mode-dropdown')))
+            .height,
+        AppControlSize.field,
+      );
+      expect(
+        tester
+            .getSize(find.byKey(const Key('studio-automation-rounds-field')))
+            .height,
+        AppControlSize.field,
       );
 
       await tester.enterText(

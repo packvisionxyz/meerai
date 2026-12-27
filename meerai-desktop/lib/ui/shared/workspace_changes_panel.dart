@@ -97,7 +97,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
           child: Text(
             'This folder is not a Git repository. Use Checkpoints to snapshot and restore.',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
           ),
         ),
       );
@@ -128,7 +128,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                       Text(
                         'Changed Files (${entries.length})',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           fontWeight: FontWeight.w600,
                           color: colors.foregroundStrong,
                         ),
@@ -148,7 +148,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                       child: Text(
                         _error!,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: colors.destructive,
                         ),
                       ),
@@ -159,7 +159,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                             child: Text(
                               _loading ? 'Loading…' : 'Working tree is clean.',
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 13.0,
                                 color: colors.mutedForeground,
                               ),
                             ),
@@ -179,7 +179,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                                     entry.status,
                                     style: TextStyle(
                                       fontFamily: 'monospace',
-                                      fontSize: 11,
+                                      fontSize: 12.0,
                                       fontWeight: FontWeight.w700,
                                       color: entry.staged
                                           ? colors.success
@@ -190,7 +190,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                                     entry.path,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12),
+                                    style: const TextStyle(fontSize: 13.0),
                                   ),
                                   trailing: TextButton(
                                     key: Key(
@@ -218,7 +218,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                   child: Text(
                     'Select a file to inspect its diff.',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13.0,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -230,7 +230,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                       '${diff.path}  (+${diff.additions} / -${diff.deletions})',
                       style: TextStyle(
                         fontFamily: 'monospace',
-                        fontSize: 12,
+                        fontSize: 13.0,
                         fontWeight: FontWeight.w600,
                         color: colors.foregroundStrong,
                       ),
@@ -264,7 +264,7 @@ class _WorkspaceChangesPanelState extends State<WorkspaceChangesPanel> {
                               text,
                               style: TextStyle(
                                 fontFamily: 'monospace',
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 color: row.kind == 'hunk_header'
                                     ? colors.mutedForeground
                                     : colors.foreground,

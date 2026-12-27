@@ -312,6 +312,10 @@ pub struct ContextSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_progress_fail_steps: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_drift_fail_steps: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redundant_read_fail_steps: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_limit_continuations: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_timeout_ms: Option<u64>,
@@ -1601,6 +1605,49 @@ providers:
         assert_eq!(merge(None, Some(1)), Some(1));
         assert_eq!(merge(None, Some(5)), None);
         assert_eq!(merge(Some(2), None), Some(2));
+    }
+
+    #[test]
+    fn merge_project_read_only_drift_limits_can_only_lower() {
+        let merged = merge_context(
+            Some(ContextSettings {
+                read_only_drift_fail_steps: Some(40),
+                redundant_read_fail_steps: Some(10),
+                ..ContextSettings::default()
+            }),
+            Some(ContextSettings {
+                read_only_drift_fail_steps: Some(25),
+                redundant_read_fail_steps: Some(15),
+                ..ContextSettings::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(merged.read_only_drift_fail_steps, Some(25));
+        assert_eq!(merged.redundant_read_fail_steps, Some(10));
+
+        let tightened_from_default = merge_context(
+            None,
+            Some(ContextSettings {
+                read_only_drift_fail_steps: Some(30),
+                redundant_read_fail_steps: Some(6),
+                ..ContextSettings::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(tightened_from_default.read_only_drift_fail_steps, Some(30));
+        assert_eq!(tightened_from_default.redundant_read_fail_steps, Some(6));
+
+        let ignored_loosen_from_default = merge_context(
+            None,
+            Some(ContextSettings {
+                read_only_drift_fail_steps: Some(60),
+                redundant_read_fail_steps: Some(20),
+                ..ContextSettings::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(ignored_loosen_from_default.read_only_drift_fail_steps, None);
+        assert_eq!(ignored_loosen_from_default.redundant_read_fail_steps, None);
     }
 
     #[test]

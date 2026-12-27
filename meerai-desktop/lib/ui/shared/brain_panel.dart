@@ -287,7 +287,7 @@ class _BrainMemoryCardState extends State<_BrainMemoryCard> {
                   child: Text(
                     _expanded ? 'Show less' : 'Show more',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: colors.foreground,
                     ),

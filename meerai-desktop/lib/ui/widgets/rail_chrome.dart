@@ -455,7 +455,7 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w500,
                               color: widget.isActive
                                   ? colors.foreground
@@ -487,7 +487,7 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTypography.monoStyle(
-                                        11,
+                                        12.0,
                                         color: colors.mutedForeground
                                             .withValues(alpha: 0.72),
                                         height: 1.1,

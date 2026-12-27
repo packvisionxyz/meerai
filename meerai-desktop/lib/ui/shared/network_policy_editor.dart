@@ -275,7 +275,7 @@ class NetworkPolicyEditor extends StatelessWidget {
                     Text(
                       'Trusted URLs',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         fontWeight: FontWeight.w600,
                         color: colors.foregroundStrong,
                       ),
@@ -359,7 +359,7 @@ class NetworkPolicyEditor extends StatelessWidget {
             key: allowlistFieldKey,
             controller: allowlistController,
             maxLines: 5,
-            style: AppTypography.monoStyle(12),
+            style: AppTypography.monoStyle(13.0),
             decoration: const InputDecoration(
               hintText: r'^registry\.npmjs\.org$',
             ),

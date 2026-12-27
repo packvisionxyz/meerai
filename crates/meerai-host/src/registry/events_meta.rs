@@ -144,6 +144,38 @@ impl RegistryState {
                 );
             }
 
+            AgentEvent::CircuitBreaker {
+                kind,
+                action,
+                detail,
+            } => {
+                if action != meerai_agents::BreakerAction::DiagnosticInjected {
+                    return;
+                }
+                let text = match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(detail) => {
+                        format!("circuit breaker warning ({}): {detail}", kind.label())
+                    }
+                    None => format!("circuit breaker warning ({})", kind.label()),
+                };
+                let entry = LiveEntry::System {
+                    id: state.next_entry_id(),
+                    text,
+                };
+                let Some(record) = state.sessions.get_mut(session_id) else {
+                    return;
+                };
+                record.entries.push(entry.clone());
+
+                state.push_event(
+                    broadcast_tx,
+                    RegistryEventKind::EntryCompleted {
+                        session_id: session_id.clone(),
+                        entry,
+                    },
+                );
+            }
+
             AgentEvent::UsageUpdated {
                 usage,
                 cumulative,

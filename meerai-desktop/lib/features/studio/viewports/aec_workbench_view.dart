@@ -10,12 +10,14 @@ class AecWorkbenchView extends StatelessWidget {
     required this.projectId,
     required this.assets,
     required this.title,
+    this.initialRelPath,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final List<StudioAssetInfo> assets;
   final String title;
+  final String? initialRelPath;
 
   static const _aecKinds = {
     'ifc_model',
@@ -34,6 +36,7 @@ class AecWorkbenchView extends StatelessWidget {
       title: title,
       inspectEndpoint: 'aec/inspect',
       assetKinds: _aecKinds,
+      initialRelPath: initialRelPath,
       disclaimer:
           'Preliminary draft — licensed architect or Professional Engineer (PE) review required before construction.',
     );

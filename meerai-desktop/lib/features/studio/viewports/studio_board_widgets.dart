@@ -45,8 +45,8 @@ InputDecoration boardInputDecoration(
     fillColor: fillColor ?? colors.input,
     hintText: hintText,
     labelText: labelText,
-    hintStyle: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
-    labelStyle: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+    hintStyle: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
+    labelStyle: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
     prefixIcon: prefixIcon,
     prefixIconConstraints: prefixIconConstraints,
     suffixIcon: suffixIcon,
@@ -227,7 +227,7 @@ class PriorityBadge extends StatelessWidget {
               Text(
                 opt.label,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12.0,
                   fontWeight: FontWeight.w600,
                   color: fg,
                 ),
@@ -651,7 +651,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
               'Execution isolation: Director decides when scheduled',
               key: const Key('studio-cr-auto-mode-caption'),
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 color: colors.mutedForeground,
               ),
             ),
@@ -768,7 +768,7 @@ class CrDiffDialog extends StatelessWidget {
                     '[${f.kind}] ${f.path}',
                     style: const TextStyle(
                       fontFamily: 'monospace',
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                     ),
                   ),
                 ),
@@ -785,7 +785,7 @@ class CrDiffDialog extends StatelessWidget {
                     diff.patch!,
                     style: const TextStyle(
                       fontFamily: 'monospace',
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                     ),
                   ),
                 ),
@@ -1433,7 +1433,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13.0,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                   color: selected
                       ? (accent != null
@@ -1450,7 +1450,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
               Text(
                 '$count',
                 style: AppTypography.monoStyle(
-                  11,
+                  12.0,
                   color: selected
                       ? colors.foreground
                       : colors.mutedForeground.withValues(alpha: 0.8),
@@ -1563,7 +1563,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                   ? 'No matching logs for this filter.'
                                   : widget.emptyMessage),
                         style: AppTypography.monoStyle(
-                          12.5,
+                          13.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -1614,7 +1614,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                       Text(
                                         _formatBoardTime(e.timestampMs),
                                         style: AppTypography.monoStyle(
-                                          11.5,
+                                          12.5,
                                           color: colors.mutedForeground,
                                         ),
                                       ),
@@ -1639,7 +1639,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                         child: Text(
                                           e.level,
                                           style: AppTypography.monoStyle(
-                                            11,
+                                            12.0,
                                             color: colors.toneTextColor(
                                               toneForLogLevel(e.level),
                                             ),
@@ -1665,7 +1665,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                           child: Text(
                                             taskTag,
                                             style: AppTypography.monoStyle(
-                                              11.0,
+                                              12.0,
                                               color: colors.mutedForeground,
                                             ),
                                           ),
@@ -1675,7 +1675,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                       Text(
                                         '${e.source}:',
                                         style: AppTypography.monoStyle(
-                                          12,
+                                          13.0,
                                           color: colors.foregroundStrong,
                                         ),
                                       ),
@@ -1683,7 +1683,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                       Expanded(
                                         child: SelectableText(
                                           e.message,
-                                          style: AppTypography.monoStyle(12),
+                                          style: AppTypography.monoStyle(13.0),
                                         ),
                                       ),
                                     ],
@@ -1827,7 +1827,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                             Text(
                               'Live',
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 13.0,
                                 fontWeight: FontWeight.w600,
                                 color: colors.toneTextColor(AppTone.info),
                               ),
@@ -1925,7 +1925,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 13.5,
                                       fontWeight: ch.id == activeChannel.id
                                           ? FontWeight.w600
                                           : FontWeight.w500,
@@ -1950,7 +1950,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                   child: Text(
                                     '${ch.entries.length}',
                                     style: AppTypography.monoStyle(
-                                      11.0,
+                                      12.0,
                                       color: ch.errorCount > 0
                                           ? colors.toneTextColor(
                                               AppTone.destructive,
@@ -2002,7 +2002,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                               Text(
                                 activeChannel.subtitle!,
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -2010,7 +2010,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                               Text(
                                 _formatBoardDuration(activeChannel.durationMs!),
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -2018,7 +2018,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                               Text(
                                 '\$${activeChannel.costUsd!.toStringAsFixed(2)}',
                                 style: AppTypography.monoStyle(
-                                  11.5,
+                                  12.5,
                                   color: colors.mutedForeground,
                                 ),
                               ),
@@ -2054,7 +2054,7 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                   icon: const Icon(Icons.refresh, size: 12),
                                   label: const Text(
                                     'Retry',
-                                    style: TextStyle(fontSize: 11.5),
+                                    style: TextStyle(fontSize: 12.5),
                                   ),
                                 ),
                               ),
@@ -2152,7 +2152,7 @@ class _CrHistoryDialog extends StatelessWidget {
                                       ? 'Loading history…'
                                       : 'No history recorded yet.',
                                   style: AppTypography.monoStyle(
-                                    12.5,
+                                    13.5,
                                     color: colors.mutedForeground,
                                   ),
                                 ),
@@ -2171,7 +2171,7 @@ class _CrHistoryDialog extends StatelessWidget {
                                       Text(
                                         _formatBoardTime(e.timestampMs),
                                         style: AppTypography.monoStyle(
-                                          12.5,
+                                          13.5,
                                           color: colors.mutedForeground,
                                         ),
                                       ),
@@ -2193,7 +2193,7 @@ class _CrHistoryDialog extends StatelessWidget {
                                         child: Text(
                                           e.actor,
                                           style: AppTypography.monoStyle(
-                                            12,
+                                            13.0,
                                             color: colors.foregroundStrong,
                                           ),
                                         ),
@@ -2202,7 +2202,7 @@ class _CrHistoryDialog extends StatelessWidget {
                                       Text(
                                         e.kind.replaceAll('_', ' '),
                                         style: AppTypography.monoStyle(
-                                          12.5,
+                                          13.5,
                                           color: colors.mutedForeground,
                                         ),
                                       ),
@@ -2211,7 +2211,7 @@ class _CrHistoryDialog extends StatelessWidget {
                                         child: SelectableText(
                                           e.summary,
                                           style: TextStyle(
-                                            fontSize: 13,
+                                            fontSize: 13.5,
                                             height: 1.42,
                                             color: colors.foreground,
                                           ),
@@ -2321,7 +2321,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
             ),
             child: Text(
               item,
-              style: AppTypography.monoStyle(11.5, color: colors.foreground),
+              style: AppTypography.monoStyle(12.5, color: colors.foreground),
             ),
           ),
       ],
@@ -2397,7 +2397,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                         child: Text(
                           _error!,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.toneTextColor(AppTone.destructive),
                           ),
                         ),
@@ -2406,7 +2406,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                     Text(
                       'Depends on (comma-separated)',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -2415,7 +2415,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                     TextField(
                       key: Key('studio-cr-deps-${widget.cr.id}'),
                       controller: _depsCtrl,
-                      style: AppTypography.monoStyle(12.5),
+                      style: AppTypography.monoStyle(13.5),
                       decoration: boardInputDecoration(
                         colors,
                         hintText: 'e.g. PRO-1, PRO-2',
@@ -2430,7 +2430,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                     Text(
                       'Owned paths (globs, comma-separated)',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.mutedForeground,
                       ),
@@ -2439,7 +2439,7 @@ class _CrScopeDialogState extends State<_CrScopeDialog> {
                     TextField(
                       key: Key('studio-cr-owned-paths-${widget.cr.id}'),
                       controller: _pathsCtrl,
-                      style: AppTypography.monoStyle(12.5),
+                      style: AppTypography.monoStyle(13.5),
                       decoration: boardInputDecoration(
                         colors,
                         hintText: 'e.g. src/audio/**, assets/sfx/**',
@@ -2544,7 +2544,7 @@ class _CrDescriptionDialog extends StatelessWidget {
                         onEdit();
                       },
                       icon: const Icon(Icons.edit_outlined, size: 13.5),
-                      label: const Text('Edit', style: TextStyle(fontSize: 12.5)),
+                      label: const Text('Edit', style: TextStyle(fontSize: 13.5)),
                     ),
                     const SizedBox(width: 4),
                     IconButton(
@@ -2562,7 +2562,7 @@ class _CrDescriptionDialog extends StatelessWidget {
                   child: MarkdownView(
                     source: cr.brief,
                     textStyle: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       height: 1.55,
                       color: colors.foreground,
                     ),
@@ -2676,7 +2676,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                     Text(
                       'This subtask is no longer part of the ticket.',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -2733,7 +2733,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
               child: Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w600,
                   color: colors.foregroundStrong,
                 ),
@@ -2770,7 +2770,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: selected
                           ? colors.foregroundStrong
@@ -2793,7 +2793,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                       child: Text(
                         '$badgeCount',
                         style: AppTypography.monoStyle(
-                          11,
+                          12.0,
                           color: errorBadge
                               ? colors.toneTextColor(AppTone.destructive)
                               : colors.mutedForeground,
@@ -2857,7 +2857,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     child: Text(
                                       '#${index + 1}',
                                       style: AppTypography.monoStyle(
-                                        11.5,
+                                        12.5,
                                         color: colors.foregroundStrong,
                                       ),
                                     ),
@@ -2894,7 +2894,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                         Text(
                                           st.roleId,
                                           style: TextStyle(
-                                            fontSize: 11.5,
+                                            fontSize: 12.5,
                                             fontWeight: FontWeight.w500,
                                             color: colors.mutedForeground,
                                           ),
@@ -2912,7 +2912,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     Text(
                                       'Completed ${_formatBoardDateTimeShort(st.completedAtMs!)}',
                                       style: TextStyle(
-                                        fontSize: 12,
+                                        fontSize: 13.0,
                                         color: colors.mutedForeground,
                                       ),
                                     ),
@@ -2990,7 +2990,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                               st.status == 'completed'
                                   ? 'Reopen'
                                   : 'Mark Done',
-                              style: const TextStyle(fontSize: 12.5),
+                              style: const TextStyle(fontSize: 13.5),
                             ),
                           ),
                       ],
@@ -3031,7 +3031,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                         TextField(
                                           controller: _guidanceCtrl,
                                           style: TextStyle(
-                                            fontSize: 12.5,
+                                            fontSize: 13.5,
                                             color: colors.foreground,
                                           ),
                                           decoration: boardInputDecoration(
@@ -3080,7 +3080,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                               ),
                                               label: const Text(
                                                 'Retry',
-                                                style: TextStyle(fontSize: 12.5),
+                                                style: TextStyle(fontSize: 13.5),
                                               ),
                                             ),
                                             OutlinedButton.icon(
@@ -3112,7 +3112,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                               ),
                                               label: const Text(
                                                 'Retry Fresh',
-                                                style: TextStyle(fontSize: 12.5),
+                                                style: TextStyle(fontSize: 13.5),
                                               ),
                                             ),
                                           ],
@@ -3142,7 +3142,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                         ),
                                         label: const Text(
                                           'Run Subtask',
-                                          style: TextStyle(fontSize: 12.5),
+                                          style: TextStyle(fontSize: 13.5),
                                         ),
                                       ),
                                     ),
@@ -3202,7 +3202,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     child: MarkdownView(
                                       source: st.handoffNote!.trim(),
                                       textStyle: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: 13.5,
                                         height: 1.5,
                                         color: isFailed
                                             ? colors.toneTextColor(
@@ -3254,7 +3254,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                                     st.outputPaths[i],
                                                     style:
                                                         AppTypography.monoStyle(
-                                                          12.5,
+                                                          13.5,
                                                           color:
                                                               colors.foreground,
                                                         ),
@@ -3352,7 +3352,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                                       child: Text(
                                                         dep?.title ?? depId,
                                                         style: TextStyle(
-                                                          fontSize: 12.5,
+                                                          fontSize: 13.5,
                                                           color: done
                                                               ? colors
                                                                     .mutedForeground
@@ -3389,7 +3389,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     child: MarkdownView(
                                       source: st.promptText.trim(),
                                       textStyle: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: 13.5,
                                         height: 1.5,
                                         color: colors.foreground,
                                       ),
@@ -3405,7 +3405,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                       child: Text(
                                         'No notes, outputs, or instructions recorded yet.',
                                         style: TextStyle(
-                                          fontSize: 12.5,
+                                          fontSize: 13.5,
                                           color: colors.mutedForeground,
                                         ),
                                       ),
@@ -3625,7 +3625,7 @@ class _CrReviewReportDialogState extends State<_CrReviewReportDialog> {
                           key: Key('studio-cr-review-report-guidance-${cr.id}'),
                           controller: _guidanceCtrl,
                           style: TextStyle(
-                            fontSize: 13.0,
+                            fontSize: 13.5,
                             color: colors.foreground,
                           ),
                           decoration: boardInputDecoration(
@@ -4425,7 +4425,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           child: Text(
             title,
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 13.5,
               fontWeight: FontWeight.w600,
               color: colors.foregroundStrong,
             ),
@@ -4444,7 +4444,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
         children: [
           Text(
             label,
-            style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
           ),
           const SizedBox(height: 4),
           value,
@@ -4472,7 +4472,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             width: 72,
             child: Text(
               label,
-              style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+              style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
             ),
           ),
           Expanded(child: value),
@@ -4516,7 +4516,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       Text(
                         title,
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: colors.foregroundStrong,
                         ),
@@ -4544,7 +4544,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -4614,7 +4614,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   await _loadDetail(silent: true);
                 },
           icon: const Icon(Icons.pause_outlined, size: 14),
-          label: const Text('Stop', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Stop', style: TextStyle(fontSize: 13.5)),
         ),
       );
       controls.add(
@@ -4627,7 +4627,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   await _loadDetail(silent: true);
                 },
           icon: const Icon(Icons.check, size: 14),
-          label: Text(quickDoneLabel, style: const TextStyle(fontSize: 12.5)),
+          label: Text(quickDoneLabel, style: const TextStyle(fontSize: 13.5)),
         ),
       );
       showSteer = true;
@@ -4643,7 +4643,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           style: AppButtonStyles.compactFilled(context),
           onPressed: _busy ? null : () => unawaited(_runSchedule('parallel')),
           icon: const Icon(Icons.bolt, size: 14),
-          label: const Text('Run Now', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Run Now', style: TextStyle(fontSize: 13.5)),
         ),
       );
     } else if (cr.status == 'paused' || cr.status == 'changes_requested') {
@@ -4671,7 +4671,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   await _loadDetail(silent: true);
                 },
           icon: const Icon(Icons.play_arrow, size: 14),
-          label: const Text('Continue', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Continue', style: TextStyle(fontSize: 13.5)),
         ),
       );
       showGuidance = true;
@@ -4702,7 +4702,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     await _loadDetail(silent: true);
                   },
             icon: const Icon(Icons.pause_outlined, size: 14),
-            label: const Text('Stop', style: TextStyle(fontSize: 12.5)),
+            label: const Text('Stop', style: TextStyle(fontSize: 13.5)),
           ),
         );
         controls.add(
@@ -4710,7 +4710,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             style: AppButtonStyles.compactOutlined(context),
             onPressed: () => unawaited(widget.onShowDiff(cr)),
             icon: const Icon(Icons.difference_outlined, size: 14),
-            label: const Text('Inspect Diff', style: TextStyle(fontSize: 12.5)),
+            label: const Text('Inspect Diff', style: TextStyle(fontSize: 13.5)),
           ),
         );
         controls.add(
@@ -4723,7 +4723,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     await _loadDetail(silent: true);
                   },
             icon: const Icon(Icons.check, size: 14),
-            label: Text(quickDoneLabel, style: const TextStyle(fontSize: 12.5)),
+            label: Text(quickDoneLabel, style: const TextStyle(fontSize: 13.5)),
           ),
         );
       } else {
@@ -4832,7 +4832,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   Text(
                     'More',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: fg,
                     ),
@@ -4987,7 +4987,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           style: AppButtonStyles.compactOutlined(context),
           onPressed: () => unawaited(widget.onShowDiff(cr)),
           icon: const Icon(Icons.difference_outlined, size: 14),
-          label: const Text('Inspect Diff', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Inspect Diff', style: TextStyle(fontSize: 13.5)),
         ),
       );
     } else {
@@ -5003,7 +5003,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           style: AppButtonStyles.compactOutlined(context),
           onPressed: _busy ? null : () => unawaited(_runSchedule('queue')),
           icon: const Icon(Icons.schedule, size: 14),
-          label: const Text('Queue in To Do', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Queue in To Do', style: TextStyle(fontSize: 13.5)),
         ),
       );
       controls.add(
@@ -5012,7 +5012,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           style: AppButtonStyles.compactFilled(context),
           onPressed: _busy ? null : () => unawaited(_runSchedule('parallel')),
           icon: const Icon(Icons.bolt, size: 14),
-          label: const Text('Run Now', style: TextStyle(fontSize: 12.5)),
+          label: const Text('Run Now', style: TextStyle(fontSize: 13.5)),
         ),
       );
     }
@@ -5084,7 +5084,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 child: Text(
                                   heading,
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 13.5,
                                     fontWeight: FontWeight.w600,
                                     color: colors.foregroundStrong,
                                   ),
@@ -5096,7 +5096,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           Text(
                             subtitle,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -5144,7 +5144,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 maxLines: 3,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 13.0,
+                                  fontSize: 13.5,
                                   height: 1.48,
                                   color: colors.foreground,
                                 ),
@@ -5164,7 +5164,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 icon: const Icon(Icons.open_in_full, size: 13),
                                 label: const Text(
                                   'Read full review',
-                                  style: TextStyle(fontSize: 12.5),
+                                  style: TextStyle(fontSize: 13.5),
                                 ),
                               ),
                             ],
@@ -5212,7 +5212,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 key: const Key('studio-cr-steer-input'),
                                 controller: _steerCtrl,
                                 style: TextStyle(
-                                  fontSize: 12.5,
+                                  fontSize: 13.5,
                                   color: colors.foreground,
                                 ),
                                 onSubmitted: (_) => unawaited(_steerActive()),
@@ -5241,7 +5241,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                               icon: const Icon(Icons.send_rounded, size: 13),
                               label: const Text(
                                 'Steer',
-                                style: TextStyle(fontSize: 12.5),
+                                style: TextStyle(fontSize: 13.5),
                               ),
                             ),
                           ),
@@ -5255,7 +5255,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           key: const Key('studio-cr-continue-guidance'),
                           controller: _guidanceCtrl,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.foreground,
                           ),
                           decoration: boardInputDecoration(
@@ -5335,7 +5335,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             Text(
               'DETAILS',
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.7,
                 color: colors.mutedForeground,
@@ -5443,7 +5443,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w500,
                             color: colors.foregroundStrong,
                           ),
@@ -5464,7 +5464,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   _ => 'Auto (Director)',
                 },
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w500,
                   color: colors.foregroundStrong,
                 ),
@@ -5477,7 +5477,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                 Text(
                   '\$${cr.totalCostUsd.toStringAsFixed(2)}',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w500,
                     color: colors.foregroundStrong,
                   ),
@@ -5491,7 +5491,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   ? Text(
                       'Director (default)',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: colors.foregroundStrong,
                       ),
                     )
@@ -5521,7 +5521,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 Text(
                                   role,
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     color: colors.foreground,
                                   ),
                                 ),
@@ -5623,7 +5623,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: colors.foregroundStrong,
                                       ),
                                     ),
@@ -5655,7 +5655,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   'Created ${_formatBoardDateTimeShort(cr.createdAtMs)}'
                   '${cr.updatedAtMs > 0 ? '\nUpdated ${_formatBoardDateTimeShort(cr.updatedAtMs)}' : ''}',
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.0,
                     height: 1.4,
                     color: colors.mutedForeground,
                   ),
@@ -5667,7 +5667,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             Text(
               'ACTIONS',
               style: TextStyle(
-                fontSize: 11.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.7,
                 color: colors.mutedForeground,
@@ -5732,7 +5732,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             if (isDone)
               Text(
                 'No pending actions.',
-                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
               ),
           ],
         ),
@@ -5796,7 +5796,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               child: SelectableText(
                 _error!,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   color: colors.toneTextColor(AppTone.destructive),
                 ),
               ),
@@ -5827,7 +5827,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       setState(() => _editingBrief = true);
                     },
                     icon: const Icon(Icons.edit_outlined, size: 13),
-                    label: const Text('Edit', style: TextStyle(fontSize: 12.5)),
+                    label: const Text('Edit', style: TextStyle(fontSize: 13.5)),
                   )
                 : null,
           ),
@@ -5842,7 +5842,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   maxLines: 6,
                   autofocus: true,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     height: 1.5,
                     color: colors.foreground,
                   ),
@@ -5891,7 +5891,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     maxLines: 6,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       height: 1.55,
                       color: colors.foreground,
                     ),
@@ -5907,7 +5907,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     icon: const Icon(Icons.open_in_full, size: 13),
                     label: const Text(
                       'Read full description',
-                      style: TextStyle(fontSize: 12.5),
+                      style: TextStyle(fontSize: 13.5),
                     ),
                   ),
                 ],
@@ -5931,14 +5931,14 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     ? Text(
                         'Add a description…',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           color: colors.mutedForeground,
                         ),
                       )
                     : _InlineFormattedText(
                         text: cr.brief,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           height: 1.55,
                           color: colors.foreground,
                         ),
@@ -5981,7 +5981,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             child: _InlineFormattedText(
                               text: item,
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 height: 1.5,
                                 color: colors.foreground,
                               ),
@@ -6010,7 +6010,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   Text(
                     '$doneCount/${subtasks.length} · $percent%',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: colors.mutedForeground,
                     ),
@@ -6031,7 +6031,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     icon: const Icon(Icons.refresh, size: 14),
                     label: Text(
                       'Retry Failed ($failedCount)',
-                      style: const TextStyle(fontSize: 12.5),
+                      style: const TextStyle(fontSize: 13.5),
                     ),
                   ),
               ],
@@ -6089,7 +6089,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   child: TextField(
                     key: const Key('studio-detail-add-subtask-input'),
                     controller: _addSubtaskCtrl,
-                    style: TextStyle(fontSize: 12.5, color: colors.foreground),
+                    style: TextStyle(fontSize: 13.5, color: colors.foreground),
                     onSubmitted: (_) => unawaited(_addSubtask()),
                     decoration: boardInputDecoration(
                       colors,
@@ -6146,7 +6146,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   child: Text(
                     '${allLogEntries.length}',
                     style: AppTypography.monoStyle(
-                      11,
+                      12.0,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -6165,7 +6165,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                     child: Text(
                       '$totalLogErrors ${totalLogErrors == 1 ? 'error' : 'errors'}',
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: colors.toneTextColor(AppTone.destructive),
                       ),
                     ),
@@ -6200,7 +6200,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               child: Text(
                 '${history.length}',
                 style: AppTypography.monoStyle(
-                  11,
+                  12.0,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -6304,7 +6304,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                   controller: _editSubtaskCtrl,
                                   autofocus: true,
                                   style: TextStyle(
-                                    fontSize: 12.5,
+                                    fontSize: 13.5,
                                     color: colors.foreground,
                                   ),
                                   onSubmitted: (v) {
@@ -6367,7 +6367,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w600,
                                 color: st.status == 'completed'
                                     ? colors.mutedForeground
@@ -6403,7 +6403,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                         icon: const Icon(Icons.refresh, size: 13),
                         label: const Text(
                           'Retry',
-                          style: TextStyle(fontSize: 12),
+                          style: TextStyle(fontSize: 13.0),
                         ),
                       ),
                     ),
@@ -6423,7 +6423,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                         icon: const Icon(Icons.play_arrow, size: 13),
                         label: const Text(
                           'Run',
-                          style: TextStyle(fontSize: 12),
+                          style: TextStyle(fontSize: 13.0),
                         ),
                       ),
                     ),
@@ -6467,7 +6467,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           Text(
                             subtaskMiniStatusLabel(miniStatusValue),
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               fontWeight: FontWeight.w500,
                               color: colors.foreground,
                             ),
@@ -6567,7 +6567,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                         Text(
                           st.roleId,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             fontWeight: FontWeight.w500,
                             color: colors.mutedForeground,
                           ),
@@ -6600,7 +6600,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           Text(
                             'Waiting on: ${blockedDeps.join(', ')}',
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w500,
                               color: colors.toneTextColor(AppTone.warning),
                             ),
@@ -6644,7 +6644,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             Text(
                               isFailed ? 'Error' : 'Notes',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w500,
                                 color: isFailed
                                     ? colors.toneTextColor(AppTone.destructive)
@@ -6681,7 +6681,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                             Text(
                               '${st.outputPaths.length} ${st.outputPaths.length == 1 ? 'file' : 'files'}',
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w500,
                                 color: colors.mutedForeground,
                               ),
@@ -6728,7 +6728,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                               Text(
                                 '$logCount',
                                 style: AppTypography.monoStyle(
-                                  11,
+                                  12.0,
                                   color: errorCount > 0
                                       ? colors.toneTextColor(
                                           AppTone.destructive,
@@ -6771,7 +6771,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         color: colors.toneTextColor(AppTone.destructive),
                       ),
                     ),
@@ -6803,7 +6803,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13.5,
               fontWeight: FontWeight.w600,
               color: colors.foregroundStrong,
             ),
@@ -6871,7 +6871,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             Text(
               text,
               style: AppTypography.monoStyle(
-                11,
+                12.0,
                 color: colors.mutedForeground,
               ),
             ),
@@ -6944,7 +6944,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                           Text(
                                             issueKey,
                                             style: AppTypography.monoStyle(
-                                              12,
+                                              13.0,
                                               color: colors.foregroundStrong,
                                             ),
                                           ),
@@ -6966,7 +6966,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                 Text(
                                   '›',
                                   style: TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 13.5,
                                     color: colors.mutedForeground,
                                   ),
                                 ),
@@ -6988,7 +6988,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                     Text(
                                       columnLabel,
                                       style: TextStyle(
-                                        fontSize: 12.5,
+                                        fontSize: 13.5,
                                         color: colors.mutedForeground,
                                       ),
                                     ),
@@ -7029,7 +7029,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                         Text(
                                           priorityOpt.label,
                                           style: TextStyle(
-                                            fontSize: 11.5,
+                                            fontSize: 12.5,
                                             fontWeight: FontWeight.w500,
                                             color: colors.foreground,
                                           ),
@@ -7062,7 +7062,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                                       Text(
                                         'Live',
                                         style: TextStyle(
-                                          fontSize: 12,
+                                          fontSize: 13.0,
                                           fontWeight: FontWeight.w600,
                                           color: colors.toneTextColor(
                                             AppTone.info,

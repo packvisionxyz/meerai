@@ -2,26 +2,27 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../daemon/daemon_controller.dart';
+import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/workspace_checkpoints_panel.dart';
 import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/markdown_view.dart';
-import '../../ui/widgets/split_desk.dart';
 import '../../ui/widgets/status_badge.dart';
+import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
 import 'idea_onboarding_view.dart';
 import 'studio_controller.dart';
-import 'studio_project_files_fallback.dart';
 import 'viewports/aec_workbench_view.dart';
 import 'viewports/agent_flow_view.dart';
 import 'viewports/domain_inspect_workbench_view.dart';
 import 'viewports/agent_trace_view.dart';
-import 'viewports/asset_preview_tabs.dart';
+import 'viewports/studio_file_workspace_view.dart';
 import 'viewports/studio_preview_launcher.dart';
 import 'viewports/audio_daw_view.dart';
 import 'viewports/audio_preview_view.dart';
@@ -41,7 +42,6 @@ import 'viewports/spine_editor_view.dart';
 import 'viewports/sprite_workshop_view.dart';
 import 'viewports/studio_board_view.dart';
 import 'viewports/studio_changes_view.dart';
-import 'viewports/studio_chat_view.dart';
 import 'viewports/video_nle_view.dart';
 import 'viewports/worker_jobs_view.dart';
 
@@ -57,24 +57,6 @@ class StudioDaemonStatus {
   final bool running;
   final String? error;
   final bool? studioEnabled;
-}
-
-class StudioSplitDeskState {
-  const StudioSplitDeskState({
-    this.enabled = false,
-    this.chatOnLeft = false,
-    this.chatWidth = 420,
-    this.narrowShowChat = false,
-    this.workersOpen = false,
-    this.activeThreadByScope = const {},
-  });
-
-  final bool enabled;
-  final bool chatOnLeft;
-  final double chatWidth;
-  final bool narrowShowChat;
-  final bool workersOpen;
-  final Map<String, String?> activeThreadByScope;
 }
 
 class StudioChatContextBridge {
@@ -118,28 +100,20 @@ class StudioStageActions {
     required this.onOpenProject,
     required this.onNewProject,
     required this.onOpenFolder,
-    this.onThreadCreated,
-    this.onThreadsChanged,
-    this.onToggleSplitDesk,
-    this.onToggleChatSide,
-    this.onSplitChatWidthChanged,
-    this.onToggleWorkers,
-    this.onSetNarrowShowChat,
+    this.onToggleChatSidebar,
     this.onOpenFile,
+    this.onCreateStudioFile,
+    this.onToggleWorkspaceLock,
   });
 
   final VoidCallback onStartDaemon;
   final VoidCallback onOpenProject;
   final VoidCallback onNewProject;
   final ValueChanged<String> onOpenFolder;
-  final void Function(String scope, StudioThreadInfo thread)? onThreadCreated;
-  final VoidCallback? onThreadsChanged;
-  final VoidCallback? onToggleSplitDesk;
-  final VoidCallback? onToggleChatSide;
-  final ValueChanged<double>? onSplitChatWidthChanged;
-  final VoidCallback? onToggleWorkers;
-  final ValueChanged<bool>? onSetNarrowShowChat;
+  final VoidCallback? onToggleChatSidebar;
   final FileLinkCallback? onOpenFile;
+  final VoidCallback? onCreateStudioFile;
+  final VoidCallback? onToggleWorkspaceLock;
 }
 
 class StudioStage extends StatelessWidget {
@@ -151,10 +125,13 @@ class StudioStage extends StatelessWidget {
     required this.actions,
     this.bridge,
     this.chrome,
+    this.ideLauncher,
+    this.gitChanges = const <AgentFileChange>[],
     this.pickDirectory,
     this.pickFile,
     this.draftStore,
-    this.splitDesk = const StudioSplitDeskState(),
+    this.chatPane,
+    this.chatSidebarOpen = false,
     this.chatContext = const StudioChatContextBridge(),
     this.navigation = const StudioNavigationCallbacks(),
     this.topBanner,
@@ -166,10 +143,13 @@ class StudioStage extends StatelessWidget {
   final StudioStageActions actions;
   final MeeraiRustBridge? bridge;
   final ShellChromeState? chrome;
+  final IdeLauncher? ideLauncher;
+  final List<AgentFileChange> gitChanges;
   final PickDirectoryCallback? pickDirectory;
   final Future<String?> Function()? pickFile;
   final ComposerDraftStore? draftStore;
-  final StudioSplitDeskState splitDesk;
+  final Widget? chatPane;
+  final bool chatSidebarOpen;
   final StudioChatContextBridge chatContext;
   final StudioNavigationCallbacks navigation;
   final Widget? topBanner;
@@ -212,36 +192,22 @@ class StudioStage extends StatelessWidget {
         onOpenProviders: navigation.onOpenProviders,
         onOpenMcpVault: navigation.onOpenStudioMcpVault,
       ),
-      'files' => StudioProjectFilesView(
+      'files' || 'asset_preview' => StudioFileWorkspaceView(
         controller: controller,
         project: current,
         bridge: bridge,
+        ideLauncher: ideLauncher,
+        gitChanges: gitChanges,
         onOpenFolder: actions.onOpenFolder,
+        onCreateStudioFile: actions.onCreateStudioFile,
+        onAskAiWithContext: askWithContext,
+        onOpenChanges: () => controller.selectTab('changes'),
+        onToggleWorkspaceLock: actions.onToggleWorkspaceLock,
       ),
       'constitution' => ConstitutionView(
         client: controller.client,
         projectId: current.id,
         manifest: controller.activeManifest,
-      ),
-      'asset_preview' => AssetPreviewTabs(
-        client: controller.client,
-        projectId: current.id,
-        projectRootPath: current.rootPath,
-        tabs: controller.openTabs,
-        activeAssetId: controller.activeAssetId,
-        onSelect: (assetId) {
-          for (final t in controller.openTabs) {
-            if (t.asset.id == assetId) {
-              controller.openAsset(t.asset);
-              break;
-            }
-          }
-        },
-        onPin: controller.pinTab,
-        onClose: controller.closeTab,
-        onAskDirector: askWithContext == null
-            ? null
-            : (asset) => askWithContext('Asset Preview · ${asset.relPath}'),
       ),
       'game_2d' => SpriteWorkshopView(
         client: controller.client,
@@ -476,7 +442,7 @@ class StudioStage extends StatelessWidget {
                 ? 'Active modules: ${current.modules.map(studioModuleLabel).join(', ')}.'
                 : 'Scheduled for ${activeCategory.phaseLabel}. Project manifest and isolated Studio profile are ready.',
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 13.5,
               color: colors.mutedForeground,
             ),
           ),
@@ -531,7 +497,7 @@ class StudioStage extends StatelessWidget {
                 Text(
                   'Start a single-discipline project or combine modules in one isolated Studio workspace.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+                  style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
                 ),
                 if (daemonStarting) ...[
                   const SizedBox(height: 14),
@@ -547,7 +513,7 @@ class StudioStage extends StatelessWidget {
                       Text(
                         'Starting local daemon…',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -559,7 +525,7 @@ class StudioStage extends StatelessWidget {
                     daemon.error ?? 'Local daemon is not running.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 13.0,
                       color: daemon.status == DaemonStatus.error
                           ? colors.destructive
                           : colors.mutedForeground,
@@ -577,14 +543,14 @@ class StudioStage extends StatelessWidget {
                   Text(
                     'Studio mode is disabled on this daemon.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 12, color: colors.warning),
+                    style: TextStyle(fontSize: 13.0, color: colors.warning),
                   ),
                 ] else if (controller.error != null) ...[
                   const SizedBox(height: 10),
                   Text(
                     controller.error!,
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 11.5, color: colors.destructive),
+                    style: TextStyle(fontSize: 12.5, color: colors.destructive),
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
@@ -655,56 +621,6 @@ class StudioStage extends StatelessWidget {
             orElse: () => controller.activeCategories.first,
           );
     final isChat = activeCategory.id == 'chat';
-    final chatScope = activeCategory.id;
-    String? activeContextLabel;
-    if (!isChat) {
-      if (chatContext.overrideLabel != null &&
-          chatContext.overrideLabel!.isNotEmpty) {
-        activeContextLabel = chatContext.overrideLabel;
-      } else if (activeCategory.id == 'asset_preview' &&
-          controller.activeAssetId != null) {
-        StudioAssetInfo? activeAsset;
-        for (final t in controller.openTabs) {
-          if (t.asset.id == controller.activeAssetId) {
-            activeAsset = t.asset;
-            break;
-          }
-        }
-        activeContextLabel = activeAsset != null
-            ? '${activeCategory.label} · ${activeAsset.relPath}'
-            : activeCategory.label;
-      } else {
-        activeContextLabel = activeCategory.label;
-      }
-    }
-
-    final chatPane = StudioChatView(
-      key: ValueKey('studio-chat-${current.id}-$chatScope'),
-      client: controller.client,
-      project: current,
-      surfaceScope: chatScope,
-      showThreadBar: false,
-      activeThreadId: splitDesk.activeThreadByScope[chatScope],
-      workersOpen: splitDesk.workersOpen,
-      onThreadCreated: (t) => actions.onThreadCreated?.call(chatScope, t),
-      onThreadsChanged: actions.onThreadsChanged,
-      manifest: controller.activeManifest,
-      bridge: bridge,
-      onOpenWorkers: actions.onToggleWorkers,
-      onOpenStudioDefaults: navigation.onOpenStudioDefaults,
-      onOpenProviders: navigation.onOpenProviders,
-      onOpenHfModels: navigation.onOpenHfModels,
-      pickDirectory: pickDirectory,
-      pickFile: pickFile,
-      chrome: chrome,
-      onOpenFile: actions.onOpenFile,
-      activeContextLabel: activeContextLabel,
-      pendingContextPrompt: chatContext.pendingPrompt,
-      pendingContextRoleId: chatContext.pendingRoleId,
-      onClearPendingContextPrompt: chatContext.onClearPendingPrompt,
-      onDismissContext: chatContext.onDismissContext,
-      draftStore: draftStore,
-    );
 
     final header = WorkbenchHeader(
       height: 40,
@@ -718,7 +634,7 @@ class StudioStage extends StatelessWidget {
               child: Text(
                 isChat
                     ? current.name
-                    : '${current.name} · ${activeCategory.label}',
+                    : '${current.name} · ${(activeCategory.id == 'files' || activeCategory.id == 'asset_preview') && controller.activeFilePath != null ? controller.activeFilePath!.split('/').last : activeCategory.label}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -734,23 +650,69 @@ class StudioStage extends StatelessWidget {
         ),
       ),
       trailing: [
-        if (!isChat && splitDesk.enabled && actions.onToggleChatSide != null)
-          HeaderIconButton(
-            key: const Key('studio-chat-side-toggle'),
-            tooltip: splitDesk.chatOnLeft
-                ? 'Dock chat on right'
-                : 'Dock chat on left',
-            icon: Icons.swap_horiz,
-            onPressed: actions.onToggleChatSide,
+        TapSurface(
+          key: const Key('studio-workspace-lock-toggle'),
+          borderRadius: AppRadii.radiusSm,
+          color: controller.isWorkspaceLocked
+              ? Colors.transparent
+              : colors.tintFill(colors.warning),
+          tooltip: controller.isWorkspaceLocked
+              ? 'Workspace is locked (read-only). Click to unlock editing.'
+              : 'Workspace is unlocked for editing. Click to lock (read-only).',
+          onTap:
+              actions.onToggleWorkspaceLock ??
+              () => controller.setWorkspaceEditMode(
+                controller.isWorkspaceLocked
+                    ? StudioWorkspaceEditMode.editing
+                    : StudioWorkspaceEditMode.readOnly,
+              ),
+          child: Container(
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              borderRadius: AppRadii.radiusSm,
+              border: Border.all(
+                color: controller.isWorkspaceLocked
+                    ? colors.hairline
+                    : colors.warning.withValues(alpha: 0.45),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  controller.isWorkspaceLocked
+                      ? Icons.lock_outline
+                      : Icons.lock_open_outlined,
+                  size: 13.5,
+                  color: controller.isWorkspaceLocked
+                      ? colors.mutedForeground
+                      : colors.warningText,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  controller.isWorkspaceLocked ? 'Read-only' : 'Editing',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: controller.isWorkspaceLocked
+                        ? colors.mutedForeground
+                        : colors.warningText,
+                  ),
+                ),
+              ],
+            ),
           ),
-        if (!isChat && actions.onToggleSplitDesk != null)
+        ),
+        const SizedBox(width: 4),
+        if (!isChat && actions.onToggleChatSidebar != null)
           HeaderIconButton(
             key: const Key('studio-split-desk-toggle'),
-            tooltip: splitDesk.enabled ? 'Hide chat' : 'Open chat',
-            icon: splitDesk.enabled
+            tooltip: chatSidebarOpen ? 'Hide chat' : 'Open chat',
+            icon: chatSidebarOpen
                 ? Icons.chat_bubble
                 : Icons.chat_bubble_outline,
-            onPressed: actions.onToggleSplitDesk,
+            onPressed: actions.onToggleChatSidebar,
           ),
       ],
     );
@@ -761,46 +723,26 @@ class StudioStage extends StatelessWidget {
         children: [
           header,
           if (topBanner != null) topBanner!,
-          Expanded(child: chatPane),
+          Expanded(child: chatPane ?? const SizedBox.shrink()),
         ],
       );
     }
 
-    final stageViewport = Padding(
-      padding: const EdgeInsets.all(16),
-      child: _buildViewport(context, current, activeCategory),
-    );
+    final isFlushFileStage =
+        activeCategory.id == 'files' || activeCategory.id == 'asset_preview';
+    final stageViewport = isFlushFileStage
+        ? _buildViewport(context, current, activeCategory)
+        : Padding(
+            padding: const EdgeInsets.all(16),
+            child: _buildViewport(context, current, activeCategory),
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         header,
         if (topBanner != null) topBanner!,
-        Expanded(
-          child: !splitDesk.enabled
-              ? stageViewport
-              : SplitDesk(
-                  splitKey: const Key('studio-split-desk'),
-                  singlePaneKey: const Key('studio-single-pane-stage'),
-                  secondaryResizableKey: const Key(
-                    'studio-split-chat-resizable',
-                  ),
-                  secondaryResizeHandleKey: const Key(
-                    'studio-split-chat-resize-handle',
-                  ),
-                  primaryLabel: 'Stage',
-                  secondaryLabel: 'Chat',
-                  secondaryWidth: splitDesk.chatWidth,
-                  onSecondaryWidthChanged:
-                      actions.onSplitChatWidthChanged ?? (_) {},
-                  narrowShowSecondary: splitDesk.narrowShowChat,
-                  onNarrowShowSecondaryChanged:
-                      actions.onSetNarrowShowChat ?? (_) {},
-                  secondaryOnLeft: splitDesk.chatOnLeft,
-                  primary: stageViewport,
-                  secondary: chatPane,
-                ),
-        ),
+        Expanded(child: stageViewport),
       ],
     );
   }

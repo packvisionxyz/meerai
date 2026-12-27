@@ -16,9 +16,7 @@ import '../../ui/widgets/composer_model_indicator.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/markdown_view.dart';
 import '../../ui/widgets/starter_prompts.dart';
-import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
-import 'hub_agent_inspector.dart';
 import 'hub_controller.dart';
 import 'hub_drawer_panel.dart';
 import 'hub_inline_cards.dart';
@@ -26,7 +24,7 @@ import 'hub_workspace_settings_dialog.dart';
 
 class HubCanvasActions {
   const HubCanvasActions({
-    required this.onOpenInspectorTab,
+    required this.onToggleDrawer,
     required this.onOpenWorkspaceSettings,
     required this.onOpenCreateWorkspace,
     required this.onOpenAddFolder,
@@ -44,7 +42,7 @@ class HubCanvasActions {
     this.onRemoveQueued,
   });
 
-  final ValueChanged<HubInspectorTab> onOpenInspectorTab;
+  final VoidCallback onToggleDrawer;
   final ValueChanged<HubWorkspaceSection> onOpenWorkspaceSettings;
   final VoidCallback onOpenCreateWorkspace;
   final VoidCallback onOpenAddFolder;
@@ -96,66 +94,6 @@ class HubChatCanvas extends StatelessWidget {
     final roleLabel = activeAgent.isOrchestrator
         ? 'Assistant'
         : friendlyWorkerRole(activeAgent.workerType);
-    final sessionCount = hub.threadsForAgent(activeAgent.id).length;
-    final memScope =
-        (!activeAgent.isOrchestrator &&
-            (activeAgent.workerType?.trim().isNotEmpty == true))
-        ? 'worker_type:${activeAgent.workerType!.trim()}'
-        : 'workspace';
-    final memCount = hub.memoriesForScope(memScope).length;
-
-    Widget chip({
-      required Key key,
-      required IconData icon,
-      required String label,
-      required HubInspectorTab tab,
-    }) {
-      final targetKind = switch (tab) {
-        HubInspectorTab.sessions => HubDrawerTab.sessions,
-        HubInspectorTab.behaviors => HubDrawerTab.behaviors,
-        HubInspectorTab.memory => HubDrawerTab.memory,
-      };
-      final selected = drawerOpen && activeDrawerKind == targetKind;
-      return KeyedSubtree(
-        key: key,
-        child: TapSurface(
-          borderRadius: AppRadii.radiusMd,
-          selected: selected,
-          selectedColor: colors.sidebarAccent,
-          onTap: () => actions.onOpenInspectorTab(tab),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              borderRadius: AppRadii.radiusMd,
-              border: Border.all(
-                color: selected ? colors.primary : colors.hairline,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  icon,
-                  size: 13.5,
-                  color: selected ? colors.foreground : colors.mutedForeground,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: selected
-                        ? colors.foreground
-                        : colors.mutedForeground,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
 
     return WorkbenchHeader(
       height: 40,
@@ -164,7 +102,7 @@ class HubChatCanvas extends StatelessWidget {
         activeAgent.isOrchestrator
             ? Icons.auto_awesome_outlined
             : Icons.smart_toy_outlined,
-        size: 15,
+        size: 16,
         color: colors.mutedForeground,
       ),
       center: Row(
@@ -177,7 +115,7 @@ class HubChatCanvas extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 14.0,
                 fontWeight: FontWeight.w600,
                 color: colors.foregroundStrong,
               ),
@@ -200,37 +138,12 @@ class HubChatCanvas extends StatelessWidget {
         ],
       ),
       trailing: [
-        Flexible(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                chip(
-                  key: const Key('hub-inspector-tab-sessions'),
-                  icon: Icons.chat_bubble_outline,
-                  label: sessionCount > 0
-                      ? 'Sessions ($sessionCount)'
-                      : 'Sessions',
-                  tab: HubInspectorTab.sessions,
-                ),
-                const SizedBox(width: 6),
-                chip(
-                  key: const Key('hub-inspector-tab-behaviors'),
-                  icon: Icons.tune_outlined,
-                  label: 'Behaviors',
-                  tab: HubInspectorTab.behaviors,
-                ),
-                const SizedBox(width: 6),
-                chip(
-                  key: const Key('hub-inspector-tab-memory'),
-                  icon: Icons.psychology_outlined,
-                  label: memCount > 0 ? 'Memory ($memCount)' : 'Memory',
-                  tab: HubInspectorTab.memory,
-                ),
-              ],
-            ),
-          ),
+        HeaderIconButton(
+          key: const Key('hub-header-inspector-btn'),
+          tooltip: drawerOpen ? 'Hide right sidebar' : 'Open right sidebar',
+          icon: Icons.view_sidebar_outlined,
+          iconColor: drawerOpen ? colors.foreground : null,
+          onPressed: actions.onToggleDrawer,
         ),
       ],
     );
@@ -257,7 +170,7 @@ class HubChatCanvas extends StatelessWidget {
                       ? 'Helpers working ($activeCount)'
                       : 'Recent helpers (${workers.length})',
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.mutedForeground,
                   ),

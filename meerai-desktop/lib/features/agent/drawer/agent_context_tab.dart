@@ -136,7 +136,7 @@ class _ContextTabState extends State<AgentContextTab> {
                 Text(
                   '${_formatTokens(ctxEst)} of ${_formatTokens(ctxWindow)} tokens',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: colors.mutedForeground,
                     fontFeatures: AppTypography.tabularFeatures,
                   ),
@@ -145,7 +145,7 @@ class _ContextTabState extends State<AgentContextTab> {
                 Text(
                   'Send a message to inspect token usage for this session.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -203,7 +203,7 @@ class _ContextTabState extends State<AgentContextTab> {
                   Text(
                     'Raw diagnostics (${rawRows.length})',
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w500,
                       color: colors.mutedForeground,
                     ),

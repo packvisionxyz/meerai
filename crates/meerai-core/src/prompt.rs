@@ -312,6 +312,18 @@ pub const READ_ONLY_DRIFT_NOTICE: &str = "Many consecutive steps only read. Stop
                                           the change, run the check, or end the turn with what you \
                                           have.";
 
+pub const REDUNDANT_READ_DRIFT_NOTICE: &str = "Recent read-only steps repeated targets already \
+                                                inspected. Stop re-reading: make the change, run \
+                                                a check, or end the turn.";
+
+pub const OSCILLATING_BATCH_NOTICE: &str = "You are alternating between the same tool calls \
+                                            without progress. Change the approach or end the \
+                                            turn.";
+
+pub const STREAM_REPETITION_NOTICE: &str = "Your previous response entered a repetition loop and \
+                                            was discarded. Do not repeat yourself: call the next \
+                                            tool or give one concise answer.";
+
 pub const REPEATED_BATCH_NOTICE: &str = "You already called these tools with identical arguments. \
                                          Read the results, change the arguments, or end the turn.";
 

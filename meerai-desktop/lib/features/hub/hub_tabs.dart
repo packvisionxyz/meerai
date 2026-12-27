@@ -188,7 +188,7 @@ class HubTeamTab extends StatelessWidget {
                           Text(
                             friendlyWorkerRole(w.workerType),
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -377,7 +377,7 @@ class HubTeamTab extends StatelessWidget {
                     Text(
                       '${wt.activeWorkers} active · ${wt.memoryCount} notes',
                       style: AppTypography.monoStyle(
-                        12,
+                        13.0,
                         color: colors.mutedForeground,
                       ),
                     ),

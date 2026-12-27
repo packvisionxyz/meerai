@@ -272,7 +272,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
             textAlign: TextAlign.center,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
-              11.0,
+              12.0,
               color: colors.mutedForeground,
             ),
           ),
@@ -330,7 +330,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppTypography.monoStyle(
-                11.5,
+                12.5,
                 color: colors.foreground,
               ),
             ),
@@ -496,7 +496,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                           applyHeightToLastDescent: false,
                         ),
                         style: AppTypography.monoStyle(
-                          12.0,
+                          13.0,
                           color: accent,
                           height: 1.15,
                           fontWeight: FontWeight.w600,
@@ -686,7 +686,7 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
                     Text(
                       widget.isStreaming ? 'Thinking\u2026' : 'Thought',
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: widget.isStreaming
                             ? colors.infoText
@@ -719,7 +719,7 @@ class _ReasoningBlockState extends State<ReasoningBlock> {
                 child: Text(
                   widget.reasoning,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     height: 1.52,
                     color: colors.mutedForeground,
                     fontStyle: FontStyle.italic,
@@ -952,7 +952,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                         widget.name,
                         overflow: TextOverflow.ellipsis,
                         style: AppTypography.monoStyle(
-                          13,
+                          13.5,
                           color: colors.foreground,
                           fontWeight: FontWeight.w600,
                         ),
@@ -966,7 +966,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: AppTypography.monoStyle(
-                            12,
+                            13.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1000,7 +1000,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                           Text(
                             'INPUT',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w600,
                               letterSpacing: 0.6,
                               color: colors.mutedForeground,
@@ -1022,7 +1022,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                         child: Text(
                           shownArgs,
                           style: AppTypography.monoStyle(
-                            12.5,
+                            13.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1080,7 +1080,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                                         widget.editDiff[i].text,
                                         softWrap: false,
                                         style: AppTypography.monoStyle(
-                                          12.5,
+                                          13.5,
                                           color:
                                               switch (widget.editDiff[i].kind) {
                                                 'added' => colors.successText,
@@ -1122,7 +1122,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                           Text(
                             'OUTPUT',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w600,
                               letterSpacing: 0.6,
                               color: colors.mutedForeground,
@@ -1154,7 +1154,7 @@ class _ToolCallCardState extends State<ToolCallCard> {
                             shownOutput,
                             softWrap: false,
                             style: AppTypography.monoStyle(
-                              12.5,
+                              13.5,
                               color: colors.foreground,
                             ),
                           ),
@@ -1219,7 +1219,7 @@ class SystemNoticeCard extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13.0,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -1344,7 +1344,7 @@ class StreamingTurn extends StatelessWidget {
                       Text(
                         toolLabel,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
@@ -1374,7 +1374,7 @@ class StreamingTurn extends StatelessWidget {
                       Text(
                         'Thinking…',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.mutedForeground,
                         ),
@@ -1482,7 +1482,7 @@ class QuestionCard extends StatelessWidget {
                 Text(
                   questions.length > 1 ? 'Questions' : 'Question',
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: colors.foreground,
                   ),
@@ -1562,7 +1562,7 @@ class QuestionCard extends StatelessWidget {
                                       child: Text(
                                         opt,
                                         style: TextStyle(
-                                          fontSize: 12.5,
+                                          fontSize: 13.5,
                                           fontWeight: answerTexts.contains(opt)
                                               ? FontWeight.w600
                                               : FontWeight.w400,
@@ -1593,7 +1593,7 @@ class QuestionCard extends StatelessWidget {
                   Text(
                     'Awaiting response.',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -1607,7 +1607,7 @@ class QuestionCard extends StatelessWidget {
                       Text(
                         'Answer: ',
                         style: TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                           color: colors.mutedForeground,
                         ),
@@ -1616,7 +1616,7 @@ class QuestionCard extends StatelessWidget {
                         child: Text(
                           answerTexts.join(' · '),
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.foreground,
                           ),
                         ),
@@ -1779,7 +1779,7 @@ class _SubagentCardState extends State<SubagentCard> {
                         title,
                         overflow: TextOverflow.ellipsis,
                         style: AppTypography.monoStyle(
-                          13,
+                          13.5,
                           color: colors.foreground,
                           fontWeight: FontWeight.w600,
                         ),
@@ -1793,7 +1793,7 @@ class _SubagentCardState extends State<SubagentCard> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1805,7 +1805,7 @@ class _SubagentCardState extends State<SubagentCard> {
                       Text(
                         widget.model!,
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -1815,7 +1815,7 @@ class _SubagentCardState extends State<SubagentCard> {
                       Text(
                         stepsLabel,
                         style: AppTypography.monoStyle(
-                          11.5,
+                          12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -1856,7 +1856,7 @@ class _SubagentCardState extends State<SubagentCard> {
                         Text(
                           widget.activeTool!,
                           style: AppTypography.monoStyle(
-                            11.5,
+                            12.5,
                             color: colors.infoText,
                           ),
                         ),
@@ -1878,7 +1878,7 @@ class _SubagentCardState extends State<SubagentCard> {
                                 ? 'session ${childId.substring(0, 12)}'
                                 : 'session $childId',
                             style: AppTypography.monoStyle(
-                              11.5,
+                              12.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -1923,7 +1923,7 @@ class _SubagentCardState extends State<SubagentCard> {
                     Text(
                       shownReport,
                       style: TextStyle(
-                        fontSize: 13,
+                        fontSize: 13.5,
                         height: 1.48,
                         color: colors.foreground,
                       ),
@@ -1955,7 +1955,7 @@ class _SubagentCardState extends State<SubagentCard> {
                     Text(
                       shownArgs,
                       style: AppTypography.monoStyle(
-                        12,
+                        13.0,
                         color: colors.mutedForeground,
                       ),
                     ),
@@ -2002,7 +2002,7 @@ class _SubagentCardState extends State<SubagentCard> {
                         child: Text(
                           shownOutput,
                           style: AppTypography.monoStyle(
-                            12.5,
+                            13.5,
                             color: colors.foreground,
                           ),
                         ),

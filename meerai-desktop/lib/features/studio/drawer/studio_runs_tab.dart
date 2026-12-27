@@ -427,8 +427,8 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
       child: Text(
         text,
         style: mono
-            ? AppTypography.monoStyle(11, color: colors.foreground, height: 1.2)
-            : TextStyle(fontSize: 11, color: colors.foreground, height: 1.2),
+            ? AppTypography.monoStyle(12.0, color: colors.foreground, height: 1.2)
+            : TextStyle(fontSize: 12.0, color: colors.foreground, height: 1.2),
       ),
     );
   }
@@ -462,7 +462,7 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
               child: SelectableText(
                 err,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13.0,
                   height: 1.4,
                   color: colors.destructive,
                 ),
@@ -474,7 +474,7 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
             MarkdownView(
               source: out,
               textStyle: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13.5,
                 height: 1.5,
                 color: colors.foreground,
               ),
@@ -518,12 +518,12 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
               content.isEmpty ? 'No prompt text recorded.' : content,
               style: _showRawPrompt
                   ? AppTypography.monoStyle(
-                      11.5,
+                      12.5,
                       color: colors.foreground,
                       height: 1.45,
                     )
                   : TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13.5,
                       height: 1.5,
                       color: colors.foreground,
                     ),
@@ -566,7 +566,7 @@ class _StudioRunDetailDialogState extends State<StudioRunDetailDialog> {
         return SelectableText.rich(
           TextSpan(
             style: AppTypography.monoStyle(
-              11,
+              12.0,
               color: colors.foreground,
               height: 1.4,
             ),
@@ -844,7 +844,7 @@ class StudioRunCard extends StatelessWidget {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w600,
                             height: 1.3,
                             color: colors.foregroundStrong,
@@ -903,7 +903,7 @@ class StudioRunCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 11.5,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w500,
                                 color: colors.foreground,
                               ),
@@ -912,7 +912,7 @@ class StudioRunCard extends StatelessWidget {
                         Text(
                           metaParts.join(' · '),
                           style: TextStyle(
-                            fontSize: 11,
+                            fontSize: 12.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -928,7 +928,7 @@ class StudioRunCard extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: p.isErrorPreview
                               ? colors.destructive
                               : colors.mutedForeground,
@@ -957,7 +957,7 @@ class StudioRunCard extends StatelessWidget {
                       child: SelectableText(
                         job.errorMessage!.trim(),
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           height: 1.4,
                           color: colors.destructive,
                         ),
@@ -979,7 +979,7 @@ class StudioRunCard extends StatelessWidget {
                         child: SelectableText(
                           p.cleanedPrompt,
                           style: TextStyle(
-                            fontSize: 11.5,
+                            fontSize: 12.5,
                             height: 1.4,
                             color: colors.mutedForeground,
                           ),
@@ -1013,7 +1013,7 @@ class StudioRunCard extends StatelessWidget {
                           ),
                           child: const Text(
                             'Open',
-                            style: TextStyle(fontSize: 11),
+                            style: TextStyle(fontSize: 12.0),
                           ),
                         ),
                       ],
@@ -1033,7 +1033,7 @@ class StudioRunCard extends StatelessWidget {
                           child: MarkdownView(
                             source: p.assistantOutput!,
                             textStyle: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               height: 1.45,
                               color: colors.foreground,
                             ),
@@ -1070,7 +1070,7 @@ class StudioRunCard extends StatelessWidget {
                                   child: SelectableText(
                                     '[${entry.level.toUpperCase()}] ${entry.source}: ${entry.message}',
                                     style: AppTypography.monoStyle(
-                                      11.5,
+                                      12.5,
                                       color: entry.level.toLowerCase() == 'error'
                                           ? colors.destructive
                                           : colors.foreground,
@@ -1459,7 +1459,7 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12,
+                    fontSize: 13.0,
                     fontWeight: FontWeight.w500,
                     color: colors.mutedForeground,
                   ),
@@ -1485,7 +1485,7 @@ class _StudioRunsDrawerTabState extends State<StudioRunsDrawerTab> {
             const SizedBox(height: 6),
             Text(
               _error!,
-              style: TextStyle(fontSize: 11.5, color: colors.destructive),
+              style: TextStyle(fontSize: 12.5, color: colors.destructive),
             ),
           ],
           if (_jobs.isNotEmpty) ...[

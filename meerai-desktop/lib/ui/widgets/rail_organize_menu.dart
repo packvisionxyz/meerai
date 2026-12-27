@@ -289,7 +289,7 @@ class _RailOrganizeMenuContentState
             Text(
               label,
               style: TextStyle(
-                fontSize: 13.0,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w400,
                 color: colors.foreground,
               ),
@@ -303,7 +303,7 @@ class _RailOrganizeMenuContentState
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 13.5,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -343,7 +343,7 @@ class _RailOrganizeMenuContentState
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                   color: selected
                       ? colors.foreground
@@ -383,7 +383,7 @@ class _RailOrganizeMenuContentState
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.0,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w400,
                   color: colors.foreground,
                 ),
@@ -528,7 +528,7 @@ class _RailOrganizeMenuContentState
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 13.0,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w400,
                       color: colors.foreground,
                     ),
@@ -816,7 +816,7 @@ class _ManageDirectoriesDialogState
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 13.0,
+                                              fontSize: 13.5,
                                               fontWeight: FontWeight.w600,
                                               color: item.isHidden
                                                   ? colors.mutedForeground
@@ -852,7 +852,7 @@ class _ManageDirectoriesDialogState
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: AppTypography.monoStyle(
-                                                11,
+                                                12.0,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),
@@ -874,7 +874,7 @@ class _ManageDirectoriesDialogState
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: AppTypography.monoStyle(
-                                        11,
+                                        12.0,
                                         color: colors.mutedForeground,
                                       ),
                                     ),
@@ -882,7 +882,7 @@ class _ManageDirectoriesDialogState
                                     Text(
                                       countLabel,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: 12.5,
                                         color: colors.secondaryForeground,
                                       ),
                                     ),

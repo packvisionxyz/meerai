@@ -5,14 +5,29 @@
 #include <shlobj.h>
 #include <wininet.h>
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 
 namespace {
+
+constexpr UINT kMeeraiNotificationIconId = 0x4D45;
+constexpr UINT kMeeraiNotificationCallbackMsg = WM_APP + 0x4D;
+
+void CopyWideTruncated(wchar_t* dest, size_t dest_count,
+                       const std::wstring& src) {
+  if (dest == nullptr || dest_count == 0) return;
+  const size_t copy_len = (std::min)(src.size(), dest_count - 1);
+  if (copy_len > 0) {
+    memcpy(dest, src.data(), copy_len * sizeof(wchar_t));
+  }
+  dest[copy_len] = L'\0';
+}
 
 std::string WideToUtf8(const std::wstring& wide) {
   if (wide.empty()) return {};
@@ -582,6 +597,40 @@ bool FlutterWindow::OnCreate() {
         HandleFileOpsCall(ops_hwnd, call, std::move(result));
       });
 
+  notifications_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "meerai/notifications",
+          &flutter::StandardMethodCodec::GetInstance());
+  notifications_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() != "show") {
+          result->NotImplemented();
+          return;
+        }
+        std::string id;
+        std::string title;
+        std::string body;
+        if (const auto* args =
+                std::get_if<flutter::EncodableMap>(call.arguments())) {
+          auto read_str = [&](const char* key) -> std::string {
+            auto it = args->find(flutter::EncodableValue(key));
+            if (it == args->end()) return {};
+            if (const auto* s = std::get_if<std::string>(&it->second)) {
+              return *s;
+            }
+            return {};
+          };
+          id = read_str("id");
+          title = read_str("title");
+          body = read_str("body");
+        }
+        const bool ok =
+            !title.empty() && ShowNativeNotification(id, title, body);
+        result->Success(flutter::EncodableValue(ok));
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -601,6 +650,8 @@ void FlutterWindow::OnDestroy() {
     drop_target_->Release();
     drop_target_ = nullptr;
   }
+  ClearNotificationIcon();
+  notifications_channel_ = nullptr;
   file_ops_channel_ = nullptr;
   file_drop_channel_ = nullptr;
   if (flutter_controller_) {
@@ -627,7 +678,79 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;
+    case kMeeraiNotificationCallbackMsg: {
+      const UINT event = static_cast<UINT>(lparam);
+      const UINT low_event = LOWORD(lparam);
+      if (event == NIN_BALLOONUSERCLICK || low_event == NIN_BALLOONUSERCLICK) {
+        if (::IsIconic(hwnd)) {
+          ::ShowWindow(hwnd, SW_RESTORE);
+        } else {
+          ::ShowWindow(hwnd, SW_SHOW);
+        }
+        ::SetForegroundWindow(hwnd);
+        const std::string clicked_id = last_notification_id_;
+        ClearNotificationIcon();
+        if (notifications_channel_) {
+          notifications_channel_->InvokeMethod(
+              "notificationClicked",
+              std::make_unique<flutter::EncodableValue>(clicked_id));
+        }
+        return 0;
+      }
+      if (event == NIN_BALLOONTIMEOUT || low_event == NIN_BALLOONTIMEOUT ||
+          event == NIN_BALLOONHIDE || low_event == NIN_BALLOONHIDE) {
+        ClearNotificationIcon();
+        return 0;
+      }
+      break;
+    }
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
+}
+
+bool FlutterWindow::ShowNativeNotification(const std::string& id,
+                                           const std::string& title,
+                                           const std::string& body) {
+  HWND hwnd = GetHandle();
+  if (!hwnd) return false;
+  NOTIFYICONDATAW nid = {};
+  nid.cbSize = sizeof(nid);
+  nid.hWnd = hwnd;
+  nid.uID = kMeeraiNotificationIconId;
+  nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_INFO;
+  nid.uCallbackMessage = kMeeraiNotificationCallbackMsg;
+  nid.hIcon = ::LoadIconW(::GetModuleHandleW(nullptr),
+                          MAKEINTRESOURCEW(IDI_APP_ICON));
+  nid.hBalloonIcon = nid.hIcon;
+  nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+  CopyWideTruncated(nid.szTip, sizeof(nid.szTip) / sizeof(nid.szTip[0]),
+                    L"Meerai");
+  CopyWideTruncated(nid.szInfoTitle,
+                    sizeof(nid.szInfoTitle) / sizeof(nid.szInfoTitle[0]),
+                    Utf8ToWide(title));
+  CopyWideTruncated(nid.szInfo, sizeof(nid.szInfo) / sizeof(nid.szInfo[0]),
+                    Utf8ToWide(body));
+  const DWORD action = notification_icon_added_ ? NIM_MODIFY : NIM_ADD;
+  const BOOL ok = ::Shell_NotifyIconW(action, &nid);
+  if (ok) {
+    notification_icon_added_ = true;
+    last_notification_id_ = id;
+    return true;
+  }
+  return false;
+}
+
+void FlutterWindow::ClearNotificationIcon() {
+  if (!notification_icon_added_) return;
+  HWND hwnd = GetHandle();
+  if (hwnd) {
+    NOTIFYICONDATAW nid = {};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = kMeeraiNotificationIconId;
+    ::Shell_NotifyIconW(NIM_DELETE, &nid);
+  }
+  notification_icon_added_ = false;
+  last_notification_id_.clear();
 }

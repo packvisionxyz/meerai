@@ -24,7 +24,6 @@ import '../../ui/widgets/file_drop_zone.dart';
 import '../../ui/widgets/shared_slash_commands.dart';
 import '../../ui/widgets/starter_prompts.dart';
 import '../../ui/widgets/workbench_scaffold.dart';
-import 'hub_agent_inspector.dart';
 import 'hub_chat_canvas.dart';
 import 'hub_controller.dart';
 import 'hub_dialogs.dart';
@@ -341,12 +340,6 @@ class _HubModeViewState extends State<HubModeView> {
   void _onChromeChanged() {
     final chrome = widget.chrome;
     if (chrome == null) return;
-    if (chrome.hubRightRailOpen && _drawerCtrl.tabs.isEmpty) {
-      _drawerCtrl.openKind(
-        HubDrawerTab.review,
-        titleBuilder: _titleForHubTab,
-      );
-    }
     if (mounted) setState(() {});
   }
 
@@ -463,17 +456,9 @@ class _HubModeViewState extends State<HubModeView> {
     _openHubTab(HubDrawerTab.review);
   }
 
-  void _openInspectorTab(HubInspectorTab tab) {
-    final kind = switch (tab) {
-      HubInspectorTab.sessions => HubDrawerTab.sessions,
-      HubInspectorTab.behaviors => HubDrawerTab.behaviors,
-      HubInspectorTab.memory => HubDrawerTab.memory,
-    };
-    if (_isDrawerOpen && _drawerCtrl.activeTab?.kind == kind) {
-      _closeDrawer();
-      return;
-    }
-    _openHubTab(kind);
+  void _toggleDrawer() {
+    _setDrawerOpen(!_isDrawerOpen);
+    if (mounted) setState(() {});
   }
 
   List<ChatSkillItem> _skillItems() => _hub.workspaceSkills
@@ -961,7 +946,7 @@ class _HubModeViewState extends State<HubModeView> {
           drawerOpen: rightOpen,
           activeDrawerKind: _drawerCtrl.activeTab?.kind,
           actions: HubCanvasActions(
-            onOpenInspectorTab: _openInspectorTab,
+            onToggleDrawer: _toggleDrawer,
             onOpenWorkspaceSettings: (section) =>
                 _openWorkspaceSettings(initialSection: section),
             onOpenCreateWorkspace: () => unawaited(_openCreateWorkspace()),

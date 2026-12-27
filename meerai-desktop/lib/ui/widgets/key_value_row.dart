@@ -39,7 +39,7 @@ class KeyValueRow extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 color: colors.mutedForeground,
               ),
             ),
@@ -48,9 +48,9 @@ class KeyValueRow extends StatelessWidget {
             child: SelectableText(
               value,
               style: monospace
-                  ? AppTypography.monoStyle(12.5, color: colors.foreground)
+                  ? AppTypography.monoStyle(13.5, color: colors.foreground)
                   : TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       color: colors.foreground,
                       fontFeatures: AppTypography.tabularFeatures,
                     ),

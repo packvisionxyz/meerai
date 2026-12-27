@@ -5,9 +5,10 @@ use meerai_common::settings::{ContextSettings, EffortLevel};
 use meerai_core::{EffectClass, FileDiff};
 use meerai_policy::{ApprovalMode, DirPermissionRule, PermissionRule, ToolPermissionRule};
 pub use meerai_session::{
-    AbortCause, ApprovalDecision, ApprovalKind, ApprovalPreview, CallId, CompactionTrigger,
-    ContentBlock, ContextBreakdown, ErrorCode, GrantScope, ItemId, QuestionAnswer, QuestionOption,
-    QuestionPrompt, RequestId, RewindScope, StepFinish, TurnEndReason, TurnId, TurnTrigger, Usage,
+    AbortCause, ApprovalDecision, ApprovalKind, ApprovalPreview, BreakerAction, BreakerKind,
+    CallId, CompactionTrigger, ContentBlock, ContextBreakdown, ErrorCode, GrantScope, ItemId,
+    QuestionAnswer, QuestionOption, QuestionPrompt, RequestId, RewindScope, StepFinish,
+    TurnEndReason, TurnId, TurnTrigger, Usage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -274,6 +275,12 @@ pub enum AgentEvent {
     },
     TitleUpdated {
         title: String,
+    },
+    CircuitBreaker {
+        kind: BreakerKind,
+        action: BreakerAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
 }
 

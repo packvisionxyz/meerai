@@ -323,7 +323,7 @@ class _DrawerTabChipState extends State<DrawerTabChip> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 13.0,
                                   fontWeight: selected
                                       ? FontWeight.w500
                                       : FontWeight.w400,
@@ -557,7 +557,7 @@ class _DrawerLauncherState extends State<DrawerLauncher> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
-                                      fontSize: 12.5,
+                                      fontSize: 13.5,
                                       color: colors.foreground,
                                     ),
                                   ),
@@ -568,7 +568,7 @@ class _DrawerLauncherState extends State<DrawerLauncher> {
                                   Text(
                                     item.trailing!,
                                     style: AppTypography.monoStyle(
-                                      11,
+                                      12.0,
                                       color:
                                           item.trailingColor ??
                                           colors.mutedForeground,
@@ -633,7 +633,7 @@ class DrawerLauncherTile extends StatelessWidget {
                       Text(
                         title,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           fontWeight: FontWeight.w500,
                           color: colors.foreground,
                         ),
@@ -643,7 +643,7 @@ class DrawerLauncherTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -664,7 +664,7 @@ class DrawerLauncherTile extends StatelessWidget {
                     child: Text(
                       badge!,
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: colors.mutedForeground,
                         height: 1.1,
                       ),

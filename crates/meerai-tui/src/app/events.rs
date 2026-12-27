@@ -680,6 +680,22 @@ impl SessionTab {
                     text: format!("auto mode allowed a {label} effect without asking: {tool}"),
                 });
             }
+            AgentEvent::CircuitBreaker {
+                kind,
+                action,
+                detail,
+            } => {
+                if action != meerai_agents::BreakerAction::DiagnosticInjected {
+                    return;
+                }
+                let text = match detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(detail) => {
+                        format!("circuit breaker warning ({}): {detail}", kind.label())
+                    }
+                    None => format!("circuit breaker warning ({})", kind.label()),
+                };
+                self.transcript.push(TranscriptEntry::System { text });
+            }
             AgentEvent::UsageUpdated {
                 usage,
                 cumulative,

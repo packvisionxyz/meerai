@@ -350,7 +350,7 @@ class OptionCard extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13.0,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w600,
                 color: colors.foreground,
               ),
@@ -362,7 +362,7 @@ class OptionCard extends StatelessWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 13.0,
                   height: 1.35,
                   color: colors.mutedForeground,
                 ),
@@ -393,7 +393,7 @@ class KeycapBadge extends StatelessWidget {
       child: Text(
         keys,
         style: AppTypography.monoStyle(
-          11.5,
+          12.5,
           color: colors.foreground,
           height: 1.2,
         ),

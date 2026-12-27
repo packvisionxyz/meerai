@@ -1608,8 +1608,21 @@ pub struct StudioFileReadResponse {
     pub project_id: String,
     pub rel_path: String,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     pub truncated: bool,
     pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioFileWriteRequest {
+    pub rel_path: String,
+    pub content: String,
+    #[serde(default)]
+    pub base_sha256: Option<String>,
+    #[serde(default)]
+    pub create_if_missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

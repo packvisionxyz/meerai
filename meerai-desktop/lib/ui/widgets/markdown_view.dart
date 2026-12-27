@@ -35,20 +35,6 @@ final RegExp _exactFileRefPattern = RegExp(
 final RegExp _urlLineFragmentPattern = RegExp(r'^L?(\d+)(?:-L?\d+)?$');
 final RegExp _urlLineSuffixPattern = RegExp(r':(\d+)(?:-\d+)?$');
 
-final RegExp _symbolTypePattern = RegExp(
-  r'^(?:[A-Z][a-zA-Z0-9]*)+(?:\s*<[^>]+>)?$',
-);
-
-final RegExp _symbolFnPattern = RegExp(
-  r'^(?:[A-Za-z_][A-Za-z0-9_]*::)+[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?$'
-  r'|^(?:_?[a-z][a-zA-Z0-9]*_[a-zA-Z0-9_]+|_[a-zA-Z][a-zA-Z0-9_]*|[a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*)(?:\([^)]*\))?$'
-  r'|^[A-Za-z_][A-Za-z0-9_]*\([^)]*\)$',
-);
-
-final RegExp _symbolConstOrFlagPattern = RegExp(
-  r'^(?:[A-Z][A-Z0-9]*_[A-Z0-9_]+|--?[a-zA-Z][a-zA-Z0-9_\-]*)$',
-);
-
 ({String path, int? line, String? lineSuffix, bool isDirectory})?
 _parseExactFileRef(String raw) {
   final trimmed = raw.trim();
@@ -139,23 +125,6 @@ _parseExactFileRef(String raw) {
   } catch (_) {}
   if (rel.isEmpty || rel.contains('\x00')) return null;
   return (path: rel, line: line);
-}
-
-String? _classifyInlineSymbol(String raw) {
-  final trimmed = raw.trim();
-  if (trimmed.isEmpty || trimmed.contains('\n') || trimmed.length > 64) {
-    return null;
-  }
-  if (_symbolConstOrFlagPattern.hasMatch(trimmed)) {
-    return 'number';
-  }
-  if (_symbolFnPattern.hasMatch(trimmed)) {
-    return 'function';
-  }
-  if (_symbolTypePattern.hasMatch(trimmed)) {
-    return 'type';
-  }
-  return null;
 }
 
 class MarkdownView extends StatefulWidget {
@@ -279,20 +248,9 @@ class _MarkdownViewState extends State<MarkdownView> {
   ) {
     final colors = AppColors.of(context);
     final dark = colors.brightness == Brightness.dark;
-    final symbolKind = _classifyInlineSymbol(text);
-    final Color bg;
-    final Color fg;
-    final Color borderColor;
-    if (symbolKind != null) {
-      final accent = AppSyntaxColors.forKind(symbolKind, dark: dark);
-      bg = accent.withValues(alpha: dark ? 0.13 : 0.09);
-      fg = accent;
-      borderColor = accent.withValues(alpha: dark ? 0.24 : 0.20);
-    } else {
-      bg = colors.inlineCodeBackground;
-      fg = colors.foregroundStrong;
-      borderColor = colors.border;
-    }
+    final bg = colors.foreground.withValues(alpha: dark ? 0.08 : 0.055);
+    final fg = colors.foregroundStrong;
+    final borderColor = colors.hairline;
     if (text.contains('\n') || text.length > 36) {
       return TextSpan(
         text: text,
@@ -307,7 +265,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       baseline: TextBaseline.alphabetic,
       child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 1.5),
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: AppRadii.radiusSm,
@@ -320,7 +278,7 @@ class _MarkdownViewState extends State<MarkdownView> {
             codeSize,
             color: fg,
             height: 1.15,
-            fontWeight: symbolKind != null ? FontWeight.w500 : FontWeight.w400,
+            fontWeight: FontWeight.w400,
           ),
         ),
       ),
@@ -354,12 +312,10 @@ class _MarkdownViewState extends State<MarkdownView> {
     final displayBase = isDirectory ? '$baseName/' : baseName;
     final suffix = lineSuffix ?? (line != null ? ':$line' : '');
     final fullPath = '$path$suffix';
-    final accent = isDirectory
-        ? colors.infoText
-        : fileLanguageAccentColor(path, colors);
+    final dark = colors.brightness == Brightness.dark;
     final isInteractive = onTap != null;
-    final pillBg = colors.tintFill(accent);
-    final pillBorder = colors.tintBorder(accent);
+    final pillBg = colors.foreground.withValues(alpha: dark ? 0.08 : 0.055);
+    final pillBorder = colors.hairline;
     final radius = AppRadii.radiusSm;
 
     final pillContent = Padding(
@@ -374,7 +330,7 @@ class _MarkdownViewState extends State<MarkdownView> {
                   ? Icon(
                       Icons.folder_outlined,
                       size: codeSize.clamp(11.0, 12.5),
-                      color: accent,
+                      color: colors.mutedForeground,
                     )
                   : FileLanguageIcon(
                       path: path,
@@ -391,9 +347,9 @@ class _MarkdownViewState extends State<MarkdownView> {
                     text: displayBase,
                     style: AppTypography.monoStyle(
                       codeSize,
-                      color: accent,
+                      color: colors.foregroundStrong,
                       height: 1.15,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                   if (suffix.isNotEmpty)
@@ -401,7 +357,7 @@ class _MarkdownViewState extends State<MarkdownView> {
                       text: suffix,
                       style: AppTypography.monoStyle(
                         codeSize,
-                        color: accent.withValues(alpha: 0.78),
+                        color: colors.mutedForeground,
                         height: 1.15,
                         fontWeight: FontWeight.w400,
                       ),
@@ -425,7 +381,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         child: TapSurface(
           borderRadius: radius,
           color: pillBg,
-          hoverColor: accent.withValues(alpha: 0.16),
+          hoverColor: colors.hoverSurface,
           tooltip: isInteractive
               ? (isDirectory
                     ? '$fullPath — Open folder in side pane'
@@ -435,7 +391,7 @@ class _MarkdownViewState extends State<MarkdownView> {
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: radius,
-              border: Border.all(color: pillBorder, width: 0.8),
+              border: Border.all(color: pillBorder, width: 0.75),
             ),
             child: pillContent,
           ),
@@ -450,7 +406,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     TextStyle? baseStyle, {
     required bool isInlineCode,
   }) {
-    final codeSize = ((baseStyle?.fontSize ?? 13.5) - 1.5).clamp(11.0, 12.5);
+    final codeSize = ((baseStyle?.fontSize ?? 14.5) - 1.5).clamp(12.0, 14.0);
     final onFileLinkTap = widget.onFileLinkTap;
     if (text.isEmpty) {
       return isInlineCode
@@ -608,7 +564,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     final colors = AppColors.of(context);
     final baseStyle =
         widget.textStyle ?? AppTypography.proseStyle(colors.foreground);
-    final baseFontSize = baseStyle.fontSize ?? 13.5;
+    final baseFontSize = baseStyle.fontSize ?? 14.5;
     final bridgeAvailable =
         (widget.bridge ?? MeeraiRustBridge.instance).isNativeLoaded;
     final cacheKey = (
@@ -665,7 +621,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         baseStyleOverride ??
         widget.textStyle ??
         AppTypography.proseStyle(colors.foreground);
-    final baseSize = baseStyle.fontSize ?? 13.5;
+    final baseSize = baseStyle.fontSize ?? 14.5;
     final type = block['type']?.toString() ?? block['kind']?.toString() ?? '';
     final rawData = block['data'];
     final data = rawData is Map ? Map<String, dynamic>.from(rawData) : block;
@@ -746,7 +702,7 @@ class _MarkdownViewState extends State<MarkdownView> {
           lang: lang,
           code: code,
           tokens: tokens,
-          fontSize: baseSize - 1.0,
+          fontSize: (baseSize - 1.5).clamp(12.5, 14.0),
         );
 
       case 'blockQuote':
@@ -998,7 +954,7 @@ class _MarkdownViewState extends State<MarkdownView> {
                 caption,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: (baseStyle ?? const TextStyle(fontSize: 13.0)).copyWith(
+                style: (baseStyle ?? const TextStyle(fontSize: 14.5)).copyWith(
                   color: colors.mutedForeground,
                   fontStyle: FontStyle.italic,
                 ),
@@ -1043,33 +999,50 @@ class _MarkdownViewState extends State<MarkdownView> {
     if (colCount == 0) return const SizedBox.shrink();
 
     final rows = <TableRow>[];
+    final baseFontSize = baseStyle?.fontSize ?? 14.5;
 
     void addRows(Object? source, {required bool isHeader}) {
       if (source is! List) return;
       final cellStyle = isHeader
-          ? baseStyle?.copyWith(fontWeight: FontWeight.w600)
-          : baseStyle;
+          ? baseStyle?.copyWith(
+              fontSize: (baseFontSize - 1.5).clamp(12.0, 13.5),
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.1,
+              color: colors.foregroundStrong,
+              fontFeatures: AppTypography.tabularFeatures,
+            )
+          : baseStyle?.copyWith(
+              fontSize: (baseFontSize - 1.0).clamp(12.5, 14.0),
+              height: 1.45,
+              color: colors.foreground,
+              fontFeatures: AppTypography.tabularFeatures,
+            );
+      final cellPadding = isHeader
+          ? const EdgeInsets.symmetric(horizontal: 14, vertical: 9)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 10);
       for (var rowIndex = 0; rowIndex < source.length; rowIndex++) {
         final rawRow = source[rowIndex];
         if (rawRow is! List) continue;
         final decoration = isHeader
-            ? BoxDecoration(color: colors.card)
-            : (rowIndex.isOdd
-                  ? BoxDecoration(color: colors.muted.withValues(alpha: 0.28))
-                  : null);
+            ? BoxDecoration(color: colors.muted)
+            : BoxDecoration(
+                color: rowIndex.isEven
+                    ? colors.background
+                    : colors.muted.withValues(alpha: 0.35),
+              );
         rows.add(
           TableRow(
             decoration: decoration,
             children: [
               for (var colIndex = 0; colIndex < colCount; colIndex++)
                 Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
+                  padding: cellPadding,
                   child: colIndex < rawRow.length && rawRow[colIndex] is List
                       ? ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 320),
+                          constraints: const BoxConstraints(
+                            minWidth: 52,
+                            maxWidth: 260,
+                          ),
                           child: Text.rich(
                             TextSpan(
                               style: cellStyle,
@@ -1096,21 +1069,27 @@ class _MarkdownViewState extends State<MarkdownView> {
     addRows(body, isHeader: false);
     if (rows.isEmpty) return const SizedBox.shrink();
 
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: AppRadii.radiusMd,
-        border: Border.all(color: colors.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: HorizontalScrollBox(
-        scrollViewKey: const Key('markdown-table-scroll'),
-        minWidthToParent: true,
-        child: Table(
-          defaultColumnWidth: const IntrinsicColumnWidth(),
-          border: TableBorder(
-            horizontalInside: BorderSide(color: colors.hairline),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: colors.card,
+          borderRadius: AppRadii.radiusLg,
+          border: Border.all(color: colors.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: HorizontalScrollBox(
+          scrollViewKey: const Key('markdown-table-scroll'),
+          minWidthToParent: true,
+          child: Table(
+            defaultColumnWidth: const IntrinsicColumnWidth(),
+            defaultVerticalAlignment: TableCellVerticalAlignment.top,
+            border: TableBorder(
+              horizontalInside: BorderSide(color: colors.border),
+              verticalInside: BorderSide(color: colors.border),
+            ),
+            children: rows,
           ),
-          children: rows,
         ),
       ),
     );
@@ -1159,7 +1138,7 @@ class _MarkdownViewState extends State<MarkdownView> {
           final codeText = data['text']?.toString() ?? '';
           if (linkRecognizer is TapGestureRecognizer) {
             final codeSize =
-                ((baseStyle?.fontSize ?? 13.5) - 1.5).clamp(11.0, 12.5);
+                ((baseStyle?.fontSize ?? 14.5) - 1.5).clamp(12.0, 14.0);
             final codeSpan = _inlineCodeSpan(context, codeText, codeSize);
             if (codeSpan is WidgetSpan) {
               spans.add(
@@ -1300,7 +1279,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         case 'superscript':
           final nested = data['inlines'];
           final style = baseStyle?.copyWith(
-            fontSize: ((baseStyle.fontSize ?? 13.5) * 0.72).clamp(9.0, 11.0),
+            fontSize: ((baseStyle.fontSize ?? 14.5) * 0.72).clamp(10.0, 12.0),
             fontFeatures: const <FontFeature>[FontFeature.superscripts()],
           );
           spans.add(
@@ -1314,7 +1293,7 @@ class _MarkdownViewState extends State<MarkdownView> {
         case 'subscript':
           final nested = data['inlines'];
           final style = baseStyle?.copyWith(
-            fontSize: ((baseStyle.fontSize ?? 13.5) * 0.72).clamp(9.0, 11.0),
+            fontSize: ((baseStyle.fontSize ?? 14.5) * 0.72).clamp(10.0, 12.0),
             fontFeatures: const <FontFeature>[FontFeature.subscripts()],
           );
           spans.add(
@@ -1330,7 +1309,7 @@ class _MarkdownViewState extends State<MarkdownView> {
             TextSpan(
               text: data['text']?.toString() ?? '',
               style: AppTypography.monoStyle(
-                (baseStyle?.fontSize ?? 13.5) - 1.5,
+                (baseStyle?.fontSize ?? 14.5) - 1.5,
                 color: colors.foreground,
               ),
             ),
@@ -1340,7 +1319,7 @@ class _MarkdownViewState extends State<MarkdownView> {
             TextSpan(
               text: '[${data['label']?.toString() ?? ''}]',
               style: baseStyle?.copyWith(
-                fontSize: (baseStyle.fontSize ?? 13.5) - 1.5,
+                fontSize: (baseStyle.fontSize ?? 14.5) - 1.5,
                 color: colors.infoText,
               ),
             ),
@@ -1356,7 +1335,7 @@ class _CodeBlockView extends StatelessWidget {
     required this.lang,
     required this.code,
     required this.tokens,
-    this.fontSize = 12.5,
+    this.fontSize = 13.0,
   });
 
   final String lang;

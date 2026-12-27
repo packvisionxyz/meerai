@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/config/meerai_paths.dart';
@@ -95,6 +96,100 @@ void main() {
       expect(script, contains('line1 line2'));
       expect(script, contains('ToastNotificationManager'));
       expect(script, contains('CreateToastNotifier'));
+    });
+  });
+
+  group('OsNotificationService native channel', () {
+    TestWidgetsFlutterBinding.ensureInitialized();
+
+    test('sends show over channel and dispatches matching onTap', () async {
+      const channel = MethodChannel('meerai/test_notifications_1');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      var fallbackCalls = 0;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final service = OsNotificationService(
+        channel: channel,
+        fallbackShow: (_, _, _) async => fallbackCalls++,
+      );
+      var firstTaps = 0;
+      var secondTaps = 0;
+
+      await service.show(
+        title: 'Meerai Hub',
+        body: 'First pending item',
+        onTap: () => firstTaps++,
+      );
+      await service.show(
+        title: 'Meerai Hub',
+        body: 'Second pending item',
+        onTap: () => secondTaps++,
+      );
+
+      expect(fallbackCalls, 0);
+      expect(calls.length, 2);
+      expect(calls.first.method, 'show');
+      final firstArgs = Map<String, dynamic>.from(calls.first.arguments as Map);
+      final secondArgs = Map<String, dynamic>.from(
+        calls.last.arguments as Map,
+      );
+      expect(firstArgs['title'], 'Meerai Hub');
+      expect(firstArgs['body'], 'First pending item');
+      expect(firstArgs['id'], isNot(secondArgs['id']));
+
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          MethodCall('notificationClicked', firstArgs['id']),
+        ),
+        (_) {},
+      );
+      expect(firstTaps, 1);
+      expect(secondTaps, 0);
+
+      await messenger.handlePlatformMessage(
+        channel.name,
+        const StandardMethodCodec().encodeMethodCall(
+          const MethodCall('notificationClicked', 'unknown-id'),
+        ),
+        (_) {},
+      );
+      expect(secondTaps, 1);
+    });
+
+    test('does not invoke fallback on macOS when native returns false or throws', () async {
+      const channel = MethodChannel('meerai/test_notifications_2');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var fallbackCalls = 0;
+
+      messenger.setMockMethodCallHandler(channel, (_) async => false);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final service = OsNotificationService(
+        channel: channel,
+        fallbackShow: (_, _, _) async => fallbackCalls++,
+      );
+
+      await service.show(title: 'Meerai Hub', body: 'Denied');
+      messenger.setMockMethodCallHandler(
+        channel,
+        (_) async => throw MissingPluginException(),
+      );
+      await service.show(title: 'Meerai Hub', body: 'Missing plugin');
+
+      if (Platform.isMacOS) {
+        expect(fallbackCalls, 0);
+      } else {
+        expect(fallbackCalls, 2);
+      }
     });
   });
 

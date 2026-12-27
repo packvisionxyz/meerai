@@ -88,7 +88,7 @@ class ListRow extends StatelessWidget {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: AppTypography.monoStyle(
-              12.5,
+              13.5,
               color: colors.mutedForeground,
             ),
           ),
@@ -283,7 +283,7 @@ class _RailRowState extends State<RailRow> {
             ? Text(
                 widget.metaText!,
                 style: AppTypography.monoStyle(
-                  11.5,
+                  12.5,
                   color: colors.mutedForeground,
                   height: 1.0,
                 ),
@@ -319,7 +319,7 @@ class _RailRowState extends State<RailRow> {
                 fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
             softWrap: false,
             style: TextStyle(
-              fontSize: 13.0,
+              fontSize: 13.5,
               fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
               color: selected
                   ? colors.sidebarAccentForeground
@@ -334,7 +334,7 @@ class _RailRowState extends State<RailRow> {
                   fadeForTrailing ? TextOverflow.clip : TextOverflow.ellipsis,
               softWrap: false,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 13.0,
                 color: colors.mutedForeground,
               ),
             ),
@@ -570,7 +570,7 @@ class RailPrimaryAction extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.0,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w500,
                   color: enabled ? colors.foreground : colors.mutedForeground,
                 ),
@@ -721,7 +721,7 @@ class DraggableSessionRow extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 13.0,
+                        fontSize: 13.5,
                         fontWeight: FontWeight.w500,
                         color: colors.foreground,
                       ),
@@ -793,7 +793,7 @@ class CollapsibleOverflow extends StatelessWidget {
                 Text(
                   expanded ? 'Show less' : 'Show $hiddenCount more',
                   style: TextStyle(
-                    fontSize: 12.0,
+                    fontSize: 13.0,
                     color: colors.mutedForeground,
                   ),
                 ),

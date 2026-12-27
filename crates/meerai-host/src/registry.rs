@@ -826,6 +826,7 @@ fn lifecycle_from_agent_event(
         | AgentEvent::LoopContinued { .. }
         | AgentEvent::HookCompleted { .. }
         | AgentEvent::AutoApproved { .. }
+        | AgentEvent::CircuitBreaker { .. }
         | AgentEvent::RewindCompleted { .. } => Some(SessionLifecycleEvent::Activity {
             session_id: session_id.clone(),
         }),
@@ -867,6 +868,7 @@ fn apply_agent_event(
         | AgentEvent::TitleUpdated { .. }
         | AgentEvent::HookCompleted { .. }
         | AgentEvent::AutoApproved { .. }
+        | AgentEvent::CircuitBreaker { .. }
         | AgentEvent::UsageUpdated { .. }
         | AgentEvent::RewindCompleted { .. } => {
             state.apply_meta_event(broadcast_tx, session_id, event);

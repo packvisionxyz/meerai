@@ -228,7 +228,7 @@ class _GroupedSearchPaletteDialogState<T>
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 13,
+                                            fontSize: 13.5,
                                             fontWeight: FontWeight.w500,
                                             color: colors.foreground,
                                           ),
@@ -240,7 +240,7 @@ class _GroupedSearchPaletteDialogState<T>
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 12,
+                                              fontSize: 13.0,
                                               color: colors.mutedForeground,
                                             ),
                                           ),
@@ -253,7 +253,7 @@ class _GroupedSearchPaletteDialogState<T>
                                     Text(
                                       item.trailing!,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: 12.5,
                                         color: colors.mutedForeground,
                                       ),
                                     ),

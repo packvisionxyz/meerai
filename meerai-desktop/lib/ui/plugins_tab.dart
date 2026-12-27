@@ -89,7 +89,7 @@ class PluginsTab extends StatelessWidget {
                 : Text(
                     'Enable this plugin to configure and supervise it with Meerai.',
                     style: TextStyle(
-                      fontSize: 13,
+                      fontSize: 13.5,
                       color: colors.mutedForeground,
                     ),
                   ),

@@ -60,7 +60,7 @@ class AudioPreviewView extends StatelessWidget {
               ? Center(
                   child: Text(
                     'Index .wav or .sfx.json files to inspect waveforms, jitter, and spatial cues.',
-                    style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                    style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
                   ),
                 )
               : ListView.builder(
@@ -81,7 +81,7 @@ class AudioPreviewView extends StatelessWidget {
                             child: Text(
                               a.relPath,
                               style: TextStyle(
-                                fontSize: 12,
+                                fontSize: 13.0,
                                 color: colors.foregroundStrong,
                               ),
                             ),

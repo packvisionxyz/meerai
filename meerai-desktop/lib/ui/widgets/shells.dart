@@ -162,7 +162,7 @@ class ComposerShell extends StatelessWidget {
                 Text(
                   hint!,
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+                  style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
                 ),
               ],
             ],
@@ -659,7 +659,7 @@ class _SearchableSettingsModalShellState<T>
           ? Center(
               child: Text(
                 'No matching sections',
-                style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
               ),
             )
           : ListView(

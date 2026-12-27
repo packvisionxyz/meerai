@@ -108,6 +108,22 @@ class PtyReadResult {
   final int? exitCode;
 }
 
+class PtyForegroundProcess {
+  const PtyForegroundProcess({
+    this.pid,
+    required this.running,
+    this.command,
+  });
+
+  static const PtyForegroundProcess idle = PtyForegroundProcess(
+    running: false,
+  );
+
+  final int? pid;
+  final bool running;
+  final String? command;
+}
+
 class BridgeException implements Exception {
   const BridgeException(this.message);
   final String message;
@@ -207,6 +223,26 @@ class MeeraiRustBridge {
     try {
       native.callPtyClose(id);
     } catch (_) {}
+  }
+
+  PtyForegroundProcess ptyForegroundProcess(int id) {
+    final native = _native;
+    if (native == null || native.pty == null) {
+      return PtyForegroundProcess.idle;
+    }
+    try {
+      final raw = native.callPtyForegroundProcess(id);
+      if (raw == null) return PtyForegroundProcess.idle;
+      final decoded = _decodeJsonMap(raw, 'ptyForegroundProcess');
+      final cmd = decoded['command']?.toString().trim();
+      return PtyForegroundProcess(
+        pid: (decoded['pid'] as num?)?.toInt(),
+        running: decoded['running'] == true,
+        command: (cmd == null || cmd.isEmpty) ? null : cmd,
+      );
+    } catch (_) {
+      return PtyForegroundProcess.idle;
+    }
   }
 
   static String get _libFilename {
@@ -337,6 +373,7 @@ class _PtyBindings {
     required this.write,
     required this.resize,
     required this.close,
+    this.foregroundProcess,
   });
 
   final _PtySpawnDart spawn;
@@ -344,6 +381,7 @@ class _PtyBindings {
   final _PtyWriteDart write;
   final _PtyResizeDart resize;
   final _PtyIdDart close;
+  final _PtyIdDart? foregroundProcess;
 
   static _PtyBindings? tryLoad(DynamicLibrary lib) {
     const symbols = [
@@ -368,6 +406,11 @@ class _PtyBindings {
         'meerai_pty_resize',
       ),
       close: lib.lookupFunction<_PtyIdNative, _PtyIdDart>('meerai_pty_close'),
+      foregroundProcess: lib.providesSymbol('meerai_pty_foreground_process')
+          ? lib.lookupFunction<_PtyIdNative, _PtyIdDart>(
+              'meerai_pty_foreground_process',
+            )
+          : null,
     );
   }
 }
@@ -471,6 +514,12 @@ class _NativeBindings {
 
   void callPtyClose(int id) {
     _consume(pty!.close(id));
+  }
+
+  String? callPtyForegroundProcess(int id) {
+    final fn = pty?.foregroundProcess;
+    if (fn == null) return null;
+    return _consume(fn(id));
   }
 
   String _consume(_BridgeBuf buf) {

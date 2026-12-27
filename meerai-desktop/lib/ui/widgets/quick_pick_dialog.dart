@@ -81,7 +81,7 @@ class _QuickPickDialogState<T> extends State<QuickPickDialog<T>> {
                       child: Text(
                         widget.emptyText,
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           color: colors.mutedForeground,
                         ),
                       ),
@@ -123,7 +123,7 @@ class _QuickPickDialogState<T> extends State<QuickPickDialog<T>> {
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 13,
+                                            fontSize: 13.5,
                                             fontWeight: FontWeight.w500,
                                             color: colors.foreground,
                                           ),
@@ -135,7 +135,7 @@ class _QuickPickDialogState<T> extends State<QuickPickDialog<T>> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
-                                              fontSize: 11.5,
+                                              fontSize: 12.5,
                                               color: colors.mutedForeground,
                                             ),
                                           ),

@@ -125,7 +125,7 @@ class HubSearchDialog extends StatelessWidget {
       maxHeight: 520,
       footer: Text(
         '↑↓ navigate · Enter open · Esc close',
-        style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+        style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
       ),
       entries: entries,
       onSelected: (fn) => fn(),

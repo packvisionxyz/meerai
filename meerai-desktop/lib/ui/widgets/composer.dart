@@ -581,7 +581,7 @@ class _ComposerState extends State<Composer> {
                         Text(
                           'Queued Messages',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 13.5,
                             fontWeight: FontWeight.w500,
                             color: colors.foreground,
                           ),
@@ -604,7 +604,7 @@ class _ComposerState extends State<Composer> {
                           child: Text(
                             '$count',
                             style: TextStyle(
-                              fontSize: 11,
+                              fontSize: 12.0,
                               fontWeight: FontWeight.w500,
                               color: colors.secondaryForeground,
                               fontFeatures: AppTypography.tabularFeatures,
@@ -618,7 +618,7 @@ class _ComposerState extends State<Composer> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 13.5,
                               color: colors.mutedForeground,
                             ),
                           ),
@@ -803,19 +803,38 @@ class _ComposerState extends State<Composer> {
             const SizedBox(width: 6),
           ],
           Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: widget.leadingControls,
+            child: LayoutBuilder(
+              builder: (context, constraints) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: constraints.maxWidth.isFinite
+                        ? constraints.maxWidth
+                        : 0,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: widget.leadingControls,
+                      ),
+                      if (widget.trailingControls.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: widget.trailingControls,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          if (widget.trailingControls.isNotEmpty) ...[
-            ...widget.trailingControls,
-            const SizedBox(width: 6),
-          ],
+          SizedBox(width: showContextButton ? 6 : 8),
           if (showContextButton) ...[
             ContextPopoverButton(
               buttonKey:
@@ -827,8 +846,7 @@ class _ComposerState extends State<Composer> {
               onOpenFullDiagnostics: widget.diagnostics.onOpenDiagnose,
             ),
             const SizedBox(width: 8),
-          ] else if (widget.trailingControls.isNotEmpty)
-            const SizedBox(width: 2),
+          ],
           if (showSend)
             ValueListenableBuilder<TextEditingValue>(
               valueListenable: widget.controller,
@@ -1061,7 +1079,7 @@ class _ComposerState extends State<Composer> {
                                             child: Text(
                                               item.badge!,
                                               style: TextStyle(
-                                                fontSize: 11.5,
+                                                fontSize: 12.5,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),
@@ -1085,7 +1103,7 @@ class _ComposerState extends State<Composer> {
                         child: Text(
                           '↑↓ select · Enter/Tab insert · Esc close',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 13.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1132,7 +1150,7 @@ class _ComposerState extends State<Composer> {
                     Text(
                       'Drop images, files, or folders to attach',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 13.0,
                         fontWeight: FontWeight.w500,
                         color: colors.foreground,
                       ),
@@ -1284,7 +1302,7 @@ class _FileAttachmentChip extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.monoStyle(
-                  11.5,
+                  12.5,
                   color: colors.foreground,
                 ),
               ),
@@ -1518,7 +1536,7 @@ class _ComposerChipState extends State<ComposerChip> {
               widget.label,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                fontSize: 13.0,
+                fontSize: 13.5,
                 fontWeight: FontWeight.w500,
                 color: fg,
               ),
@@ -1594,7 +1612,7 @@ class ComposerHeaderAction extends StatelessWidget {
           children: [
             Icon(icon, size: 13, color: fg),
             const SizedBox(width: 4),
-            Text(label, style: TextStyle(fontSize: 12, color: fg)),
+            Text(label, style: TextStyle(fontSize: 13.0, color: fg)),
           ],
         ),
       ),

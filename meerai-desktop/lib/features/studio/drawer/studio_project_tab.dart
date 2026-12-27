@@ -115,7 +115,7 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         Text(
           'Details',
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13.0,
             fontWeight: FontWeight.w600,
             color: colors.foregroundStrong,
           ),
@@ -141,7 +141,7 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         Text(
           'Default model',
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13.0,
             fontWeight: FontWeight.w600,
             color: colors.foregroundStrong,
           ),
@@ -149,13 +149,12 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         const SizedBox(height: 2),
         Text(
           'Workers inherit this default unless overridden.',
-          style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
         ),
         const SizedBox(height: 8),
         Field(
           label: 'Provider',
           child: Select<String>(
-            dense: true,
             value: _provider,
             options: [
               const SelectOption(value: '', label: 'Studio default'),
@@ -175,7 +174,6 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         Field(
           label: 'Model',
           child: Select<String>(
-            dense: true,
             value: _model,
             options: [
               const SelectOption(value: '', label: 'Studio default'),
@@ -191,7 +189,6 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         Field(
           label: 'Effort',
           child: Select<String>(
-            dense: true,
             value: _effort,
             options: const [
               SelectOption(value: '', label: 'Default'),
@@ -210,6 +207,7 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
             Expanded(
               child: FilledButton(
                 key: const Key('studio-inspector-save-defaults'),
+                style: AppButtonStyles.fieldFilled(context),
                 onPressed: widget.client == null || _saving
                     ? null
                     : () => unawaited(_saveDefaults()),
@@ -222,14 +220,14 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
           const SizedBox(height: 4),
           Text(
             _savedMsg!,
-            style: TextStyle(fontSize: 11, color: colors.success),
+            style: TextStyle(fontSize: 12.0, color: colors.success),
           ),
         ],
         const SizedBox(height: 16),
         Text(
           'Modules (${widget.project.modules.length}/${allStudioModules.length})',
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 13.0,
             fontWeight: FontWeight.w600,
             color: colors.foregroundStrong,
           ),
@@ -237,7 +235,7 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
         const SizedBox(height: 4),
         Text(
           'Modules add domain viewports, tools, and specialists. Shared roles (Director, Product Manager, Critic QA) are always enabled.',
-          style: TextStyle(fontSize: 11, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
         ),
         const SizedBox(height: 6),
         Wrap(

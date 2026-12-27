@@ -136,7 +136,7 @@ class _MemoryTabState extends State<AgentMemoryTab> {
                       minimumSize: const Size(0, 26),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       textStyle: const TextStyle(
-                        fontSize: 11.5,
+                        fontSize: 12.5,
                         fontWeight: FontWeight.w500,
                       ),
                     ),
@@ -210,7 +210,7 @@ class _MemoryKindChip extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 11.5,
+            fontSize: 12.5,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
             color: selected ? colors.foreground : colors.mutedForeground,
           ),

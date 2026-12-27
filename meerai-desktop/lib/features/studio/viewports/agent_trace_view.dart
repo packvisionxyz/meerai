@@ -13,12 +13,14 @@ class AgentTraceView extends StatefulWidget {
     required this.projectId,
     required this.assets,
     this.initialTrace,
+    this.initialAssetId,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final List<StudioAssetInfo> assets;
   final OtelTraceInfo? initialTrace;
+  final String? initialAssetId;
 
   @override
   State<AgentTraceView> createState() => _AgentTraceViewState();
@@ -33,6 +35,23 @@ class _AgentTraceViewState extends State<AgentTraceView> {
   void initState() {
     super.initState();
     _trace = widget.initialTrace;
+    final initialId = widget.initialAssetId;
+    if (initialId != null && initialId.isNotEmpty && widget.initialTrace == null) {
+      _selectedTraceId = initialId;
+      unawaited(_loadTrace(initialId));
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant AgentTraceView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final initialId = widget.initialAssetId;
+    if (initialId != null &&
+        initialId != oldWidget.initialAssetId &&
+        initialId != _selectedTraceId) {
+      _selectedTraceId = initialId;
+      unawaited(_loadTrace(initialId));
+    }
   }
 
   Future<void> _loadTrace(String assetId) async {
@@ -98,13 +117,13 @@ class _AgentTraceViewState extends State<AgentTraceView> {
         if (_error != null)
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         const SizedBox(height: 10),
         if (t != null) ...[
           Text(
             'Duration: ${t.totalDurationMs} ms • Tokens: ${t.inputTokens} in / ${t.outputTokens} out • Cache hit: ${t.cacheHitPct.toStringAsFixed(1)}%',
-            style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+            style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
           ),
           const SizedBox(height: 10),
           Expanded(
@@ -131,7 +150,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
                       Text(
                         '${sp.name} ($dur ms)',
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12.5,
                           fontWeight: FontWeight.w600,
                           color: colors.foregroundStrong,
                         ),
@@ -158,7 +177,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
             child: Center(
               child: Text(
                 'Index a .otel.json file to inspect gen_ai.* spans and cache hit ratios.',
-                style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+                style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
               ),
             ),
           ),

@@ -205,7 +205,7 @@ class _CopyButtonState extends State<CopyButton> {
                           Text(
                             _copied ? 'Copied' : widget.compactLabel!,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 13.0,
                               fontWeight: FontWeight.w500,
                               color: activeColor,
                             ),

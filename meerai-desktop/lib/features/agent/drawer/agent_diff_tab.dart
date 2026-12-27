@@ -100,7 +100,7 @@ class _CreatePrDialogState extends State<CreatePrDialog> {
           const SizedBox(height: 6),
           TextField(
             controller: _baseCtrl,
-            style: AppTypography.monoStyle(12.5),
+            style: AppTypography.monoStyle(13.5),
             decoration: const InputDecoration(hintText: 'main'),
           ),
         ],
@@ -341,7 +341,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                                 '$dir/',
                                 overflow: TextOverflow.ellipsis,
                                 style: AppTypography.monoStyle(
-                                  11,
+                                  12.0,
                                   color: colors.mutedForeground.withValues(
                                     alpha: 0.78,
                                   ),
@@ -405,14 +405,14 @@ class _DiffTabState extends State<AgentDiffTab> {
                             Text(
                               '$parentDir/',
                               style: AppTypography.monoStyle(
-                                11.5,
+                                12.5,
                                 color: colors.mutedForeground,
                               ),
                             ),
                           Text(
                             fileName,
                             style: AppTypography.monoStyle(
-                              12,
+                              13.0,
                               color: colors.foreground,
                               fontWeight: FontWeight.w600,
                             ),
@@ -427,7 +427,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                             Text(
                               '+${diff.additions}',
                               style: AppTypography.monoStyle(
-                                11,
+                                12.0,
                                 color: colors.successText,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -436,7 +436,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                             Text(
                               '-${diff.deletions}',
                               style: AppTypography.monoStyle(
-                                11,
+                                12.0,
                                 color: colors.destructiveText,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -526,7 +526,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13.5,
                                 fontWeight: FontWeight.w500,
                                 color: colors.foreground,
                               ),
@@ -537,7 +537,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                             Text(
                               '+${diffTotals.additions}',
                               style: AppTypography.monoStyle(
-                                11,
+                                12.0,
                                 color: colors.successText,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -546,7 +546,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                             Text(
                               '-${diffTotals.deletions}',
                               style: AppTypography.monoStyle(
-                                11,
+                                12.0,
                                 color: colors.destructiveText,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -606,7 +606,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                       Text(
                         'Apply',
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 13.0,
                           fontWeight: FontWeight.w600,
                           color: colors.primaryForeground,
                         ),
@@ -711,7 +711,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                     child: Text(
                       shortStatus,
                       style: AppTypography.monoStyle(
-                        11,
+                        12.0,
                         color: statusColor,
                         fontWeight: FontWeight.w700,
                       ),
@@ -725,7 +725,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                       p.basename(change.path),
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
+                        fontSize: 13.5,
                         fontWeight: selected
                             ? FontWeight.w600
                             : FontWeight.w400,
@@ -740,7 +740,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                     Text(
                       '+${cached.additions}',
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: colors.successText,
                       ),
                     ),
@@ -748,7 +748,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                     Text(
                       '-${cached.deletions}',
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: colors.destructiveText,
                       ),
                     ),
@@ -850,7 +850,7 @@ class _DiffTabState extends State<AgentDiffTab> {
         child: SelectableText(
           text,
           style: AppTypography.monoStyle(
-            11.5,
+            12.5,
             color: fg,
             fontWeight: FontWeight.w500,
           ),
@@ -880,7 +880,7 @@ class _DiffTabState extends State<AgentDiffTab> {
               '${lineNo ?? fallbackLineNo}',
               textAlign: TextAlign.right,
               style: AppTypography.monoStyle(
-                11.5,
+                12.5,
                 color: colors.mutedForeground.withValues(alpha: 0.72),
               ),
             ),
@@ -890,12 +890,12 @@ class _DiffTabState extends State<AgentDiffTab> {
             width: 14,
             child: Text(
               gutter,
-              style: AppTypography.monoStyle(12, color: fg),
+              style: AppTypography.monoStyle(13.0, color: fg),
             ),
           ),
           SelectableText.rich(
             TextSpan(
-              style: AppTypography.monoStyle(12.5, color: fg),
+              style: AppTypography.monoStyle(13.5, color: fg),
               children: _highlightLineSpans(text, lang, fg, isDark),
             ),
           ),
@@ -978,7 +978,7 @@ class _DiffTabState extends State<AgentDiffTab> {
             child: SelectableText(
               row.hunkText ?? '',
               style: AppTypography.monoStyle(
-                11.5,
+                12.5,
                 color: colors.infoText,
                 fontWeight: FontWeight.w500,
               ),
@@ -1032,7 +1032,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                           row.leftLineNo != null ? '${row.leftLineNo}' : '',
                           textAlign: TextAlign.right,
                           style: AppTypography.monoStyle(
-                            11,
+                            12.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1042,7 +1042,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                         child: SelectableText.rich(
                           TextSpan(
                             style: AppTypography.monoStyle(
-                              12,
+                              13.0,
                               color: leftFg,
                             ),
                             children: _highlightLineSpans(
@@ -1076,7 +1076,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                           row.rightLineNo != null ? '${row.rightLineNo}' : '',
                           textAlign: TextAlign.right,
                           style: AppTypography.monoStyle(
-                            11,
+                            12.0,
                             color: colors.mutedForeground,
                           ),
                         ),
@@ -1086,7 +1086,7 @@ class _DiffTabState extends State<AgentDiffTab> {
                         child: SelectableText.rich(
                           TextSpan(
                             style: AppTypography.monoStyle(
-                              12,
+                              13.0,
                               color: rightFg,
                             ),
                             children: _highlightLineSpans(

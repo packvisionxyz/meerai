@@ -185,6 +185,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
                 widget.studioKind == 'spatial_3d')
               FilledButton(
                 key: const Key('studio-generate-bindings-btn'),
+                style: AppButtonStyles.fieldFilled(context),
                 onPressed: widget.client == null
                     ? null
                     : () => unawaited(_generate()),
@@ -196,13 +197,13 @@ class _CodeWiringViewState extends State<CodeWiringView> {
                 key: const Key('studio-playtest-command-field'),
                 controller: _commandCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'Playtest command',
-                  isDense: true,
+                  hintText: 'Playtest command',
                 ),
               ),
             ),
             OutlinedButton(
               key: const Key('studio-playtest-btn'),
+              style: AppButtonStyles.fieldOutlined(context),
               onPressed: widget.client == null || _activeRunId != null
                   ? null
                   : () => unawaited(_confirmPlaytest()),
@@ -211,6 +212,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
             if (_activeRunId != null)
               OutlinedButton.icon(
                 key: const Key('studio-playtest-stop-btn'),
+                style: AppButtonStyles.fieldOutlined(context),
                 onPressed: () => unawaited(_stopPlaytest()),
                 icon: const Icon(Icons.stop, size: 15),
                 label: const Text('Stop'),
@@ -218,6 +220,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
             if (widget.client != null)
               OutlinedButton.icon(
                 key: const Key('studio-scene-open-preview-btn'),
+                style: AppButtonStyles.fieldOutlined(context),
                 onPressed: () => unawaited(
                   launchStudioPreview(
                     widget.client!,
@@ -232,6 +235,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
             if (url != null)
               FilledButton.tonalIcon(
                 key: const Key('studio-playtest-open-browser-btn'),
+                style: AppButtonStyles.fieldFilled(context),
                 onPressed: () => unawaited(_openInBrowser(url)),
                 icon: const Icon(Icons.open_in_browser, size: 15),
                 label: const Text('Open in Browser'),
@@ -241,20 +245,20 @@ class _CodeWiringViewState extends State<CodeWiringView> {
         const SizedBox(height: 10),
         Text(
           'Modules: assets.ts (incl. GaussianSplatLoader), animations.ts, vfx.ts, audio.ts, maps.ts, narrative.ts, screens.ts, physics.ts, world-bootstrap.ts.',
-          style: TextStyle(fontSize: 12, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 13.0, color: colors.mutedForeground),
         ),
         if (_error != null) ...[
           const SizedBox(height: 6),
           Text(
             _error!,
-            style: TextStyle(fontSize: 11.5, color: colors.destructive),
+            style: TextStyle(fontSize: 12.5, color: colors.destructive),
           ),
         ],
         if (_status != null || _moduleCount > 0) ...[
           const SizedBox(height: 8),
           Text(
             _status ?? 'Ready ($_moduleCount modules).',
-            style: TextStyle(fontSize: 12, color: colors.foregroundStrong),
+            style: TextStyle(fontSize: 13.0, color: colors.foregroundStrong),
           ),
         ],
         if (_logLines.isNotEmpty) ...[
@@ -271,7 +275,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
               child: SingleChildScrollView(
                 child: SelectableText(
                   _logLines.join('\n'),
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11.5),
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
                 ),
               ),
             ),
@@ -329,7 +333,7 @@ class SimpleGameToolView extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           subtitle,
-          style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
+          style: TextStyle(fontSize: 13.5, color: colors.mutedForeground),
         ),
       ],
     );

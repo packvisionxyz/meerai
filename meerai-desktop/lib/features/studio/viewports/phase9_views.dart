@@ -4,7 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/widgets/app_divider.dart';
+import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/select.dart';
+import '../../../ui/widgets/settings_group.dart';
 import '../../../ui/widgets/status_badge.dart';
 
 const List<SelectOption<String>> _kAnchorKindOptions = [
@@ -230,7 +233,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
           const SizedBox(height: 8),
           Text(
             'Diff: ${_diff!.changedPixels}/${_diff!.totalPixels} pixels (${_diff!.changedPixelPct.toStringAsFixed(2)}%)',
-            style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+            style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
           ),
         ],
         const SizedBox(height: 12),
@@ -244,8 +247,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
               child: TextField(
                 controller: _titleController,
                 decoration: const InputDecoration(
-                  labelText: 'Pin title',
-                  isDense: true,
+                  hintText: 'Pin title',
                 ),
               ),
             ),
@@ -254,7 +256,6 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                 width: 220,
                 child: Select<String>(
                   dropdownKey: const Key('review-asset-select'),
-                  dense: true,
                   value:
                       _selectedAssetId != null &&
                           widget.assets.any((a) => a.id == _selectedAssetId)
@@ -275,15 +276,13 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
                 child: TextField(
                   controller: _assetController,
                   decoration: const InputDecoration(
-                    labelText: 'Asset ID',
-                    isDense: true,
+                    hintText: 'Asset ID',
                   ),
                 ),
               ),
             SizedBox(
               width: 155,
               child: Select<String>(
-                dense: true,
                 value: _anchorKind,
                 options: _kAnchorKindOptions,
                 onChanged: (v) {
@@ -294,7 +293,6 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             SizedBox(
               width: 110,
               child: Select<String>(
-                dense: true,
                 value: _severity,
                 options: _kSeverityOptions,
                 onChanged: (v) {
@@ -304,6 +302,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             ),
             FilledButton(
               key: const Key('studio-create-review-btn'),
+              style: AppButtonStyles.fieldFilled(context),
               onPressed: widget.client == null ? null : () => unawaited(_createReview()),
               child: const Text('Add Pin'),
             ),
@@ -311,17 +310,17 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
         ),
         if (_notice != null) ...[
           const SizedBox(height: 8),
-          Text(_notice!, style: TextStyle(color: colors.success, fontSize: 12)),
+          Text(_notice!, style: TextStyle(color: colors.success, fontSize: 13.0)),
         ],
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 12)),
+          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 13.0)),
         ],
         const SizedBox(height: 12),
         if (_reviews.isEmpty)
           Text(
             'No review pins yet.',
-            style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+            style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
           )
         else
           ..._reviews.map(
@@ -364,7 +363,7 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Text(
                 '${c.authorKind}: ${c.body}',
-                style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+                style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
               ),
             ),
           const SizedBox(height: 6),
@@ -475,6 +474,14 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
   Future<void> _deleteLink(String alias) async {
     final client = widget.client;
     if (client == null) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Remove project link?',
+      message: 'Unlink "$alias" from this project?',
+      confirmLabel: 'Unlink',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
     try {
       await client.deleteProjectLink(widget.projectId, alias);
       await _loadLinks();
@@ -508,8 +515,7 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
               child: TextField(
                 controller: _linkedIdController,
                 decoration: const InputDecoration(
-                  labelText: 'Linked project ID',
-                  isDense: true,
+                  hintText: 'Linked project ID',
                 ),
               ),
             ),
@@ -518,8 +524,7 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
               child: TextField(
                 controller: _aliasController,
                 decoration: const InputDecoration(
-                  labelText: 'Alias',
-                  isDense: true,
+                  hintText: 'Alias',
                 ),
               ),
             ),
@@ -528,8 +533,7 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
               child: TextField(
                 controller: _rootsController,
                 decoration: const InputDecoration(
-                  labelText: 'Allowed roots',
-                  isDense: true,
+                  hintText: 'Allowed roots',
                 ),
               ),
             ),
@@ -538,13 +542,13 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
               child: TextField(
                 controller: _shaController,
                 decoration: const InputDecoration(
-                  labelText: 'Pinned SHA-256 (optional)',
-                  isDense: true,
+                  hintText: 'Pinned SHA-256 (optional)',
                 ),
               ),
             ),
             FilledButton(
               key: const Key('studio-add-link-btn'),
+              style: AppButtonStyles.fieldFilled(context),
               onPressed: widget.client == null ? null : () => unawaited(_addLink()),
               child: const Text('Link Project'),
             ),
@@ -552,37 +556,36 @@ class _ProjectLinksViewState extends State<ProjectLinksView> {
         ),
         if (_error != null) ...[
           const SizedBox(height: 8),
-          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 12)),
+          Text(_error!, style: TextStyle(color: colors.destructive, fontSize: 13.0)),
         ],
         const SizedBox(height: 12),
         if (_links.isEmpty)
           Text(
             'No linked projects configured.',
-            style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+            style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
           )
         else
-          ..._links.map(
-            (link) => Card(
-              child: ListTile(
-                dense: true,
-                title: Text('${link.alias} -> ${link.linkedProjectId}'),
-                subtitle: Text(
-                  'Roots: ${link.allowedRoots.join(', ')}${link.pinnedSha256 != null ? ' · SHA pinned' : ''}',
-                ),
-                trailing: Wrap(
-                  spacing: 6,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const StatusBadge(label: 'Read-Only'),
-                    TextButton(
-                      onPressed: () => unawaited(_deleteLink(link.alias)),
-                      child: const Text('Unlink'),
-                    ),
-                  ],
-                ),
+          for (var i = 0; i < _links.length; i++) ...[
+            if (i > 0) const AppDivider(),
+            SettingsRow(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              title: '${_links[i].alias} → ${_links[i].linkedProjectId}',
+              subtitle:
+                  'Roots: ${_links[i].allowedRoots.join(', ')}${_links[i].pinnedSha256 != null ? ' · SHA pinned' : ''}',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const StatusBadge(label: 'Read-Only'),
+                  const SizedBox(width: 4),
+                  IconButton(
+                    tooltip: 'Unlink project',
+                    onPressed: () => unawaited(_deleteLink(_links[i].alias)),
+                    icon: const Icon(Icons.delete_outline, size: 15),
+                  ),
+                ],
               ),
             ),
-          ),
+          ],
       ],
     );
   }
@@ -615,7 +618,7 @@ class ComicLayoutView extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               'Project $projectId validates .comic.json panels against registered character IDs and seeds.',
-              style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+              style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
             ),
           ],
         ),
@@ -651,7 +654,7 @@ class CourseStudioView extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               'Project $projectId validates .course.json lesson uniqueness and quiz answer indexes.',
-              style: TextStyle(color: colors.mutedForeground, fontSize: 12),
+              style: TextStyle(color: colors.mutedForeground, fontSize: 13.0),
             ),
           ],
         ),

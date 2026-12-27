@@ -289,7 +289,7 @@ class _LlamaServerControlsCardState extends State<LlamaServerControlsCard> {
               s.lastError!,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: colors.destructiveText),
+              style: TextStyle(fontSize: 13.0, color: colors.destructiveText),
             ),
           ],
           if (s?.configPath != null && s!.configPath!.isNotEmpty) ...[
@@ -299,7 +299,7 @@ class _LlamaServerControlsCardState extends State<LlamaServerControlsCard> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: AppTypography.monoStyle(
-                11.5,
+                12.5,
                 color: colors.mutedForeground,
               ),
             ),
@@ -314,7 +314,7 @@ class _LlamaServerControlsCardState extends State<LlamaServerControlsCard> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: AppTypography.monoStyle(
-                      11.5,
+                      12.5,
                       color: colors.mutedForeground,
                     ),
                   ),
@@ -351,14 +351,14 @@ class _LlamaServerControlsCardState extends State<LlamaServerControlsCard> {
             const SizedBox(height: 4),
             Text(
               _cacheError!,
-              style: TextStyle(fontSize: 11.5, color: colors.destructiveText),
+              style: TextStyle(fontSize: 12.5, color: colors.destructiveText),
             ),
           ],
           if (_cacheNotice != null) ...[
             const SizedBox(height: 4),
             Text(
               _cacheNotice!,
-              style: TextStyle(fontSize: 11.5, color: colors.mutedForeground),
+              style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
             ),
           ],
           if (_showLogs) ...[
@@ -373,7 +373,7 @@ class _LlamaServerControlsCardState extends State<LlamaServerControlsCard> {
                 Text(
                   '(${logs.length})',
                   style: AppTypography.monoStyle(
-                    11,
+                    12.0,
                     color: colors.mutedForeground,
                   ),
                 ),
@@ -897,7 +897,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                 _path,
                 overflow: TextOverflow.ellipsis,
                 style: AppTypography.monoStyle(
-                  11.5,
+                  12.5,
                   color: colors.mutedForeground,
                 ),
               ),
@@ -971,7 +971,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTypography.monoStyle(
-                                      11.5,
+                                      12.5,
                                       color: colors.mutedForeground,
                                     ),
                                   ),
@@ -987,7 +987,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                           ),
                                           controller: _cacheCtrl,
                                           style: AppTypography.monoStyle(
-                                            12,
+                                            13.0,
                                             color: colors.foreground,
                                           ),
                                           decoration: const InputDecoration(
@@ -1097,7 +1097,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     Text(
                                       'No local GGUF models found. Open Hugging Face to download models.',
                                       style: TextStyle(
-                                        fontSize: 12,
+                                        fontSize: 13.0,
                                         color: colors.mutedForeground,
                                       ),
                                     )
@@ -1125,7 +1125,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                                 overflow: TextOverflow.ellipsis,
                                                 style:
                                                     AppTypography.monoStyle(
-                                                      12,
+                                                      13.0,
                                                       color: colors.foreground,
                                                     ),
                                               ),
@@ -1134,7 +1134,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                             Text(
                                               formatHfBytes(model.sizeBytes),
                                               style: AppTypography.monoStyle(
-                                                11,
+                                                12.0,
                                                 color: colors.mutedForeground,
                                               ),
                                             ),
@@ -1184,7 +1184,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: 11.5,
+                                        fontSize: 12.5,
                                         color: colors.mutedForeground,
                                       ),
                                     ),
@@ -1196,7 +1196,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                 Text(
                                   'No [model] sections yet. Discover from Hugging Face or add a preset below.',
                                   style: TextStyle(
-                                    fontSize: 12,
+                                    fontSize: 13.0,
                                     color: colors.mutedForeground,
                                   ),
                                 )
@@ -1240,7 +1240,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                                 overflow: TextOverflow.ellipsis,
                                                 style:
                                                     AppTypography.monoStyle(
-                                                      12,
+                                                      13.0,
                                                       color: colors.foreground,
                                                     ),
                                               ),
@@ -1363,7 +1363,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     child: TextField(
                                       controller: _modelIdCtrl,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: colors.foreground,
                                       ),
                                       decoration: const InputDecoration(
@@ -1398,7 +1398,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     child: TextField(
                                       controller: _modelPathCtrl,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: colors.foreground,
                                       ),
                                       decoration: const InputDecoration(
@@ -1411,7 +1411,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     child: TextField(
                                       controller: _hfRepoCtrl,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: colors.foreground,
                                       ),
                                       decoration: const InputDecoration(
@@ -1428,7 +1428,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                     child: TextField(
                                       controller: _mmprojCtrl,
                                       style: AppTypography.monoStyle(
-                                        12,
+                                        13.0,
                                         color: colors.foreground,
                                       ),
                                       decoration: const InputDecoration(
@@ -1445,7 +1445,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                   ),
                                   const Text(
                                     'Load on startup',
-                                    style: TextStyle(fontSize: 12),
+                                    style: TextStyle(fontSize: 13.0),
                                   ),
                                 ],
                               ),
@@ -1516,7 +1516,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                           expands: true,
                           textAlignVertical: TextAlignVertical.top,
                           style: AppTypography.monoStyle(
-                            12.5,
+                            13.5,
                             color: colors.foreground,
                           ),
                           decoration: const InputDecoration(

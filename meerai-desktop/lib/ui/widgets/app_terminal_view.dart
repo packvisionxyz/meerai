@@ -21,7 +21,7 @@ class AppTerminalView extends StatefulWidget {
   final bool autofocus;
 
   @override
-  State<AppTerminalView> createState() => _AppTerminalViewState();
+  State<AppTerminalView> createState() => AppTerminalViewState();
 }
 
 class _TerminalStringSink implements Sink<String> {
@@ -40,7 +40,7 @@ class _TerminalStringSink implements Sink<String> {
   void close() {}
 }
 
-class _AppTerminalViewState extends State<AppTerminalView> {
+class AppTerminalViewState extends State<AppTerminalView> {
   static const int _minPollMs = 16;
   static const int _maxPollMs = 250;
 
@@ -112,6 +112,14 @@ class _AppTerminalViewState extends State<AppTerminalView> {
     if (id != null) {
       _bridge.ptyClose(id);
     }
+  }
+
+  PtyForegroundProcess checkForegroundProcess() {
+    final id = _ptyId;
+    if (id == null || _exited || !mounted) {
+      return PtyForegroundProcess.idle;
+    }
+    return _bridge.ptyForegroundProcess(id);
   }
 
   void _scheduleNextPoll() {
@@ -301,7 +309,7 @@ class _AppTerminalViewState extends State<AppTerminalView> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: AppTypography.monoStyle(
-                        11.5,
+                        12.5,
                         color: colors.mutedForeground,
                         height: 1.2,
                       ),
@@ -315,7 +323,7 @@ class _AppTerminalViewState extends State<AppTerminalView> {
                       child: Text(
                         'exit $_exitCode',
                         style: AppTypography.monoStyle(
-                          11,
+                          12.0,
                           color: colors.mutedForeground,
                           height: 1.1,
                         ),
@@ -337,7 +345,7 @@ class _AppTerminalViewState extends State<AppTerminalView> {
               child: Text(
                 _error!,
                 style: AppTypography.monoStyle(
-                  12,
+                  13.0,
                   color: colors.destructive,
                 ),
               ),
@@ -358,7 +366,7 @@ class _AppTerminalViewState extends State<AppTerminalView> {
                 textStyle: TerminalStyle(
                   fontFamily: AppTypography.monoFamily,
                   fontFamilyFallback: AppTypography.monoFallback,
-                  fontSize: 12.5,
+                  fontSize: 13.5,
                   height: 1.32,
                 ),
               ),
