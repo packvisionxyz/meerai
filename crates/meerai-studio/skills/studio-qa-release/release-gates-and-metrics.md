@@ -13,14 +13,21 @@ When inspecting captured screenshots automatically (via `studio_browser_probe`, 
 | Edge density (Sobel gradient) | `>= 0.03` | `< 0.005` | Flat untextured frame or blurred/missing geometry |
 | Flicker reversal hotspots (`burst_frames`) | `0` tiles > `0.5%` | Repeating tile reversals | Z-fighting, shimmering alpha, or unclamped temporal noise |
 | Frame-time `p99` (`measure_frame_times_ms`) | `<= 1.1x` frame budget, `0` hitches | `> 1.1x` budget or hitch > `1.6x` budget and `p50` | GC stalls, shader compile stutter, or GPU overdraw |
+| 2D sprite key residue (`studio-2d-sprites`) | `opaque_key_px == 0`, spill `<= 1%` | Residue `> 0` or spill `> 1%` | Drifted key or skipped edge unmix/despill |
+| 2D pixel-art alpha & palette | `partial_alpha == 0`, `off_palette == 0` | Blended alpha or stray colors | Downscaled with bilinear instead of grid/majority snap |
+| 2D animated loop seam | `decoded_seam <= 1.10x` source | Visible pop at loop wrap | Bad stride period, open GOP, or non-looped FX tail |
 
-## 2. Static-Hosting and Packaging Checklist
+## 2. Static-Hosting, Packaging, and Indie Store Readiness
 
 - Configure `base: './'` in `vite.config.ts` so relative `./assets/...` and `./wasm/...` URLs resolve under nested paths.
 - Avoid hard-coded root paths like `/assets/models/hero.glb` (use `./assets/...` or Vite-resolved URLs).
 - Confirm `dist/index.html` opens cleanly with zero external CDN runtime requirements for core gameplay.
 - Exclude `studio/renders/`, `.meerai/`, and raw source `.blend`/`.psd` files from `dist/`.
-- Verify release builds ignore debug launch flags and contain zero unused placeholder data rows.
+- Verify release builds ignore debug launch flags, play audio cleanly, and contain zero unused placeholder data rows.
+- Check UI across **three screen sizes** (small, common, large), run one fresh unguided review on the packaged build (label as self-check when solo), and test save migrations on **disposable copies of supported old saves** covering upgrade, interruption, repeat load, and rollback.
+- **Web portals / Itch.io:** Keep initial download small, unlock Web Audio on first tap, recover from `webglcontextlost`, and respect portal rules on external links and ads.
+- **Steam / Steam Deck:** Account for store review and coming-soon lead times, automate depots via `SteamCMD` VDFs, author distinct capsule art per ratio (never crop one image across all slots), wire Steam Input glyphs and per-OS Auto-Cloud paths, and meet Deck floors (`>= 9 px` text at `1280x800`, crisp sleep/wake, Proton check, zero external launchers).
+- **Release & monetization hygiene:** Promote the exact QA-tested build (never rebuild), keep worldwide availability enabled (stores auto-hold regulated territories), supply reviewer unlocks/test accounts, verify age-rating territory status immediately after submission, compute net revenue after store fees and variable AI/server costs, avoid Day-0 paywalls, treat `unknown` entitlement as a third state beside `paid`/`free`, and keep refunds atomic without deleting lapsed subscriber progress.
 
 ## 3. Visual-Regression Baseline Protocol
 

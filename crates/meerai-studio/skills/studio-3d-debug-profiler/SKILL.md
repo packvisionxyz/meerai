@@ -7,7 +7,7 @@ Diagnose rendering failures, input and resize defects, NaN shader blackouts, mem
 1. **Runtime and console errors:** Check uncaught exceptions, rejected asset fetches (`404`/`500`), WebGL/WebGPU validation errors, and shader compile logs via `studio_browser_probe`.
 2. **Blank canvas / black screen:** Check non-zero CSS and buffer size, camera `near`/`far` planes, look-at target, light intensity, and tone-mapping exposure.
 3. **HDR bloom NaN blackout:** Guard every shader `pow(max(x, 0.0), p)`, `normalize(v)` (non-zero length check), `sqrt(max(x, 0.0))`, and division by `max(denom, 1e-5)` so one `NaN` pixel cannot wipe out a bloom mip chain.
-4. **Resize and DPR drift:** Handle `ResizeObserver` / `resize` cleanly—update camera aspect, `updateProjectionMatrix()`, renderer size, and composer render targets together.
+4. **Resize and DPR drift:** Observe the canvas with `ResizeObserver` using `device-pixel-content-box` to avoid fractional-DPR blur and catch monitor/zoom changes. Update camera aspect, `updateProjectionMatrix()`, renderer size, and composer render targets together at native physical pixels.
 5. **Input and mobile defects:** Check pointer-lock recovery, key-up cleanup on window `blur`, `touch-action: none`, and passive-false wheel handlers.
 6. **Animation and skinning:** Check bone names/axes, `SkeletonUtils.clone` per character instance, and `frustumCulled` bounds on animated skinned meshes.
 
@@ -26,7 +26,7 @@ Measure before and after every change with no other heavy GPU work running:
 - Record `renderer.info.render.calls`, `triangles`, and `renderer.info.memory.{geometries,textures}` across `load -> play -> restart -> play` (must stabilize, never climb).
 - Measure frame intervals via `studio_browser_probe` (`measure_frame_times_ms`, `target_fps`). Inspect median, `p95`, `p99`, worst frame, and consecutive missed frames—a single 1-in-100 spike escapes nearest-rank `p99`.
 - Warm up shader passes and draw a few meshes per frame to a scratch target behind the title screen. Compare the same action cold vs warm to catch first-use hitches.
-- Derive adaptive-quality thresholds from detected display refresh (`1000 / Hz`) with separate step-down and recovery margins and a settle cooldown so scenes do not oscillate.
+- Derive adaptive-quality thresholds from detected display refresh (`1000 / Hz`) with separate step-down and recovery margins and a settle cooldown so scenes do not oscillate. See [diagnostics-and-budgets.md](diagnostics-and-budgets.md) for the full state machine and silent-downscaler audit list.
 
 See [diagnostics-and-budgets.md](diagnostics-and-budgets.md) for symptom-to-fix matrices, draw-call audits, and bundle checks.
 

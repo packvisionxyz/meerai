@@ -146,17 +146,20 @@ Put the role instructions in `studio/prompts/<role_id>.md`. Studio appends that 
 Configure OpenAI-compatible or generic HTTP endpoints under **Studio Settings → Media Providers**. Once configured, workers can invoke `studio_generate_media` for `image`, `3d`, `audio`, `tts`, `video`, or `stt` and save outputs directly under `assets/generated/`.
 
 ### G. Built-In Studio Craft Skills
-Studio embeds sixteen module-filtered progressive-disclosure craft skills that workers load on demand via `skill-load` (including supporting reference files):
+Studio embeds nineteen module-filtered progressive-disclosure craft skills that workers load on demand via `skill-load` (including supporting reference files):
 
 | Skill ID | Modules | Supporting Files |
 | --- | --- | --- |
-| `studio-world-direction` | `game`, `spatial_3d` | `presets.md`, `visual-scorecard.md` |
+| `studio-world-direction` | `game`, `spatial_3d` | `presets.md`, `visual-scorecard.md`, `visual-vocabulary.md` |
 | `studio-shader-craft` | `game`, `spatial_3d`, `video`, `motion` | `terminology.md`, `vfx-budgets.md`, `vfx-recipes.md` |
 | `studio-cinematic-threejs` | `game`, `video`, `motion`, `spatial_3d` | `post-chain-and-shots.md`, `bug-catalogue-and-materials.md` |
 | `studio-pixel-lighting` | `game`, `design` | `diagnostics.md` |
 | `studio-explainer-video` | `video`, `motion`, `course_docs` | `templates-and-qa.md` |
-| `studio-gameplay-systems` | `game` | `playtest-rubric.md` |
-| `studio-3d-modeling` | `game`, `spatial_3d` | `topology-and-pbr.md`, `blender-bpy-bridge.md` |
+| `studio-game-design` | `game` | `design-bible-and-slice.md`, `encounters-loot-onboarding.md` |
+| `studio-gameplay-systems` | `game` | `systems-and-controls.md`, `playtest-rubric.md` |
+| `studio-3d-modeling` | `game`, `spatial_3d` | `detail-and-props.md`, `topology-and-pbr.md`, `blender-bpy-bridge.md` |
+| `studio-2d-sprites` | `game`, `design`, `motion` | `keying-and-pixel-recovery.md`, `animation-and-timing.md`, `maps-tiles-and-parallax.md` |
+| `studio-asset-generation` | `game`, `spatial_3d`, `design`, `video`, `audio` | `media-post-pipelines.md` |
 | `studio-physics-sim` | `game`, `spatial_3d` | `rapier-patterns.md` |
 | `studio-character-animation` | `game`, `spatial_3d`, `video` | `rigging-and-blending.md` |
 | `studio-motion-graphics` | `motion`, `video`, `design` | `choreography-and-curves.md` |
@@ -165,7 +168,7 @@ Studio embeds sixteen module-filtered progressive-disclosure craft skills that w
 | `studio-sound-mixing` | `audio`, `video`, `game` | `mix-and-dsp-targets.md` |
 | `studio-game-ui` | `game`, `design` | `hud-and-touch-layouts.md` |
 | `studio-3d-debug-profiler` | `game`, `spatial_3d`, `dev` | `diagnostics-and-budgets.md` |
-| `studio-qa-release` | `game`, `spatial_3d`, `dev` | `release-gates-and-metrics.md` |
+| `studio-qa-release` | `game`, `spatial_3d`, `dev` | `code-audit-checklist.md`, `release-gates-and-metrics.md` |
 
 To override any built-in skill for a project, add `.meerai/skills/<skill_id>/SKILL.md`. Studio always prefers the project skill with the same ID.
 

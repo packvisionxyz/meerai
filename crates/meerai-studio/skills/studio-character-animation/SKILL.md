@@ -1,6 +1,6 @@
 # Studio Character Animation
 
-Build expressive, clean-transitioning 3D skeletal and 2D Spine 4.2 character animation systems with deterministic playback, grounded contacts, and synchronized gameplay events.
+Build expressive, clean-transitioning 3D skeletal and 2D Spine 4.2 character animation systems with deterministic playback, grounded contacts, and synchronized gameplay events. Use `studio-2d-sprites` for frame-based 2D sprite sheets, video-to-sprite extraction, and `.sprite.json` atlases.
 
 ## 1. Isolate the Fault Layer First
 
@@ -15,17 +15,19 @@ When a character looks wrong, inspect in order and fix only the lowest faulty la
 
 - **Instancing rigged characters:** Clone skinned scenes with `SkeletonUtils.clone(gltf.scene)` instead of `.clone(true)` so each entity owns an independent bone matrix hierarchy.
 - **AnimationMixer and single timeline:** Create one `THREE.AnimationMixer(root)` per character and step `mixer.update(fixedDt)` on the rules clock. Give each action one duration and contact timestamp shared by rules, animation, sound, and telegraphs; warp clip time piecewise-linearly so contact hits match at any attack speed.
-- **Distance-driven gait:** Advance walk/run phase by `distance / stride` rather than raw time. Subtract moving-support velocity at the contact point, blend to a planted pose at low speed, and trigger footsteps from accepted contacts with a distance fallback.
-- **Transitions and secondary motion:** Crossfade (`0.15–0.25 s`) cleanly, solve secondary springs in closed form (frame-rate independent), map actions to fallback clip lists (never snap to bind pose), and cap skinning at 4 bones per vertex.
-- **Curve compression check:** Compare packed clips against source at every frame (`<= 2.5 deg` rotation error and `<= 0.5%` character height) to catch overshoot curves.
+- **Source of truth and GPU queue:** Edit source `.blend`/procedural scripts, never exported `.glb` binaries. Run heavy GPU jobs (generation, auto-rigging, preview renders) one at a time in a queue.
+- **Distance-driven gait:** Measure stride directly from each clip's planted feet, blend stride between walk and run, advance phase by `distance / stride`, cap cadence during short bursts, and switch gait before speed looks frantic. Subtract moving-support velocity at the contact point, blend to a planted pose at low speed, and trigger footsteps from accepted contacts with a distance fallback.
+- **Transitions and secondary motion:** Crossfade (`0.15–0.25 s`) cleanly, align locomotion transitions by the **supporting limb** to avoid leg pops, solve secondary springs in closed form (frame-rate independent), end visual-only gestures immediately when rules act, try the smallest readable pose change first, map actions to fallback clip lists (never snap to bind pose), and cap skinning at 4 bones per vertex.
+- **Curve compression check:** Compare packed clips against source at every frame (`<= 2.5 deg` rotation error and `<= 0.5%` character height). Resampling and limiting rotation delta between keys cures up to `180 deg` compression overshoot. Check pivots, deformation, and equipment attachments in the **hardest expected pose** before building variants.
 
 See [rigging-and-blending.md](rigging-and-blending.md) for bone hierarchy, blend trees, swing-twist separation, and event markers.
 
-## 3. Clean-Room 2D Spine 4.2 Pipeline
+## 3. Clean-Room 2D Spine 4.2 and Frame-Sprite Parity
 
-- Store skeletons under `assets/sprites/*.spine.json` (zero Esoteric Software Spine Runtime code).
+- Store cutout skeletons under `assets/sprites/*.spine.json` (zero Esoteric Software Spine Runtime code).
 - Validate FK bone hierarchies, animated `rotate`/`translate`/`scale` timelines, 2-bone IK targets, path offsets, physics sway, and lossless clipping blocks with `/spine/evaluate` and `SpineEditorView`.
 - Pair gameplay state transitions and frame-locked SFX/hitbox triggers inside `.anim-sm.json` documents.
+- **2D frame-based sprite rules:** Author durations in integer 60 Hz ticks (avoid uneven `80 ms` stutter), hold enemy telegraphs `>= 28` ticks (`~467 ms`), reserve `pingpong` for symmetrical idles (never walks or reverse-played attacks), name side-view limbs **NEAR / FAR**, and crossfade via single-draw premultiplied or `4x4` Bayer-dither dissolves (drawing two `50%` alpha sprites dips combined opacity to `75%`). Use `studio-2d-sprites` for `.sprite.json` sheets and `studio_pack_atlas`.
 
 ## Verification
 

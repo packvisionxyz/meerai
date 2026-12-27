@@ -1,0 +1,75 @@
+# Deterministic Post-Processing Pipelines for Generated Media
+
+Step-by-step deterministic cleanup commands for outputs returned by `studio_generate_media`. Run intermediates inside `.meerai/tmp/`.
+
+## 1. Raster Padding Detection and Recenter
+
+Generative image models frequently insert invisible uniform margins around centered subjects.
+
+```sh
+magick identify -format "%wx%h\n" .meerai/tmp/raw.png
+magick .meerai/tmp/raw.png -fuzz 0% -trim -format "%wx%h\n" info:
+```
+
+When trimmed dimensions are smaller than raw dimensions, trim and recenter to the target square/frame:
+
+```sh
+magick .meerai/tmp/raw.png -trim +repage \
+  -resize 1024x1024^ -gravity center -extent 1024x1024 \
+  assets/generated/icon_centered.png
+```
+
+## 2. Single-Asset Green-Screen Transparency
+
+Image generators do not emit true alpha channels. Prompt isolated assets on a solid flat `#00FF00` background with `"clean crisp edges, zero green spill, no drop shadow"`, then key and erode the fringe:
+
+```sh
+magick .meerai/tmp/raw.png \
+  -fuzz 25% -transparent "#00FF00" \
+  -channel alpha -morphology Erode Diamond:1 +channel \
+  -trim +repage PNG32:assets/generated/prop_cutout.png
+magick identify -format "%[colorspace] %[channels]\n" assets/generated/prop_cutout.png
+```
+
+Confirm output reports `srgba`. Calibrate fuzz and erosion only when needed:
+
+| Source Quality | `--fuzz` / `-fuzz` | Morphology Erode |
+| --- | --- | --- |
+| Clean studio flat color | `15%` | `Diamond:1` (or none) |
+| Default AI-generated raster | `25%` | `Diamond:1` |
+| Heavy green spill / JPEG fringe | `35%` | `Diamond:2` |
+| Last resort (inspect fine details) | `45%+` | `Diamond:3` |
+
+For multi-frame character sprite sets, video-to-sprite extraction, border-ring drift repair, despill, or temporal alpha hysteresis, switch to `studio-2d-sprites`.
+
+## 3. Raster-to-Themeable SVG Icon Pipeline
+
+1. Generate a `1024x1024` centered pure white silhouette on pure black (`#FFFFFF` on `#000000`, bold simple shapes, zero gradients, zero drop shadows).
+2. Inspect the raw PNG visually before tracing. If cluttered or thin, retry up to 2 times with simpler wording.
+3. Convert to monochrome PBM and trace with `potrace`:
+   ```sh
+   magick .meerai/tmp/icon_raw.png -colorspace Gray -threshold 50% .meerai/tmp/icon.pbm
+   potrace -s .meerai/tmp/icon.pbm -o .meerai/tmp/icon_traced.svg
+   ```
+4. Optimize paths (`svgo` when installed, or a small `uv run` cleanup script). Replace hardcoded `fill="#000000"` values with `fill="currentColor"` and tighten `viewBox` to the real content bounds so icons theme cleanly in UI.
+
+## 4. Audio, SFX, and BGM Post-Processing
+
+- **Minimum-duration workaround:** When an SFX provider enforces a `0.5 s` minimum (for example crisp `0.2–0.3 s` UI clicks), generate `0.5 s` into `.meerai/tmp/` and trim cleanly with `ffmpeg -nostdin` and anti-click fades:
+  ```sh
+  ffmpeg -nostdin -y -i .meerai/tmp/click_raw.wav \
+    -af "atrim=0:0.3,afade=t=in:d=0.01,afade=t=out:st=0.285:d=0.015" \
+    -ar 48000 assets/audio/ui_click.wav
+  ```
+- **Ambience and BGM loops:** Pass loop flags (`loop` / `instrumental` / `"loopable"`) when supported. If reverb tails cross the loop point, render 3 consecutive cycles and slice the middle cycle so start and end amplitudes match.
+- Trim `80–120 ms` leading silence from stock/generated impact SFX so transients land on visual contact.
+
+## 5. Three-Stage 3D Mesh Generation Pipeline
+
+1. **Preview:** Generate untextured base form and inspect silhouette proportions.
+2. **Refine:** Run texture/PBR pass (`enable_pbr: true`) once silhouette passes.
+3. **Quad Remesh:** Remesh to clean topology (`topology: "quad"`, `target_formats: ["glb"]`) sized to the asset class budget (`<= 30k` hero character, `<= 12k` hero weapon/gadget, `<= 4k` architecture/prop, `<= 1.5k` small prop).
+
+- Set `pose_mode: "t-pose"` or `"a-pose"` for humanoid characters destined for skeletal rigging.
+- Format prompts as `[Subject], [Material/Style], [Details], [Setting/Context]` under **800 characters** using 3–5 concrete material/style descriptors. Omit full scenes, camera directions, and abstract aura filler.
+- Verify every exported `.glb` with `studio_inspect_3d` and `studio_capture_turntable`.

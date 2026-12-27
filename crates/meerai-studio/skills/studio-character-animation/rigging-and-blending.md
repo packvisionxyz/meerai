@@ -32,7 +32,7 @@ root (y=0 ground anchor)
 | `land` | `just_grounded` | `0.08 s` | No |
 | `attack` | `trigger_attack` | `0.08 s` | No (upper-body mask when moving) |
 
-Match playback rate and stride phase to ground speed so feet stay planted. Ease speed into the blend so sudden stops do not snap the hips. Never apply both root motion and controller displacement on the same step.
+Match playback rate, measured planted-foot stride, and stride phase to ground speed so feet stay planted. Align transitions by supporting limb, cap cadence during short bursts, and ease speed into the blend so sudden stops do not snap the hips. Never apply both root motion and controller displacement on the same step.
 
 ## 3. Procedural 2-Bone IK and Look-At
 

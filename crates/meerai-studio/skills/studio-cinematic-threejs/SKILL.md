@@ -1,6 +1,6 @@
 # Studio Cinematic Three.js
 
-Turn a look brief or concept image into a film-grade, real-time Three.js scene or multi-shot trailer cut to music.
+Turn a look brief or concept image into a film-grade, real-time Three.js scene or multi-shot trailer cut to music. Use `studio-world-direction` for interactive world blockouts, presets, and lighting scorecards.
 
 ## 1. Reference-to-3D Look Brief
 

@@ -50,9 +50,21 @@ const GAMEPLAY_SYSTEMS_RUBRIC: &str =
     include_str!("../skills/studio-gameplay-systems/playtest-rubric.md");
 
 const MODELING_3D_SKILL: &str = include_str!("../skills/studio-3d-modeling/SKILL.md");
+const MODELING_3D_DETAIL: &str = include_str!("../skills/studio-3d-modeling/detail-and-props.md");
 const MODELING_3D_TOPOLOGY: &str = include_str!("../skills/studio-3d-modeling/topology-and-pbr.md");
 const MODELING_3D_BLENDER: &str =
     include_str!("../skills/studio-3d-modeling/blender-bpy-bridge.md");
+
+const SPRITES_2D_SKILL: &str = include_str!("../skills/studio-2d-sprites/SKILL.md");
+const SPRITES_2D_KEYING: &str =
+    include_str!("../skills/studio-2d-sprites/keying-and-pixel-recovery.md");
+const SPRITES_2D_ANIM: &str = include_str!("../skills/studio-2d-sprites/animation-and-timing.md");
+const SPRITES_2D_MAPS: &str =
+    include_str!("../skills/studio-2d-sprites/maps-tiles-and-parallax.md");
+
+const ASSET_GEN_SKILL: &str = include_str!("../skills/studio-asset-generation/SKILL.md");
+const ASSET_GEN_PIPELINES: &str =
+    include_str!("../skills/studio-asset-generation/media-post-pipelines.md");
 
 const PHYSICS_SIM_SKILL: &str = include_str!("../skills/studio-physics-sim/SKILL.md");
 const PHYSICS_SIM_RAPIER: &str = include_str!("../skills/studio-physics-sim/rapier-patterns.md");
@@ -182,9 +194,38 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
         body: MODELING_3D_SKILL,
         files: &[
+            ("detail-and-props.md", MODELING_3D_DETAIL),
             ("topology-and-pbr.md", MODELING_3D_TOPOLOGY),
             ("blender-bpy-bridge.md", MODELING_3D_BLENDER),
         ],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-2d-sprites",
+        description: "2D sprite sheets, video-to-sprite sets, chroma keying, pixel recovery, tilemaps, parallax, and atlas packing.",
+        modules: &[
+            StudioModuleId::Game,
+            StudioModuleId::Design,
+            StudioModuleId::Motion,
+        ],
+        body: SPRITES_2D_SKILL,
+        files: &[
+            ("keying-and-pixel-recovery.md", SPRITES_2D_KEYING),
+            ("animation-and-timing.md", SPRITES_2D_ANIM),
+            ("maps-tiles-and-parallax.md", SPRITES_2D_MAPS),
+        ],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-asset-generation",
+        description: "Generate and post-process images, themeable SVG icons, SFX/BGM, TTS, video plates, and 3D meshes.",
+        modules: &[
+            StudioModuleId::Game,
+            StudioModuleId::Spatial3d,
+            StudioModuleId::Design,
+            StudioModuleId::Video,
+            StudioModuleId::Audio,
+        ],
+        body: ASSET_GEN_SKILL,
+        files: &[("media-post-pipelines.md", ASSET_GEN_PIPELINES)],
     },
     BuiltinStudioSkillSpec {
         id: "studio-physics-sim",
@@ -408,38 +449,177 @@ mod tests {
         out
     }
 
-    fn find_prompt_antipattern(text: &str) -> Option<&'static str> {
-        let cleaned = strip_code_spans(text);
-        for token in [
-            "CRITICAL:",
-            "IMPORTANT:",
-            "MANDATORY:",
-            "WARNING:",
-            "NEVER!",
-            "ALWAYS!",
-            "MUST:",
-            "DO NOT:",
-        ] {
-            if cleaned.contains(token) {
-                return Some(token);
+    fn has_allcaps_emphasis(text: &str) -> Option<&'static str> {
+        let keywords = [
+            "CRITICAL",
+            "IMPORTANT",
+            "MANDATORY",
+            "WARNING",
+            "NEVER",
+            "ALWAYS",
+            "MUST",
+            "DO NOT",
+        ];
+        for line in text.lines() {
+            for kw in keywords {
+                let mut search_from = 0;
+                while let Some(rel) = line[search_from..].find(kw) {
+                    let start = search_from + rel;
+                    let end = start + kw.len();
+                    let before_ok = start == 0
+                        || !line.as_bytes()[start - 1].is_ascii_alphanumeric()
+                            && line.as_bytes()[start - 1] != b'_';
+                    let after_ok = end == line.len()
+                        || !line.as_bytes()[end].is_ascii_alphanumeric()
+                            && line.as_bytes()[end] != b'_';
+                    if before_ok && after_ok {
+                        let tail = &line[end..];
+                        let mut scanned = 0usize;
+                        for ch in tail.chars() {
+                            if scanned > 30 || ch.is_ascii_lowercase() {
+                                break;
+                            }
+                            if ch == ':' || ch == '!' {
+                                return Some(kw);
+                            }
+                            scanned += ch.len_utf8();
+                        }
+                    }
+                    search_from = end;
+                }
             }
         }
+        None
+    }
+
+    fn has_hardcoded_home_path(text: &str) -> bool {
+        for prefix in ["/Users/", "/home/"] {
+            let mut rest = text;
+            while let Some(idx) = rest.find(prefix) {
+                let after = &rest[idx + prefix.len()..];
+                if let Some(slash) = after.find('/') {
+                    let seg = &after[..slash];
+                    if !seg.is_empty()
+                        && seg
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+                    {
+                        return true;
+                    }
+                }
+                rest = after;
+            }
+        }
+        false
+    }
+
+    fn has_unguarded_approval_gate(lower: &str) -> Option<&'static str> {
+        let phrases = [
+            "confirm before",
+            "confirm with the user before",
+            "offer to",
+            "ask the user",
+            "wait for approval",
+            "wait for confirmation",
+            "keep or edit?",
+        ];
+        let negations = [
+            "not ",
+            "never ",
+            "don't ",
+            "do not ",
+            "no need to ",
+            "without ",
+            "instead of ",
+            "rather than ",
+        ];
+        for phrase in phrases {
+            let mut search_from = 0;
+            while let Some(rel) = lower[search_from..].find(phrase) {
+                let start = search_from + rel;
+                let prefix_start = start.saturating_sub(32);
+                let before = &lower[prefix_start..start];
+                let clause = before
+                    .rsplit(['.', '!', '?', ';', '\n'])
+                    .next()
+                    .unwrap_or(before);
+                let negated = negations.iter().any(|neg| clause.contains(neg));
+                if !negated {
+                    return Some(phrase);
+                }
+                search_from = start + phrase.len();
+            }
+        }
+        None
+    }
+
+    fn has_unguarded_parallel_fanout(text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("model") && lower.contains("cost") {
+            return false;
+        }
+        for line in lower.lines() {
+            if !(line.contains("parallel") && (line.contains("agent") || line.contains("subagent")))
+            {
+                continue;
+            }
+            for token in line.split(|c: char| !c.is_ascii_digit()) {
+                if let Ok(n) = token.parse::<u32>()
+                    && n >= 4
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn find_prompt_antipattern(text: &str) -> Option<&'static str> {
+        let cleaned = strip_code_spans(text);
+        if let Some(kw) = has_allcaps_emphasis(&cleaned) {
+            return Some(kw);
+        }
+        if has_hardcoded_home_path(&cleaned) {
+            return Some("hardcoded-home-path");
+        }
+        if has_unguarded_parallel_fanout(&cleaned) {
+            return Some("unguarded-parallel-fanout");
+        }
         let lower = cleaned.to_ascii_lowercase();
-        [
+        if let Some(phrase) = [
             "be maximally thorough",
+            "be extremely thorough",
+            "be very thorough",
+            "be extra thorough",
             "be extra careful",
+            "exhaustively",
             "leave no stone",
             "under no circumstances",
             "at all costs",
             "double-check",
-            "verify twice",
+            "double check",
             "triple-check",
+            "triple check",
+            "check your work",
             "re-verify",
+            "reverify",
+            "verify twice",
+            "verify again",
             "think step-by-step",
+            "think step by step",
             "chain-of-thought",
+            "chain of thought",
             "ultrathink",
             "think harder",
+            "think hard",
+            "think carefully",
+            "think deeply",
+            "show your reasoning",
+            "write out your reasoning",
+            "explain your reasoning",
             "<scratchpad>",
+            "<thinking>",
+            "<brainstorm>",
             "in order to",
             "due to the fact that",
             "for the purpose of",
@@ -449,18 +629,50 @@ mod tests {
             "subsequent to",
             "utilize",
             "methodology",
-            "confirm before",
-            "offer to",
-            "ask the user which",
         ]
         .into_iter()
         .find(|&phrase| lower.contains(phrase))
+        {
+            return Some(phrase);
+        }
+        has_unguarded_approval_gate(&lower)
+    }
+
+    #[test]
+    fn prompt_antipattern_scanner_catches_new_rules_and_allows_negated_guards() {
+        assert_eq!(find_prompt_antipattern("CRITICAL! Do this."), Some("CRITICAL"));
+        assert_eq!(find_prompt_antipattern("NEVER: skip checks."), Some("NEVER"));
+        assert_eq!(
+            find_prompt_antipattern("CRITICAL RULE: keep calm."),
+            Some("CRITICAL")
+        );
+        assert_eq!(
+            find_prompt_antipattern("See /Users/alice/project/foo.rs"),
+            Some("hardcoded-home-path")
+        );
+        assert_eq!(
+            find_prompt_antipattern("Spawn 4 parallel subagents for review."),
+            Some("unguarded-parallel-fanout")
+        );
+        assert!(
+            find_prompt_antipattern("Spawn 4 parallel subagents with explicit model and cost caps.")
+                .is_none()
+        );
+        assert!(find_prompt_antipattern("Never ask the user to guess.").is_none());
+        assert_eq!(
+            find_prompt_antipattern("Please ask the user which color to pick."),
+            Some("ask the user")
+        );
+        assert!(
+            extract_local_md_links(&strip_code_spans("```md\n[ghost](ghost.md)\n```\n[real](real.md)"))
+                == vec!["real.md"]
+        );
     }
 
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 17);
+        assert_eq!(skills.len(), 19);
         let mut index_bytes = 0usize;
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
@@ -515,7 +727,7 @@ mod tests {
             assert!(!skill.supporting_files.is_empty());
             let mut reachable = std::collections::BTreeSet::new();
             let mut queue = Vec::new();
-            for link in extract_local_md_links(&skill.body) {
+            for link in extract_local_md_links(&strip_code_spans(&skill.body)) {
                 assert!(
                     skill.embedded_files.contains_key(&link),
                     "{} has broken markdown link to '{link}'",
@@ -550,13 +762,10 @@ mod tests {
                         skill.id
                     );
                 }
-                if skill.body.contains(name.as_str()) && reachable.insert(name.clone()) {
-                    queue.push(name.clone());
-                }
             }
             while let Some(current) = queue.pop() {
                 let text = &skill.embedded_files[&current];
-                for link in extract_local_md_links(text) {
+                for link in extract_local_md_links(&strip_code_spans(text)) {
                     assert!(
                         skill.embedded_files.contains_key(&link),
                         "{}/{current} has broken markdown link to '{link}'",
@@ -566,16 +775,11 @@ mod tests {
                         queue.push(link);
                     }
                 }
-                for candidate in &skill.supporting_files {
-                    if text.contains(candidate.as_str()) && reachable.insert(candidate.clone()) {
-                        queue.push(candidate.clone());
-                    }
-                }
             }
             for name in &skill.supporting_files {
                 assert!(
                     reachable.contains(name),
-                    "{} has unreachable supporting file '{name}'",
+                    "{} has unreachable supporting file '{name}' (must be linked via Markdown link)",
                     skill.id
                 );
             }
@@ -602,6 +806,8 @@ mod tests {
                 "studio-game-design",
                 "studio-gameplay-systems",
                 "studio-3d-modeling",
+                "studio-2d-sprites",
+                "studio-asset-generation",
                 "studio-physics-sim",
                 "studio-character-animation",
                 "studio-path-tracing",
@@ -622,6 +828,7 @@ mod tests {
                 "studio-shader-craft",
                 "studio-cinematic-threejs",
                 "studio-explainer-video",
+                "studio-asset-generation",
                 "studio-character-animation",
                 "studio-motion-graphics",
                 "studio-path-tracing",
@@ -634,7 +841,10 @@ mod tests {
             .into_iter()
             .map(|s| s.id)
             .collect();
-        assert_eq!(audio_ids, vec!["studio-sound-mixing"]);
+        assert_eq!(
+            audio_ids,
+            vec!["studio-asset-generation", "studio-sound-mixing"]
+        );
 
         let design_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Design])
             .into_iter()
@@ -644,6 +854,8 @@ mod tests {
             design_ids,
             vec![
                 "studio-pixel-lighting",
+                "studio-2d-sprites",
+                "studio-asset-generation",
                 "studio-motion-graphics",
                 "studio-game-ui",
             ]
@@ -668,6 +880,7 @@ mod tests {
                 "studio-shader-craft",
                 "studio-cinematic-threejs",
                 "studio-explainer-video",
+                "studio-2d-sprites",
                 "studio-motion-graphics",
                 "studio-video-editing",
             ]
@@ -685,6 +898,7 @@ mod tests {
                 "studio-shader-craft",
                 "studio-cinematic-threejs",
                 "studio-3d-modeling",
+                "studio-asset-generation",
                 "studio-physics-sim",
                 "studio-character-animation",
                 "studio-path-tracing",
@@ -694,7 +908,7 @@ mod tests {
         );
 
         let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 17);
+        assert_eq!(all_ids.len(), 19);
 
         let mut skills = vec![SkillDefinition {
             id: "studio-shader-craft".to_string(),
@@ -710,7 +924,7 @@ mod tests {
             embedded_files: BTreeMap::new(),
         }];
         merge_builtin_studio_skills(&mut skills, &[StudioModule::Game]);
-        assert_eq!(skills.len(), 14);
+        assert_eq!(skills.len(), 16);
         let overridden = skills
             .iter()
             .find(|s| s.id == "studio-shader-craft")

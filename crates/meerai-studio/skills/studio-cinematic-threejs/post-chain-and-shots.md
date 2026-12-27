@@ -42,8 +42,11 @@
 }
 ```
 
-## Trailer Audio Mix Checklist
+## Trailer Audio Mix and Capture Checklist
 
+- **Frame-1 hook:** Open on lit motion readable muted at phone size—never fade from black.
+- **Contact-sheet review:** Inspect one contact sheet covering every beat and frames flanking each cut before running full-resolution offline exports.
+- **Mark-based capture hooks:** Trigger trailer shots from deep links, stable `testID`s, and named action marks (plus a public-view toggle hiding dev chrome and seasonal overlays) instead of brittle fixed timestamps.
 - **Target loudness:** `-14 LUFS` integrated, `-1.0 dBTP` true peak ceiling.
 - **Layering:** Separate stems for music score, ambience/wind beds, and hit/fly-by Foley.
 - **Ducking:** Sidechain ambience down `3–6 dB` during dialogue or dramatic silence drops.

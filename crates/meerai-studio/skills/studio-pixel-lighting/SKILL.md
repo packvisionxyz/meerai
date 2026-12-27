@@ -1,11 +1,11 @@
 # Studio Procedural Lit Pixel Art
 
-Build crisp, lit, layered 2D pixel art scenes, loops, UI screens, and game views procedurally without hand-painted sprite sheets.
+Build crisp, lit, layered 2D pixel art scenes, loops, UI screens, and game views procedurally without hand-painted sprite sheets. Use `studio-2d-sprites` for AI-generated sprite sheets, chroma keying, pixel-grid recovery, tilemaps, and atlas packing.
 
 ## 1. Medium Laws
 
 - **Integer pixel grid:** Render to a low-resolution offscreen canvas (for example `320x180` or `480x270`) and upscale strictly by nearest-neighbor integer factors. Avoid anti-aliased sub-pixel drift or mixed texel sizes.
-- **Structured palette:** Use cohesive hue-shifted color ramps (cooler shadows, warmer highlights) and quantize final lit colors cleanly to the active ramp.
+- **Structured palette:** Use cohesive hue-shifted OKLab color ramps (cooler shadows, warmer highlights, `shade_gap >= 0.04`), quantize final lit colors cleanly to the active ramp, and apply temporal hysteresis (`dE 0.02`) across animated frames to eliminate shimmer.
 - **Depth planes:** Compose back-to-front parallax layers (sky, far ridges, midground architecture, hero plane, foreground silhouettes) with independent haze and scroll ratios.
 
 ## 2. Procedural Surface Model
@@ -17,7 +17,7 @@ Represent every surface with separable buffers instead of painting flat pixels d
 - **Normal / height:** Directional slope encoding (top lip, left/right bevel, concave crease) for dynamic response.
 - **Material flags:** Roughness/gloss, emissivity, translucency (light-through), and cast-shadow height.
 
-## 3. Programmatic 2D Lighting Pass
+## 3. Programmatic 2D Lighting Pass and Painted Depth Option
 
 Compute final pixels in a deferred 2D lighting pass (WebGL2 or offscreen Canvas):
 
@@ -26,6 +26,8 @@ Compute final pixels in a deferred 2D lighting pass (WebGL2 or offscreen Canvas)
 3. Projected contact and cast shadows between depth planes.
 4. Atmospheric haze interpolation based on plane depth.
 5. Specular glints on water/metal, subtle emissive bloom, and final palette snap.
+
+For painted 2.5D/HD-2D backdrops, pair an unlit color painting with aligned flat-grey depth and emissive glow maps. Ship opaque RGB and glow as separate textures—never pack glow inside PNG/WebP alpha because Safari/WebKit zeroes RGB wherever `alpha == 0` under premultiplied compositing.
 
 ## 4. Motion and Loop Alignment
 

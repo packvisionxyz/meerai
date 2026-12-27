@@ -1,6 +1,6 @@
 # Studio World Direction
 
-A four-phase workflow for building grounded, atmospheric Three.js 3D worlds and staging scenes instead of flat tech demos.
+A four-phase workflow for building grounded, atmospheric Three.js 3D worlds and staging scenes instead of flat tech demos. Use `studio-cinematic-threejs` for multi-shot trailers and film post-chains, and `studio-3d-modeling` for close-up prop or architectural mesh craft.
 
 ## 1. Declaration and Look Brief
 

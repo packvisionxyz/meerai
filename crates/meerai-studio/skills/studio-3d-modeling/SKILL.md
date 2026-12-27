@@ -11,7 +11,7 @@ Build clean, game-ready and staging-ready 3D meshes procedurally in Three.js or 
 
 ## 2. Procedural Three.js Pipeline (No External DCC Required)
 
-1. **Block out in flat gray first:** Validate silhouette, thickness (window reveals, overhangs, arch undersides, sign backs), and functional variety before adding textures. Vary buildings and props by purpose instead of uniform scaling.
+1. **Block out in flat gray first:** Validate silhouette, thickness (window reveals, overhangs, arch undersides, sign backs), and functional variety before adding textures. Load [detail-and-props.md](detail-and-props.md) for street/building anatomy, close-up prop construction (baskets, wheels, barrels, awnings, fruit piles), and bevel ramps.
 2. **Compose geometry:** Build forms from `LatheGeometry`, `ExtrudeGeometry` (with bevels), `TubeGeometry`, `Shape`, and merged `BufferGeometry` on integer snap grids (`1 m`, `2 m`, `4 m`).
 3. **Compute normals cleanly:** Recompute smooth or creased normals explicitly; split sharp edges exceeding `35–45 deg` so specular highlights do not pillow.
 4. **Calibrate materials:** Pack PBR materials within calibrated metallic/roughness ranges from [topology-and-pbr.md](topology-and-pbr.md).
@@ -22,10 +22,11 @@ Build clean, game-ready and staging-ready 3D meshes procedurally in Three.js or 
 
 1. Run `studio_inspect_3d` on every exported `.glb`/`.obj`/`.ply`/`.spz` to check node, mesh, material, animation, and splat counts against budgets.
 2. Run `studio_capture_turntable` with `asset_id` to render 6-angle shaded PNGs into `studio/renders/`.
-3. Check ground contact in code (not by eye alone), bevel catchlights, inverted normals, floating bases, and silhouette readability at play distance.
+3. Check ground contact in code (not by eye alone), bevel catchlights, inverted normals, floating bases, and silhouette readability at play distance. For screenshot-only reviews, separate visible defects from unverified hypotheses without inventing counts or measurements.
 4. Register verified meshes in TypeScript via `studio_apply_codegen`. Report asset provenance, triangle counts, and any contact or LOD gaps.
 
 ## References
 
+- [detail-and-props.md](detail-and-props.md) — architectural reveals/eaves/arches/cobblestones, close-up hero prop recipes, multi-point sloped grounding, material bevel ramps, and screenshot-only discipline.
 - [topology-and-pbr.md](topology-and-pbr.md) — quad flow, bevels, UV texel density, LOD budgets, and PBR ranges.
-- [blender-bpy-bridge.md](blender-bpy-bridge.md) — optional Blender `bpy` modifier, boolean, UV, and `.glb` export patterns.
+- [blender-bpy-bridge.md](blender-bpy-bridge.md) — optional headless Blender `bpy` exit-code/depsgraph/BVH guards, 5.2+ API shifts, modifier stack, and `.glb` export traps.

@@ -34,6 +34,8 @@ Drive layout from size classes and OS fold regions rather than raw hinge angles.
 - Pulse score/currency counters subtly (`scale 1.12 -> 1.0` over `120 ms`) on gains.
 - Flash damage vignettes (`< 220 ms`, soft outer gradient) instead of blinding full-screen fills.
 - Use `font-variant-numeric: tabular-nums` on every live timer, speedometer, and score readout.
+- Keep number-formatting precision identical across title, HUD, and results screens (for example, do not display 3 decimals on results and 1 on title).
+- On shared/kiosk devices, provide a session reset that clears the current run and player data while preserving accessibility settings and separate saves.
 - Keep overlay enter/exit transitions snappy (`120–200 ms`) and interruptible so Pause and Restart respond immediately.
 
 ## 5. Zero-HTML MSDF Canvas UI Checklist

@@ -15,10 +15,12 @@
 | Format | Canvas Size | Title Safe Margin | Caption / UI Reserve |
 | --- | --- | --- | --- |
 | Landscape `16:9` | `1920x1080` | `96 px` horizontal, `54 px` vertical | Bottom `140 px` for captions |
-| Vertical `9:16` | `1080x1920` | `90 px` horizontal, `180 px` top | Bottom `360 px` and right `140 px` for platform UI |
+| Vertical `9:16` (Reels/TikTok) | `1080x1920` | `65 px` (~6%) sides, `270 px` (~14%) top | Bottom `670 px` (~35%) and right `140 px` for platform chrome |
 
 ## Automated QA Gates
 
+- **Frame-1 thumbnail hook:** Open on lit, legible motion readable muted at phone size—never fade from black on frame 1.
+- **Contact-sheet pre-review:** Inspect a contact sheet covering every beat and frames flanking each cut before launching full-resolution renders.
 - **Audio sync:** Total rendered frame duration matches mastered audio duration within `<= 1` frame.
 - **Loudness:** Integrated loudness `-14 LUFS +/- 1 LU`, true peak `<= -1.0 dBTP`.
 - **Readability:** Body/caption text `>= 36 px` on 1080p, WCAG AA contrast against background card or plate.

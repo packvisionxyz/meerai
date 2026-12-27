@@ -28,7 +28,8 @@ Author clean, modular, budget-aware shaders and zero-asset procedural VFX target
 ## 4. Flipbook and Multi-Engine Export
 
 - When targeting 2D games, Canvas HUDs, or external engines (Godot, Unity, Unreal) without porting custom shaders, render deterministic transparent PNG flipbooks (`4x4`, `6x6`, or `8x8` grids) on a fixed timestep.
-- Save matching JSON timing metadata (`fps`, `cols`, `rows`, `frameCount`, `loop`) next to each flipbook sheet, or pack individual frames with `studio_pack_atlas`.
+- For pixel-art FX, cool and shrink sparks/slashes across a hot-to-cold palette ramp instead of fading via partial alpha. Align effect spawn time to gameplay contact with `spawnAt = hitAt - impactMs`.
+- Save matching JSON timing metadata (`fps`, `cols`, `rows`, `frameCount`, `loop`) next to each flipbook sheet, or pack individual frames with `studio_pack_atlas`. Use `studio-2d-sprites` for chroma keying, alpha hygiene, and sprite-sheet slicing.
 
 ## Verification
 

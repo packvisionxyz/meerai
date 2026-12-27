@@ -22,3 +22,11 @@ Starting numerical parameters for Three.js WebGPU/WebGL2 scenes (ACES Filmic ton
 - **Blown highlights:** Clamp emissives to intentional bloom thresholds and verify ACES/AgX tone mapping.
 - **Camera clipping:** Confirm near plane `>= 0.1` and far plane covers fog fadeout without z-fighting.
 - **Unreadable hero:** Check strong figure-ground value contrast from `?cam=hero` on a grayscale thumbnail.
+
+## 3. HDR Bloom and Actionable Readability Baseline
+
+- **Bloom starting recipe:** Start with neutral tone mapping at exposure `1.0` and a high bloom threshold (`~0.88`), driving glow intentionally through emissive values `> 1.0` so pale art never washes out. When bloom bleeds, isolate emissive source, threshold, blur radius, and tone mapping one at a time.
+- **Actionable-edge separation:** Rim-light upward actionable edges, brighten tracked features (such as enemy eyes), and give hazards a distinct surface treatment. Test legibility when the player passes behind the brightest scene region while preserving intended concealment in stealth shadows.
+- **Single-variable legibility test:** Place 2–3 HUD or VFX candidates on the exact same captured event (locked pose, camera, time, seed, exposure) varying one property at a time. Check crowded simultaneous numbers, overlaps, long localized text, and motion at the smallest supported window.
+- **Cheapest perceptual match:** Keep the perceptual cue that sells the effect and test the cheapest approximation at play distance, checking motion artifacts and fallback quality tiers.
+- **Automated color-law tests:** Assert that reserved danger/objective hues appear only in assigned roles and that danger marks stay visible above combat effects in a busy captured frame.
