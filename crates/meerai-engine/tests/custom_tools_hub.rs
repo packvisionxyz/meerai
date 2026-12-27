@@ -1,6 +1,6 @@
 #![cfg(feature = "hub")]
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use meerai_agents::HookEngine;
 use meerai_common::profile::{RuntimePaths, RuntimeProfile};

@@ -1759,6 +1759,7 @@ fn acp_tab_renders_backend_badge_and_external_agent_header() {
         preset: "agy".to_string(),
         remote_session_id: None,
     };
+    app.tab_mut().model.clear();
     let rendered = render_to_string(&mut app);
     assert!(rendered.contains("ACP:agy"));
     assert!(rendered.contains("agy (acp)"));
@@ -1789,6 +1790,18 @@ fn initial_acp_backend_renders_badge_and_header() {
     assert!(rendered.contains("ACP:agy"));
     assert!(rendered.contains("agy (acp)"));
     assert!(rendered.contains("policy not applied"));
+}
+
+#[test]
+fn acp_tab_renders_reported_model_in_header_and_composer() {
+    let mut app = test_app();
+    app.tab_mut().backend = crate::Backend::Acp {
+        preset: "claude".to_string(),
+        remote_session_id: None,
+    };
+    app.tab_mut().model = "Claude Sonnet 4.6".to_string();
+    let rendered = render_to_string(&mut app);
+    assert!(rendered.contains("claude (acp · Claude Sonnet 4.6)"));
 }
 
 #[test]

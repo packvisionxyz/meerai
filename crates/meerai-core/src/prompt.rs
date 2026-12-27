@@ -192,6 +192,27 @@ pub const STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS: &str = "Autonomous Studio age
                                                            Keep Blender optional. Write to src/, \
                                                            assets/, studio/, docs/.";
 
+pub const STUDIO_AEC_SPECIALIST_INSTRUCTIONS: &str = "Autonomous AEC agent with code and shell. \
+                                                      Build open-standard IFC, DXF, GeoJSON, calc \
+                                                      sheets, and BOQ schedules in models/, \
+                                                      drawings/, site/, calcs/. Keep CAD/BIM MCPs \
+                                                      optional. Declare units/datum and flag \
+                                                      drafts for licensed PE review.";
+
+pub const STUDIO_EDA_SPECIALIST_INSTRUCTIONS: &str = "Autonomous EDA agent with code and shell. \
+                                                      Build KiCad schematics, PCBs, Gerbers, \
+                                                      SPICE netlists, and BOMs in schematics/, \
+                                                      pcb/, gerbers/, sim/, bom/. Keep KiCad MCP \
+                                                      optional. Flag drafts for ERC/DRC/DFM and \
+                                                      EE review.";
+
+pub const STUDIO_HDL_SPECIALIST_INSTRUCTIONS: &str = "Autonomous HDL agent with code and shell. \
+                                                      Build synthesizable Verilog/SV RTL, SDC, \
+                                                      testbenches, VCD waves, and LEF/DEF in \
+                                                      rtl/, tb/, constraints/, waves/, layout/. \
+                                                      Keep EDA MCPs optional. Flag drafts for \
+                                                      STA/DRC/LVS signoff.";
+
 pub const STUDIO_AGENTIC_CHARTER: &str = "\
 ## Agentic Studio Operating Charter
 - Auto approval default. Use code, shell, Three.js, SVG/Canvas, WGSL/TSL, audio/DSP, tests, and `studio_*` tools.
@@ -648,6 +669,21 @@ mod lint {
             (
                 "STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS",
                 STUDIO_EXTENDED_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_AEC_SPECIALIST_INSTRUCTIONS",
+                STUDIO_AEC_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_EDA_SPECIALIST_INSTRUCTIONS",
+                STUDIO_EDA_SPECIALIST_INSTRUCTIONS,
+                240,
+            ),
+            (
+                "STUDIO_HDL_SPECIALIST_INSTRUCTIONS",
+                STUDIO_HDL_SPECIALIST_INSTRUCTIONS,
                 240,
             ),
             ("STUDIO_AGENTIC_CHARTER", STUDIO_AGENTIC_CHARTER, 800),

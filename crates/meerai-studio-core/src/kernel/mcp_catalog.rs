@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 pub enum StudioMcpCategory {
     Design2d,
     Spatial3d,
+    AecCad,
+    EdaHardware,
     VideoStt,
     AudioVoice,
     DevWeb,
@@ -16,6 +18,8 @@ impl StudioMcpCategory {
         match self {
             Self::Design2d => "design_2d",
             Self::Spatial3d => "spatial_3d",
+            Self::AecCad => "aec_cad",
+            Self::EdaHardware => "eda_hardware",
             Self::VideoStt => "video_stt",
             Self::AudioVoice => "audio_voice",
             Self::DevWeb => "dev_web",
@@ -419,6 +423,116 @@ pub fn built_in_mcp_presets() -> Vec<StudioMcpPreset> {
             0.0,
         ),
         preset(
+            "freecad",
+            "FreeCAD",
+            AecCad,
+            Editor,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "bonsai",
+            "Bonsai (BlenderBIM)",
+            AecCad,
+            Editor,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "qgis",
+            "QGIS",
+            AecCad,
+            Editor,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "speckle",
+            "Speckle",
+            AecCad,
+            ReadSync,
+            &[Http, Stdio],
+            &[Bearer, Env],
+            true,
+            0.0,
+        ),
+        preset(
+            "kicad",
+            "KiCad",
+            EdaHardware,
+            Editor,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "ngspice",
+            "ngspice",
+            EdaHardware,
+            Utility,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "freerouting",
+            "Freerouting",
+            EdaHardware,
+            Utility,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "verilator",
+            "Verilator",
+            EdaHardware,
+            Utility,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "yosys",
+            "Yosys",
+            EdaHardware,
+            Utility,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "openlane",
+            "OpenLane / OpenROAD",
+            EdaHardware,
+            Utility,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
+            "klayout",
+            "KLayout",
+            EdaHardware,
+            Editor,
+            &[Stdio],
+            &[None],
+            true,
+            0.0,
+        ),
+        preset(
             "custom",
             "Custom MCP",
             Custom,
@@ -449,9 +563,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalogs_all_30_presets_disabled_with_editor_gates() {
+    fn catalogs_all_41_presets_disabled_with_editor_gates() {
         let presets = built_in_mcp_presets();
-        assert_eq!(presets.len(), 30);
+        assert_eq!(presets.len(), 41);
         for item in &presets {
             assert!(!item.default_enabled, "{} must default disabled", item.id);
             assert_eq!(item.default_approval_mode, "ask");
@@ -459,6 +573,15 @@ mod tests {
         assert!(is_editor_mcp("blender"));
         assert!(is_editor_mcp("aseprite"));
         assert!(is_editor_mcp("playwright"));
+        assert!(is_editor_mcp("freecad"));
+        assert!(is_editor_mcp("bonsai"));
+        assert!(is_editor_mcp("qgis"));
+        assert!(is_editor_mcp("kicad"));
+        assert!(is_editor_mcp("klayout"));
+        assert!(!is_editor_mcp("speckle"));
+        assert!(!is_editor_mcp("verilator"));
+        assert!(!is_editor_mcp("yosys"));
+        assert!(!is_editor_mcp("ngspice"));
         assert!(find_mcp_preset("opengame-gui").is_some());
         assert!(!is_editor_mcp("opengame-gui"));
         assert!(!is_editor_mcp("comfyui"));

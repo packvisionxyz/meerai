@@ -426,6 +426,11 @@ impl SessionHost {
             .and_then(parse_approval_mode)
             .unwrap_or(self.approval_mode);
         let provider = format!("acp:{}", preset.id);
+        let model = meta
+            .model
+            .clone()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| preset.id.to_string());
         Ok(OpenedSession {
             session_id: meta.id,
             title: meta.title,
@@ -434,7 +439,7 @@ impl SessionHost {
                 remote_session_id: meta.remote_session_id.clone(),
             },
             provider,
-            model: preset.id.to_string(),
+            model,
             approval_mode,
             transient: false,
             effort: None,
@@ -889,6 +894,24 @@ impl SessionOpener for SessionHost {
             .with_context(|| format!("not a workspace directory: {}", cwd.display()))?;
         let session = Session::open(&self.session_config, id.clone(), target).await?;
         let meta = session.meta();
+        if meta
+            .harness
+            .as_deref()
+            .and_then(preset_for_harness)
+            .is_some()
+        {
+            return self
+                .build_opened_session_with_studio_policy(
+                    session,
+                    String::new(),
+                    String::new(),
+                    false,
+                    None,
+                    None,
+                    Some(policy),
+                )
+                .await;
+        }
         let (provider, model) =
             self.resolve_session_provider_model(meta.provider.as_deref(), meta.model.as_deref());
         if meta.provider.as_deref() != Some(provider.as_str()) {
@@ -2628,5 +2651,94 @@ mod acp_preset_tests {
     fn builtin_acp_preset_ids_match_meerai_acp_catalog() {
         let catalog_ids: Vec<&str> = meerai_acp::presets().iter().map(|p| p.id).collect();
         assert_eq!(catalog_ids, meerai_host::BUILTIN_ACP_PRESET_IDS);
+    }
+
+    #[tokio::test]
+    async fn open_studio_session_preserves_acp_metadata() {
+        use meerai_common::profile::{RuntimePaths, RuntimeProfile};
+        use meerai_host::{Backend, SessionOpener, StudioSessionPolicy, StudioSessionToolProfile};
+        use meerai_policy::ApprovalMode;
+        use meerai_session::{Session, SessionId};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let studio_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Studio,
+            Some(tmp.path().join("cfg/studio")),
+            Some(tmp.path().join("data/studio")),
+            Some(tmp.path().join("data/studio/meerai.db")),
+        );
+        let runtime = crate::runtime::boot_profile_runtime(crate::runtime::ProfileBootConfig {
+            profile: RuntimeProfile::Studio,
+            paths: Some(studio_paths),
+            workspace_root: None,
+            cli_provider: None,
+            cli_model: None,
+            cli_mode: None,
+            cli_system: String::new(),
+            launch_definitions: String::new(),
+            agent_model: None,
+            shared_routing: None,
+            hub_toolset_factory: None,
+            studio_toolset_slot: None,
+            studio_env_resolver_slot: None,
+            studio_network_resolver_slot: None,
+            hub_env_resolver_factory: None,
+            hub_network_resolver_factory: None,
+            hub_secret_values_factory: None,
+        })
+        .await
+        .unwrap();
+
+        let sid = SessionId::new();
+        let session = Session::open_or_create(
+            &runtime.host.session_config,
+            sid.clone(),
+            proj_dir.canonicalize().unwrap(),
+        )
+        .await
+        .unwrap();
+        session
+            .set_remote_session("acp:claude", "remote-123")
+            .await
+            .unwrap();
+        session.set_provider("acp:claude").await.unwrap();
+        session.set_model("Claude Sonnet 4.6").await.unwrap();
+        drop(session);
+
+        let policy = StudioSessionPolicy {
+            project_id: "proj_1".to_string(),
+            role_id: "dev".to_string(),
+            tool_profile: StudioSessionToolProfile::Full,
+            approval_mode: ApprovalMode::Auto,
+            mcp_servers: Vec::new(),
+            ask_mcp_servers: Vec::new(),
+            max_cost_usd: None,
+            allow_custom_workspace_tools: false,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+        };
+        let opened = runtime
+            .host
+            .open_studio_session(&sid, &proj_dir, policy)
+            .await
+            .unwrap();
+        assert_eq!(
+            opened.backend,
+            Backend::Acp {
+                preset: "claude".to_string(),
+                remote_session_id: Some("remote-123".to_string()),
+            }
+        );
+        assert_eq!(opened.provider, "acp:claude");
+        assert_eq!(opened.model, "Claude Sonnet 4.6");
+        let _ = opened.cmd_tx.send(meerai_agents::AgentCommand::Quit);
+
+        let reloaded = Session::stored_meta(&runtime.host.session_config, &sid)
+            .await
+            .unwrap();
+        assert_eq!(reloaded.harness.as_deref(), Some("acp:claude"));
+        assert_eq!(reloaded.provider.as_deref(), Some("acp:claude"));
+        assert_eq!(reloaded.model.as_deref(), Some("Claude Sonnet 4.6"));
     }
 }

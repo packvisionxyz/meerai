@@ -309,7 +309,7 @@ impl StudioEngine {
         }
 
         let tsconfig_path = root.join("tsconfig.json");
-        if manifest.target_runtime.as_deref() == Some("threejs_webgpu") && !tsconfig_path.is_file()
+        if manifest.target_runtime.as_deref() == Some("ts_threejs") && !tsconfig_path.is_file()
         {
             write_tsconfig = true;
             items.push(StudioMigrationItem {
@@ -323,7 +323,7 @@ impl StudioEngine {
         }
 
         let vite_config_path = root.join("vite.config.ts");
-        if manifest.target_runtime.as_deref() == Some("threejs_webgpu")
+        if manifest.target_runtime.as_deref() == Some("ts_threejs")
             && !vite_config_path.is_file()
         {
             write_vite_config = true;
@@ -338,7 +338,7 @@ impl StudioEngine {
         }
 
         let main_path = root.join("src/main.ts");
-        if manifest.target_runtime.as_deref() == Some("threejs_webgpu")
+        if manifest.target_runtime.as_deref() == Some("ts_threejs")
             && main_path.is_file()
             && let Ok(main_src) = fs::read_to_string(&main_path)
             && !main_src.contains("__MEERAI_STUDIO__")
@@ -589,7 +589,7 @@ void renderer;
 
         fs::write(
             tmp.path().join("studio.jsonc"),
-            r#"{"project_name":"DefenceInDepth","studio_kind":"game","modules":["game"],"target_runtime":"threejs_webgpu"}"#,
+            r#"{"project_name":"DefenceInDepth","studio_kind":"game","modules":["game"],"target_runtime":"ts_threejs"}"#,
         )
         .unwrap();
         fs::write(
@@ -717,7 +717,7 @@ void renderer;
         fs::write(tmp.path().join("src/main.ts"), custom_src).unwrap();
         fs::write(
             tmp.path().join("studio.jsonc"),
-            r#"{"project_name":"CustomGame","studio_kind":"game","modules":["game"],"target_runtime":"threejs_webgpu"}"#,
+            r#"{"project_name":"CustomGame","studio_kind":"game","modules":["game"],"target_runtime":"ts_threejs"}"#,
         )
         .unwrap();
 
@@ -764,7 +764,7 @@ void renderer;
         fs::write(tmp.path().join("src/main.ts"), custom_src).unwrap();
         fs::write(
             tmp.path().join("studio.jsonc"),
-            r#"{"project_name":"DefenceInDepth","studio_kind":"game","modules":["game"],"target_runtime":"threejs_webgpu"}"#,
+            r#"{"project_name":"DefenceInDepth","studio_kind":"game","modules":["game"],"target_runtime":"ts_threejs"}"#,
         )
         .unwrap();
         fs::write(

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:meerai_desktop/api/agent_api_client.dart';
 import 'package:meerai_desktop/api/json_api_transport.dart';
 import 'package:meerai_desktop/api/server_target.dart';
 
@@ -84,5 +85,54 @@ void main() {
       throwsA(anything),
     );
     expect(postCount, 1);
+  });
+
+  test('AgentApiClient.createSession serializes cwd and ACP backend', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+
+    Map<String, dynamic>? capturedBody;
+    server.listen((req) async {
+      final raw = await utf8.decoder.bind(req).join();
+      capturedBody = jsonDecode(raw) as Map<String, dynamic>;
+      req.response.statusCode = 201;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'session': {
+            'id': 'ses-acp-1',
+            'provider': 'acp:claude',
+            'model': 'Claude Sonnet 4.6',
+            'backend': {
+              'type': 'acp',
+              'data': {'preset': 'claude'},
+            },
+            'approvalMode': 'ask',
+            'status': 'idle',
+          },
+        }),
+      );
+      await req.response.close();
+    });
+
+    final client = AgentApiClient(
+      target: ServerTarget.local(port: server.port),
+    );
+    addTearDown(client.close);
+
+    final created = await client.createSession(
+      cwd: '/tmp/ws',
+      acpPreset: 'claude',
+    );
+    expect(capturedBody, {
+      'cwd': '/tmp/ws',
+      'backend': {
+        'type': 'acp',
+        'data': {'preset': 'claude'},
+      },
+    });
+    expect(created.backendType, 'acp');
+    expect(created.acpPreset, 'claude');
+    expect(created.model, 'Claude Sonnet 4.6');
   });
 }

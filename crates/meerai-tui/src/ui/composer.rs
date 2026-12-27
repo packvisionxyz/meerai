@@ -101,10 +101,14 @@ pub(super) fn render_composer(frame: &mut Frame<'_>, app: &mut AppState, area: R
     ];
     if app.tab().is_acp() {
         let preset = app.tab().acp_preset().unwrap_or("acp");
-        footer_spans.push(Span::styled(
-            format!(" · {preset} (acp)"),
-            Style::default().fg(theme::p().faint),
-        ));
+        let model = app.tab().model.trim();
+        let harness = format!("acp:{preset}");
+        let label = if !model.is_empty() && model != preset && model != harness {
+            format!(" · {preset} (acp · {model})")
+        } else {
+            format!(" · {preset} (acp)")
+        };
+        footer_spans.push(Span::styled(label, Style::default().fg(theme::p().faint)));
     } else {
         footer_spans.push(Span::styled(
             format!(" · {model}"),

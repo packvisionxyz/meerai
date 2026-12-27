@@ -43,10 +43,10 @@ pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Stu
 - `docs/` — Project documentation and design notes.\n";
 
 pub(crate) const THREEJS_VITE_CONFIG_TS: &str =
-    include_str!("../templates/threejs-webgpu/vite.config.ts");
+    include_str!("../templates/ts-threejs/vite.config.ts");
 pub(crate) const THREEJS_TSCONFIG_JSON: &str =
-    include_str!("../templates/threejs-webgpu/tsconfig.json");
-pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/threejs-webgpu/src/main.ts");
+    include_str!("../templates/ts-threejs/tsconfig.json");
+pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/ts-threejs/src/main.ts");
 
 pub struct StarterTemplateSpec {
     pub id: &'static str,
@@ -58,81 +58,81 @@ pub struct StarterTemplateSpec {
 
 const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
     StarterTemplateSpec {
-        id: "threejs_webgpu",
-        label: "Three.js WebGPU",
-        summary: "Vite + TypeScript + Three.js starter with QA hooks and justfile.",
+        id: "ts_threejs",
+        label: "TypeScript Three.js",
+        summary: "Vite + TypeScript + Three.js WebGPU starter with QA hooks and justfile.",
         gitignore_extra: "node_modules/\ndist/\n",
         files: &[
             (
                 "package.json",
-                include_str!("../templates/threejs-webgpu/package.json"),
+                include_str!("../templates/ts-threejs/package.json"),
             ),
             (
                 "index.html",
-                include_str!("../templates/threejs-webgpu/index.html"),
+                include_str!("../templates/ts-threejs/index.html"),
             ),
             ("tsconfig.json", THREEJS_TSCONFIG_JSON),
             ("vite.config.ts", THREEJS_VITE_CONFIG_TS),
             ("src/main.ts", THREEJS_MAIN_TS),
             (
                 "justfile",
-                include_str!("../templates/threejs-webgpu/justfile"),
+                include_str!("../templates/ts-threejs/justfile"),
             ),
         ],
     },
     StarterTemplateSpec {
-        id: "fullstack_ts",
-        label: "Fullstack TS (Bun)",
+        id: "ts_fullstack",
+        label: "TypeScript Fullstack (Bun)",
         summary: "Bun workspace with shared types, Bun.serve API, Vite web app, and justfile.",
         gitignore_extra: "node_modules/\ndist/\n",
         files: &[
             (
                 "package.json",
-                include_str!("../templates/fullstack-ts/package.json"),
+                include_str!("../templates/ts-fullstack/package.json"),
             ),
             (
                 "tsconfig.base.json",
-                include_str!("../templates/fullstack-ts/tsconfig.base.json"),
+                include_str!("../templates/ts-fullstack/tsconfig.base.json"),
             ),
             (
                 ".env.example",
-                include_str!("../templates/fullstack-ts/.env.example"),
+                include_str!("../templates/ts-fullstack/.env.example"),
             ),
             (
                 "justfile",
-                include_str!("../templates/fullstack-ts/justfile"),
+                include_str!("../templates/ts-fullstack/justfile"),
             ),
             (
                 "packages/shared/package.json",
-                include_str!("../templates/fullstack-ts/packages/shared/package.json"),
+                include_str!("../templates/ts-fullstack/packages/shared/package.json"),
             ),
             (
                 "packages/shared/src/index.ts",
-                include_str!("../templates/fullstack-ts/packages/shared/src/index.ts"),
+                include_str!("../templates/ts-fullstack/packages/shared/src/index.ts"),
             ),
             (
                 "apps/api/package.json",
-                include_str!("../templates/fullstack-ts/apps/api/package.json"),
+                include_str!("../templates/ts-fullstack/apps/api/package.json"),
             ),
             (
                 "apps/api/src/index.ts",
-                include_str!("../templates/fullstack-ts/apps/api/src/index.ts"),
+                include_str!("../templates/ts-fullstack/apps/api/src/index.ts"),
             ),
             (
                 "apps/web/package.json",
-                include_str!("../templates/fullstack-ts/apps/web/package.json"),
+                include_str!("../templates/ts-fullstack/apps/web/package.json"),
             ),
             (
                 "apps/web/index.html",
-                include_str!("../templates/fullstack-ts/apps/web/index.html"),
+                include_str!("../templates/ts-fullstack/apps/web/index.html"),
             ),
             (
                 "apps/web/vite.config.ts",
-                include_str!("../templates/fullstack-ts/apps/web/vite.config.ts"),
+                include_str!("../templates/ts-fullstack/apps/web/vite.config.ts"),
             ),
             (
                 "apps/web/src/main.ts",
-                include_str!("../templates/fullstack-ts/apps/web/src/main.ts"),
+                include_str!("../templates/ts-fullstack/apps/web/src/main.ts"),
             ),
         ],
     },
@@ -177,6 +177,98 @@ const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
                 include_str!("../templates/go-api/.env.example"),
             ),
             ("justfile", include_str!("../templates/go-api/justfile")),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "python_aec",
+        label: "Python AEC (Open Standards)",
+        summary: "Stdlib Python 3 starter generating IFC, DXF, GeoJSON, calc sheet, and BOQ.",
+        gitignore_extra: ".venv/\n__pycache__/\n*.pyc\n",
+        files: &[
+            (
+                "pyproject.toml",
+                include_str!("../templates/python-aec/pyproject.toml"),
+            ),
+            (
+                "justfile",
+                include_str!("../templates/python-aec/justfile"),
+            ),
+            (
+                "scripts/generate_aec_pack.py",
+                include_str!("../templates/python-aec/scripts/generate_aec_pack.py"),
+            ),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "python_eda",
+        label: "Python EDA (KiCad / SPICE)",
+        summary: "Stdlib Python 3 starter generating KiCad schematic, PCB, Gerber, SPICE, and BOM.",
+        gitignore_extra: ".venv/\n__pycache__/\n*.pyc\n",
+        files: &[
+            (
+                "pyproject.toml",
+                include_str!("../templates/python-eda/pyproject.toml"),
+            ),
+            (
+                "justfile",
+                include_str!("../templates/python-eda/justfile"),
+            ),
+            (
+                "scripts/generate_eda_pack.py",
+                include_str!("../templates/python-eda/scripts/generate_eda_pack.py"),
+            ),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "python_hdl",
+        label: "Python HDL (SV / VCD / DEF)",
+        summary: "Stdlib Python 3 starter generating SystemVerilog, SDC, VCD, DEF, and timing checks.",
+        gitignore_extra: ".venv/\n__pycache__/\n*.pyc\n",
+        files: &[
+            (
+                "pyproject.toml",
+                include_str!("../templates/python-hdl/pyproject.toml"),
+            ),
+            (
+                "justfile",
+                include_str!("../templates/python-hdl/justfile"),
+            ),
+            (
+                "scripts/generate_hdl_pack.py",
+                include_str!("../templates/python-hdl/scripts/generate_hdl_pack.py"),
+            ),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "polyglot_monorepo",
+        label: "Polyglot Monorepo",
+        summary: "Neutral apps/services/packages/contracts monorepo with delegating root justfile.",
+        gitignore_extra: "node_modules/\ndist/\ntarget/\nbin/\n.venv/\n__pycache__/\n*.pyc\n",
+        files: &[
+            (
+                "justfile",
+                include_str!("../templates/polyglot-monorepo/justfile"),
+            ),
+            (
+                "apps/.gitkeep",
+                include_str!("../templates/polyglot-monorepo/apps/.gitkeep"),
+            ),
+            (
+                "services/.gitkeep",
+                include_str!("../templates/polyglot-monorepo/services/.gitkeep"),
+            ),
+            (
+                "packages/.gitkeep",
+                include_str!("../templates/polyglot-monorepo/packages/.gitkeep"),
+            ),
+            (
+                "contracts/README.md",
+                include_str!("../templates/polyglot-monorepo/contracts/README.md"),
+            ),
+            (
+                ".env.example",
+                include_str!("../templates/polyglot-monorepo/.env.example"),
+            ),
         ],
     },
 ];
@@ -705,13 +797,13 @@ mod tests {
     }
 
     #[test]
-    fn fullstack_ts_starter_scaffolds_workspace_without_placeholders() {
+    fn ts_fullstack_starter_scaffolds_workspace_without_placeholders() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("acme-app");
         let tpl = find_template("dev").unwrap();
         let mut manifest =
             meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Acme App", None);
-        manifest.target_runtime = Some("fullstack_ts".to_string());
+        manifest.target_runtime = Some("ts_fullstack".to_string());
         ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
 
         for rel in [
@@ -788,5 +880,84 @@ mod tests {
         assert!(!root.join("Cargo.toml").exists());
         assert!(!root.join("go.mod").exists());
         assert!(!root.join("justfile").exists());
+    }
+
+    #[test]
+    fn python_aec_starter_scaffolds_open_standard_generator_and_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("pavilion");
+        let tpl = find_template("architecture").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Pavilion", None);
+        manifest.target_runtime = Some("python_aec".to_string());
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        let pyproj = fs::read_to_string(root.join("pyproject.toml")).unwrap();
+        assert!(pyproj.contains("name = \"pavilion\""));
+        assert!(root.join("justfile").is_file());
+        assert!(root.join("scripts/generate_aec_pack.py").is_file());
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(gitignore.contains(".venv/"));
+        assert!(gitignore.contains("__pycache__/"));
+    }
+
+    #[test]
+    fn python_eda_and_hdl_starters_scaffold_cleanly() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let eda_root = tmp.path().join("sensor-pcb");
+        let eda_tpl = find_template("pcb_electronics").unwrap();
+        let mut eda_manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&eda_tpl, "Sensor PCB", None);
+        eda_manifest.target_runtime = Some("python_eda".to_string());
+        ensure_scaffold_files(&eda_root, &eda_tpl, &eda_manifest, None).unwrap();
+        assert!(eda_root.join("pyproject.toml").is_file());
+        assert!(eda_root.join("scripts/generate_eda_pack.py").is_file());
+
+        let hdl_root = tmp.path().join("alu-core");
+        let hdl_tpl = find_template("ic_design").unwrap();
+        let mut hdl_manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&hdl_tpl, "ALU Core", None);
+        hdl_manifest.target_runtime = Some("python_hdl".to_string());
+        ensure_scaffold_files(&hdl_root, &hdl_tpl, &hdl_manifest, None).unwrap();
+        assert!(hdl_root.join("pyproject.toml").is_file());
+        assert!(hdl_root.join("scripts/generate_hdl_pack.py").is_file());
+    }
+
+    #[test]
+    fn polyglot_monorepo_starter_scaffolds_workspace_and_gitignore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("mono");
+        let tpl = find_template("dev").unwrap();
+        let mut manifest =
+            meerai_studio_core::kernel::default_manifest_for_template(&tpl, "Mono App", None);
+        manifest.target_runtime = Some("polyglot_monorepo".to_string());
+        ensure_scaffold_files(&root, &tpl, &manifest, None).unwrap();
+
+        for rel in [
+            "justfile",
+            "apps/.gitkeep",
+            "services/.gitkeep",
+            "packages/.gitkeep",
+            "contracts/README.md",
+            ".env.example",
+        ] {
+            assert!(root.join(rel).is_file(), "missing {rel}");
+        }
+        let contracts = fs::read_to_string(root.join("contracts/README.md")).unwrap();
+        assert!(contracts.contains("Mono App"));
+        assert!(!contracts.contains("{{project_name}}"));
+        let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
+        for pat in [
+            "node_modules/",
+            "dist/",
+            "target/",
+            "bin/",
+            ".venv/",
+            "__pycache__/",
+            "*.pyc",
+        ] {
+            assert!(gitignore.contains(pat), "missing gitignore entry {pat}");
+        }
     }
 }

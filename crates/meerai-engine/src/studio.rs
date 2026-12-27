@@ -205,7 +205,7 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 22);
+        assert_eq!(version, 24);
     }
 
     #[tokio::test]
@@ -252,7 +252,7 @@ mod tests {
             .list_mcp_catalog(Some(&project.id), None)
             .await
             .unwrap();
-        assert_eq!(catalog.len(), 29);
+        assert_eq!(catalog.len(), 41);
         assert!(catalog.iter().all(|entry| !entry.enabled));
 
         studio
@@ -649,6 +649,10 @@ mod tests {
             full_names
                 .iter()
                 .any(|n| n.starts_with("studio_") || n == "studio-load_tool"),
+            "names={full_names:?}"
+        );
+        assert!(
+            !full_names.iter().any(|n| n == "acp-run"),
             "names={full_names:?}"
         );
         let auto_director_session = meerai_session::Session::open_or_create(

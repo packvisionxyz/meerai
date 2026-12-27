@@ -33,6 +33,10 @@ const List<String> allStudioModules = [
   'spatial_3d',
   'comic_story',
   'course_docs',
+  'architecture',
+  'civil',
+  'eda',
+  'hdl',
 ];
 
 String studioModuleLabel(String id) {
@@ -46,6 +50,10 @@ String studioModuleLabel(String id) {
     'spatial_3d' => '3D Stage',
     'comic_story' => 'Story',
     'course_docs' => 'Course',
+    'architecture' => 'Architecture',
+    'civil' => 'Civil',
+    'eda' => 'EDA / PCB',
+    'hdl' => 'IC / HDL',
     'custom' => 'Custom',
     _ => id,
   };
@@ -64,6 +72,14 @@ String studioModuleDescription(String id) {
     'spatial_3d' => 'Spatial 3D staging, lighting rigs, and product turntables.',
     'comic_story' => 'Comic panels, gutters, speech balloons, and story sheets.',
     'course_docs' => 'Lessons, quizzes, decks, and narrated course docs.',
+    'architecture' =>
+      'IFC models, DXF drawings, 3D massing, BOQ schedules, and code compliance checks.',
+    'civil' =>
+      'GeoJSON site parcels, CAD plans, structural calculation sheets, and civil BOQ takeoffs.',
+    'eda' =>
+      'KiCad schematics, PCB layouts, Gerber previews, SPICE netlists, and BOM schedules.',
+    'hdl' =>
+      'Verilog/SystemVerilog RTL, SDC timing constraints, VCD waveforms, and LEF/DEF layouts.',
     _ => 'Domain tools, viewports, and specialist workers.',
   };
 }
@@ -294,6 +310,46 @@ List<StudioNavCategory> studioCategoriesForModules(List<String> modules) {
         label: 'Course Builder',
         section: 'Course',
         moduleId: 'course_docs',
+      ),
+    );
+  }
+  if (active.contains('architecture')) {
+    out.add(
+      const StudioNavCategory(
+        id: 'aec_bim',
+        label: 'BIM & CAD',
+        section: 'Architecture',
+        moduleId: 'architecture',
+      ),
+    );
+  }
+  if (active.contains('civil')) {
+    out.add(
+      const StudioNavCategory(
+        id: 'aec_civil',
+        label: 'Site, Calcs & BOQ',
+        section: 'Civil',
+        moduleId: 'civil',
+      ),
+    );
+  }
+  if (active.contains('eda')) {
+    out.add(
+      const StudioNavCategory(
+        id: 'eda_workbench',
+        label: 'PCB & Electronics',
+        section: 'EDA',
+        moduleId: 'eda',
+      ),
+    );
+  }
+  if (active.contains('hdl')) {
+    out.add(
+      const StudioNavCategory(
+        id: 'hdl_workbench',
+        label: 'IC, RTL & Waveforms',
+        section: 'HDL',
+        moduleId: 'hdl',
       ),
     );
   }

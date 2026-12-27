@@ -14,11 +14,12 @@ async fn live_agy_replies_with_ok() {
 
     let handshake = session.handshake();
     println!(
-        "handshake: protocol={} agent={:?} title={:?} version={:?} load_session={} auth_methods={:?} modes={:?} session={} resumed={}",
+        "handshake: protocol={} agent={:?} title={:?} version={:?} model={:?} load_session={} auth_methods={:?} modes={:?} session={} resumed={}",
         handshake.protocol_version,
         handshake.agent_name,
         handshake.agent_title,
         handshake.agent_version,
+        handshake.model,
         handshake.load_session,
         handshake.auth_methods,
         handshake.modes,

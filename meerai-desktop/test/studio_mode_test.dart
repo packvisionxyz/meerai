@@ -125,7 +125,7 @@ void main() {
         description: 'Game template',
         studioKind: 'game',
         modules: ['game', 'dev', 'audio', 'design', 'video'],
-        targetRuntime: 'threejs_webgpu',
+        targetRuntime: 'ts_threejs',
         category: 'flagship',
         assetRoots: ['assets/models'],
       ),
@@ -193,13 +193,18 @@ void main() {
 
     await tester.tap(find.byKey(const Key('studio-template-card-dev')));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(
+      find.byKey(const Key('studio-template-module-audio')),
+    );
     await tester.tap(find.byKey(const Key('studio-template-module-audio')));
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byKey(const Key('studio-template-name')));
     await tester.enterText(
       find.byKey(const Key('studio-template-name')),
       'Voice Eval Lab',
     );
+    await tester.ensureVisible(find.byKey(const Key('studio-template-path')));
     await tester.enterText(
       find.byKey(const Key('studio-template-path')),
       '/tmp/voice-eval-lab',
@@ -1320,6 +1325,9 @@ void main() {
         find.byKey(const Key('studio-onboarding-open-folder-btn')),
         findsOneWidget,
       );
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-onboarding-open-folder-btn')),
+      );
       await tester.tap(
         find.byKey(const Key('studio-onboarding-open-folder-btn')),
       );
@@ -1331,6 +1339,9 @@ void main() {
       await tester.pumpAndSettle();
 
       nextPick = '/tmp/saved-proj';
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-onboarding-open-folder-btn')),
+      );
       await tester.tap(
         find.byKey(const Key('studio-onboarding-open-folder-btn')),
       );
@@ -1791,6 +1802,7 @@ class _ChatMockStudioApiClient extends StudioApiClient {
     String? provider,
     String? model,
     String? effort,
+    String? acpPreset,
     required List<String> mcpServers,
     required String toolProfile,
     required String approvalMode,
@@ -1806,6 +1818,7 @@ class _ChatMockStudioApiClient extends StudioApiClient {
       provider: provider,
       model: model,
       effort: effort,
+      acpPreset: acpPreset,
       mcpServers: mcpServers,
       toolProfile: toolProfile,
       approvalMode: approvalMode,
@@ -1971,6 +1984,7 @@ class _WorkerConfigStudioApiClient extends StudioApiClient {
     String? provider,
     String? model,
     String? effort,
+    String? acpPreset,
     required List<String> mcpServers,
     required String toolProfile,
     required String approvalMode,
@@ -1988,6 +2002,7 @@ class _WorkerConfigStudioApiClient extends StudioApiClient {
       provider: provider,
       model: model,
       effort: effort,
+      acpPreset: acpPreset,
       mcpServers: mcpServers,
       toolProfile: toolProfile,
       approvalMode: approvalMode,
@@ -1998,7 +2013,312 @@ class _WorkerConfigStudioApiClient extends StudioApiClient {
   }
 }
 
+class _GroupBackendStudioApiClient extends StudioApiClient {
+  _GroupBackendStudioApiClient({required super.target});
+
+  final List<String> updatedRoleIds = [];
+  final Map<String, String?> updatedAcpByRole = {};
+  List<StudioWorkerInfo> workers = const [
+    StudioWorkerInfo(
+      projectId: 'stu_grp',
+      roleId: 'director',
+      label: 'Director',
+      disciplineGroup: 'shared',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_grp',
+      roleId: 'critic-qa',
+      label: 'Critic QA',
+      disciplineGroup: 'shared',
+      mcpServers: [],
+      toolProfile: 'readonly',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_grp',
+      roleId: 'product-manager',
+      label: 'Product Manager',
+      disciplineGroup: 'shared',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_grp',
+      roleId: 'dev',
+      label: 'Dev',
+      disciplineGroup: 'dev',
+      mcpServers: [],
+      toolProfile: 'full',
+      approvalMode: 'auto',
+      spentUsd: 0.0,
+    ),
+    StudioWorkerInfo(
+      projectId: 'stu_grp',
+      roleId: 'frontend-engineer',
+      label: 'Frontend Engineer',
+      disciplineGroup: 'dev',
+      mcpServers: [],
+      toolProfile: 'creative',
+      approvalMode: 'plan',
+      spentUsd: 0.0,
+    ),
+  ];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async => workers;
+
+  @override
+  Future<List<StudioJobInfo>> listJobs(
+    String projectId, {
+    int limit = 50,
+  }) async => const [];
+
+  @override
+  Future<ProvidersCatalog> fetchProvidersCatalog() async =>
+      const ProvidersCatalog(providers: [], models: []);
+
+  @override
+  Future<StudioWorkerInfo> updateWorker(
+    String projectId,
+    String roleId, {
+    String? provider,
+    String? model,
+    String? effort,
+    String? acpPreset,
+    required List<String> mcpServers,
+    required String toolProfile,
+    required String approvalMode,
+    double? maxCostUsd,
+  }) async {
+    updatedRoleIds.add(roleId);
+    updatedAcpByRole[roleId] = acpPreset;
+    StudioWorkerInfo? updated;
+    workers = [
+      for (final w in workers)
+        if (w.roleId == roleId)
+          updated = StudioWorkerInfo(
+            projectId: projectId,
+            roleId: roleId,
+            label: w.label,
+            disciplineGroup: w.disciplineGroup,
+            summary: w.summary,
+            provider: provider,
+            model: model,
+            effort: effort,
+            acpPreset: acpPreset,
+            mcpServers: mcpServers,
+            toolProfile: toolProfile,
+            approvalMode: approvalMode,
+            maxCostUsd: maxCostUsd,
+            spentUsd: w.spentUsd,
+          )
+        else
+          w,
+    ];
+    return updated!;
+  }
+}
+
 void registerStudioUpgradeTests() {
+  testWidgets(
+    'WorkerJobsView highlights MeerAI Native vs ACP badges and group summaries without overflow',
+    (tester) async {
+      const project = StudioProjectInfo(
+        id: 'stu_badges',
+        rootPath: '/tmp/badges',
+        name: 'Badges',
+        studioKind: 'dev',
+        modules: ['dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+      const workers = [
+        StudioWorkerInfo(
+          projectId: 'stu_badges',
+          roleId: 'director',
+          label: 'Director',
+          disciplineGroup: 'shared',
+          mcpServers: [],
+          toolProfile: 'full',
+          approvalMode: 'auto',
+          spentUsd: 0.0,
+        ),
+        StudioWorkerInfo(
+          projectId: 'stu_badges',
+          roleId: 'critic-qa',
+          label: 'Critic QA',
+          disciplineGroup: 'shared',
+          mcpServers: [],
+          toolProfile: 'readonly',
+          approvalMode: 'auto',
+          spentUsd: 0.0,
+        ),
+        StudioWorkerInfo(
+          projectId: 'stu_badges',
+          roleId: 'dev',
+          label: 'Dev',
+          disciplineGroup: 'dev',
+          acpPreset: 'agy',
+          mcpServers: [],
+          toolProfile: 'full',
+          approvalMode: 'auto',
+          spentUsd: 0.0,
+        ),
+        StudioWorkerInfo(
+          projectId: 'stu_badges',
+          roleId: 'backend-engineer',
+          label: 'Backend Engineer',
+          disciplineGroup: 'dev',
+          mcpServers: [],
+          toolProfile: 'full',
+          approvalMode: 'auto',
+          spentUsd: 0.0,
+        ),
+      ];
+
+      for (final width in [320.0, 620.0]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(Brightness.dark),
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: width,
+                  height: 800,
+                  child: WorkerJobsView(
+                    key: ValueKey('badges-$width'),
+                    client: null,
+                    project: project,
+                    initialWorkers: workers,
+                    initialJobs: const [],
+                    showLaunchpad: false,
+                    showJobs: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('2 MeerAI Native'), findsOneWidget);
+        expect(
+          find.byKey(const Key('studio-worker-group-backend-shared')),
+          findsNothing,
+        );
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('studio-worker-group-backend-dev')),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('1 ACP · 1 MeerAI Native'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('studio-worker-backend-dev')),
+            matching: find.text('ACP · agy'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('studio-worker-backend-backend-engineer')),
+            matching: find.text('MeerAI Native'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const Key('studio-worker-group-backend-dev')),
+          findsOneWidget,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'WorkerJobsView applies group ACP backend to eligible workers and skips excluded roles',
+    (tester) async {
+      final client = _GroupBackendStudioApiClient(
+        target: ServerTarget.local(port: 28861),
+      );
+      addTearDown(client.dispose);
+      const project = StudioProjectInfo(
+        id: 'stu_grp',
+        rootPath: '/tmp/grp',
+        name: 'GroupBackend',
+        studioKind: 'dev',
+        modules: ['dev'],
+        createdAtMs: 1,
+        updatedAtMs: 1,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: WorkerJobsView(
+              client: client,
+              project: project,
+              showLaunchpad: false,
+              showJobs: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-worker-group-backend-dev')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-worker-group-backend-dev')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-group-backend-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ACP: agy').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-group-backend-save')));
+      await tester.pumpAndSettle();
+
+      expect(client.updatedRoleIds, ['dev', 'frontend-engineer']);
+      expect(client.updatedAcpByRole['dev'], 'agy');
+      expect(client.updatedAcpByRole['frontend-engineer'], 'agy');
+      expect(find.text('2 ACP'), findsOneWidget);
+
+      client.updatedRoleIds.clear();
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-worker-group-backend-shared')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('studio-worker-group-backend-shared')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('studio-group-backend-select')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('ACP: agy').last);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Stays on MeerAI Native'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('studio-group-backend-save')));
+      await tester.pumpAndSettle();
+
+      expect(client.updatedRoleIds, ['product-manager']);
+      expect(client.updatedAcpByRole['product-manager'], 'agy');
+      expect(client.updatedAcpByRole.containsKey('director'), isFalse);
+      expect(client.updatedAcpByRole.containsKey('critic-qa'), isFalse);
+      expect(find.text('1 ACP · 2 MeerAI Native'), findsOneWidget);
+    },
+  );
   testWidgets(
     'WorkerJobsView renders Game Studio Launchpad and configures worker provider/model',
     (tester) async {
@@ -4309,6 +4629,9 @@ void registerStudioUpgradeTests() {
         find.byKey(const Key('studio-idea-pitch-input')),
         'A cozy 3D tower defense builder',
       );
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-idea-create-btn')),
+      );
       await tester.tap(find.byKey(const Key('studio-idea-create-btn')));
       await tester.pumpAndSettle();
       expect(createdProject, isNull);
@@ -4317,6 +4640,9 @@ void registerStudioUpgradeTests() {
       await tester.enterText(
         find.byKey(const Key('studio-idea-name-input')),
         'Cozy Defense',
+      );
+      await tester.ensureVisible(
+        find.byKey(const Key('studio-idea-create-btn')),
       );
       await tester.tap(find.byKey(const Key('studio-idea-create-btn')));
       await tester.pumpAndSettle();

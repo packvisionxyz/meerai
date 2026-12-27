@@ -2,6 +2,8 @@ pub mod jsonc;
 pub mod limits;
 pub mod manifest;
 pub mod mcp_catalog;
+pub mod packs;
+pub mod security;
 pub mod templates;
 pub mod workers;
 
@@ -18,6 +20,15 @@ pub use manifest::{
 pub use mcp_catalog::{
     StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,
     built_in_mcp_presets, find_mcp_preset, is_editor_mcp,
+};
+pub use packs::{
+    AEC_PACK_DISCLAIMER, EDA_PACK_DISCLAIMER, HDL_PACK_DISCLAIMER, RejectedStudioPack,
+    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec,
+    StudioStarterOption, StudioStarterPromptSpec, StudioWorkbenchPanelSpec, built_in_packs,
+    find_built_in_pack,
+};
+pub use security::{
+    MAX_SKILL_SECURITY_BYTES, SecuritySeverity, SkillSecurityFinding, screen_skill_security,
 };
 pub use templates::{
     StudioTemplate, StudioTemplateCategory, built_in_templates, default_manifest_for_template,

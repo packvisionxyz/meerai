@@ -1,0 +1,12 @@
+default: check
+
+build:
+    python3 scripts/generate_aec_pack.py
+
+test: check
+
+check:
+    python3 scripts/generate_aec_pack.py --check
+
+clean:
+    rm -f drawings/floor_plan.dxf models/massing.ifc site/parcel.geojson calcs/beam_check.calc.json schedules/takeoff.boq.json

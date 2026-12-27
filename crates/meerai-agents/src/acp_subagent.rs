@@ -462,6 +462,7 @@ impl Toolset for AcpRunToolset {
             .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS);
 
         let mut report = String::new();
+        let mut reported_model: Option<String> = None;
         let mut error: Option<String> = None;
         let mut end_reason: Option<TurnEndReason> = None;
         let mut cancelled = false;
@@ -480,6 +481,15 @@ impl Toolset for AcpRunToolset {
                             break;
                         };
                         match event {
+                            AgentEvent::TurnStarted { model, .. } => {
+                                let trimmed = model.trim();
+                                if !trimmed.is_empty()
+                                    && trimmed != agent_id
+                                    && trimmed != harness_tag
+                                {
+                                    reported_model = Some(trimmed.to_string());
+                                }
+                            }
                             AgentEvent::ItemDelta {
                                 delta: ItemDelta::AgentText(chunk),
                                 ..
@@ -628,7 +638,10 @@ impl Toolset for AcpRunToolset {
                 status,
                 report: Some(text.clone()),
                 child_session_id: Some(child_session_id.clone()),
-                model: Some(format!("acp:{agent_id}")),
+                model: Some(match reported_model {
+                    Some(model) => format!("{harness_tag} ({model})"),
+                    None => harness_tag,
+                }),
                 approval_mode: bridge.policy.mode,
                 steps_used: 0,
                 max_steps: 0,

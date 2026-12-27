@@ -752,12 +752,15 @@ class AgentController extends ChangeNotifier {
     }
   }
 
-  Future<void> createSession({String? cwd}) async {
+  Future<void> createSession({String? cwd, String? acpPreset}) async {
     final seq = ++_selectSeq;
     try {
       _clearingView = false;
       _contextBreakdown = null;
-      final created = await client.createSession(cwd: cwd);
+      final created = await client.createSession(
+        cwd: cwd,
+        acpPreset: acpPreset,
+      );
       final detail = await client.fetchSessionDetail(created.id);
       if (_disposed || seq != _selectSeq) return;
       _activeSession = detail;

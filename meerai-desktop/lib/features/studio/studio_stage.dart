@@ -17,7 +17,9 @@ import '../../ui/widgets/workbench_header.dart';
 import 'idea_onboarding_view.dart';
 import 'studio_controller.dart';
 import 'studio_project_files_fallback.dart';
+import 'viewports/aec_workbench_view.dart';
 import 'viewports/agent_flow_view.dart';
+import 'viewports/domain_inspect_workbench_view.dart';
 import 'viewports/agent_trace_view.dart';
 import 'viewports/asset_preview_tabs.dart';
 import 'viewports/studio_preview_launcher.dart';
@@ -408,6 +410,50 @@ class StudioStage extends StatelessWidget {
       ),
       'comic_pages' => ComicLayoutView(projectId: current.id),
       'course_builder' => CourseStudioView(projectId: current.id),
+      'aec_bim' => AecWorkbenchView(
+        client: controller.client,
+        projectId: current.id,
+        assets: controller.assets,
+        title: 'BIM & CAD Inspector',
+      ),
+      'aec_civil' => AecWorkbenchView(
+        client: controller.client,
+        projectId: current.id,
+        assets: controller.assets,
+        title: 'Site GIS, Calculations & BOQ',
+      ),
+      'eda_workbench' => DomainInspectWorkbenchView(
+        client: controller.client,
+        projectId: current.id,
+        assets: controller.assets,
+        title: 'PCB & Electronics Inspector',
+        inspectEndpoint: 'eda/inspect',
+        assetKinds: const {
+          'schematic',
+          'pcb_layout',
+          'gerber',
+          'spice_netlist',
+          'bom_schedule',
+        },
+        disclaimer:
+            'Preliminary automated EDA check only. Full ERC, DRC, DFM, and qualified electrical engineer review are required before fabrication.',
+      ),
+      'hdl_workbench' => DomainInspectWorkbenchView(
+        client: controller.client,
+        projectId: current.id,
+        assets: controller.assets,
+        title: 'IC, RTL & Waveform Inspector',
+        inspectEndpoint: 'hdl/inspect',
+        assetKinds: const {
+          'rtl_source',
+          'timing_constraint',
+          'waveform_vcd',
+          'ic_layout',
+          'calc_sheet',
+        },
+        disclaimer:
+            'Preliminary automated HDL check only. Full simulation, formal verification, STA, DRC, and LVS signoff are required before tapeout or deployment.',
+      ),
       'exports' => CodeWiringView(
         client: controller.client,
         projectId: current.id,

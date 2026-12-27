@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{
     ContentBlock, PermissionOption, PermissionOptionKind, PlanEntry, PlanEntryPriority,
-    PlanEntryStatus, RequestPermissionRequest, SessionUpdate, StopReason, ToolCall,
+    PlanEntryStatus, RequestPermissionRequest, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall,
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
 };
 
@@ -11,8 +12,10 @@ pub enum AcpEvent {
     Connected {
         agent_name: Option<String>,
         agent_version: Option<String>,
+        model: Option<String>,
         session_id: String,
     },
+    ModelChanged(String),
     TextDelta(String),
     ThoughtDelta(String),
     ToolCall(AcpToolCall),
@@ -93,8 +96,45 @@ pub(crate) fn event_from_update(update: SessionUpdate) -> Option<AcpEvent> {
             used: usage.used,
             size: usage.size,
         }),
+        SessionUpdate::ConfigOptionUpdate(update) => {
+            extract_model_from_config_options(&update.config_options).map(AcpEvent::ModelChanged)
+        }
         _ => None,
     }
+}
+
+pub(crate) fn extract_model_from_config_options(options: &[SessionConfigOption]) -> Option<String> {
+    let option = options
+        .iter()
+        .find(|opt| opt.category == Some(SessionConfigOptionCategory::Model))
+        .or_else(|| {
+            options
+                .iter()
+                .find(|opt| opt.id.0.eq_ignore_ascii_case("model"))
+        })?;
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return None;
+    };
+    let current = &select.current_value;
+    let label = match &select.options {
+        SessionConfigSelectOptions::Ungrouped(list) => list
+            .iter()
+            .find(|opt| &opt.value == current)
+            .map(|opt| opt.name.trim()),
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .flat_map(|group| group.options.iter())
+            .find(|opt| &opt.value == current)
+            .map(|opt| opt.name.trim()),
+        _ => None,
+    };
+    label
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let raw = current.0.trim();
+            (!raw.is_empty()).then_some(raw)
+        })
+        .map(str::to_string)
 }
 
 pub(crate) fn permission_request(
@@ -459,5 +499,71 @@ mod tests {
             event_from_update(SessionUpdate::CurrentModeUpdate(mode)),
             None
         );
+    }
+
+    #[test]
+    fn config_option_extracts_model_from_ungrouped_grouped_and_id_fallback() {
+        use agent_client_protocol::v1::schema::{
+            ConfigOptionUpdate, SessionConfigGroupId, SessionConfigSelect,
+            SessionConfigSelectGroup, SessionConfigSelectOption,
+        };
+
+        let ungrouped = SessionConfigOption::select(
+            "m-cfg",
+            "Model",
+            "fast",
+            vec![
+                SessionConfigSelectOption::new("fast", "Claude Sonnet 4.6"),
+                SessionConfigSelectOption::new("pro", "Claude Opus 4.6"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model);
+        assert_eq!(
+            extract_model_from_config_options(std::slice::from_ref(&ungrouped)),
+            Some("Claude Sonnet 4.6".to_string())
+        );
+
+        let grouped_opts =
+            SessionConfigSelectOptions::Grouped(vec![SessionConfigSelectGroup::new(
+                SessionConfigGroupId::new("g1"),
+                "Models",
+                vec![SessionConfigSelectOption::new("gpt-5", "GPT-5 Codex")],
+            )]);
+        let grouped = SessionConfigOption::new(
+            "model_picker",
+            "Model",
+            SessionConfigKind::Select(SessionConfigSelect::new("gpt-5", grouped_opts)),
+        )
+        .category(SessionConfigOptionCategory::Model);
+        assert_eq!(
+            extract_model_from_config_options(&[grouped]),
+            Some("GPT-5 Codex".to_string())
+        );
+
+        let id_fallback = SessionConfigOption::select(
+            "Model",
+            "Model",
+            "gemini-2.5-pro",
+            vec![SessionConfigSelectOption::new("other", "Other")],
+        );
+        assert_eq!(
+            extract_model_from_config_options(&[id_fallback]),
+            Some("gemini-2.5-pro".to_string())
+        );
+
+        let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![ungrouped]));
+        assert_eq!(
+            event_from_update(update),
+            Some(AcpEvent::ModelChanged("Claude Sonnet 4.6".to_string()))
+        );
+
+        let empty_val = SessionConfigOption::select(
+            "model",
+            "Model",
+            "   ",
+            Vec::<SessionConfigSelectOption>::new(),
+        );
+        assert_eq!(extract_model_from_config_options(&[empty_val]), None);
+        assert_eq!(extract_model_from_config_options(&[]), None);
     }
 }

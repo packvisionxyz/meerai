@@ -16,6 +16,7 @@ pub mod indexer;
 pub mod links;
 pub mod mcp;
 pub mod migrate;
+pub mod packs;
 pub mod permissions;
 pub mod reviews;
 pub mod scaffold;
@@ -98,16 +99,22 @@ pub use indexer::{
     StudioIndexSummary, StudioTextFile, is_sensitive_rel_path, resolve_safe_path,
 };
 pub use mcp::{StudioMcpCatalogEntry, UpdateStudioMcpConfigInput};
+pub use meerai_studio_core::aec;
+pub use meerai_studio_core::eda;
 pub use meerai_studio_core::game::{SPINE_LICENSE_NOTICE, SpinePoseResult};
+pub use meerai_studio_core::hdl;
 pub use meerai_studio_core::kernel::{
-    CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH,
+    AEC_PACK_DISCLAIMER, CURRENT_STUDIO_SCHEMA_VERSION, EDA_PACK_DISCLAIMER, HDL_PACK_DISCLAIMER,
+    RejectedStudioPack, STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH,
     STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
     STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioMcpAuthMode,
     StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
-    StudioTemplate, StudioTemplateCategory, StudioWorkerRoleSpec, built_in_mcp_presets,
+    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec,
+    StudioStarterOption, StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory,
+    StudioWorkbenchPanelSpec, StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs,
     built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
-    find_mcp_preset, find_template, find_worker_role, is_editor_mcp, roles_for_modules,
-    validate_project_name,
+    find_built_in_pack, find_mcp_preset, find_template, find_worker_role, is_editor_mcp,
+    roles_for_modules, screen_skill_security, validate_project_name,
 };
 pub use meerai_studio_core::qa::{
     FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,

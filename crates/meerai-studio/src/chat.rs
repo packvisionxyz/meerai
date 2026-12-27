@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use meerai_agents::{AgentEvent, ItemDelta, QuestionAnswer};
 use meerai_core::{EffectClass, GrantScope};
 use meerai_host::{
-    LiveEntry, ModelSampling, ResolvedAgentApplication, SessionStatus, UnifiedLine,
+    Backend, LiveEntry, ModelSampling, ResolvedAgentApplication, SessionStatus, UnifiedLine,
     compact_session_and_extract_memory, persist_handoff_memory,
     seed_session_with_compaction_memory,
 };
@@ -73,6 +73,7 @@ pub struct StudioChatState {
     pub model: String,
     pub effort: Option<String>,
     pub temperature: Option<f32>,
+    pub acp_preset: Option<String>,
     pub approval_mode: String,
     pub status: String,
     pub active_tool: Option<String>,
@@ -287,6 +288,21 @@ fn role_label_for(role_id: &str) -> String {
 }
 
 impl StudioEngine {
+    fn resolve_worker_acp_preset(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<Option<String>, StudioError> {
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, role_id)?;
+        Ok(saved
+            .and_then(|cfg| cfg.acp_preset)
+            .map(|preset| preset.trim().to_string())
+            .filter(|preset| !preset.is_empty()))
+    }
+
     fn resolve_worker_approval_mode(
         &self,
         project_id: &str,
@@ -512,6 +528,17 @@ impl StudioEngine {
             .role_id
             .clone()
             .unwrap_or_else(|| "director".to_string());
+        let configured_acp = self.resolve_worker_acp_preset(project_id, &role_id)?;
+        let existing_is_acp = old_thread.session_id.as_deref().is_some_and(|sid| {
+            self.registry()
+                .session_summary(&SessionId::from_raw(sid))
+                .is_some_and(|summary| matches!(summary.backend, Backend::Acp { .. }))
+        });
+        if configured_acp.is_some() || existing_is_acp {
+            return Err(StudioError::InvalidInput(
+                "compaction is not supported for ACP threads".to_string(),
+            ));
+        }
         let root_str = old_thread
             .worktree_path
             .clone()
@@ -632,8 +659,8 @@ impl StudioEngine {
             return;
         }
         let engine = self.clone();
+        let mut rx = engine.registry().subscribe_agent_events();
         tokio::spawn(async move {
-            let mut rx = engine.registry().subscribe_agent_events();
             while let Ok((ev_sid, event)) = rx.recv().await {
                 if ev_sid != session_id {
                     continue;
@@ -676,6 +703,44 @@ impl StudioEngine {
                         });
                     }
                     AgentEvent::ApprovalRequested { request } => {
+                        let is_acp = engine
+                            .registry()
+                            .session_summary(&session_id)
+                            .is_some_and(|s| matches!(s.backend, Backend::Acp { .. }));
+                        if is_acp
+                            && let Ok(Some(thread)) = engine.store().studio().get_thread(&thread_id)
+                        {
+                            let role_id = thread.role_id.as_deref().unwrap_or("director");
+                            let mode = engine
+                                .resolve_worker_approval_mode(&project_id, role_id)
+                                .unwrap_or(StudioApprovalMode::Ask);
+                            let root =
+                                thread
+                                    .worktree_path
+                                    .as_deref()
+                                    .map(PathBuf::from)
+                                    .or_else(|| {
+                                        engine
+                                            .get_project(&project_id)
+                                            .ok()
+                                            .map(|p| PathBuf::from(p.root_path))
+                                    });
+                            if mode == StudioApprovalMode::Auto
+                                && let Some(root) = root
+                                && crate::workers::acp_permission_paths_within_root(
+                                    &request.preview.detail,
+                                    &root,
+                                )
+                            {
+                                let _ = engine.registry().decide_approval(
+                                    &session_id,
+                                    request.request_id,
+                                    ApprovalDecision::AcceptForSession,
+                                    None,
+                                );
+                                continue;
+                            }
+                        }
                         let _ = engine.store().studio().update_thread(
                             &thread_id,
                             StudioThreadPatch {
@@ -776,31 +841,49 @@ impl StudioEngine {
     ) -> Result<SessionId, StudioError> {
         let project = self.get_project(project_id)?;
         let role_id = thread.role_id.as_deref().unwrap_or("director");
+        let desired_acp = self.resolve_worker_acp_preset(project_id, role_id)?;
+        let matches_desired_backend = |backend: &Backend| match (&desired_acp, backend) {
+            (Some(want), Backend::Acp { preset, .. }) => preset == want,
+            (None, Backend::Native) => true,
+            _ => false,
+        };
         if let Some(sid_raw) = thread.session_id.as_deref() {
             let sid = SessionId::from_raw(sid_raw);
             if self.registry().has_session(&sid) {
-                self.spawn_thread_event_forwarder(
-                    project_id.to_string(),
-                    thread.id.clone(),
-                    sid.clone(),
+                let backend_ok = self
+                    .registry()
+                    .session_summary(&sid)
+                    .is_some_and(|s| matches_desired_backend(&s.backend));
+                if backend_ok {
+                    self.spawn_thread_event_forwarder(
+                        project_id.to_string(),
+                        thread.id.clone(),
+                        sid.clone(),
+                    );
+                    return Ok(sid);
+                }
+                let _ = self.registry().close_and_wait_session(&sid).await;
+                self.unmark_session_forwarded(sid_raw);
+            } else {
+                let root = PathBuf::from(
+                    thread
+                        .worktree_path
+                        .as_deref()
+                        .unwrap_or(&project.root_path),
                 );
-                return Ok(sid);
-            }
-            let root = PathBuf::from(
-                thread
-                    .worktree_path
-                    .as_deref()
-                    .unwrap_or(&project.root_path),
-            );
-            let policy = self.build_worker_session_policy(project_id, role_id)?;
-            if let Ok(opened) = self.opener().open_studio_session(&sid, &root, policy).await {
-                let summary = self.registry().register_opened(opened);
-                self.spawn_thread_event_forwarder(
-                    project_id.to_string(),
-                    thread.id.clone(),
-                    summary.session_id.clone(),
-                );
-                return Ok(summary.session_id);
+                let policy = self.build_worker_session_policy(project_id, role_id)?;
+                if let Ok(opened) = self.opener().open_studio_session(&sid, &root, policy).await {
+                    if matches_desired_backend(&opened.backend) {
+                        let summary = self.registry().register_opened(opened);
+                        self.spawn_thread_event_forwarder(
+                            project_id.to_string(),
+                            thread.id.clone(),
+                            summary.session_id.clone(),
+                        );
+                        return Ok(summary.session_id);
+                    }
+                    let _ = opened.cmd_tx.send(meerai_agents::AgentCommand::Quit);
+                }
             }
         }
         let sid = self
@@ -879,6 +962,10 @@ impl StudioEngine {
                 .summary
                 .temperature
                 .and_then(meerai_common::settings::Temperature::effective),
+            acp_preset: match detail.summary.backend {
+                Backend::Acp { preset, .. } => Some(preset),
+                Backend::Native => None,
+            },
             approval_mode: detail.summary.approval_mode.label().to_string(),
             status,
             active_tool: detail.summary.active_tool,
@@ -936,7 +1023,16 @@ impl StudioEngine {
                 return Ok(state);
             }
         }
-        let (provider, model, effort) = self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let acp_preset = self.resolve_worker_acp_preset(project_id, &role_id)?;
+        let (provider, model, effort) = if let Some(preset) = acp_preset.as_deref() {
+            (
+                Some(format!("acp:{preset}")),
+                Some(preset.to_string()),
+                None,
+            )
+        } else {
+            self.resolve_effective_worker_llm(project_id, &role_id)?
+        };
         let approval_mode = self.resolve_worker_approval_mode(project_id, &role_id)?;
         Ok(StudioChatState {
             project_id: project_id.to_string(),
@@ -948,6 +1044,7 @@ impl StudioEngine {
             model: model.unwrap_or_default(),
             effort,
             temperature: None,
+            acp_preset,
             approval_mode: approval_mode.as_str().to_string(),
             status: thread.status.as_str().to_string(),
             active_tool: None,
@@ -1053,40 +1150,47 @@ impl StudioEngine {
 
         self.set_chat_session(project_id, session_id.clone(), role_id.clone());
 
-        if (explicit_model.is_some() || explicit_provider.is_some())
-            && let Some(summary) = self.registry().session_summary(&session_id)
-            && summary.status == SessionStatus::Idle
-        {
-            let provider_id = explicit_provider
-                .as_deref()
-                .unwrap_or(summary.provider.as_str());
-            let model_id = explicit_model.as_deref().unwrap_or(summary.model.as_str());
-            if (summary.model != model_id || summary.provider != provider_id)
-                && let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id)
+        let is_acp = self
+            .registry()
+            .session_summary(&session_id)
+            .is_some_and(|summary| matches!(summary.backend, Backend::Acp { .. }));
+        if !is_acp {
+            if (explicit_model.is_some() || explicit_provider.is_some())
+                && let Some(summary) = self.registry().session_summary(&session_id)
+                && summary.status == SessionStatus::Idle
             {
-                let effort = explicit_effort.as_deref().and_then(parse_effort_level);
-                let _ = self.registry().set_model(
-                    &session_id,
-                    resolved.provider,
-                    resolved.display_model,
-                    resolved.command_model,
-                    resolved.context_window_tokens,
-                    ModelSampling {
-                        effort,
-                        effort_levels: resolved.effort_levels,
-                        temperature: None,
-                    },
-                );
+                let provider_id = explicit_provider
+                    .as_deref()
+                    .unwrap_or(summary.provider.as_str());
+                let model_id = explicit_model.as_deref().unwrap_or(summary.model.as_str());
+                if (summary.model != model_id || summary.provider != provider_id)
+                    && let Ok(resolved) =
+                        self.opener().resolve_model_selection(provider_id, model_id)
+                {
+                    let effort = explicit_effort.as_deref().and_then(parse_effort_level);
+                    let _ = self.registry().set_model(
+                        &session_id,
+                        resolved.provider,
+                        resolved.display_model,
+                        resolved.command_model,
+                        resolved.context_window_tokens,
+                        ModelSampling {
+                            effort,
+                            effort_levels: resolved.effort_levels,
+                            temperature: None,
+                        },
+                    );
+                }
+            } else if let Some(effort) = explicit_effort.as_deref().and_then(parse_effort_level) {
+                let _ = self
+                    .registry()
+                    .set_sampling(&session_id, Some(effort), None);
             }
-        } else if let Some(effort) = explicit_effort.as_deref().and_then(parse_effort_level) {
+
             let _ = self
                 .registry()
-                .set_sampling(&session_id, Some(effort), None);
+                .set_budget(&session_id, None, remaining_budget);
         }
-
-        let _ = self
-            .registry()
-            .set_budget(&session_id, None, remaining_budget);
         let display_owned = display
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1101,14 +1205,40 @@ impl StudioEngine {
                 .map(|item| item.path.clone())
                 .unwrap_or_default()
         };
-        let (effective_prompt, effective_display, mark_migration_version) = self
-            .prepare_director_turn_prompt(
+        let (effective_prompt, effective_display, mark_migration_version) = if is_acp {
+            let has_prior_entries = self
+                .registry()
+                .session_detail(&session_id)
+                .is_some_and(|detail| !detail.entries.is_empty());
+            let prompt_with_role = if !has_prior_entries {
+                let instructions = self
+                    .resolve_role_prompt(project_id, &role_id)
+                    .unwrap_or_default();
+                if instructions.trim().is_empty() {
+                    trimmed_prompt.to_string()
+                } else {
+                    format!(
+                        "[Studio Worker Role & Project Instructions]\n{}\n\n[Task]\n{}",
+                        instructions.trim(),
+                        trimmed_prompt
+                    )
+                }
+            } else {
+                trimmed_prompt.to_string()
+            };
+            let display_text = display_owned
+                .or_else(|| (!trimmed_prompt.is_empty()).then(|| trimmed_prompt.to_string()))
+                .or_else(|| Some("Attached context".to_string()));
+            (prompt_with_role, display_text, None)
+        } else {
+            self.prepare_director_turn_prompt(
                 project_id,
                 &session_id,
                 &role_id,
                 trimmed_prompt,
                 display_owned,
-            );
+            )
+        };
         self.registry()
             .submit_prompt_with_attachments(
                 &session_id,
@@ -1432,6 +1562,7 @@ impl StudioEngine {
         }
         self.clear_chat_session(project_id);
         let role_id = "director".to_string();
+        let acp_preset = self.resolve_worker_acp_preset(project_id, &role_id)?;
         let (provider, model, effort) = self.resolve_effective_worker_llm(project_id, &role_id)?;
         let approval_mode = self.resolve_worker_approval_mode(project_id, &role_id)?;
         Ok(StudioChatState {
@@ -1444,6 +1575,7 @@ impl StudioEngine {
             model: model.unwrap_or_default(),
             effort,
             temperature: None,
+            acp_preset,
             approval_mode: approval_mode.as_str().to_string(),
             status: "idle".to_string(),
             active_tool: None,
@@ -1706,6 +1838,32 @@ impl StudioEngine {
         eff_effort: Option<&str>,
     ) -> Result<SessionId, StudioError> {
         let root = PathBuf::from(root_path);
+        if let Some(preset) = self.resolve_worker_acp_preset(project_id, role_id)? {
+            let saved = self
+                .store()
+                .studio()
+                .get_worker_config(project_id, role_id)?;
+            let approval_mode = self.resolve_worker_approval_mode(project_id, role_id)?;
+            let tool_profile = saved
+                .as_ref()
+                .map(|c| c.tool_profile)
+                .unwrap_or(meerai_store::StudioToolProfile::Creative);
+            crate::workers::validate_worker_acp_config(
+                role_id,
+                Some(&preset),
+                tool_profile,
+                approval_mode,
+            )?;
+            let opened = self
+                .opener()
+                .create_acp_session_at(&root, &preset)
+                .await
+                .map_err(|err| StudioError::Internal(err.to_string()))?;
+            let summary = self.registry().register_opened(opened);
+            let session_id = summary.session_id;
+            self.set_chat_session(project_id, session_id.clone(), role_id.to_string());
+            return Ok(session_id);
+        }
         let policy = self.build_worker_session_policy(project_id, role_id)?;
         let opened = self
             .opener()
@@ -2722,5 +2880,291 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_attach.status, "running");
+    }
+
+    #[tokio::test]
+    async fn direct_worker_chat_uses_acp_injects_role_prompt_auto_approves_and_rejects_compact() {
+        use meerai_agents::events::{ApprovalKind, ApprovalPreview};
+        use meerai_agents::{AgentCommand, ApprovalRequest, TurnEndReason, TurnId};
+        use meerai_common::secrets::MemorySecretStore;
+        use meerai_host::{OpenedSession, SessionOpener, SessionRegistry, StudioSessionPolicy};
+        use meerai_session::SessionSummary;
+        use meerai_store::{Store, StudioKind, StudioModule, StudioToolProfile};
+        use std::sync::{Arc, Mutex};
+        use tokio::sync::mpsc;
+
+        use crate::engine::{CreateStudioProjectInput, StudioEngineConfig};
+        use crate::workers::UpdateStudioWorkerInput;
+
+        struct ChatAcpOpener {
+            acp_calls: Arc<Mutex<Vec<String>>>,
+            native_calls: Arc<Mutex<usize>>,
+            submitted: Arc<Mutex<Vec<String>>>,
+            approvals: Arc<Mutex<Vec<(RequestId, ApprovalDecision)>>>,
+        }
+
+        impl ChatAcpOpener {
+            fn make_acp(&self, cwd: &Path, preset: &str) -> OpenedSession {
+                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+                let (event_tx, event_rx) = mpsc::unbounded_channel();
+                let sid = SessionId::new();
+                let submitted = Arc::clone(&self.submitted);
+                let approvals = Arc::clone(&self.approvals);
+                tokio::spawn(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            AgentCommand::SubmitPrompt(prompt) => {
+                                submitted.lock().unwrap().push(prompt);
+                                let _ = event_tx.send(AgentEvent::ApprovalRequested {
+                                    request: ApprovalRequest {
+                                        request_id: RequestId::from("in-root"),
+                                        turn_id: TurnId::from("t1"),
+                                        kind: ApprovalKind::ExternalAgent,
+                                        preview: ApprovalPreview {
+                                            title: "write inside".to_string(),
+                                            detail: "path: src/lib.rs".to_string(),
+                                        },
+                                        effect: None,
+                                    },
+                                });
+                            }
+                            AgentCommand::Approve {
+                                request_id,
+                                decision,
+                                ..
+                            } => {
+                                approvals.lock().unwrap().push((request_id, decision));
+                                let _ = event_tx.send(AgentEvent::TurnCompleted {
+                                    turn_id: TurnId::from("t1"),
+                                    reason: TurnEndReason::Completed,
+                                });
+                            }
+                            AgentCommand::Quit => break,
+                            _ => {}
+                        }
+                    }
+                });
+                OpenedSession {
+                    session_id: sid,
+                    title: None,
+                    backend: Backend::Acp {
+                        preset: preset.to_string(),
+                        remote_session_id: None,
+                    },
+                    provider: format!("acp:{preset}"),
+                    model: preset.to_string(),
+                    approval_mode: ApprovalMode::Auto,
+                    transient: false,
+                    effort: None,
+                    temperature: None,
+                    cwd: cwd.to_path_buf(),
+                    events: Vec::new(),
+                    cmd_tx,
+                    event_rx,
+                }
+            }
+        }
+
+        #[meerai_core::async_trait]
+        impl SessionOpener for ChatAcpOpener {
+            async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+                Ok(Vec::new())
+            }
+            async fn open_session(&self, _id: &SessionId) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn create_acp_session_at(
+                &self,
+                cwd: &std::path::Path,
+                preset: &str,
+            ) -> anyhow::Result<OpenedSession> {
+                self.acp_calls.lock().unwrap().push(preset.to_string());
+                Ok(self.make_acp(cwd, preset))
+            }
+            async fn create_studio_session(
+                &self,
+                cwd: &std::path::Path,
+                _policy: StudioSessionPolicy,
+            ) -> anyhow::Result<OpenedSession> {
+                *self.native_calls.lock().unwrap() += 1;
+                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+                let (event_tx, event_rx) = mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            AgentCommand::SubmitPrompt(_) => {
+                                let _ = event_tx.send(AgentEvent::TurnCompleted {
+                                    turn_id: TurnId::from("native-t1"),
+                                    reason: TurnEndReason::Completed,
+                                });
+                            }
+                            AgentCommand::Quit => break,
+                            _ => {}
+                        }
+                    }
+                });
+                Ok(OpenedSession {
+                    session_id: SessionId::new(),
+                    title: None,
+                    backend: Backend::Native,
+                    provider: "openai".to_string(),
+                    model: "gpt-4o".to_string(),
+                    approval_mode: ApprovalMode::Auto,
+                    transient: false,
+                    effort: None,
+                    temperature: None,
+                    cwd: cwd.to_path_buf(),
+                    events: Vec::new(),
+                    cmd_tx,
+                    event_rx,
+                })
+            }
+            async fn fork_session(
+                &self,
+                _id: &SessionId,
+                _turn: &meerai_session::TurnId,
+            ) -> anyhow::Result<OpenedSession> {
+                anyhow::bail!("unused")
+            }
+            async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+        }
+
+        use std::path::Path;
+        let dir = tempfile::tempdir().unwrap();
+        let acp_calls = Arc::new(Mutex::new(Vec::new()));
+        let native_calls = Arc::new(Mutex::new(0usize));
+        let submitted = Arc::new(Mutex::new(Vec::new()));
+        let approvals = Arc::new(Mutex::new(Vec::new()));
+        let opener = Arc::new(ChatAcpOpener {
+            acp_calls: Arc::clone(&acp_calls),
+            native_calls: Arc::clone(&native_calls),
+            submitted: Arc::clone(&submitted),
+            approvals: Arc::clone(&approvals),
+        });
+        let engine = StudioEngine::new(
+            StudioEngineConfig::default(),
+            Store::open(":memory:").unwrap(),
+            opener,
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "ACP Chat Test".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Dev]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: Some("claude".to_string()),
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Full,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: None,
+                },
+            )
+            .unwrap();
+        let thread = engine
+            .create_thread(
+                &proj.id,
+                StudioThreadKind::DirectWorker,
+                Some("dev"),
+                None,
+                None,
+            )
+            .unwrap();
+        let pre = engine.get_thread_state(&proj.id, &thread.id).await.unwrap();
+        assert_eq!(pre.acp_preset.as_deref(), Some("claude"));
+        assert_eq!(pre.provider, "acp:claude");
+
+        let compact_err = engine
+            .compact_and_replace_thread(&proj.id, &thread.id, None)
+            .await
+            .unwrap_err();
+        assert!(compact_err.to_string().contains("ACP"));
+
+        let after = engine
+            .send_thread_prompt(
+                &proj.id,
+                &thread.id,
+                "Ship feature",
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after.acp_preset.as_deref(), Some("claude"));
+        assert_eq!(*acp_calls.lock().unwrap(), vec!["claude".to_string()]);
+        assert_eq!(*native_calls.lock().unwrap(), 0);
+
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while approvals.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("expected workspace-scoped ACP auto-approval");
+        assert_eq!(approvals.lock().unwrap()[0].0, RequestId::from("in-root"));
+        assert_eq!(
+            approvals.lock().unwrap()[0].1,
+            ApprovalDecision::AcceptForSession
+        );
+        {
+            let prompts = submitted.lock().unwrap();
+            assert!(prompts[0].contains("[Studio Worker Role & Project Instructions]"));
+            assert!(prompts[0].contains("Ship feature"));
+        }
+
+        engine
+            .upsert_worker_config(
+                &proj.id,
+                "dev",
+                UpdateStudioWorkerInput {
+                    provider: None,
+                    model: None,
+                    effort: None,
+                    acp_preset: None,
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Full,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: None,
+                },
+            )
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let _ = engine
+            .send_thread_prompt(
+                &proj.id,
+                &thread.id,
+                "Switch to native",
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*native_calls.lock().unwrap(), 1);
     }
 }

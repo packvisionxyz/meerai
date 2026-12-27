@@ -62,6 +62,10 @@ IconData studioCategoryIcon(String id) {
     'game_physics' => Icons.science_outlined,
     'comic_pages' => Icons.menu_book_outlined,
     'course_builder' => Icons.school_outlined,
+    'aec_bim' => Icons.architecture_outlined,
+    'aec_civil' => Icons.engineering_outlined,
+    'eda_workbench' => Icons.memory_outlined,
+    'hdl_workbench' => Icons.developer_board_outlined,
     _ => Icons.widgets_outlined,
   };
 }

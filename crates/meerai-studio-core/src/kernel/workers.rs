@@ -80,6 +80,20 @@ fn role_summary(role_id: &str) -> &'static str {
         }
         "comic-letterer" => "Lays out panels, gutters, speech balloons, and character sheets.",
         "curriculum-designer" => "Structures lessons, quizzes, decks, and narrated course flows.",
+        "architect" => "Leads spatial concept, massing, floor plans, egress, and architectural design specs.",
+        "bim-coordinator" => "Maintains IFC4 spatial hierarchy, clash checks, drawing layers, and BIM exchange rules.",
+        "structural-engineer" => "Authors structural load paths, member sizing, and preliminary .calc.json checks.",
+        "civil-site-engineer" => "Develops site grading, GeoJSON parcels, alignments, drainage, and utility plans.",
+        "quantity-surveyor" => "Builds Bill of Quantities (.boq.json) takeoffs, division subtotals, and cost rollups.",
+        "code-reviewer" => "Read-only AEC gate: audits units, datums, code compliance, and PE review flags.",
+        "schematic-engineer" => "Authors KiCad schematics, power rails, net classes, and ERC-clean connectivity.",
+        "pcb-layout-engineer" => "Designs PCB stackups, placement, routing, copper zones, and Gerber/BOM exports.",
+        "signal-integrity-engineer" => "Checks decoupling, differential pairs, impedance, and SPICE simulations.",
+        "drc-reviewer" => "Read-only EDA gate: audits ERC/DRC/DFM clearances, net parity, and EE review flags.",
+        "rtl-architect" => "Designs synthesizable Verilog/SystemVerilog architecture, CDC, and reset strategy.",
+        "verification-engineer" => "Writes self-checking testbenches, assertions, and inspects VCD waveforms.",
+        "physical-design-engineer" => "Authors SDC timing constraints, LEF/DEF floorplans, and RTL-to-GDSII flows.",
+        "signoff-reviewer" => "Read-only HDL gate: audits RTL lint, CDC, STA constraints, and tapeout flags.",
         _ => "Executes specialized tasks for this Studio project.",
     }
 }
@@ -497,15 +511,148 @@ pub fn built_in_worker_roles() -> Vec<StudioWorkerRoleSpec> {
             "creative",
             2.5,
         ),
+        role(
+            "architect",
+            "Architect",
+            "aec",
+            Some(Architecture),
+            &["bonsai", "freecad", "speckle"],
+            "creative",
+            3.0,
+        ),
+        role(
+            "bim-coordinator",
+            "BIM Coordinator",
+            "aec",
+            Some(Architecture),
+            &["bonsai", "speckle"],
+            "full",
+            2.5,
+        ),
+        role(
+            "structural-engineer",
+            "Structural Engineer",
+            "aec",
+            Some(Civil),
+            &["freecad", "speckle"],
+            "full",
+            3.0,
+        ),
+        role(
+            "civil-site-engineer",
+            "Civil & Site Engineer",
+            "aec",
+            Some(Civil),
+            &["qgis", "freecad"],
+            "full",
+            3.0,
+        ),
+        role(
+            "quantity-surveyor",
+            "Quantity Surveyor",
+            "aec",
+            Some(Architecture),
+            &["speckle"],
+            "creative",
+            2.0,
+        ),
+        role(
+            "code-reviewer",
+            "Code & Compliance Reviewer",
+            "aec",
+            Some(Architecture),
+            &[],
+            "readonly",
+            2.0,
+        ),
+        role(
+            "schematic-engineer",
+            "Schematic Engineer",
+            "eda",
+            Some(Eda),
+            &["kicad", "ngspice"],
+            "creative",
+            2.5,
+        ),
+        role(
+            "pcb-layout-engineer",
+            "PCB Layout Engineer",
+            "eda",
+            Some(Eda),
+            &["kicad", "freerouting"],
+            "full",
+            3.0,
+        ),
+        role(
+            "signal-integrity-engineer",
+            "Signal Integrity Engineer",
+            "eda",
+            Some(Eda),
+            &["ngspice"],
+            "full",
+            2.5,
+        ),
+        role(
+            "drc-reviewer",
+            "DRC & DFM Reviewer",
+            "eda",
+            Some(Eda),
+            &[],
+            "readonly",
+            2.0,
+        ),
+        role(
+            "rtl-architect",
+            "RTL Architect",
+            "hdl",
+            Some(Hdl),
+            &["verilator", "yosys"],
+            "full",
+            3.0,
+        ),
+        role(
+            "verification-engineer",
+            "Verification Engineer",
+            "hdl",
+            Some(Hdl),
+            &["verilator"],
+            "full",
+            2.5,
+        ),
+        role(
+            "physical-design-engineer",
+            "Physical Design Engineer",
+            "hdl",
+            Some(Hdl),
+            &["openlane", "klayout", "yosys"],
+            "full",
+            3.0,
+        ),
+        role(
+            "signoff-reviewer",
+            "Signoff Reviewer",
+            "hdl",
+            Some(Hdl),
+            &[],
+            "readonly",
+            2.0,
+        ),
     ]
 }
 
 pub fn roles_for_modules(modules: &[StudioModuleId]) -> Vec<StudioWorkerRoleSpec> {
+    let has_aec = modules.contains(&StudioModuleId::Architecture)
+        || modules.contains(&StudioModuleId::Civil);
     built_in_worker_roles()
         .into_iter()
-        .filter(|spec| match spec.required_module {
-            None => true,
-            Some(required) => modules.contains(&required),
+        .filter(|spec| {
+            if matches!(spec.role_id.as_str(), "quantity-surveyor" | "code-reviewer") {
+                return has_aec;
+            }
+            match spec.required_module {
+                None => true,
+                Some(required) => modules.contains(&required),
+            }
         })
         .collect()
 }
@@ -586,5 +733,87 @@ mod tests {
                 spec.role_id
             );
         }
+
+        let arch_only = roles_for_modules(&[StudioModuleId::Architecture]);
+        for id in [
+            "architect",
+            "bim-coordinator",
+            "quantity-surveyor",
+            "code-reviewer",
+        ] {
+            assert!(
+                arch_only.iter().any(|r| r.role_id == id),
+                "missing {id} in Architecture-only project"
+            );
+        }
+        assert!(
+            !arch_only
+                .iter()
+                .any(|r| r.role_id == "structural-engineer")
+        );
+
+        let civil_only = roles_for_modules(&[StudioModuleId::Civil]);
+        for id in [
+            "structural-engineer",
+            "civil-site-engineer",
+            "quantity-surveyor",
+            "code-reviewer",
+        ] {
+            assert!(
+                civil_only.iter().any(|r| r.role_id == id),
+                "missing {id} in Civil-only project"
+            );
+        }
+        assert!(!civil_only.iter().any(|r| r.role_id == "architect"));
+
+        let aec_both = roles_for_modules(&[StudioModuleId::Architecture, StudioModuleId::Civil]);
+        assert_eq!(
+            aec_both
+                .iter()
+                .filter(|r| r.role_id == "quantity-surveyor")
+                .count(),
+            1
+        );
+        assert_eq!(
+            aec_both
+                .iter()
+                .filter(|r| r.role_id == "code-reviewer")
+                .count(),
+            1
+        );
+        assert_eq!(
+            find_worker_role("code-reviewer").unwrap().default_tool_profile,
+            "readonly"
+        );
+
+        let eda_only = roles_for_modules(&[StudioModuleId::Eda]);
+        for id in [
+            "schematic-engineer",
+            "pcb-layout-engineer",
+            "signal-integrity-engineer",
+            "drc-reviewer",
+        ] {
+            assert!(eda_only.iter().any(|r| r.role_id == id), "missing {id}");
+        }
+        assert_eq!(
+            find_worker_role("drc-reviewer").unwrap().default_tool_profile,
+            "readonly"
+        );
+
+        let hdl_only = roles_for_modules(&[StudioModuleId::Hdl]);
+        for id in [
+            "rtl-architect",
+            "verification-engineer",
+            "physical-design-engineer",
+            "signoff-reviewer",
+        ] {
+            assert!(hdl_only.iter().any(|r| r.role_id == id), "missing {id}");
+        }
+        assert_eq!(
+            find_worker_role("signoff-reviewer")
+                .unwrap()
+                .default_tool_profile,
+            "readonly"
+        );
     }
 }

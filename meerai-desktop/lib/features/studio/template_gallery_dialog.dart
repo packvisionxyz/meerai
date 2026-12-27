@@ -67,11 +67,23 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
 
   static const _starterOptions = [
     ('none', 'None (Director / existing code)'),
-    ('threejs_webgpu', 'Three.js WebGPU'),
-    ('fullstack_ts', 'Fullstack TS (Bun)'),
+    ('ts_threejs', 'TypeScript Three.js'),
+    ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
     ('rust_api', 'Rust API'),
     ('go_api', 'Go API'),
+    ('polyglot_monorepo', 'Polyglot Monorepo'),
+    ('python_aec', 'Python AEC (Open Standards)'),
+    ('python_eda', 'Python EDA (KiCad / SPICE)'),
+    ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
   ];
+
+  List<(String, String)> get _effectiveStarterOptions {
+    final opts = _selected?.starterOptions;
+    if (opts != null && opts.isNotEmpty) {
+      return opts.map((o) => (o.id, o.label)).toList(growable: false);
+    }
+    return _starterOptions;
+  }
 
   bool get _isSetupMode =>
       widget.bannerMessage != null && widget.bannerMessage!.isNotEmpty;
@@ -205,77 +217,80 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (isSetupMode) ...[
-              Container(
-                key: const Key('studio-template-banner'),
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                decoration: BoxDecoration(
-                  color: colors.tintFill(colors.warning),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: colors.warning.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.info_outline, size: 15, color: colors.warning),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.bannerMessage!,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colors.foreground,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
             Expanded(
-              child: ListView(
-                children: [
-                  for (final (cat, label) in groups) ...[
-                    if (widget.templates.any((t) => t.category == cat)) ...[
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6, bottom: 8),
-                        child: Text(
-                          label.toUpperCase(),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 0.7,
-                            color: colors.mutedForeground,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isSetupMode) ...[
+                      Container(
+                        key: const Key('studio-template-banner'),
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.tintFill(colors.warning),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: colors.warning.withValues(alpha: 0.4),
                           ),
                         ),
-                      ),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final tpl in widget.templates.where(
-                            (t) => t.category == cat,
-                          ))
-                            _TemplateCard(
-                              template: tpl,
-                              selected: _selected?.id == tpl.id,
-                              onTap: () => _selectTemplate(tpl),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.info_outline,
+                              size: 15,
+                              color: colors.warning,
                             ),
-                        ],
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                widget.bannerMessage!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: colors.foreground,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(height: 12),
                     ],
-                  ],
-                ],
-              ),
-            ),
-            Divider(height: 1, color: colors.hairline),
-            const SizedBox(height: 12),
+                    for (final (cat, label) in groups) ...[
+                      if (widget.templates.any((t) => t.category == cat)) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6, bottom: 8),
+                          child: Text(
+                            label.toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.7,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final tpl in widget.templates.where(
+                              (t) => t.category == cat,
+                            ))
+                              _TemplateCard(
+                                template: tpl,
+                                selected: _selected?.id == tpl.id,
+                                onTap: () => _selectTemplate(tpl),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                    ],
+                    Divider(height: 1, color: colors.hairline),
+                    const SizedBox(height: 12),
             Row(
               children: [
                 Expanded(
@@ -342,7 +357,7 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                     color: colors.mutedForeground,
                   ),
                 ),
-                for (final (id, label) in _starterOptions)
+                for (final (id, label) in _effectiveStarterOptions)
                   ChoiceChip(
                     key: Key('studio-template-starter-$id'),
                     label: Text(label),
@@ -392,6 +407,10 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                 style: TextStyle(fontSize: 12, color: colors.destructive),
               ),
             ],
+                  ],
+                ),
+              ),
+            ),
             const SizedBox(height: 12),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,

@@ -41,6 +41,10 @@ studio_enum!(StudioKind {
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
     CourseDocs => "course_docs",
+    Architecture => "architecture",
+    Civil => "civil",
+    Eda => "eda",
+    Hdl => "hdl",
     Custom => "custom",
 });
 
@@ -54,6 +58,10 @@ studio_enum!(StudioModule {
     Spatial3d => "spatial_3d",
     ComicStory => "comic_story",
     CourseDocs => "course_docs",
+    Architecture => "architecture",
+    Civil => "civil",
+    Eda => "eda",
+    Hdl => "hdl",
 });
 
 studio_enum!(StudioAssetKind {
@@ -98,6 +106,20 @@ studio_enum!(StudioAssetKind {
     McpSpec => "mcp_spec",
     ComicBook => "comic_book",
     CourseDoc => "course_doc",
+    IfcModel => "ifc_model",
+    CadDrawing => "cad_drawing",
+    GeoJson => "geo_json",
+    CalcSheet => "calc_sheet",
+    BimSchedule => "bim_schedule",
+    Schematic => "schematic",
+    PcbLayout => "pcb_layout",
+    Gerber => "gerber",
+    SpiceNetlist => "spice_netlist",
+    BomSchedule => "bom_schedule",
+    RtlSource => "rtl_source",
+    TimingConstraint => "timing_constraint",
+    WaveformVcd => "waveform_vcd",
+    IcLayout => "ic_layout",
     Atlas => "atlas",
     Texture => "texture",
     Constitution => "constitution",
@@ -2360,7 +2382,7 @@ mod tests {
                 name: "Starlight".to_string(),
                 studio_kind: StudioKind::Game,
                 modules: vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio],
-                target_runtime: Some("threejs_webgpu".to_string()),
+                target_runtime: Some("ts_threejs".to_string()),
                 manifest_sha256: Some("abc123".to_string()),
             })
             .unwrap();
@@ -2477,7 +2499,7 @@ mod tests {
             name: "Worker Test".to_string(),
             studio_kind: StudioKind::Game,
             modules: vec![StudioModule::Game],
-            target_runtime: Some("threejs_webgpu".to_string()),
+            target_runtime: Some("ts_threejs".to_string()),
             manifest_sha256: None,
         })
         .unwrap();
@@ -2616,7 +2638,7 @@ mod tests {
             name: "Project A".to_string(),
             studio_kind: StudioKind::Game,
             modules: vec![StudioModule::Game],
-            target_runtime: Some("threejs_webgpu".to_string()),
+            target_runtime: Some("ts_threejs".to_string()),
             manifest_sha256: None,
         })
         .unwrap();

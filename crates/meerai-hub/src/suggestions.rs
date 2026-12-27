@@ -130,12 +130,9 @@ pub fn build_tool_suggestions_with_data_dir(
     reason: Option<&str>,
 ) -> ToolSuggestionReport {
     let base_path = env::var_os("PATH");
-    let merged_path = meerai_host::binaries::build_workspace_path_env(
-        workspace,
-        data_dir,
-        base_path.as_deref(),
-    )
-    .map(std::ffi::OsString::from);
+    let merged_path =
+        meerai_host::binaries::build_workspace_path_env(workspace, data_dir, base_path.as_deref())
+            .map(std::ffi::OsString::from);
     let nvm_dir = env::var_os("NVM_DIR").map(PathBuf::from);
     let home_dir = env::var_os("HOME").map(PathBuf::from);
     build_tool_suggestions_with_env(
@@ -394,6 +391,7 @@ fn check_coding_agents(path_env: Option<&std::ffi::OsStr>) -> (bool, String) {
     for bin in [
         "agy",
         "claude-agent-acp",
+        "claude-code-acp",
         "codex-acp",
         "claude",
         "codex",
@@ -406,7 +404,7 @@ fn check_coding_agents(path_env: Option<&std::ffi::OsStr>) -> (bool, String) {
     if found.is_empty() {
         (
             false,
-            "no ACP binaries (agy, claude-agent-acp, codex-acp, npx) found on PATH; implementer workers can still code directly or install node/ACP adapters".to_string(),
+            "no ACP binaries (agy, claude-agent-acp, claude-code-acp, codex-acp, npx) found on PATH; implementer workers can still code directly or install node/ACP adapters".to_string(),
         )
     } else {
         (
@@ -592,5 +590,25 @@ mod tests {
         assert!(!report.suggestions[0].installed);
         assert!(report.user_message.contains("docker"));
         assert!(report.notification_summary.contains("Container build"));
+    }
+
+    #[test]
+    fn check_coding_agents_detects_claude_code_acp() {
+        let dir = TempDir::new().unwrap();
+        let bin_dir = dir.path().join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("claude-code-acp");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&exe).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&exe, perms).unwrap();
+        }
+        let path_os = env::join_paths([&bin_dir]).unwrap();
+        let (installed, detail) = check_coding_agents(Some(path_os.as_os_str()));
+        assert!(installed);
+        assert!(detail.contains("claude-code-acp"));
     }
 }

@@ -111,6 +111,86 @@ List<StarterPrompt> studioStarterPromptsForKind(String studioKind) {
             'Add optional AI prompt templates, golden eval suites, and MCP tools',
       ),
     ],
+    'architecture' => const [
+      StarterPrompt(
+        icon: Icons.architecture_outlined,
+        title: 'Declare units, datum & IFC4 spatial hierarchy',
+        prompt:
+            'Update CONSTITUTION.md with units and datum, and plan the IFC4 spatial hierarchy',
+      ),
+      StarterPrompt(
+        icon: Icons.checklist_outlined,
+        title: 'Generate floor plan DXF & massing IFC',
+        prompt:
+            'Generate a parametric floor plan (.dxf) and massing model (.ifc) with layer checks',
+      ),
+      StarterPrompt(
+        icon: Icons.receipt_long_outlined,
+        title: 'Draft a CSI-division BOQ schedule',
+        prompt:
+            'Draft a Bill of Quantities (.boq.json) with contingency and flag items needing architect review',
+      ),
+    ],
+    'civil' => const [
+      StarterPrompt(
+        icon: Icons.public_outlined,
+        title: 'Define site CRS, parcel & GeoJSON alignments',
+        prompt:
+            'Document the site CRS/datum in CONSTITUTION.md and generate a GeoJSON parcel and road alignment',
+      ),
+      StarterPrompt(
+        icon: Icons.calculate_outlined,
+        title: 'Create preliminary structural calc sheets',
+        prompt:
+            'Create preliminary .calc.json checks with utilization ratios and licensed PE review flags',
+      ),
+      StarterPrompt(
+        icon: Icons.receipt_long_outlined,
+        title: 'Estimate earthwork & concrete BOQ',
+        prompt:
+            'Build a civil Bill of Quantities (.boq.json) for earthwork, concrete, and utilities',
+      ),
+    ],
+    'eda' => const [
+      StarterPrompt(
+        icon: Icons.memory_outlined,
+        title: 'Plan schematic blocks, rails & net classes',
+        prompt:
+            'Design the schematic architecture, power rails, decoupling plan, and differential pair naming',
+      ),
+      StarterPrompt(
+        icon: Icons.checklist_outlined,
+        title: 'Generate KiCad PCB & DFM check',
+        prompt:
+            'Generate a sample KiCad schematic, 2-layer PCB, Gerber, and BOM then run EDA inspection',
+      ),
+      StarterPrompt(
+        icon: Icons.calculate_outlined,
+        title: 'Verify SPICE simulation & BOM cost rollup',
+        prompt:
+            'Inspect the SPICE netlist and evaluate BOM populated/DNP counts and batch cost',
+      ),
+    ],
+    'hdl' => const [
+      StarterPrompt(
+        icon: Icons.developer_board_outlined,
+        title: 'Design synthesizable SystemVerilog RTL spec',
+        prompt:
+            'Draft a clean SystemVerilog RTL block spec with clock/reset strategy and CDC boundaries',
+      ),
+      StarterPrompt(
+        icon: Icons.timeline_outlined,
+        title: 'Build testbench, SDC & VCD waveform check',
+        prompt:
+            'Generate RTL, SDC constraints, and a VCD waveform, then inspect lint and timing diagram',
+      ),
+      StarterPrompt(
+        icon: Icons.layers_outlined,
+        title: 'Plan floorplan DEF & tapeout signoff checklist',
+        prompt:
+            'Inspect LEF/DEF die area and create a preliminary timing/power signoff checklist',
+      ),
+    ],
     _ => const [
       StarterPrompt(
         icon: Icons.architecture_outlined,

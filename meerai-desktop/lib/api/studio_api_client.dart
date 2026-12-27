@@ -15,6 +15,83 @@ export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
 
 typedef StudioGitDefaults = WorkspaceGitDefaults;
 
+class StudioStarterOptionInfo {
+  const StudioStarterOptionInfo({
+    required this.id,
+    required this.label,
+    required this.summary,
+  });
+
+  final String id;
+  final String label;
+  final String summary;
+
+  factory StudioStarterOptionInfo.fromJson(Map<String, dynamic> json) {
+    return StudioStarterOptionInfo(
+      id: json['id']?.toString() ?? 'none',
+      label: json['label']?.toString() ?? 'None',
+      summary: json['summary']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioStarterPromptInfo {
+  const StudioStarterPromptInfo({
+    required this.icon,
+    required this.title,
+    required this.prompt,
+  });
+
+  final String icon;
+  final String title;
+  final String prompt;
+
+  factory StudioStarterPromptInfo.fromJson(Map<String, dynamic> json) {
+    return StudioStarterPromptInfo(
+      icon: json['icon']?.toString() ?? 'widgets',
+      title: json['title']?.toString() ?? '',
+      prompt: json['prompt']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioWorkbenchPanelInfo {
+  const StudioWorkbenchPanelInfo({
+    required this.id,
+    required this.label,
+    required this.section,
+    required this.moduleId,
+    required this.viewportKind,
+    this.inspectEndpoint,
+    required this.assetKinds,
+    this.disclaimer,
+  });
+
+  final String id;
+  final String label;
+  final String section;
+  final String moduleId;
+  final String viewportKind;
+  final String? inspectEndpoint;
+  final List<String> assetKinds;
+  final String? disclaimer;
+
+  factory StudioWorkbenchPanelInfo.fromJson(Map<String, dynamic> json) {
+    return StudioWorkbenchPanelInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      section: json['section']?.toString() ?? 'Workspace',
+      moduleId: json['moduleId']?.toString() ?? '',
+      viewportKind: json['viewportKind']?.toString() ?? 'domain_inspect',
+      inspectEndpoint: json['inspectEndpoint']?.toString(),
+      assetKinds: (json['assetKinds'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      disclaimer: json['disclaimer']?.toString(),
+    );
+  }
+}
+
 class StudioTemplateInfo {
   const StudioTemplateInfo({
     required this.id,
@@ -26,6 +103,11 @@ class StudioTemplateInfo {
     this.targetRuntime,
     required this.category,
     required this.assetRoots,
+    this.source = 'builtin',
+    this.iconKey = 'widgets',
+    this.starterOptions = const [],
+    this.starterPrompts = const [],
+    this.workbenchPanels = const [],
   });
 
   final String id;
@@ -37,6 +119,11 @@ class StudioTemplateInfo {
   final String? targetRuntime;
   final String category;
   final List<String> assetRoots;
+  final String source;
+  final String iconKey;
+  final List<StudioStarterOptionInfo> starterOptions;
+  final List<StudioStarterPromptInfo> starterPrompts;
+  final List<StudioWorkbenchPanelInfo> workbenchPanels;
 
   factory StudioTemplateInfo.fromJson(Map<String, dynamic> json) {
     return StudioTemplateInfo(
@@ -52,6 +139,32 @@ class StudioTemplateInfo {
       category: json['category']?.toString() ?? 'flagship',
       assetRoots: (json['assetRoots'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
+          .toList(growable: false),
+      source: json['source']?.toString() ?? 'builtin',
+      iconKey: json['iconKey']?.toString() ?? 'widgets',
+      starterOptions: (json['starterOptions'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioStarterOptionInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      starterPrompts: (json['starterPrompts'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioStarterPromptInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      workbenchPanels: (json['workbenchPanels'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioWorkbenchPanelInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
           .toList(growable: false),
     );
   }
@@ -3041,6 +3154,36 @@ class StudioApiClient
     return json['content']?.toString() ?? '';
   }
 
+  Future<Map<String, dynamic>> inspectDomainAsset(
+    String projectId, {
+    required String endpoint,
+    required String relPath,
+    bool includeSvg = true,
+  }) async {
+    final normalized = endpoint.startsWith('/') ? endpoint.substring(1) : endpoint;
+    return _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/$normalized',
+        body: {'rel_path': relPath, 'include_svg': includeSvg},
+      ),
+      'inspectDomainAsset',
+    );
+  }
+
+  Future<Map<String, dynamic>> inspectAecAsset(
+    String projectId, {
+    required String relPath,
+    bool includeSvg = true,
+  }) {
+    return inspectDomainAsset(
+      projectId,
+      endpoint: 'aec/inspect',
+      relPath: relPath,
+      includeSvg: includeSvg,
+    );
+  }
+
   Future<MotionReframeInfo> reframeMotion(
     String projectId, {
     String? assetId,
@@ -4716,6 +4859,7 @@ class StudioChatStateInfo {
     required this.model,
     this.effort,
     this.temperature,
+    this.acpPreset,
     this.approvalMode = 'auto',
     required this.status,
     this.activeTool,
@@ -4736,6 +4880,7 @@ class StudioChatStateInfo {
   final String model;
   final String? effort;
   final double? temperature;
+  final String? acpPreset;
   final String approvalMode;
   final String status;
   final String? activeTool;
@@ -4757,6 +4902,7 @@ class StudioChatStateInfo {
       model: json['model']?.toString() ?? '',
       effort: json['effort']?.toString(),
       temperature: (json['temperature'] as num?)?.toDouble(),
+      acpPreset: json['acpPreset']?.toString(),
       approvalMode: json['approvalMode']?.toString() ?? 'auto',
       status: json['status']?.toString() ?? 'idle',
       activeTool: json['activeTool']?.toString(),

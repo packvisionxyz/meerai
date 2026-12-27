@@ -454,6 +454,30 @@ class _AgentModeViewState extends State<AgentModeView> {
 
   void _openModelPicker() {
     final summary = _agent.activeSession?.summary;
+    if (summary?.backendType == 'acp') {
+      final preset = summary?.acpPreset;
+      final label = (preset != null && preset.isNotEmpty)
+          ? 'ACP ($preset)'
+          : 'ACP';
+      unawaited(
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('External ACP agent'),
+            content: Text(
+              '$label manages its own model. Change the model in the external agent configuration.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(),
+                child: const Text('OK'),
+              ),
+            ],
+          ),
+        ),
+      );
+      return;
+    }
     final effortLevels =
         _agent.hostInfo?.settings.context.effortLevels ?? const [];
     unawaited(
@@ -569,6 +593,13 @@ class _AgentModeViewState extends State<AgentModeView> {
     switch (cmd) {
       case '/new':
         await _agent.createSession();
+        return true;
+      case '/acp':
+        final preset = arg.isEmpty ? 'agy' : arg.split(RegExp(r'\s+')).first;
+        await _agent.createSession(
+          cwd: _agent.workspaceRoot.isEmpty ? null : _agent.workspaceRoot,
+          acpPreset: preset,
+        );
         return true;
       case '/clear':
         _agent.clearTranscriptView();

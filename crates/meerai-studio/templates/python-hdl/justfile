@@ -1,0 +1,12 @@
+default: check
+
+build:
+    python3 scripts/generate_hdl_pack.py
+
+test: check
+
+check:
+    python3 scripts/generate_hdl_pack.py --check
+
+clean:
+    rm -f rtl/alu8.sv constraints/alu8.sdc waves/alu8_tb.vcd layout/alu8.def calcs/timing_power.calc.json

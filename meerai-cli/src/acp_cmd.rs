@@ -31,6 +31,13 @@ async fn doctor(workspace_root: &Path) -> Result<()> {
     println!("command: {} {}", preset.command, preset.args.join(" "));
     println!("protocol: {}", handshake.protocol_version);
     println!("agent: {agent}");
+    println!(
+        "model: {}",
+        handshake
+            .model
+            .as_deref()
+            .unwrap_or("default (not reported)")
+    );
     println!("load_session: {}", handshake.load_session);
     println!("auth: {}", join_or_none(&handshake.auth_methods));
     println!("modes: {}", join_or_none(&handshake.modes));

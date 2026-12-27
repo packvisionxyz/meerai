@@ -113,7 +113,10 @@ class FakeAgentApiClient extends AgentApiClient {
       const HfLibrarySnapshot();
 
   @override
-  Future<AgentSessionSummary> createSession({String? cwd}) async {
+  Future<AgentSessionSummary> createSession({
+    String? cwd,
+    String? acpPreset,
+  }) async {
     if (cwd != null && cwd.isNotEmpty) {
       workspaceRoot = cwd;
     }
@@ -853,7 +856,10 @@ class _EmptyAgentApiClient extends AgentApiClient {
       );
 
   @override
-  Future<AgentSessionSummary> createSession({String? cwd}) async {
+  Future<AgentSessionSummary> createSession({
+    String? cwd,
+    String? acpPreset,
+  }) async {
     createCalls++;
     _session = const AgentSessionSummary(
       id: 'ses-new',
@@ -2186,7 +2192,10 @@ class _EmptyAutoCreateAgentClient extends FakeAgentApiClient {
   );
 
   @override
-  Future<AgentSessionSummary> createSession({String? cwd}) async {
+  Future<AgentSessionSummary> createSession({
+    String? cwd,
+    String? acpPreset,
+  }) async {
     _created = const AgentSessionSummary(
       id: 'ses-created',
       title: 'New task',

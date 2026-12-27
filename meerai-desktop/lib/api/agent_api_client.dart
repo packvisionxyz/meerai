@@ -179,11 +179,24 @@ class AgentApiClient
     return const [];
   }
 
-  Future<AgentSessionSummary> createSession({String? cwd}) async {
+  Future<AgentSessionSummary> createSession({
+    String? cwd,
+    String? acpPreset,
+  }) async {
+    final body = <String, dynamic>{};
+    if (cwd != null && cwd.isNotEmpty) {
+      body['cwd'] = cwd;
+    }
+    if (acpPreset != null && acpPreset.isNotEmpty) {
+      body['backend'] = {
+        'type': 'acp',
+        'data': {'preset': acpPreset},
+      };
+    }
     final json = await _request(
       'POST',
       '/api/sessions',
-      body: cwd == null ? {} : {'cwd': cwd},
+      body: body,
     ) as Map<String, dynamic>;
     final session = json['session'];
     if (session is Map) {

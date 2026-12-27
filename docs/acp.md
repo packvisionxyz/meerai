@@ -52,10 +52,19 @@ Public surface (`meerai-acp/src/{lib,client,events,worker}.rs`):
   `AcpHandshake` (agent name, version, capabilities, auth, modes).
 - `AcpSession`: `prompt`, `cancel`, `reply_permission`, `cancel_permission`,
   `shutdown`, `handshake`, `stderr_tail`, and an `AcpEvent` stream:
-  `Connected`, `TextDelta`, `ThoughtDelta`, `ToolCall`, `ToolCallUpdate`,
-  `Plan`, `Usage`, `PermissionRequest`, `Finished`, `Error`.
+  `Connected` (including optional reported `model`), `ModelChanged`,
+  `TextDelta`, `ThoughtDelta`, `ToolCall`, `ToolCallUpdate`, `Plan`, `Usage`,
+  `PermissionRequest`, `Finished`, `Error`.
 - `AcpWorker` (`spawn_acp_worker`): the long-lived bridge that maps
   `AcpEvent` to `AgentEvent` and mirrors the session log (§2.3).
+  When the external agent reports a model via `configOptions`
+  (`category: "model"` or `id: "model"`) in `session/new`, `session/load`, or
+  `config_option_update`, the worker persists it on `SessionMeta.model` and
+  reports it in `TurnStarted`, `AssistantMessage`, `acp doctor`, the TUI
+  header/composer, `acp-run`, and Studio job logs.
+  When the agent emits `usage_update`, the worker surfaces context counts as
+  `AgentEvent::ContextUpdated`, and headless ACP runs print
+  `usage: context=<used>/<size> (reported by <model>)` to stderr.
 
 The SDK engine is runtime-neutral (`futures`, `async-io`/`async-process`
 transports). A spike proved the connection future runs under meerai's
@@ -111,7 +120,8 @@ The implemented mapping (`meerai-acp/src/{events,worker}.rs`):
 | `plan` | `SessionItem::Plan` item (started + completed) |
 | `session/request_permission` | `ApprovalRequested` with `ApprovalKind::ExternalAgent` |
 | permission answer | `ApprovalResolved` |
-| `usage_update` | mapped to `AcpEvent::Usage`, then discarded by the worker (§3) |
+| `usage_update` | `AgentEvent::ContextUpdated` (used/window tokens); headless prints `usage: context=<used>/<size> (reported by <model>)` |
+| `config_option_update` | `AcpEvent::ModelChanged` when `category: "model"` or `id: "model"` changes; persisted to `SessionMeta.model` |
 | `PromptResponse.stop_reason` | `TurnCompleted` |
 
 Stop reasons: `end_turn` → `Completed`; `cancelled` → `Aborted { User }`;
@@ -152,16 +162,16 @@ label (`worker.rs`):
 | --- | --- |
 | `meerai --acp` | TUI bound to the `agy` adapter. Bare flag; there is no preset argument, so `agy` is the only preset reachable from the CLI. Conflicts with `--agent`/`--skill`; `--mode` is ignored with a warning |
 | `meerai --acp --prompt "..."` | headless turn through the adapter |
-| `meerai acp doctor` | spawn, `initialize`, print preset, command, protocol, agent, `loadSession`, auth, modes, session id, and the stderr tail; exit |
-| TUI `/acp` | open a new ACP tab (argument ignored; `agy` is the only preset) |
-| Statusline | `ACP:agy` badge |
-| Transcript header | `agy (acp)` plus `external agent · policy not applied` |
+| `meerai acp doctor` | spawn, `initialize`, print preset, command, protocol, agent, reported model, `loadSession`, auth, modes, session id, and the stderr tail; exit |
+| TUI `/acp [preset]` | open a new ACP tab for `agy`, `claude`, or `codex` (defaults to `agy`) |
+| Desktop `/acp [preset]` & rail menu | open a new ACP session via `POST /api/sessions` (with operator auth and `cwd`) |
+| Statusline | `ACP:<preset>` badge |
+| Transcript header | `<preset> (acp)` (or `<preset> (acp · <model>)` when reported) plus `external agent · policy not applied` |
 | `plan` mode | refuses to start: "ACP cannot run in plan mode; the external agent cannot be made read-only" |
 
 The default backend stays the built-in engine; ACP is opt-in per run.
-Headless ACP runs print no token summary: ACP has no prompt/completion
-token counts, and the worker does not emit `UsageUpdated`. A context-usage
-line is planned (§3).
+Headless ACP runs print no prompt/completion token summary; when the adapter
+emits `usage_update`, headless prints `usage: context=<used>/<size> (reported by <model>)`.
 
 ### 2.7 Resume and fork
 
@@ -211,10 +221,13 @@ Studio specialist workers can also be pinned to an ACP preset (`agy`, `claude`,
 or `codex`) in operator-owned SQLite (`studio_worker_configs.acp_preset`,
 schema v24) via **Project Settings → Workers → Configure**. `director`,
 `readonly` profiles, `plan` approval mode, and automated `review` subtasks
-reject ACP presets. Fresh ACP worker jobs prepend resolved role and project
-instructions to the task prompt and auto-approve only workspace-scoped
-permission requests in `auto` mode (forwarding out-of-root and `ask`-mode
-requests to the operator UI). See [studio-workers.md](studio-workers.md).
+reject ACP presets. Both background jobs and direct-worker chat threads use the
+pinned ACP preset (re-opening fresh if the backend or preset changed), prepend
+resolved role and project instructions on the first prompt, auto-approve only
+workspace-scoped permission requests in `auto` mode (forwarding out-of-root and
+`ask`-mode requests to the operator UI), and reject compaction on ACP threads.
+Studio native sessions do not implicitly mount `acp-run`. See
+[studio-workers.md](studio-workers.md).
 
 ### 2.9 Tests
 

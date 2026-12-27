@@ -162,7 +162,7 @@ fn submitting_bare_goal_uses_the_builtin_goal_skill() {
     match rx.try_recv().unwrap() {
         AgentCommand::ApplySkill { name, instructions } => {
             assert_eq!(name, "goal");
-            assert!(instructions.contains("Goal loop"));
+            assert!(instructions.contains("# Goal") && instructions.contains("loop-plan"));
         }
         other => panic!("expected ApplySkill for the builtin goal, got {other:?}"),
     }

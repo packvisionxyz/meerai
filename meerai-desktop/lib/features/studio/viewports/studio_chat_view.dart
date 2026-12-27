@@ -1568,7 +1568,21 @@ class _StudioChatViewState extends State<StudioChatView> {
     );
   }
 
+  String? _effectiveAcpPreset() {
+    final fromState = _state?.acpPreset;
+    if (fromState != null && fromState.isNotEmpty) return fromState;
+    final roleId = _activeRoleId(_roleOptions());
+    for (final w in _workers) {
+      if (w.roleId == roleId && w.acpPreset != null && w.acpPreset!.isNotEmpty) {
+        return w.acpPreset;
+      }
+    }
+    return null;
+  }
+
   String? _effectiveProvider() {
+    final acp = _effectiveAcpPreset();
+    if (acp != null) return 'acp:$acp';
     final s = _state;
     if (s != null && s.provider.isNotEmpty) return s.provider;
     final m = widget.manifest?.defaultProvider;
@@ -1579,6 +1593,12 @@ class _StudioChatViewState extends State<StudioChatView> {
   }
 
   String? _effectiveModel() {
+    final acp = _effectiveAcpPreset();
+    if (acp != null) {
+      final sModel = _state?.model;
+      if (sModel != null && sModel.isNotEmpty) return sModel;
+      return acp;
+    }
     final s = _state;
     if (s != null && s.model.isNotEmpty) return s.model;
     final m = widget.manifest?.defaultModel;
@@ -1589,6 +1609,7 @@ class _StudioChatViewState extends State<StudioChatView> {
   }
 
   String? _effectiveEffort() {
+    if (_effectiveAcpPreset() != null) return null;
     final eff = _state?.effort;
     if (eff != null && eff.isNotEmpty) return eff;
     final m = widget.manifest?.defaultEffort;
@@ -1597,6 +1618,14 @@ class _StudioChatViewState extends State<StudioChatView> {
   }
 
   String _effectiveModelLabel() {
+    final acp = _effectiveAcpPreset();
+    if (acp != null) {
+      final reported = _state?.model ?? '';
+      if (reported.isNotEmpty && reported != acp && reported != 'acp:$acp') {
+        return '$acp · $reported';
+      }
+      return 'ACP: $acp';
+    }
     final model = _effectiveModel();
     if (model == null || model.isEmpty) return 'Studio default';
     final parts = <String>[model];
@@ -1695,6 +1724,10 @@ class _StudioChatViewState extends State<StudioChatView> {
   }
 
   void _openModelPicker() {
+    if (_effectiveAcpPreset() != null) {
+      widget.onOpenWorkers?.call();
+      return;
+    }
     final client = widget.client;
     if (client == null) {
       widget.onOpenStudioDefaults?.call();
@@ -2102,13 +2135,18 @@ class _StudioChatViewState extends State<StudioChatView> {
             catalog: _providersCatalog,
             providerId: _effectiveProvider(),
             modelId: _effectiveModel(),
+            backendType: _effectiveAcpPreset() != null ? 'acp' : 'native',
+            acpPreset: _effectiveAcpPreset(),
             label: _effectiveModelLabel(),
-            fallbackTooltip: 'Select model, effort & temperature',
+            fallbackTooltip: _effectiveAcpPreset() != null
+                ? 'External ACP agent manages its own model — open Workers & Models to change backend'
+                : 'Select model, effort & temperature',
             maxWidth: 280,
-            onTap:
-                (widget.client != null || widget.onOpenStudioDefaults != null)
-                ? _openModelPicker
-                : null,
+            onTap: _effectiveAcpPreset() != null
+                ? widget.onOpenWorkers
+                : ((widget.client != null || widget.onOpenStudioDefaults != null)
+                    ? _openModelPicker
+                    : null),
           ),
         ],
         trailingControls: [

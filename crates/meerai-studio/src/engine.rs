@@ -10,9 +10,9 @@ use meerai_store::{
     NewStudioProject, Store, StudioKind, StudioModule, StudioProject, StudioProjectPatch,
 };
 use meerai_studio_core::kernel::{
-    STUDIO_MANIFEST_REL_PATH, StudioKindId, StudioManifest, StudioModuleId, StudioTemplate,
-    built_in_templates, default_manifest_for_template, find_template, parse_manifest,
-    render_manifest_jsonc, sha256_hex,
+    RejectedStudioPack, STUDIO_MANIFEST_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_ROLES_DIR,
+    StudioKindId, StudioManifest, StudioModuleId, StudioPackSpec, StudioTemplate,
+    default_manifest_for_template, parse_manifest, render_manifest_jsonc, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -697,8 +697,13 @@ impl StudioEngine {
         self.inner.events.subscribe()
     }
 
+    pub fn list_packs(&self) -> (Vec<StudioPackSpec>, Vec<RejectedStudioPack>) {
+        crate::packs::list_all_packs(self.inner.config.config_dir.as_deref())
+    }
+
     pub fn list_templates(&self) -> Vec<StudioTemplate> {
-        built_in_templates()
+        let (packs, _) = self.list_packs();
+        packs.into_iter().map(|p| p.to_template()).collect()
     }
 
     pub fn list_projects(&self) -> Result<Vec<StudioProject>, StudioError> {
@@ -732,9 +737,14 @@ impl StudioEngine {
                 "root_path must not be empty".to_string(),
             ));
         }
-        let template = find_template(&input.template_id).ok_or_else(|| {
+        let pack = crate::packs::find_pack(
+            self.inner.config.config_dir.as_deref(),
+            &input.template_id,
+        )
+        .ok_or_else(|| {
             StudioError::InvalidInput(format!("unknown studio template '{}'", input.template_id))
         })?;
+        let template = pack.to_template();
 
         if input.scaffold {
             fs::create_dir_all(&input.root_path)?;
@@ -768,6 +778,7 @@ impl StudioEngine {
             .modules
             .map(|items| items.into_iter().map(module_to_id).collect::<Vec<_>>());
         let mut manifest = default_manifest_for_template(&template, &name, modules_override);
+        manifest.pack_id = Some(pack.id.clone());
         if let Some(kind) = input.studio_kind {
             manifest.studio_kind = kind_to_id(kind);
         }
@@ -778,7 +789,30 @@ impl StudioEngine {
         }
 
         let manifest_sha256 = if input.scaffold {
-            ensure_scaffold_files(&canonical_root, &template, &manifest, git_author)?
+            let sha = ensure_scaffold_files(&canonical_root, &template, &manifest, git_author)?;
+            for role in &pack.roles {
+                let role_yml = canonical_root
+                    .join(STUDIO_ROLES_DIR)
+                    .join(format!("{}.yml", role.role_id));
+                if !role_yml.exists() {
+                    let yml = format!(
+                        "id: {}\nlabel: \"{}\"\nsummary: \"{}\"\ntool_profile: {}\nmax_cost_usd: {}\n",
+                        role.role_id,
+                        role.label.replace('"', "\\\""),
+                        role.summary.replace('"', "\\\""),
+                        role.default_tool_profile,
+                        role.default_max_cost_usd
+                    );
+                    let _ = write_file_atomic(&role_yml, yml.as_bytes());
+                }
+                let prompt_md = canonical_root
+                    .join(STUDIO_PROMPTS_DIR)
+                    .join(format!("{}.md", role.role_id));
+                if !prompt_md.exists() && !role.instructions.trim().is_empty() {
+                    let _ = write_file_atomic(&prompt_md, role.instructions.as_bytes());
+                }
+            }
+            sha
         } else {
             read_manifest_sha256(&canonical_root)?
         };
@@ -1101,6 +1135,10 @@ fn kind_to_id(kind: StudioKind) -> StudioKindId {
         StudioKind::Spatial3d => StudioKindId::Spatial3d,
         StudioKind::ComicStory => StudioKindId::ComicStory,
         StudioKind::CourseDocs => StudioKindId::CourseDocs,
+        StudioKind::Architecture => StudioKindId::Architecture,
+        StudioKind::Civil => StudioKindId::Civil,
+        StudioKind::Eda => StudioKindId::Eda,
+        StudioKind::Hdl => StudioKindId::Hdl,
         StudioKind::Custom => StudioKindId::Custom,
     }
 }
@@ -1116,6 +1154,10 @@ fn id_to_kind(id: StudioKindId) -> StudioKind {
         StudioKindId::Spatial3d => StudioKind::Spatial3d,
         StudioKindId::ComicStory => StudioKind::ComicStory,
         StudioKindId::CourseDocs => StudioKind::CourseDocs,
+        StudioKindId::Architecture => StudioKind::Architecture,
+        StudioKindId::Civil => StudioKind::Civil,
+        StudioKindId::Eda => StudioKind::Eda,
+        StudioKindId::Hdl => StudioKind::Hdl,
         StudioKindId::Custom => StudioKind::Custom,
     }
 }
@@ -1131,6 +1173,10 @@ pub(crate) fn module_to_id(module: StudioModule) -> StudioModuleId {
         StudioModule::Spatial3d => StudioModuleId::Spatial3d,
         StudioModule::ComicStory => StudioModuleId::ComicStory,
         StudioModule::CourseDocs => StudioModuleId::CourseDocs,
+        StudioModule::Architecture => StudioModuleId::Architecture,
+        StudioModule::Civil => StudioModuleId::Civil,
+        StudioModule::Eda => StudioModuleId::Eda,
+        StudioModule::Hdl => StudioModuleId::Hdl,
     }
 }
 
@@ -1145,6 +1191,10 @@ fn id_to_module(id: StudioModuleId) -> StudioModule {
         StudioModuleId::Spatial3d => StudioModule::Spatial3d,
         StudioModuleId::ComicStory => StudioModule::ComicStory,
         StudioModuleId::CourseDocs => StudioModule::CourseDocs,
+        StudioModuleId::Architecture => StudioModule::Architecture,
+        StudioModuleId::Civil => StudioModule::Civil,
+        StudioModuleId::Eda => StudioModule::Eda,
+        StudioModuleId::Hdl => StudioModule::Hdl,
     }
 }
 
@@ -1229,7 +1279,7 @@ mod tests {
                     StudioModule::Video,
                     StudioModule::Audio,
                 ]),
-                target_runtime: Some("threejs_webgpu".to_string()),
+                target_runtime: Some("ts_threejs".to_string()),
                 scaffold: true,
             })
             .unwrap();

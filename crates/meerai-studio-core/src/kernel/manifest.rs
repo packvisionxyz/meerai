@@ -42,6 +42,10 @@ pub enum StudioKindId {
     Spatial3d,
     ComicStory,
     CourseDocs,
+    Architecture,
+    Civil,
+    Eda,
+    Hdl,
     Custom,
 }
 
@@ -57,6 +61,10 @@ impl StudioKindId {
             Self::Spatial3d => "spatial_3d",
             Self::ComicStory => "comic_story",
             Self::CourseDocs => "course_docs",
+            Self::Architecture => "architecture",
+            Self::Civil => "civil",
+            Self::Eda => "eda",
+            Self::Hdl => "hdl",
             Self::Custom => "custom",
         }
     }
@@ -72,6 +80,10 @@ impl StudioKindId {
             Self::Spatial3d => Some(StudioModuleId::Spatial3d),
             Self::ComicStory => Some(StudioModuleId::ComicStory),
             Self::CourseDocs => Some(StudioModuleId::CourseDocs),
+            Self::Architecture => Some(StudioModuleId::Architecture),
+            Self::Civil => Some(StudioModuleId::Civil),
+            Self::Eda => Some(StudioModuleId::Eda),
+            Self::Hdl => Some(StudioModuleId::Hdl),
             Self::Custom => None,
         }
     }
@@ -90,6 +102,10 @@ pub enum StudioModuleId {
     Spatial3d,
     ComicStory,
     CourseDocs,
+    Architecture,
+    Civil,
+    Eda,
+    Hdl,
 }
 
 impl StudioModuleId {
@@ -104,6 +120,10 @@ impl StudioModuleId {
             Self::Spatial3d => "spatial_3d",
             Self::ComicStory => "comic_story",
             Self::CourseDocs => "course_docs",
+            Self::Architecture => "architecture",
+            Self::Civil => "civil",
+            Self::Eda => "eda",
+            Self::Hdl => "hdl",
         }
     }
 }
@@ -210,6 +230,8 @@ pub struct StudioManifest {
     pub modules: Vec<StudioModuleId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -331,7 +353,7 @@ mod tests {
             "project_name": "  Starlight  ",
             "studio_kind": "game",
             "modules": ["game", "video", "game", "audio",],
-            "target_runtime": "threejs_webgpu",
+            "target_runtime": "ts_threejs",
             "default_provider": "openai",
             "default_model": "gpt-5",
             "default_effort": "high",

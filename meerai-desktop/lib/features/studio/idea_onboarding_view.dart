@@ -35,7 +35,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
   final TextEditingController _gitNameCtrl = TextEditingController();
   final TextEditingController _gitEmailCtrl = TextEditingController();
   String _preset = 'game';
-  String _starterTemplate = 'threejs_webgpu';
+  String _starterTemplate = 'ts_threejs';
   bool _kickoffInterview = true;
   bool _creating = false;
   String? _error;
@@ -46,27 +46,50 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     ('audio', 'Audio'),
     ('design', 'Design'),
     ('dev', 'Dev'),
+    ('architecture', 'Architecture'),
+    ('civil', 'Civil'),
+    ('home_design', 'Home'),
+    ('interior_design', 'Interior'),
+    ('pcb_electronics', 'PCB / EDA'),
+    ('ic_design', 'IC / HDL'),
     ('custom', 'Custom'),
   ];
 
   static List<(String, String)> _startersForPreset(String preset) {
     return switch (preset) {
       'game' => const [
-        ('threejs_webgpu', 'Three.js WebGPU'),
+        ('ts_threejs', 'TypeScript Three.js'),
         ('none', 'None (setup with Director)'),
       ],
       'dev' => const [
         ('none', 'None (setup with Director)'),
-        ('fullstack_ts', 'Fullstack TS (Bun)'),
+        ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
         ('rust_api', 'Rust API'),
         ('go_api', 'Go API'),
+        ('polyglot_monorepo', 'Polyglot Monorepo'),
+      ],
+      'architecture' || 'civil' || 'home_design' || 'interior_design' => const [
+        ('none', 'None (setup with Director)'),
+        ('python_aec', 'Python AEC (Open Standards)'),
+      ],
+      'pcb_electronics' => const [
+        ('none', 'None (setup with Director)'),
+        ('python_eda', 'Python EDA (KiCad / SPICE)'),
+      ],
+      'ic_design' => const [
+        ('none', 'None (setup with Director)'),
+        ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
       ],
       'custom' => const [
         ('none', 'None (setup with Director)'),
-        ('fullstack_ts', 'Fullstack TS (Bun)'),
+        ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
         ('rust_api', 'Rust API'),
         ('go_api', 'Go API'),
-        ('threejs_webgpu', 'Three.js WebGPU'),
+        ('polyglot_monorepo', 'Polyglot Monorepo'),
+        ('ts_threejs', 'TypeScript Three.js'),
+        ('python_aec', 'Python AEC (Open Standards)'),
+        ('python_eda', 'Python EDA (KiCad / SPICE)'),
+        ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
       ],
       _ => const [('none', 'None (setup with Director)')],
     };
@@ -233,7 +256,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     if (starterTemplate == 'none') {
       return 'No starter template scaffolded; configure stack and setup with Director (or keep existing repo stack).';
     }
-    if (starterTemplate == 'fullstack_ts') {
+    if (starterTemplate == 'ts_fullstack') {
       return 'Primary pipeline: Bun workspace (packages/shared, apps/web, apps/api), design tokens, automated tests, and optional AI tooling.';
     }
     if (starterTemplate == 'rust_api') {
@@ -241,6 +264,18 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     }
     if (starterTemplate == 'go_api') {
       return 'Primary pipeline: Go HTTP API starter (go.mod), /health contract, httptest suite, and justfile commands.';
+    }
+    if (starterTemplate == 'polyglot_monorepo') {
+      return 'Primary pipeline: Neutral apps/, services/, packages/, and contracts/ monorepo whose root justfile delegates build/check/test to child services.';
+    }
+    if (starterTemplate == 'python_aec') {
+      return 'Primary pipeline: Stdlib Python 3 AEC generator (.ifc, .dxf, .geojson, .calc.json, .boq.json) with justfile build/check/test.';
+    }
+    if (starterTemplate == 'python_eda') {
+      return 'Primary pipeline: Stdlib Python 3 EDA generator (.kicad_sch, .kicad_pcb, .gbr, .cir, .bom.json) with justfile build/check/test.';
+    }
+    if (starterTemplate == 'python_hdl') {
+      return 'Primary pipeline: Stdlib Python 3 HDL generator (.sv, .sdc, .vcd, .def, .calc.json) with justfile build/check/test.';
     }
     return switch (preset) {
       'game' =>
@@ -253,6 +288,18 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
         'Primary pipeline: Multitrack .daw.json stems, Foley/SFX, TTS, and -14 LUFS mastering.',
       'design' =>
         'Primary pipeline: W3C DTCG 2025.10 tokens, artboards, WCAG AA/AAA audits, and multi-target UI codegen.',
+      'architecture' =>
+        'Primary pipeline: Open-standard .ifc, .dxf, .glb, and .boq.json schedules (licensed architect/PE review required before construction).',
+      'civil' =>
+        'Primary pipeline: Open-standard .geojson, .dxf, .calc.json, and .boq.json schedules (licensed PE sign-off required before construction).',
+      'home_design' =>
+        'Primary pipeline: Residential floor plans (.dxf/.ifc), Neufert/NKBA metric clearances, 3D staging, and renovation BOQ.',
+      'interior_design' =>
+        'Primary pipeline: Room zoning, DTCG palettes, 3-layer lighting (CCT/CRI), 3D staging, and FF&E schedules (.boq.json).',
+      'pcb_electronics' =>
+        'Primary pipeline: KiCad schematics/PCBs, RS-274X Gerbers, SPICE netlists, and BOM checks (ERC/DRC/DFM & EE review required).',
+      'ic_design' =>
+        'Primary pipeline: Synthesizable SystemVerilog RTL, SDC timing, VCD waveforms, and LEF/DEF floorplans (STA/DRC/LVS signoff required).',
       _ =>
         'Primary pipeline: Composable Studio workspace aligned with enabled modules.',
     };

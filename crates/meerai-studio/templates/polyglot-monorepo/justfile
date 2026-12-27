@@ -1,0 +1,10 @@
+default: check
+
+build:
+    @sh -c 'set -eu; found=0; for f in apps/*/justfile services/*/justfile packages/*/justfile; do [ -f "$f" ] || continue; found=1; dir=$(dirname "$f"); echo "==> build $dir"; just --justfile "$f" --working-directory "$dir" build; done; [ "$found" -eq 1 ] || echo "No child justfiles found under apps/, services/, or packages/."'
+
+check:
+    @sh -c 'set -eu; found=0; for f in apps/*/justfile services/*/justfile packages/*/justfile; do [ -f "$f" ] || continue; found=1; dir=$(dirname "$f"); echo "==> check $dir"; just --justfile "$f" --working-directory "$dir" check; done; [ "$found" -eq 1 ] || echo "No child justfiles found under apps/, services/, or packages/."'
+
+test:
+    @sh -c 'set -eu; found=0; for f in apps/*/justfile services/*/justfile packages/*/justfile; do [ -f "$f" ] || continue; found=1; dir=$(dirname "$f"); echo "==> test $dir"; just --justfile "$f" --working-directory "$dir" test; done; [ "$found" -eq 1 ] || echo "No child justfiles found under apps/, services/, or packages/."'

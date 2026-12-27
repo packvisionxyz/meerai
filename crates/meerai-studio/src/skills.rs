@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use meerai_common::definitions::{DefinitionSource, SkillDefinition, token_estimate};
 use meerai_store::StudioModule;
-use meerai_studio_core::kernel::{STUDIO_MANIFEST_REL_PATH, StudioManifest, parse_manifest};
+use meerai_studio_core::kernel::{STUDIO_MANIFEST_REL_PATH, parse_manifest};
 
 use crate::engine::module_to_id;
 use meerai_studio_core::kernel::StudioModuleId;
@@ -101,6 +101,43 @@ const FRONTEND_WEB_ARCH: &str =
 const BACKEND_API_SKILL: &str = include_str!("../skills/studio-backend-api/SKILL.md");
 const BACKEND_API_CONTRACTS: &str =
     include_str!("../skills/studio-backend-api/contracts-and-reliability.md");
+
+const ARCH_BIM_SKILL: &str = include_str!("../skills/studio-architecture-bim/SKILL.md");
+const ARCH_BIM_CONV: &str = include_str!("../skills/studio-architecture-bim/ifc-and-drawings.md");
+
+const CIVIL_ENG_SKILL: &str = include_str!("../skills/studio-civil-engineering/SKILL.md");
+const CIVIL_ENG_CALCS: &str =
+    include_str!("../skills/studio-civil-engineering/site-and-structural-calcs.md");
+
+const HOME_DESIGN_SKILL: &str = include_str!("../skills/studio-home-design/SKILL.md");
+const HOME_DESIGN_ERGO: &str =
+    include_str!("../skills/studio-home-design/residential-ergonomics.md");
+
+const INTERIOR_DESIGN_SKILL: &str = include_str!("../skills/studio-interior-design/SKILL.md");
+const INTERIOR_DESIGN_LIGHTING: &str =
+    include_str!("../skills/studio-interior-design/lighting-and-ffe.md");
+
+const PCB_ELEC_SKILL: &str = include_str!("../skills/studio-pcb-electronics/SKILL.md");
+const PCB_ELEC_DFM: &str = include_str!("../skills/studio-pcb-electronics/schematic-pcb-dfm.md");
+
+const IC_RTL_SKILL: &str = include_str!("../skills/studio-ic-rtl-design/SKILL.md");
+const IC_RTL_SIGNOFF: &str =
+    include_str!("../skills/studio-ic-rtl-design/rtl-verification-and-signoff.md");
+
+const SKILL_PACK_SCOPE: &[(&str, &[&str])] = &[
+    ("studio-home-design", &["home_design"]),
+    ("studio-interior-design", &["interior_design"]),
+];
+
+fn skill_matches_pack(skill_id: &str, pack_id: Option<&str>) -> bool {
+    let Some((_, allowed_packs)) = SKILL_PACK_SCOPE.iter().find(|(id, _)| *id == skill_id) else {
+        return true;
+    };
+    match pack_id {
+        Some(pid) => allowed_packs.contains(&pid),
+        None => false,
+    }
+}
 
 const QA_RELEASE_SKILL: &str = include_str!("../skills/studio-qa-release/SKILL.md");
 const QA_RELEASE_AUDIT: &str = include_str!("../skills/studio-qa-release/code-audit-checklist.md");
@@ -326,6 +363,48 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         files: &[("diagnostics-and-budgets.md", DEBUG_PROFILER_DIAG)],
     },
     BuiltinStudioSkillSpec {
+        id: "studio-architecture-bim",
+        description: "IFC4 hierarchy, DXF layers, units, BOQ takeoffs, and architect review gates.",
+        modules: &[StudioModuleId::Architecture],
+        body: ARCH_BIM_SKILL,
+        files: &[("ifc-and-drawings.md", ARCH_BIM_CONV)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-civil-engineering",
+        description: "GeoJSON site data, structural .calc.json checks, BOQ takeoffs, and PE gates.",
+        modules: &[StudioModuleId::Civil],
+        body: CIVIL_ENG_SKILL,
+        files: &[("site-and-structural-calcs.md", CIVIL_ENG_CALCS)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-home-design",
+        description: "Residential plans, Neufert/NKBA clearances, massing, and renovation BOQ checks.",
+        modules: &[StudioModuleId::Architecture],
+        body: HOME_DESIGN_SKILL,
+        files: &[("residential-ergonomics.md", HOME_DESIGN_ERGO)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-interior-design",
+        description: "Room ergonomics, DTCG palettes, CCT/CRI lighting, and FF&E schedule craft.",
+        modules: &[StudioModuleId::Architecture, StudioModuleId::Design],
+        body: INTERIOR_DESIGN_SKILL,
+        files: &[("lighting-and-ffe.md", INTERIOR_DESIGN_LIGHTING)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-pcb-electronics",
+        description: "KiCad ERC/DRC gates, differential pairs, decoupling, DFM, Gerber, and BOM checks.",
+        modules: &[StudioModuleId::Eda],
+        body: PCB_ELEC_SKILL,
+        files: &[("schematic-pcb-dfm.md", PCB_ELEC_DFM)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-ic-rtl-design",
+        description: "Synthesizable SV/Verilog, CDC safety, Verilator/Yosys lint, SDC, VCD, and signoff.",
+        modules: &[StudioModuleId::Hdl],
+        body: IC_RTL_SKILL,
+        files: &[("rtl-verification-and-signoff.md", IC_RTL_SIGNOFF)],
+    },
+    BuiltinStudioSkillSpec {
         id: "studio-qa-release",
         description: "Code audits, startup budgets, pixel entropy checks, bot playtests, and release verification gates.",
         modules: &[
@@ -375,23 +454,45 @@ pub fn builtin_studio_skills_for_modules(modules: &[StudioModule]) -> Vec<SkillD
 pub(crate) fn builtin_studio_skills_for_module_ids(
     modules: &[StudioModuleId],
 ) -> Vec<SkillDefinition> {
+    builtin_studio_skills_for_pack_and_modules(None, modules)
+}
+
+pub(crate) fn builtin_studio_skills_for_pack_and_modules(
+    pack_id: Option<&str>,
+    modules: &[StudioModuleId],
+) -> Vec<SkillDefinition> {
     STUDIO_SKILL_SPECS
         .iter()
-        .filter(|spec| modules.is_empty() || spec.modules.iter().any(|m| modules.contains(m)))
+        .filter(|spec| {
+            let module_ok =
+                modules.is_empty() || spec.modules.iter().any(|m| modules.contains(m));
+            let pack_ok = modules.is_empty() || skill_matches_pack(spec.id, pack_id);
+            module_ok && pack_ok
+        })
         .map(build_skill)
         .collect()
 }
 
 pub fn merge_builtin_studio_skills(skills: &mut Vec<SkillDefinition>, modules: &[StudioModule]) {
     let active: Vec<StudioModuleId> = modules.iter().copied().map(module_to_id).collect();
-    merge_builtin_studio_skills_by_ids(skills, &active);
+    merge_builtin_studio_skills_by_pack_and_ids(skills, None, &active);
 }
 
-fn merge_builtin_studio_skills_by_ids(
+pub fn merge_builtin_studio_skills_for_pack(
     skills: &mut Vec<SkillDefinition>,
+    pack_id: Option<&str>,
+    modules: &[StudioModule],
+) {
+    let active: Vec<StudioModuleId> = modules.iter().copied().map(module_to_id).collect();
+    merge_builtin_studio_skills_by_pack_and_ids(skills, pack_id, &active);
+}
+
+fn merge_builtin_studio_skills_by_pack_and_ids(
+    skills: &mut Vec<SkillDefinition>,
+    pack_id: Option<&str>,
     modules: &[StudioModuleId],
 ) {
-    for skill in builtin_studio_skills_for_module_ids(modules) {
+    for skill in builtin_studio_skills_for_pack_and_modules(pack_id, modules) {
         if !skills.iter().any(|existing| existing.id == skill.id) {
             skills.push(skill);
         }
@@ -404,12 +505,14 @@ pub fn merge_builtin_studio_skills_for_root(
     project_root: &Path,
 ) {
     let manifest_path = project_root.join(STUDIO_MANIFEST_REL_PATH);
-    let modules = fs::read_to_string(&manifest_path)
+    let parsed = fs::read_to_string(&manifest_path)
         .ok()
-        .and_then(|raw| parse_manifest(&raw).ok())
-        .map(|manifest: StudioManifest| manifest.modules)
-        .unwrap_or_default();
-    merge_builtin_studio_skills_by_ids(skills, &modules);
+        .and_then(|raw| parse_manifest(&raw).ok());
+    let (pack_id, modules): (Option<String>, Vec<StudioModuleId>) = match parsed {
+        Some(manifest) => (manifest.pack_id, manifest.modules),
+        None => (None, Vec::new()),
+    };
+    merge_builtin_studio_skills_by_pack_and_ids(skills, pack_id.as_deref(), &modules);
 }
 
 #[cfg(test)]
@@ -690,8 +793,7 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 21);
-        let mut index_bytes = 0usize;
+        assert_eq!(skills.len(), 27);
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
             assert!(skill.model_invocable);
@@ -702,7 +804,22 @@ mod tests {
                 skill.id,
                 desc.len()
             );
-            index_bytes += format!("- {}: {desc}\n", skill.id).len();
+            let sec_findings =
+                meerai_studio_core::kernel::screen_skill_security(&skill.body);
+            assert!(
+                sec_findings.is_empty(),
+                "{} tripped security screener: {sec_findings:?}",
+                skill.id
+            );
+            for (name, content) in &skill.embedded_files {
+                let file_sec = meerai_studio_core::kernel::screen_skill_security(content);
+                assert!(
+                    file_sec.is_empty(),
+                    "{}/{} tripped security screener: {file_sec:?}",
+                    skill.id,
+                    name
+                );
+            }
             assert!(skill.body.len() <= MAX_EMBEDDED_BYTES);
             assert!(
                 skill.body.starts_with("# Studio "),
@@ -802,10 +919,27 @@ mod tests {
                 );
             }
         }
-        assert!(
-            index_bytes < 4096,
-            "skill index {index_bytes} bytes exceeds headroom target"
-        );
+        for pack in meerai_studio_core::kernel::built_in_packs() {
+            let active =
+                builtin_studio_skills_for_pack_and_modules(Some(&pack.id), &pack.modules);
+            let pack_index_bytes: usize = active
+                .iter()
+                .map(|s| {
+                    format!(
+                        "- {}: {}\n",
+                        s.id,
+                        s.description.as_deref().unwrap_or("")
+                    )
+                    .len()
+                })
+                .sum();
+            assert!(
+                pack_index_bytes < 4096,
+                "pack '{}' active skill index {} bytes exceeds 4096 budget",
+                pack.id,
+                pack_index_bytes
+            );
+        }
     }
 
     #[test]
@@ -930,8 +1064,43 @@ mod tests {
             ]
         );
 
+        let arch_ids: Vec<String> =
+            builtin_studio_skills_for_modules(&[StudioModule::Architecture])
+                .into_iter()
+                .map(|s| s.id)
+                .collect();
+        assert_eq!(arch_ids, vec!["studio-architecture-bim"]);
+
+        let civil_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Civil])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(civil_ids, vec!["studio-civil-engineering"]);
+
+        let eda_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Eda])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(eda_ids, vec!["studio-pcb-electronics"]);
+
+        let hdl_ids: Vec<String> = builtin_studio_skills_for_modules(&[StudioModule::Hdl])
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(hdl_ids, vec!["studio-ic-rtl-design"]);
+
+        let home_ids: Vec<String> = builtin_studio_skills_for_pack_and_modules(
+            Some("home_design"),
+            &[StudioModuleId::Architecture],
+        )
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+        assert!(home_ids.contains(&"studio-home-design".to_string()));
+        assert!(!home_ids.contains(&"studio-interior-design".to_string()));
+
         let all_ids = builtin_studio_skills_for_modules(&[]);
-        assert_eq!(all_ids.len(), 21);
+        assert_eq!(all_ids.len(), 27);
 
         let mut skills = vec![SkillDefinition {
             id: "studio-shader-craft".to_string(),

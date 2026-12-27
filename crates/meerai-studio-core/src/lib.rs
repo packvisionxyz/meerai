@@ -1,9 +1,12 @@
+pub mod aec;
 pub mod audio;
 pub mod design;
 pub mod dev;
+pub mod eda;
 pub mod extended;
 pub mod game;
 pub mod graph;
+pub mod hdl;
 pub mod kernel;
 pub mod qa;
 pub mod screen;

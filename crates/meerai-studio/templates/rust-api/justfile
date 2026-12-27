@@ -1,11 +1,13 @@
-dev:
-  cargo run
+default: check
 
-test:
-  cargo test
+dev:
+    cargo run
 
 build:
-  cargo build --release
+    cargo build --release
+
+test:
+    cargo test
 
 check:
-  cargo clippy --all-targets
+    cargo clippy --all-targets

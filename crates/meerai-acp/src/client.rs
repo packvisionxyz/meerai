@@ -9,15 +9,17 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     AuthMethod, CancelNotification, ContentBlock, InitializeRequest, InitializeResponse,
     LoadSessionRequest, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-    SessionModeState, SessionNotification, TextContent,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionConfigOption, SessionId, SessionModeState, SessionNotification, TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent, Client, LineDirection};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::events::{AcpEvent, event_from_update, permission_request, stop_reason};
+use crate::events::{
+    AcpEvent, event_from_update, extract_model_from_config_options, permission_request, stop_reason,
+};
 use crate::{AcpPermissionRequest, AcpPreset};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -34,6 +36,7 @@ pub struct AcpHandshake {
     pub load_session: bool,
     pub auth_methods: Vec<String>,
     pub modes: Vec<String>,
+    pub model: Option<String>,
     pub session_id: String,
     pub resumed: bool,
 }
@@ -230,36 +233,50 @@ pub async fn connect_with(
             };
 
             let load_session = initialize.agent_capabilities.load_session;
-            let (session_id, modes, resumed) = match plan_session(&start, load_session) {
-                SessionPlan::Load(session_id) => {
-                    let request = LoadSessionRequest::new(session_id.clone(), cwd.clone());
-                    let response = connection.send_request(request).block_task().await;
-                    match response {
-                        Ok(response) => (session_id, response.modes, true),
-                        Err(error) => {
-                            let _ = ready_tx.send(Err(error.to_string()));
-                            return Err(error);
+            let (session_id, modes, config_options, resumed) =
+                match plan_session(&start, load_session) {
+                    SessionPlan::Load(session_id) => {
+                        let request = LoadSessionRequest::new(session_id.clone(), cwd.clone());
+                        let response = connection.send_request(request).block_task().await;
+                        match response {
+                            Ok(response) => {
+                                (session_id, response.modes, response.config_options, true)
+                            }
+                            Err(error) => {
+                                let _ = ready_tx.send(Err(error.to_string()));
+                                return Err(error);
+                            }
                         }
                     }
-                }
-                SessionPlan::New => {
-                    let request = NewSessionRequest::new(cwd);
-                    let response = connection.send_request(request).block_task().await;
-                    match response {
-                        Ok(response) => (response.session_id.to_string(), response.modes, false),
-                        Err(error) => {
-                            let _ = ready_tx.send(Err(error.to_string()));
-                            return Err(error);
+                    SessionPlan::New => {
+                        let request = NewSessionRequest::new(cwd);
+                        let response = connection.send_request(request).block_task().await;
+                        match response {
+                            Ok(response) => (
+                                response.session_id.to_string(),
+                                response.modes,
+                                response.config_options,
+                                false,
+                            ),
+                            Err(error) => {
+                                let _ = ready_tx.send(Err(error.to_string()));
+                                return Err(error);
+                            }
                         }
                     }
-                }
-            };
+                };
 
-            let handshake =
-                handshake_from_initialize(&initialize, modes.as_ref(), session_id.clone(), resumed);
+            let handshake = handshake_from_initialize(
+                &initialize,
+                modes.as_ref(),
+                config_options.as_deref(),
+                session_id.clone(),
+                resumed,
+            );
             let _ = events_tx.send(AcpEvent::Connected {
                 agent_name: handshake.agent_name.clone(),
                 agent_version: handshake.agent_version.clone(),
+                model: handshake.model.clone(),
                 session_id: session_id.clone(),
             });
             let _ = ready_tx.send(Ok(handshake.clone()));
@@ -317,6 +334,7 @@ fn plan_session(start: &AcpStart, load_session: bool) -> SessionPlan {
 fn handshake_from_initialize(
     initialize: &InitializeResponse,
     modes: Option<&SessionModeState>,
+    config_options: Option<&[SessionConfigOption]>,
     session_id: String,
     resumed: bool,
 ) -> AcpHandshake {
@@ -348,6 +366,7 @@ fn handshake_from_initialize(
                     .collect()
             })
             .unwrap_or_default(),
+        model: config_options.and_then(extract_model_from_config_options),
         session_id,
         resumed,
     }
@@ -486,8 +505,13 @@ mod tests {
             ],
         );
 
-        let handshake =
-            handshake_from_initialize(&initialize, Some(&modes), "remote-1".to_string(), true);
+        let handshake = handshake_from_initialize(
+            &initialize,
+            Some(&modes),
+            None,
+            "remote-1".to_string(),
+            true,
+        );
 
         assert_eq!(handshake.protocol_version, 1);
         assert_eq!(handshake.agent_name.as_deref(), Some("agy"));
@@ -496,14 +520,46 @@ mod tests {
         assert!(handshake.load_session);
         assert_eq!(handshake.auth_methods, vec!["API key", "Sign in"]);
         assert_eq!(handshake.modes, vec!["Ask", "Plan"]);
+        assert_eq!(handshake.model, None);
         assert_eq!(handshake.session_id, "remote-1");
         assert!(handshake.resumed);
     }
 
     #[test]
+    fn handshake_extracts_model_from_config_options() {
+        use agent_client_protocol::v1::schema::{
+            SessionConfigOptionCategory, SessionConfigSelectOption,
+        };
+
+        let initialize = InitializeResponse::new(ProtocolVersion::V1);
+        let options = vec![
+            SessionConfigOption::select(
+                "model",
+                "Model",
+                "claude-sonnet-4-6",
+                vec![SessionConfigSelectOption::new(
+                    "claude-sonnet-4-6",
+                    "Claude Sonnet 4.6",
+                )],
+            )
+            .category(SessionConfigOptionCategory::Model),
+        ];
+
+        let handshake = handshake_from_initialize(
+            &initialize,
+            None,
+            Some(&options),
+            "remote-3".to_string(),
+            false,
+        );
+        assert_eq!(handshake.model.as_deref(), Some("Claude Sonnet 4.6"));
+    }
+
+    #[test]
     fn handshake_without_agent_info_or_modes_is_empty() {
         let initialize = InitializeResponse::new(ProtocolVersion::V1);
-        let handshake = handshake_from_initialize(&initialize, None, "remote-2".to_string(), false);
+        let handshake =
+            handshake_from_initialize(&initialize, None, None, "remote-2".to_string(), false);
 
         assert_eq!(handshake.protocol_version, 1);
         assert_eq!(handshake.agent_name, None);
@@ -512,6 +568,7 @@ mod tests {
         assert!(!handshake.load_session);
         assert!(handshake.auth_methods.is_empty());
         assert!(handshake.modes.is_empty());
+        assert_eq!(handshake.model, None);
         assert_eq!(handshake.session_id, "remote-2");
         assert!(!handshake.resumed);
     }

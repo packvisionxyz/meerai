@@ -99,10 +99,14 @@ pub(super) fn build_header_lines(app: &AppState) -> Vec<TaggedTranscriptLine> {
     ]);
     match app.tab().acp_preset() {
         Some(preset) => {
-            identity.push(Span::styled(
-                format!("{preset} (acp)"),
-                Style::default().fg(theme::p().text),
-            ));
+            let model = app.tab().model.trim();
+            let harness = format!("acp:{preset}");
+            let label = if !model.is_empty() && model != preset && model != harness {
+                format!("{preset} (acp · {model})")
+            } else {
+                format!("{preset} (acp)")
+            };
+            identity.push(Span::styled(label, Style::default().fg(theme::p().text)));
             identity.push(Span::raw("  "));
             identity.push(Span::styled(
                 "external agent · policy not applied",

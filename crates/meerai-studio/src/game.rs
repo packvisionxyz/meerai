@@ -268,7 +268,7 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         let runtime = target_runtime
             .or(project.target_runtime.as_deref())
-            .unwrap_or("threejs_webgpu");
+            .unwrap_or("ts_threejs");
         let assets = self
             .store()
             .studio()
@@ -283,7 +283,7 @@ impl StudioEngine {
             .collect::<Vec<_>>();
         let mut files =
             meerai_studio_core::game::generate_threejs_modules_from_assets(&project.name, &assets);
-        if runtime != "threejs_webgpu" {
+        if runtime != "ts_threejs" {
             files.push(generate_tier2_adapter_manifest(&project.name, runtime));
         }
         Ok(files)
@@ -508,7 +508,7 @@ mod tests {
                 template_id: "game".to_string(),
                 studio_kind: None,
                 modules: None,
-                target_runtime: Some("threejs_webgpu".to_string()),
+                target_runtime: Some("ts_threejs".to_string()),
                 scaffold: true,
             })
             .unwrap();

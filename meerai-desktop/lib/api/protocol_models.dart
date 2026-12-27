@@ -900,10 +900,32 @@ class AgentMcpServer {
   }
 }
 
+class AgentAcpPreset {
+  const AgentAcpPreset({
+    required this.id,
+    required this.label,
+    required this.command,
+  });
+
+  final String id;
+  final String label;
+  final String command;
+
+  factory AgentAcpPreset.fromJson(Map<String, dynamic> json) {
+    final id = json['id']?.toString() ?? '';
+    return AgentAcpPreset(
+      id: id,
+      label: json['label']?.toString() ?? id,
+      command: json['command']?.toString() ?? '',
+    );
+  }
+}
+
 class AgentHostInfo {
   const AgentHostInfo({
     required this.workspaceRoot,
     this.gitBranch,
+    this.acpPresets = const [],
     this.agents = const [],
     this.skills = const [],
     this.mcpServers = const [],
@@ -914,6 +936,7 @@ class AgentHostInfo {
 
   final String workspaceRoot;
   final String? gitBranch;
+  final List<AgentAcpPreset> acpPresets;
   final List<AgentDefinitionInfo> agents;
   final List<SkillDefinitionInfo> skills;
   final List<AgentMcpServer> mcpServers;
@@ -924,6 +947,7 @@ class AgentHostInfo {
   AgentHostInfo copyWith({
     String? workspaceRoot,
     String? gitBranch,
+    List<AgentAcpPreset>? acpPresets,
     List<AgentDefinitionInfo>? agents,
     List<SkillDefinitionInfo>? skills,
     List<AgentMcpServer>? mcpServers,
@@ -934,6 +958,7 @@ class AgentHostInfo {
     return AgentHostInfo(
       workspaceRoot: workspaceRoot ?? this.workspaceRoot,
       gitBranch: gitBranch ?? this.gitBranch,
+      acpPresets: acpPresets ?? this.acpPresets,
       agents: agents ?? this.agents,
       skills: skills ?? this.skills,
       mcpServers: mcpServers ?? this.mcpServers,
@@ -944,6 +969,7 @@ class AgentHostInfo {
   }
 
   factory AgentHostInfo.fromJson(Map<String, dynamic> json) {
+    final rawAcpPresets = json['acpPresets'] ?? json['acp_presets'];
     final rawServers = json['mcpServers'] ?? json['mcp_servers'];
     final rawAgents = json['agents'];
     final rawSkills = json['skills'];
@@ -954,6 +980,14 @@ class AgentHostInfo {
           '',
       gitBranch:
           json['gitBranch']?.toString() ?? json['git_branch']?.toString(),
+      acpPresets: rawAcpPresets is List
+          ? rawAcpPresets
+              .whereType<Map>()
+              .map(
+                (e) => AgentAcpPreset.fromJson(Map<String, dynamic>.from(e)),
+              )
+              .toList(growable: false)
+          : const [],
       agents: rawAgents is List
           ? rawAgents
               .whereType<Map>()

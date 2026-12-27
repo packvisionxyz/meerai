@@ -14,7 +14,27 @@ pub(super) async fn handle_create_session(
             if !state.has_operator_auth() {
                 return unauthorized_response("authentication required for ACP sessions");
             }
-            state.opener.create_acp_session(&preset).await
+            match create_req.cwd {
+                Some(cwd) => {
+                    let path = std::path::PathBuf::from(cwd);
+                    let Ok(target) = path.canonicalize() else {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            "cwd is not a directory",
+                        );
+                    };
+                    if !target.is_dir() {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            "cwd is not a directory",
+                        );
+                    }
+                    state.opener.create_acp_session_at(&target, &preset).await
+                }
+                None => state.opener.create_acp_session(&preset).await,
+            }
         }
         None | Some(BackendKind::Native) => match create_req.cwd {
             Some(cwd) => {

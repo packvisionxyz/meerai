@@ -9,7 +9,9 @@ use meerai_agents::{
     ItemStatus, PlanStep, PlanStepStatus, SessionItem, TurnEndReason, TurnId,
 };
 use meerai_core::{EffectClass, ToolObservation};
-use meerai_session::{InputSource, Session, SessionEvent, StreamDigest, TurnTrigger, Usage};
+use meerai_session::{
+    ContextBreakdown, InputSource, Session, SessionEvent, StreamDigest, TurnTrigger, Usage,
+};
 use tokio::sync::mpsc;
 
 use crate::events::{
@@ -64,11 +66,17 @@ async fn run(
     let _ = session
         .set_remote_session(state.harness(), acp.session_id.clone())
         .await;
+    let initial_model = acp.handshake().model.clone();
+    let mut connected_model = None;
     let mut incoming = detach_events(&mut acp);
     while let Some(event) = incoming.recv().await {
-        if matches!(event, AcpEvent::Connected { .. }) {
+        if let AcpEvent::Connected { model, .. } = event {
+            connected_model = model;
             break;
         }
+    }
+    if let Some(model) = state.set_reported_model(connected_model.or(initial_model)) {
+        let _ = session.set_model(&model).await;
     }
     let mut queued: VecDeque<String> = VecDeque::new();
 
@@ -183,7 +191,15 @@ async fn run(
                     AcpEvent::Error(message) => {
                         apply(&session, &events, state.error(&message)).await;
                     }
-                    AcpEvent::Connected { .. } | AcpEvent::Usage { .. } => {}
+                    AcpEvent::ModelChanged(model) => {
+                        if let Some(next) = state.set_reported_model(Some(model)) {
+                            let _ = session.set_model(&next).await;
+                        }
+                    }
+                    AcpEvent::Usage { used, size } => {
+                        apply(&session, &events, state.usage(used, size)).await;
+                    }
+                    AcpEvent::Connected { .. } => {}
                 }
             }
         }
@@ -224,7 +240,8 @@ async fn apply(
 }
 
 struct AcpTurnState {
-    model: String,
+    preset: String,
+    reported_model: Option<String>,
     turn: Option<ActiveTurn>,
     permissions: HashMap<RequestId, PendingPermission>,
 }
@@ -267,20 +284,60 @@ enum PermissionReply {
 }
 
 impl AcpTurnState {
-    fn new(model: impl Into<String>) -> Self {
+    fn new(preset: impl Into<String>) -> Self {
         Self {
-            model: model.into(),
+            preset: preset.into(),
+            reported_model: None,
             turn: None,
             permissions: HashMap::new(),
         }
     }
 
     fn harness(&self) -> String {
-        format!("acp:{}", self.model)
+        format!("acp:{}", self.preset)
+    }
+
+    fn set_reported_model(&mut self, model: Option<String>) -> Option<String> {
+        let trimmed = model
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())?;
+        if self.reported_model.as_deref() == Some(trimmed.as_str()) {
+            return None;
+        }
+        self.reported_model = Some(trimmed.clone());
+        Some(trimmed)
+    }
+
+    fn effective_turn_model(&self) -> String {
+        self.reported_model
+            .clone()
+            .unwrap_or_else(|| self.harness())
+    }
+
+    fn effective_log_model(&self) -> String {
+        self.reported_model
+            .clone()
+            .unwrap_or_else(|| self.preset.clone())
     }
 
     fn is_active(&self) -> bool {
         self.turn.is_some()
+    }
+
+    fn usage(&self, used: u64, size: u64) -> TurnEmission {
+        let mut emission = TurnEmission::default();
+        if used == 0 && size == 0 {
+            return emission;
+        }
+        emission.events.push(AgentEvent::ContextUpdated {
+            breakdown: ContextBreakdown {
+                context_window_tokens: size,
+                high_watermark_tokens: size,
+                estimated_total_tokens: used,
+                ..ContextBreakdown::default()
+            },
+        });
+        emission
     }
 
     fn start_turn(&mut self, prompt: &str) -> TurnEmission {
@@ -304,7 +361,7 @@ impl AcpTurnState {
         });
         emission.events.push(AgentEvent::TurnStarted {
             turn_id,
-            model: self.harness(),
+            model: self.effective_turn_model(),
         });
         emission
     }
@@ -546,7 +603,7 @@ impl AcpTurnState {
         if !turn.text.is_empty() {
             emission.log.push(SessionEvent::AssistantMessage {
                 provider: self.harness(),
-                model: self.model.clone(),
+                model: self.effective_log_model(),
                 content: vec![ContentBlock::Text(turn.text)],
                 tool_calls: Vec::new(),
                 call_signatures: Vec::new(),
@@ -1297,5 +1354,54 @@ mod tests {
         assert!(state.text_delta("ignored").events.is_empty());
         assert!(state.thought_delta("ignored").events.is_empty());
         assert!(state.tool_call(&tool_call()).events.is_empty());
+    }
+
+    #[test]
+    fn reported_model_updates_turn_event_and_assistant_log() {
+        let mut state = AcpTurnState::new("claude");
+        assert_eq!(
+            state.set_reported_model(Some("  Claude Sonnet 4.6  ".to_string())),
+            Some("Claude Sonnet 4.6".to_string())
+        );
+        assert_eq!(
+            state.set_reported_model(Some("Claude Sonnet 4.6".to_string())),
+            None
+        );
+        assert_eq!(state.set_reported_model(Some("   ".to_string())), None);
+
+        let started = state.start_turn("hello");
+        match &started.events[0] {
+            AgentEvent::TurnStarted { model, .. } => assert_eq!(model, "Claude Sonnet 4.6"),
+            other => panic!("unexpected event: {other:?}"),
+        }
+        state.text_delta("done");
+        let finished = state.finished("end_turn");
+        let assistant = finished
+            .log
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::AssistantMessage {
+                    provider, model, ..
+                } => Some((provider.as_str(), model.as_str())),
+                _ => None,
+            })
+            .expect("assistant message");
+        assert_eq!(assistant, ("acp:claude", "Claude Sonnet 4.6"));
+    }
+
+    #[test]
+    fn usage_emits_context_updated_and_skips_zero_pair() {
+        let state = AcpTurnState::new("agy");
+        assert!(state.usage(0, 0).events.is_empty());
+        let emission = state.usage(1234, 200_000);
+        assert_eq!(emission.events.len(), 1);
+        match &emission.events[0] {
+            AgentEvent::ContextUpdated { breakdown } => {
+                assert_eq!(breakdown.estimated_total_tokens, 1234);
+                assert_eq!(breakdown.context_window_tokens, 200_000);
+                assert_eq!(breakdown.high_watermark_tokens, 200_000);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

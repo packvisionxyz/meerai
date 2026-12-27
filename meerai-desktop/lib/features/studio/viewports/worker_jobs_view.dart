@@ -454,9 +454,50 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     return 'Model: Studio default';
   }
 
+  bool _isAcpWorker(StudioWorkerInfo worker) {
+    final preset = worker.acpPreset;
+    return preset != null && preset.trim().isNotEmpty;
+  }
+
+  bool _canUseAcp(StudioWorkerInfo worker) {
+    return worker.roleId != 'director' &&
+        worker.roleId != 'critic-qa' &&
+        worker.roleId != 'code-reviewer';
+  }
+
+  String _groupBackendSummary(List<StudioWorkerInfo> workers) {
+    final acpCount = workers.where(_isAcpWorker).length;
+    final nativeCount = workers.length - acpCount;
+    if (acpCount == 0) return '$nativeCount MeerAI Native';
+    if (nativeCount == 0) return '$acpCount ACP';
+    return '$acpCount ACP · $nativeCount MeerAI Native';
+  }
+
+  Future<void> _openGroupBackendDialog(
+    String groupKey,
+    List<StudioWorkerInfo> workers,
+  ) async {
+    final client = widget.client;
+    if (client == null) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _WorkerGroupBackendDialog(
+        client: client,
+        projectId: widget.project.id,
+        groupLabel: _groupLabel(groupKey),
+        workers: workers,
+        canUseAcp: _canUseAcp,
+        isAcpWorker: _isAcpWorker,
+      ),
+    );
+    if (saved == true && mounted) {
+      await _reload();
+    }
+  }
+
   String _workerModelLabel(StudioWorkerInfo worker) {
-    if (worker.acpPreset != null && worker.acpPreset!.isNotEmpty) {
-      return 'ACP: ${worker.acpPreset}';
+    if (_isAcpWorker(worker)) {
+      return 'External ACP (${worker.acpPreset!.trim()})';
     }
     if (worker.provider != null || worker.model != null) {
       final provider = worker.provider ?? 'default';
@@ -722,6 +763,18 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                       color: colors.foregroundStrong,
                     ),
                   ),
+                  if (_isAcpWorker(worker))
+                    StatusBadge(
+                      key: Key('studio-worker-backend-${worker.roleId}'),
+                      label: 'ACP · ${worker.acpPreset!.trim()}',
+                      tone: AppTone.warning,
+                    )
+                  else
+                    StatusBadge(
+                      key: Key('studio-worker-backend-${worker.roleId}'),
+                      label: 'MeerAI Native',
+                      tone: AppTone.primary,
+                    ),
                   StatusBadge(label: worker.toolProfile),
                   StatusBadge(label: worker.approvalMode),
                 ],
@@ -873,6 +926,19 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
         for (final (groupKey, workers) in grouped) ...[
           SettingsGroup(
             title: _groupLabel(groupKey),
+            subtitle: _groupBackendSummary(workers),
+            trailing: workers.any(_canUseAcp)
+                ? OutlinedButton(
+                    key: Key('studio-worker-group-backend-$groupKey'),
+                    style: AppButtonStyles.compactOutlined(context),
+                    onPressed: widget.client == null
+                        ? null
+                        : () => unawaited(
+                            _openGroupBackendDialog(groupKey, workers),
+                          ),
+                    child: const Text('Set backend'),
+                  )
+                : null,
             children: [
               for (final worker in workers) _buildWorkerRow(context, worker),
             ],
@@ -1152,7 +1218,10 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
       child: ListView(
         padding: AppInsets.dialogContent,
         children: [
-          if (widget.worker.roleId != 'director') ...[
+          if ((widget.worker.roleId != 'director' &&
+                  widget.worker.roleId != 'critic-qa' &&
+                  widget.worker.roleId != 'code-reviewer') ||
+              _acpPreset.isNotEmpty) ...[
             Field(
               label: 'Execution backend',
               child: Select<String>(
@@ -1515,6 +1584,210 @@ class _WorkerDispatchDialogState extends State<_WorkerDispatchDialog> {
           ),
           if (_error != null) ...[
             const SizedBox(height: 8),
+            Text(
+              _error!,
+              style: TextStyle(fontSize: 12, color: colors.destructive),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _WorkerGroupBackendDialog extends StatefulWidget {
+  const _WorkerGroupBackendDialog({
+    required this.client,
+    required this.projectId,
+    required this.groupLabel,
+    required this.workers,
+    required this.canUseAcp,
+    required this.isAcpWorker,
+  });
+
+  final StudioApiClient client;
+  final String projectId;
+  final String groupLabel;
+  final List<StudioWorkerInfo> workers;
+  final bool Function(StudioWorkerInfo worker) canUseAcp;
+  final bool Function(StudioWorkerInfo worker) isAcpWorker;
+
+  @override
+  State<_WorkerGroupBackendDialog> createState() =>
+      _WorkerGroupBackendDialogState();
+}
+
+class _WorkerGroupBackendDialogState extends State<_WorkerGroupBackendDialog> {
+  late String _acpPreset;
+  bool _saving = false;
+  String? _error;
+
+  List<StudioWorkerInfo> get _eligibleWorkers =>
+      widget.workers.where(widget.canUseAcp).toList(growable: false);
+
+  List<StudioWorkerInfo> get _excludedWorkers =>
+      widget.workers.where((w) => !widget.canUseAcp(w)).toList(growable: false);
+
+  @override
+  void initState() {
+    super.initState();
+    final eligible = _eligibleWorkers;
+    if (eligible.isNotEmpty) {
+      final presets = eligible
+          .map((w) => (w.acpPreset ?? '').trim())
+          .toSet();
+      _acpPreset =
+          presets.length == 1 && presets.first.isNotEmpty ? presets.first : '';
+    } else {
+      _acpPreset = '';
+    }
+  }
+
+  Future<void> _save() async {
+    final targets = _acpPreset.isNotEmpty
+        ? _eligibleWorkers
+        : widget.workers.where(widget.isAcpWorker).toList(growable: false);
+    if (targets.isEmpty) {
+      Navigator.of(context).pop(false);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      for (final worker in targets) {
+        if (_acpPreset.isNotEmpty) {
+          await widget.client.updateWorker(
+            widget.projectId,
+            worker.roleId,
+            provider: null,
+            model: null,
+            effort: null,
+            acpPreset: _acpPreset,
+            mcpServers: worker.mcpServers,
+            toolProfile: worker.toolProfile == 'readonly'
+                ? 'creative'
+                : worker.toolProfile,
+            approvalMode: worker.approvalMode == 'plan'
+                ? 'auto'
+                : worker.approvalMode,
+            maxCostUsd: worker.maxCostUsd,
+          );
+        } else {
+          await widget.client.updateWorker(
+            widget.projectId,
+            worker.roleId,
+            provider: worker.provider,
+            model: worker.model,
+            effort: worker.effort,
+            acpPreset: null,
+            mcpServers: worker.mcpServers,
+            toolProfile: worker.toolProfile,
+            approvalMode: worker.approvalMode,
+            maxCostUsd: worker.maxCostUsd,
+          );
+        }
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _error = err.toString();
+        _saving = false;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final eligible = _eligibleWorkers;
+    final excluded = _excludedWorkers;
+    final nativeTargets =
+        widget.workers.where(widget.isAcpWorker).toList(growable: false);
+
+    return DialogShell(
+      title: 'Set ${widget.groupLabel} Backend',
+      subtitle:
+          'Apply MeerAI Native or an ACP preset to workers in this group.',
+      icon: Icons.layers_outlined,
+      maxWidth: 520,
+      maxHeight: 520,
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          OutlinedButton(
+            onPressed: _saving ? null : () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const Key('studio-group-backend-save'),
+            onPressed: _saving ? null : () => unawaited(_save()),
+            child: Text(_saving ? 'Applying…' : 'Apply'),
+          ),
+        ],
+      ),
+      child: ListView(
+        padding: AppInsets.dialogContent,
+        children: [
+          Field(
+            label: 'Execution backend',
+            child: Select<String>(
+              dropdownKey: const Key('studio-group-backend-select'),
+              value: _acpPreset,
+              options: const [
+                SelectOption(value: '', label: 'MeerAI Native'),
+                SelectOption(value: 'agy', label: 'ACP: agy'),
+                SelectOption(value: 'claude', label: 'ACP: claude'),
+                SelectOption(value: 'codex', label: 'ACP: codex'),
+              ],
+              onChanged: (next) => setState(() => _acpPreset = next ?? ''),
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (_acpPreset.isNotEmpty) ...[
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.warning.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.warning.withValues(alpha: 0.4),
+                ),
+              ),
+              child: Text(
+                'External ACP agent: meerai permissions, plan mode, path guards, redaction, and sandbox do not apply. Eligible read-only/plan workers switch to Creative + Auto.',
+                style: TextStyle(fontSize: 12, color: colors.foreground),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Updates ${eligible.length} worker(s): ${eligible.map((w) => w.label).join(', ')}',
+              style: TextStyle(fontSize: 12, color: colors.foreground),
+            ),
+            if (excluded.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Stays on MeerAI Native: ${excluded.map((w) => w.label).join(', ')}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: colors.mutedForeground,
+                ),
+              ),
+            ],
+          ] else ...[
+            Text(
+              nativeTargets.isEmpty
+                  ? 'All eligible workers already use MeerAI Native.'
+                  : 'Switches ${nativeTargets.length} worker(s) to MeerAI Native: ${nativeTargets.map((w) => w.label).join(', ')}',
+              style: TextStyle(fontSize: 12, color: colors.foreground),
+            ),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 10),
             Text(
               _error!,
               style: TextStyle(fontSize: 12, color: colors.destructive),

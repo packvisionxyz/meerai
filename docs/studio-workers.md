@@ -1,6 +1,6 @@
 # Studio Workers, Models & Optional MCP Guide
 
-Reference guide for all 44 built-in Studio worker roles across every module. No external MCP service or media provider is required by default — workers can build Three.js, SVG, Canvas, WGSL/TSL shaders, audio DSP scripts, UI code, and tests directly with code and shell tools. Attach optional MCP services or generative models when you want AI-generated media or external DCC control.
+Reference guide for all 58 built-in Studio worker roles across every module (plus pack-provided specialist roles for `home_design` and `interior_design`). No external MCP service or media provider is required by default — workers can build Three.js, SVG, Canvas, WGSL/TSL shaders, audio DSP scripts, UI code, and tests directly with code and shell tools. Attach optional MCP services or generative models when you want AI-generated media or external DCC control.
 
 Related: [studio.md](studio.md) · [threat-model.md](threat-model.md)
 
@@ -98,18 +98,62 @@ All roles default to `approval_mode = "auto"` inside the project directory. `rea
 | `comic-letterer` | `creative` | `builder` (vision, panel layout) | `image-gen`, `comfyui` | SVG panel layouts, gutters, speech balloons |
 | `curriculum-designer` | `creative` | `director` or `fast` | `kokoro`, `elevenlabs` | Markdown lessons, quizzes, interactive slide decks |
 
+### Architecture & Civil Engineering (`architecture`, `civil`)
+
+All AEC calculations, code checks, and schedules are preliminary drafts requiring licensed architect or Professional Engineer (PE) review before construction.
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `architect` | `creative` | `director` (spatial concept, specs) | `bonsai` (editor), `freecad` (editor), `speckle` | Parametric `.ifc` / `.dxf` / `.glb` scripts, `studio_inspect_ifc`, `studio_inspect_dxf` |
+| `bim-coordinator` | `full` | `builder` (IFC4 hierarchy, layers) | `bonsai` (editor), `speckle` | `studio_inspect_ifc`, `studio_inspect_dxf`, layer & unit checks |
+| `structural-engineer` | `full` | `builder` (load paths, member sizing) | `freecad` (editor), `speckle` | Preliminary `.calc.json` sheets, `studio_evaluate_calc_sheet` |
+| `civil-site-engineer` | `full` | `builder` (grading, GIS, drainage) | `qgis` (editor), `freecad` (editor) | `.geojson` site parcels/alignments, `studio_inspect_geojson`, `studio_inspect_dxf` |
+| `quantity-surveyor` | `creative` | `builder` (costing, takeoffs) | `speckle` | `.boq.json` schedules, `studio_evaluate_boq` (available in `architecture` and `civil`) |
+| `code-reviewer` | `readonly` | `critic` (units, datums, code audit) | None required | Read-only AEC inspectors and PE review flags (available in `architecture` and `civil`) |
+
+### Home & Interior Design Packs (`home_design`, `interior_design`)
+
+Pack-scoped custom roles scaffolded into `studio/roles/` and `studio/prompts/` when creating a project from `home_design` or `interior_design`:
+
+- `home_design`: `residential-architect`, `space-planner`
+- `interior_design`: `interior-designer`, `lighting-designer`, `ffe-specifier`
+
+### Electronics & PCB (`eda`)
+
+All EDA schematics, PCB layouts, Gerbers, and netlists are preliminary drafts requiring full ERC, DRC, DFM, and qualified electrical engineer review before fabrication.
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `schematic-engineer` | `creative` | `builder` (netlists, power rails) | `kicad` (editor), `ngspice` | `.kicad_sch` / `.cir` generators, `studio_inspect_schematic`, `studio_inspect_spice` |
+| `pcb-layout-engineer` | `full` | `builder` (stackups, routing, DFM) | `kicad` (editor), `freerouting` | `.kicad_pcb` / `.gbr` generators, `studio_inspect_pcb`, `studio_inspect_gerber` |
+| `signal-integrity-engineer` | `full` | `builder` (impedance, diff pairs) | `ngspice` | SPICE netlists, decoupling and return-path checks |
+| `drc-reviewer` | `readonly` | `critic` (DFM floors, net parity) | None required | Read-only EDA inspectors and EE review flags |
+
+### IC, ASIC & FPGA (`hdl`)
+
+All RTL, SDC, and physical layouts are preliminary drafts requiring simulation, formal verification, STA, DRC, and LVS signoff before tapeout or deployment.
+
+| Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
+| --- | --- | --- | --- | --- |
+| `rtl-architect` | `full` | `director` (SV architecture, CDC) | `verilator`, `yosys` | Synthesizable `.sv`/`.v`, `studio_inspect_rtl` |
+| `verification-engineer` | `full` | `builder` (testbenches, assertions) | `verilator` | Self-checking testbenches, `.vcd` waveforms, `studio_inspect_vcd` |
+| `physical-design-engineer` | `full` | `builder` (SDC, floorplanning) | `openlane`, `klayout` (editor), `yosys` | `.sdc` constraints, `.def`/`.lef` floorplans, `studio_inspect_sdc`, `studio_inspect_ic_layout` |
+| `signoff-reviewer` | `readonly` | `critic` (lint, CDC, STA signoff) | None required | Read-only HDL inspectors and tapeout signoff flags |
+
 ## 3. Built-In MCP Catalog IDs
 
-The 30 preset IDs in Studio's MCP Vault (`crates/meerai-studio-core/src/kernel/mcp_catalog.rs`):
+The 41 preset IDs in Studio's MCP Vault (`crates/meerai-studio-core/src/kernel/mcp_catalog.rs`):
 
 - **2D & Design:** `comfyui`, `image-gen`, `pixellab`, `aseprite` (editor), `penpot`, `figma`, `opengame-gui` (read/sync)
 - **3D & Spatial:** `trellis`, `hunyuan3d`, `tripo3d`, `meshy`, `rodin`, `blender` (editor)
+- **Architecture & Civil:** `freecad` (editor), `bonsai` (editor), `qgis` (editor), `speckle` (read/sync)
+- **EDA, PCB & IC:** `kicad` (editor), `ngspice`, `freerouting`, `verilator`, `yosys`, `openlane`, `klayout` (editor)
 - **Video & STT:** `wan`, `ltx-video`, `veo`, `runway`, `kling`, `luma`, `whisper`
 - **Audio & Voice:** `ace-step`, `kokoro`, `chatterbox`, `elevenlabs`, `stable-audio`, `suno`, `cartesia`
 - **Dev & Web:** `playwright` (editor), `context7`
 - **Other:** `custom` (any stdio or HTTP MCP server)
 
-All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, `aseprite`, `playwright`) require explicit approval when a worker uses `approval_mode = "ask"`.
+All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, `aseprite`, `playwright`, `freecad`, `bonsai`, `qgis`, `kicad`, `klayout`) require explicit approval when a worker uses `approval_mode = "ask"`.
 
 ## 4. How to Modify Workers, Models & MCPs
 
@@ -117,7 +161,8 @@ All presets start disabled (`default_enabled = false`). Editor MCPs (`blender`, 
 1. Open **Project Settings → Models & Routing** to set default `provider/model` pairs for `director`, `builder`, `critic`, and `fast`.
 2. Open **Project Settings → Workers → Configure** on any role to override its `provider`, `model`, `effort`, `acpPreset` (optional external ACP backend: `agy`, `claude`, or `codex`), `tool_profile` (`full` / `creative` / `readonly`), `approval_mode` (`auto` / `ask` / `plan`), `mcp_servers`, and `max_cost_usd`.
 3. `acpPreset` is operator-owned in local SQLite (`studio_worker_configs.acp_preset`, schema v24) and is never read from repository files (`studio.jsonc` or `studio/roles/*.md`). `director`, `readonly` roles, `plan` approval mode, and automated `review` subtasks cannot use ACP because external ACP agents enforce their own policy and cannot be made read-only.
-4. On fresh ACP worker jobs, Studio prepends the resolved role and project instructions to the task prompt because `AcpWorker` ignores `ApplyAgent`. In `auto` approval mode, ACP permission requests whose preview `path:` lines resolve inside the project/worktree root are auto-approved (matching `acp-run`); out-of-root and `ask`-mode requests are forwarded to the operator UI.
+4. On fresh ACP worker jobs and direct-worker chat threads, Studio prepends the resolved role and project instructions to the first task prompt because `AcpWorker` ignores `ApplyAgent`. In `auto` approval mode, ACP permission requests whose preview `path:` lines resolve inside the project/worktree root are auto-approved (matching `acp-run`); out-of-root and `ask`-mode requests are forwarded to the operator UI. Compaction is rejected on ACP threads, and resuming a job or thread recreates the session if the backend or ACP preset changed. Studio native sessions do not implicitly mount `acp-run`.
+5. When the external ACP agent reports its default or active model via `configOptions` (`category: "model"` or `id: "model"`), Studio displays it in direct-worker chat and logs it in background job output.
 
 ### B. Connect & Assign MCP Servers
 1. Open **Project Settings → MCPs & Tools → Open MCP Vault** (Global or Project scope), or edit `.meerai/mcp.json` in the project root.

@@ -52,8 +52,8 @@ BUILD_TARGET := $(if $(target),$(target),$(HOST_TARGET))
 
 .PHONY: build build-debug \
 	build-desktop-linux build-desktop-macos build-desktop-windows \
-	check ci clean clean-dist desktop-bridge desktop-bridge-release desktop-sidecar desktop-test dev fmt fmt-check format help \
-	install install-cli install-desktop lint package prompt-lint run run-desktop run-desktop-linux run-desktop-macos \
+	check ci clean clean-desktop clean-dist desktop-bridge desktop-bridge-release desktop-sidecar desktop-test dev fmt fmt-check format help \
+	install install-cli install-desktop lint package prompt-lint prune-cache run run-desktop run-desktop-linux run-desktop-macos \
 	run-desktop-windows run-daemon test verify watch sync-models models-check crate-boundaries
 
 # =============================================================================
@@ -246,8 +246,15 @@ package: ## Build and package the api-enabled archive + SHA256 into dist/ (optio
 
 ##@ Cleanup
 
-clean: clean-dist ## Clean Cargo build and release artifacts
+clean: clean-dist clean-desktop ## Clean all Cargo, desktop, and release artifacts
 	cargo clean
+
+clean-desktop: ## Clean Flutter and desktop Rust bridge build caches
+	cargo clean --manifest-path $(DESKTOP_DIR)/rust/Cargo.toml
+	rm -rf $(DESKTOP_DIR)/build $(DESKTOP_DIR)/.dart_tool/flutter_build $(DESKTOP_DIR)/.tmp
 
 clean-dist: ## Remove packaged release artifacts in dist/
 	rm -rf $(DIST_DIR)
+
+prune-cache: ## Prune stale Cargo and Flutter caches without a full rebuild (pass PRUNE_ARGS="--dry-run")
+	python3 scripts/prune-caches.py $(PRUNE_ARGS)

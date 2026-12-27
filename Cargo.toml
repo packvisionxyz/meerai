@@ -4,9 +4,20 @@ resolver = "2"
 
 [profile.dev]
 opt-level = 1
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+debug = 0
+
+[profile.dev.build-override]
+opt-level = 0
+debug = 0
+
+[profile.release]
+debug = false
+strip = "symbols"
+incremental = false
 
 [workspace.package]
 version = "0.4.1"

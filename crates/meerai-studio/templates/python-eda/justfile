@@ -1,0 +1,12 @@
+default: check
+
+build:
+    python3 scripts/generate_eda_pack.py
+
+test: check
+
+check:
+    python3 scripts/generate_eda_pack.py --check
+
+clean:
+    rm -f schematics/top.kicad_sch pcb/board.kicad_pcb gerbers/top_cu.gbr sim/filter.cir bom/parts.bom.json

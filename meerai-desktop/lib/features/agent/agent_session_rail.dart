@@ -547,12 +547,53 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                   widget.header!,
                   const SizedBox(height: 6),
                 ],
-                RailPrimaryAction(
-                  key: const Key('agent-new-session-button'),
-                  label: 'New task',
-                  icon: Icons.add,
-                  tooltip: 'Start a new task in this workspace',
-                  onTap: widget.enabled ? () => controller.createSession() : null,
+                Row(
+                  children: [
+                    Expanded(
+                      child: RailPrimaryAction(
+                        key: const Key('agent-new-session-button'),
+                        label: 'New task',
+                        icon: Icons.add,
+                        tooltip: 'Start a new task in this workspace',
+                        onTap: widget.enabled
+                            ? () => controller.createSession()
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    PopupMenu<String>(
+                      key: const Key('agent-new-acp-session-button'),
+                      enabled: widget.enabled,
+                      tooltip: 'Start an external ACP session',
+                      menuWidth: 180,
+                      onSelected: (preset) =>
+                          unawaited(controller.createSession(acpPreset: preset)),
+                      items: [
+                        for (final preset
+                            in (controller.hostInfo?.acpPresets.isNotEmpty ==
+                                    true
+                                ? controller.hostInfo!.acpPresets
+                                    .map((p) => p.id)
+                                    .toList(growable: false)
+                                : const ['agy', 'claude', 'codex']))
+                          MenuItem<String>(
+                            value: preset,
+                            label: 'ACP: $preset',
+                            icon: Icons.terminal_outlined,
+                          ),
+                      ],
+                      child: Container(
+                        width: 30,
+                        height: 30,
+                        alignment: Alignment.center,
+                        child: Icon(
+                          Icons.terminal_outlined,
+                          size: 16,
+                          color: AppColors.of(context).mutedForeground,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 if (widget.onOpenFiles != null ||
                     widget.onOpenInspector != null ||

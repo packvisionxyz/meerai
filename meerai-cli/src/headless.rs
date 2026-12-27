@@ -303,6 +303,14 @@ async fn shutdown_worker(
     .await;
 }
 
+fn format_context_summary(used: u64, size: u64, model: Option<&str>) -> String {
+    let label = model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("acp");
+    format!("usage: context={used}/{size} (reported by {label})")
+}
+
 pub(crate) async fn run_headless_channels(
     cmd_tx: mpsc::UnboundedSender<AgentCommand>,
     mut event_rx: mpsc::UnboundedReceiver<AgentEvent>,
@@ -316,6 +324,8 @@ pub(crate) async fn run_headless_channels(
     let mut printer = PlainEventPrinter::new();
     let mut exit = HeadlessExit::new();
     let mut last_usage: Option<meerai_agents::Usage> = None;
+    let mut last_context: Option<(u64, u64)> = None;
+    let mut last_turn_model: Option<String> = None;
     let mut recovery_pending = false;
 
     while let Some(event) = event_rx.recv().await {
@@ -361,8 +371,23 @@ pub(crate) async fn run_headless_channels(
         }
 
         if !json {
-            if let AgentEvent::UsageUpdated { cumulative, .. } = &event {
-                last_usage = Some(*cumulative);
+            match &event {
+                AgentEvent::UsageUpdated { cumulative, .. } => {
+                    last_usage = Some(*cumulative);
+                }
+                AgentEvent::ContextUpdated { breakdown }
+                    if breakdown.context_window_tokens > 0
+                        || breakdown.estimated_total_tokens > 0 =>
+                {
+                    last_context = Some((
+                        breakdown.estimated_total_tokens,
+                        breakdown.context_window_tokens,
+                    ));
+                }
+                AgentEvent::TurnStarted { model, .. } if !model.trim().is_empty() => {
+                    last_turn_model = Some(model.clone());
+                }
+                _ => {}
             }
             printer.handle(&event, &mut out)?;
         }
@@ -404,8 +429,15 @@ pub(crate) async fn run_headless_channels(
     printer.finish(&mut out)?;
     drop(out);
 
-    if !json && let Some(summary) = last_usage.as_ref().and_then(format_token_summary) {
-        eprintln!("{summary}");
+    if !json {
+        if let Some(summary) = last_usage.as_ref().and_then(format_token_summary) {
+            eprintln!("{summary}");
+        } else if let Some((used, size)) = last_context {
+            eprintln!(
+                "{}",
+                format_context_summary(used, size, last_turn_model.as_deref())
+            );
+        }
     }
 
     Ok(exit.code)
@@ -448,5 +480,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn format_context_summary_includes_model_label() {
+        assert_eq!(
+            format_context_summary(16159, 1_048_576, Some("Claude Sonnet 4.6")),
+            "usage: context=16159/1048576 (reported by Claude Sonnet 4.6)"
+        );
+        assert_eq!(
+            format_context_summary(42, 100, None),
+            "usage: context=42/100 (reported by acp)"
+        );
     }
 }

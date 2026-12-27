@@ -293,7 +293,12 @@ class AgentChatCanvas extends StatelessWidget {
                 : (agent.providersCatalog?.defaultModel?.isNotEmpty == true
                       ? agent.providersCatalog!.defaultModel!
                       : 'Select model'),
-            onTap: ready ? actions.onOpenModelPicker : null,
+            fallbackTooltip: summary?.backendType == 'acp'
+                ? 'External ACP agent manages its own model'
+                : null,
+            onTap: ready && summary?.backendType != 'acp'
+                ? actions.onOpenModelPicker
+                : null,
           ),
         ],
         trailingControls: [

@@ -2088,6 +2088,9 @@ impl AppState {
         tab.session_id = session_id;
         tab.title = title.and_then(normalize_tab_title);
         tab.backend = backend;
+        if matches!(tab.backend, Backend::Acp { .. }) {
+            tab.model.clear();
+        }
         tab.approval_mode = approval_mode;
         tab.transcript = transcript;
         tab.transcript_version = tab.transcript_version.wrapping_add(1);

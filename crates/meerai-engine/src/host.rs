@@ -1324,6 +1324,7 @@ impl SessionHost {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(studio_tools)));
         }
         if !structurally_read_only
+            && !is_studio_session
             && tool_profile.is_none_or(|p| p == HubToolProfile::Full)
             && (!is_hub_worker
                 || effective_caps

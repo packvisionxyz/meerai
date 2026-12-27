@@ -42,7 +42,7 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
                 StudioModuleId::Design,
                 StudioModuleId::Video,
             ],
-            target_runtime: Some("threejs_webgpu".to_string()),
+            target_runtime: Some("ts_threejs".to_string()),
             category: StudioTemplateCategory::Flagship,
             asset_roots: vec![
                 "assets/concepts".to_string(),
@@ -172,7 +172,7 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
                 StudioModuleId::Design,
                 StudioModuleId::Video,
             ],
-            target_runtime: Some("threejs_webgpu".to_string()),
+            target_runtime: Some("ts_threejs".to_string()),
             category: StudioTemplateCategory::Extended,
             asset_roots: vec![
                 "assets/models".to_string(),
@@ -229,6 +229,147 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
             constitution_markdown: "# Project Constitution — Interactive Course Studio\n\n- Pair every concept lesson with a verifiable interactive check.\n".to_string(),
         },
         StudioTemplate {
+            id: "architecture".to_string(),
+            name: "Architecture Studio".to_string(),
+            tagline: "BIM (.ifc), CAD drawings (.dxf), 3D massing & BOQ schedules".to_string(),
+            description: "Design architectural massing, open-standard IFC models, 2D DXF drawings, design specs, and Bill of Quantities schedules. Works with existing BIM/CAD folders or an optional Python AEC starter.".to_string(),
+            studio_kind: StudioKindId::Architecture,
+            modules: vec![
+                StudioModuleId::Architecture,
+                StudioModuleId::Spatial3d,
+                StudioModuleId::Design,
+                StudioModuleId::Dev,
+            ],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "models".to_string(),
+                "drawings".to_string(),
+                "specs".to_string(),
+                "schedules".to_string(),
+                "renders".to_string(),
+                "assets/design".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — Architecture Studio\n\n- Declare unit system (SI mm/m or Imperial) and project datum/north angle explicitly.\n- Keep open-standard deliverables (.ifc, .dxf, .glb, .boq.json) reproducible.\n- Mark all code, egress, and sizing checks as preliminary drafts requiring licensed architect / Professional Engineer (PE) review before construction.\n".to_string(),
+        },
+        StudioTemplate {
+            id: "civil".to_string(),
+            name: "Civil Engineering Studio".to_string(),
+            tagline: "Site GIS (.geojson), structural calcs, CAD plans & BOQ".to_string(),
+            description: "Author site parcels, grading and alignments in GeoJSON, CAD plans in DXF, structural calculation sheets, and quantity takeoffs. Works with existing GIS/CAD folders or an optional Python AEC starter.".to_string(),
+            studio_kind: StudioKindId::Civil,
+            modules: vec![
+                StudioModuleId::Civil,
+                StudioModuleId::Spatial3d,
+                StudioModuleId::Dev,
+                StudioModuleId::Design,
+            ],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "site".to_string(),
+                "models".to_string(),
+                "drawings".to_string(),
+                "calcs".to_string(),
+                "specs".to_string(),
+                "schedules".to_string(),
+                "renders".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — Civil Engineering Studio\n\n- Declare CRS/datum and SI/Imperial units explicitly.\n- Keep calculation sheets (.calc.json), site GIS (.geojson), CAD plans (.dxf), and BOQ schedules (.boq.json) reproducible.\n- Mark all engineering calculations as preliminary drafts requiring licensed PE sign-off before construction.\n".to_string(),
+        },
+        StudioTemplate {
+            id: "home_design".to_string(),
+            name: "Home Design Studio".to_string(),
+            tagline: "Residential plans, ergonomics, massing, 3D & BOQ".to_string(),
+            description: "Design single-family and multi-room homes with Neufert/NKBA metric clearances, DXF floor plans, IFC massing, 3D walkthroughs, and residential BOQ estimates.".to_string(),
+            studio_kind: StudioKindId::Architecture,
+            modules: vec![
+                StudioModuleId::Architecture,
+                StudioModuleId::Spatial3d,
+                StudioModuleId::Design,
+            ],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "plans".to_string(),
+                "models".to_string(),
+                "drawings".to_string(),
+                "schedules".to_string(),
+                "specs".to_string(),
+                "renders".to_string(),
+                "assets/design".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — Home Design Studio\n\n- Declare unit system (SI mm/m or Imperial) and north angle explicitly.\n- Follow residential ergonomics (900-1200 mm corridors, 1070-1220 mm kitchen aisles, 600-900 mm bed clearance).\n- Mark all structural, egress, MEP, and code outputs as preliminary drafts requiring licensed architect / PE review before construction.\n".to_string(),
+        },
+        StudioTemplate {
+            id: "interior_design".to_string(),
+            name: "Interior Design Studio".to_string(),
+            tagline: "Room layouts, palettes, lighting (CCT/CRI) & FF&E".to_string(),
+            description: "Design residential and commercial interiors with ergonomic zoning, DTCG material/color palettes, 3-layer lighting specs, 3D staging, and FF&E procurement schedules.".to_string(),
+            studio_kind: StudioKindId::Architecture,
+            modules: vec![
+                StudioModuleId::Architecture,
+                StudioModuleId::Spatial3d,
+                StudioModuleId::Design,
+            ],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "rooms".to_string(),
+                "models".to_string(),
+                "drawings".to_string(),
+                "ffe".to_string(),
+                "lighting".to_string(),
+                "renders".to_string(),
+                "assets/design".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — Interior Design Studio\n\n- Specify ergonomic clearances (900-1200 mm walkways, 400-450 mm coffee table gap, 600-750 mm dining spacing).\n- Layer ambient, task, and accent lighting with explicit CCT (2200K-3000K) and CRI >= 90 targets.\n- Maintain structured FF&E schedules (.boq.json) with finish codes and lead times.\n".to_string(),
+        },
+        StudioTemplate {
+            id: "pcb_electronics".to_string(),
+            name: "PCB & Electronics Studio".to_string(),
+            tagline: "KiCad schematics, PCB layout, Gerbers, SPICE & BOM".to_string(),
+            description: "Design circuit boards and embedded hardware with KiCad S-expression schematics/PCBs, RS-274X Gerbers, SPICE simulations, BOM cost rollups, and firmware code.".to_string(),
+            studio_kind: StudioKindId::Eda,
+            modules: vec![
+                StudioModuleId::Eda,
+                StudioModuleId::Spatial3d,
+                StudioModuleId::Dev,
+            ],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "schematics".to_string(),
+                "pcb".to_string(),
+                "gerbers".to_string(),
+                "sim".to_string(),
+                "bom".to_string(),
+                "firmware".to_string(),
+                "renders".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — PCB & Electronics Studio\n\n- Enforce KiCad 1.27 mm schematic grid, consistent `_P`/`_N` differential pairs, and local decoupling capacitors.\n- Check DFM limits (trace/clearance >= 0.1 mm, via drill >= 0.3 mm, edge clearance >= 0.3 mm) and refill zones before Gerber export.\n- Mark all layouts and netlists as preliminary drafts requiring full ERC, DRC, DFM, and qualified electrical engineer review before fabrication.\n".to_string(),
+        },
+        StudioTemplate {
+            id: "ic_design".to_string(),
+            name: "IC, ASIC & FPGA Studio".to_string(),
+            tagline: "SystemVerilog RTL, SDC timing, VCD waves & LEF/DEF".to_string(),
+            description: "Design digital ICs, ASICs, and FPGAs with synthesizable Verilog/SystemVerilog RTL, SDC timing constraints, VCD waveforms, LEF/DEF floorplans, and verification suites.".to_string(),
+            studio_kind: StudioKindId::Hdl,
+            modules: vec![StudioModuleId::Hdl, StudioModuleId::Dev],
+            target_runtime: None,
+            category: StudioTemplateCategory::Extended,
+            asset_roots: vec![
+                "rtl".to_string(),
+                "tb".to_string(),
+                "constraints".to_string(),
+                "waves".to_string(),
+                "layout".to_string(),
+                "calcs".to_string(),
+                "docs".to_string(),
+            ],
+            constitution_markdown: "# Project Constitution — IC, ASIC & FPGA Studio\n\n- Use `` `default_nettype none ``, `always_ff` non-blocking `<=`, and latch-free `always_comb` blocks with default assignments.\n- Synchronize all asynchronous clock domain crossings with 2-flop synchronizers or handshakes.\n- Mark all RTL, constraints, and layouts as preliminary drafts requiring simulation, formal verification, STA, DRC, and LVS signoff before tapeout.\n".to_string(),
+        },
+        StudioTemplate {
             id: "custom".to_string(),
             name: "Custom Composable Studio".to_string(),
             tagline: "Pick any mix of modules and blueprints".to_string(),
@@ -274,6 +415,7 @@ pub fn default_manifest_for_template(
         studio_kind: template.studio_kind,
         modules,
         target_runtime: template.target_runtime.clone(),
+        pack_id: Some(template.id.clone()),
         default_provider: None,
         default_model: None,
         default_effort: None,
@@ -298,7 +440,7 @@ mod tests {
     #[test]
     fn includes_flagship_and_extended_templates() {
         let templates = built_in_templates();
-        assert_eq!(templates.len(), 10);
+        assert_eq!(templates.len(), 16);
         assert_eq!(
             templates
                 .iter()
@@ -311,7 +453,7 @@ mod tests {
                 .iter()
                 .filter(|t| t.category == StudioTemplateCategory::Extended)
                 .count(),
-            5
+            11
         );
 
         let expected_defaults = [
@@ -372,6 +514,52 @@ mod tests {
                     StudioModuleId::Audio,
                     StudioModuleId::Video,
                 ],
+            ),
+            (
+                "architecture",
+                vec![
+                    StudioModuleId::Architecture,
+                    StudioModuleId::Spatial3d,
+                    StudioModuleId::Design,
+                    StudioModuleId::Dev,
+                ],
+            ),
+            (
+                "civil",
+                vec![
+                    StudioModuleId::Civil,
+                    StudioModuleId::Spatial3d,
+                    StudioModuleId::Dev,
+                    StudioModuleId::Design,
+                ],
+            ),
+            (
+                "home_design",
+                vec![
+                    StudioModuleId::Architecture,
+                    StudioModuleId::Spatial3d,
+                    StudioModuleId::Design,
+                ],
+            ),
+            (
+                "interior_design",
+                vec![
+                    StudioModuleId::Architecture,
+                    StudioModuleId::Spatial3d,
+                    StudioModuleId::Design,
+                ],
+            ),
+            (
+                "pcb_electronics",
+                vec![
+                    StudioModuleId::Eda,
+                    StudioModuleId::Spatial3d,
+                    StudioModuleId::Dev,
+                ],
+            ),
+            (
+                "ic_design",
+                vec![StudioModuleId::Hdl, StudioModuleId::Dev],
             ),
             ("custom", vec![]),
         ];

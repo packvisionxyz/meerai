@@ -11,6 +11,17 @@ use crate::board_store::{
     StudioIssuePriority, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewSeverity,
     StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
 };
+use meerai_studio_core::aec::{
+    evaluate_boq, evaluate_calc_sheet, inspect_dxf, inspect_geojson, inspect_ifc, render_dxf_svg,
+    render_geojson_svg,
+};
+use meerai_studio_core::eda::{
+    evaluate_bom, inspect_gerber, inspect_kicad_pcb, inspect_kicad_sch, inspect_spice,
+    render_gerber_svg, render_kicad_pcb_svg,
+};
+use meerai_studio_core::hdl::{
+    inspect_ic_layout, inspect_rtl, inspect_sdc, inspect_vcd, render_vcd_svg,
+};
 use meerai_studio_core::extended::{
     parse_comic_book, parse_course_doc, validate_comic_book, validate_course_doc,
 };
@@ -72,6 +83,16 @@ impl StudioToolset {
 
     fn has_module(&self, module: StudioModule) -> bool {
         self.modules.contains(&module)
+    }
+
+    fn read_project_utf8_file(&self, rel_path: &str) -> Result<String, String> {
+        let project = self
+            .engine
+            .get_project(&self.project_id)
+            .map_err(|e| e.to_string())?;
+        let safe = crate::indexer::resolve_safe_path(&project.root_path, rel_path)
+            .map_err(|e| e.to_string())?;
+        std::fs::read_to_string(&safe.path).map_err(|e| e.to_string())
     }
 
     fn all_definitions(&self) -> Vec<ToolDefinition> {
@@ -681,7 +702,12 @@ impl StudioToolset {
             ));
         }
 
-        if self.has_module(StudioModule::Game) || self.has_module(StudioModule::Spatial3d) {
+        if self.has_module(StudioModule::Game)
+            || self.has_module(StudioModule::Spatial3d)
+            || self.has_module(StudioModule::Architecture)
+            || self.has_module(StudioModule::Civil)
+            || self.has_module(StudioModule::Eda)
+        {
             defs.push(tool_def(
                 "studio_capture_turntable",
                 "Render a 6-angle 3D turntable into studio/renders/ and record snapshot entries.",
@@ -744,6 +770,117 @@ impl StudioToolset {
                     },
                     "required": ["raw_course"]
                 }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Architecture) || self.has_module(StudioModule::Civil) {
+            defs.push(tool_def(
+                "studio_inspect_ifc",
+                "Inspect an IFC (.ifc) STEP file for schema, storeys, units, and element counts.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"}
+                    },
+                    "required": ["rel_path"]
+                }),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_dxf",
+                "Inspect an ASCII DXF (.dxf) drawing for layers, units, entities, and optional SVG.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "include_svg": {"type": "boolean"}
+                    },
+                    "required": ["rel_path"]
+                }),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_geojson",
+                "Inspect a GeoJSON (.geojson) site file for bounds, length, area, and optional SVG.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "include_svg": {"type": "boolean"}
+                    },
+                    "required": ["rel_path"]
+                }),
+            ));
+            defs.push(tool_def(
+                "studio_evaluate_boq",
+                "Validate and summarize a Bill of Quantities (.boq.json) by path or raw JSON.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "raw_boq": {"type": "string"}
+                    }
+                }),
+            ));
+            defs.push(tool_def(
+                "studio_evaluate_calc_sheet",
+                "Evaluate an engineering calculation sheet (.calc.json) utilization and pass/fail.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "rel_path": {"type": "string"},
+                        "raw_calc": {"type": "string"}
+                    }
+                }),
+            ));
+        }
+
+        if self.has_module(StudioModule::Eda) {
+            defs.push(tool_def(
+                "studio_inspect_schematic",
+                "Inspect a KiCad schematic (.kicad_sch) for symbols, refs, labels, and ERC hints.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_pcb",
+                "Inspect a KiCad PCB (.kicad_pcb) for layers, DFM floors, outline, and optional SVG.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}, "include_svg": {"type": "boolean"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_gerber",
+                "Inspect an RS-274X Gerber layer (.gbr) for units, apertures, and optional SVG.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}, "include_svg": {"type": "boolean"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_spice",
+                "Inspect a SPICE netlist (.cir/.sp) for parts, ground node, and analyses.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_evaluate_bom",
+                "Evaluate a BOM schedule (.bom.json) for populated/DNP counts, MPNs, and costs.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}, "raw_bom": {"type": "string"}}}),
+            ));
+        }
+
+        if self.has_module(StudioModule::Hdl) {
+            defs.push(tool_def(
+                "studio_inspect_rtl",
+                "Inspect Verilog/SystemVerilog RTL (.v/.sv) for modules, ports, and lint warnings.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_sdc",
+                "Inspect SDC timing constraints (.sdc) for clocks, frequencies, and I/O delays.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_vcd",
+                "Inspect a VCD waveform (.vcd) for signals, x/z transitions, and optional SVG.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}, "include_svg": {"type": "boolean"}}, "required": ["rel_path"]}),
+            ));
+            defs.push(tool_def(
+                "studio_inspect_ic_layout",
+                "Inspect a LEF/DEF layout (.lef/.def) for die area, cells, pins, and nets.",
+                json!({"type": "object", "properties": {"rel_path": {"type": "string"}}, "required": ["rel_path"]}),
             ));
         }
 
@@ -1910,33 +2047,23 @@ impl Toolset for StudioToolset {
                         .get("verdict")
                         .and_then(Value::as_str)
                         .unwrap_or("")
-                        .trim()
-                        .to_ascii_lowercase();
+                        .trim();
                     let summary = parsed
                         .get("summary")
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .trim();
-                    let feedback: Vec<String> = parsed
-                        .get("feedback")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(String::from)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let verdict = match raw_verdict.as_str() {
-                        "approve" | "approved" => StudioReviewVerdict::Approved,
-                        "request_changes" | "changes_requested" => {
+                    let feedback = crate::workers::parse_review_feedback_value(
+                        parsed.get("feedback"),
+                    );
+                    let verdict = match crate::workers::parse_review_verdict_token(raw_verdict) {
+                        Some(StudioReviewVerdict::Approved) => StudioReviewVerdict::Approved,
+                        Some(StudioReviewVerdict::ChangesRequested) => {
                             StudioReviewVerdict::ChangesRequested
                         }
-                        other => {
+                        _ => {
                             return Err(format!(
-                                "invalid verdict '{other}'; expected 'approve' or 'request_changes'"
+                                "invalid verdict '{raw_verdict}'; expected 'approve' or 'request_changes'"
                             ));
                         }
                     };
@@ -1945,10 +2072,30 @@ impl Toolset for StudioToolset {
                     } else if summary.is_empty() {
                         Err("summary is required".to_string())
                     } else {
-                        let (_, subtasks) = self
+                        let (cr, subtasks) = match self
                             .engine
                             .get_change_request_detail(&self.project_id, cr_id)
-                            .map_err(|e| e.to_string())?;
+                        {
+                            Ok(detail) => detail,
+                            Err(crate::error::StudioError::NotFound(_)) => {
+                                let found = self
+                                    .engine
+                                    .list_change_requests(&self.project_id, None, None)
+                                    .map_err(|e| e.to_string())?
+                                    .into_iter()
+                                    .find(|c| {
+                                        c.id == cr_id || c.issue_key.eq_ignore_ascii_case(cr_id)
+                                    })
+                                    .ok_or_else(|| {
+                                        format!("change request '{cr_id}' not found")
+                                    })?;
+                                self.engine
+                                    .get_change_request_detail(&self.project_id, &found.id)
+                                    .map_err(|e| e.to_string())?
+                            }
+                            Err(err) => return Err(err.to_string()),
+                        };
+                        let resolved_cr_id = cr.id.as_str();
                         let outcome = StudioCrReviewOutcome {
                             verdict,
                             summary: summary.to_string(),
@@ -1970,7 +2117,7 @@ impl Toolset for StudioToolset {
                         }
                         let _ = self.engine.store_update_change_request(
                             &self.project_id,
-                            cr_id,
+                            resolved_cr_id,
                             StudioChangeRequestPatch {
                                 last_review_verdict: Some(Some(verdict)),
                                 last_review_summary: Some(Some(summary.to_string())),
@@ -1979,7 +2126,7 @@ impl Toolset for StudioToolset {
                             },
                         );
                         self.engine.append_cr_log(
-                            cr_id,
+                            resolved_cr_id,
                             "decision",
                             &self.role_id,
                             format!("Review verdict ({}): {summary}", verdict.as_str()),
@@ -1987,12 +2134,12 @@ impl Toolset for StudioToolset {
                         self.engine
                             .emit(crate::engine::StudioEvent::ChangeRequestUpdated {
                                 project_id: self.project_id.clone(),
-                                change_request_id: cr_id.to_string(),
+                                change_request_id: resolved_cr_id.to_string(),
                                 status: StudioChangeRequestStatus::InReview.as_str().to_string(),
                             });
                         Ok(json!({
                             "recorded": true,
-                            "changeRequestId": cr_id,
+                            "changeRequestId": resolved_cr_id,
                             "verdict": verdict.as_str(),
                             "summary": summary,
                         }))
@@ -2152,6 +2299,149 @@ impl Toolset for StudioToolset {
                             serde_json::to_value(validate_course_doc(&doc)).unwrap_or(json!({}))
                         })
                         .map_err(|e| e.to_string())
+                }
+                "studio_inspect_ifc" => {
+                    let rel = parsed
+                        .get("rel_path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_ifc(&raw)
+                        .map(|r| serde_json::to_value(r).unwrap_or(json!({})))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_inspect_dxf" => {
+                    let rel = parsed
+                        .get("rel_path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing rel_path".to_string())?;
+                    let include_svg = parsed
+                        .get("include_svg")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let raw = self.read_project_utf8_file(rel)?;
+                    let inspection = inspect_dxf(&raw).map_err(|e| e.to_string())?;
+                    let svg = if include_svg {
+                        render_dxf_svg(&raw).ok()
+                    } else {
+                        None
+                    };
+                    Ok(json!({
+                        "rel_path": rel,
+                        "inspection": inspection,
+                        "svg": svg,
+                    }))
+                }
+                "studio_inspect_geojson" => {
+                    let rel = parsed
+                        .get("rel_path")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| "missing rel_path".to_string())?;
+                    let include_svg = parsed
+                        .get("include_svg")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let raw = self.read_project_utf8_file(rel)?;
+                    let inspection = inspect_geojson(&raw).map_err(|e| e.to_string())?;
+                    let svg = if include_svg {
+                        render_geojson_svg(&raw).ok()
+                    } else {
+                        None
+                    };
+                    Ok(json!({
+                        "rel_path": rel,
+                        "inspection": inspection,
+                        "svg": svg,
+                    }))
+                }
+                "studio_evaluate_boq" => {
+                    let raw = match parsed.get("raw_boq").and_then(Value::as_str) {
+                        Some(s) => s.to_string(),
+                        None => {
+                            let rel = parsed
+                                .get("rel_path")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "missing rel_path or raw_boq".to_string())?;
+                            self.read_project_utf8_file(rel)?
+                        }
+                    };
+                    evaluate_boq(&raw)
+                        .map(|r| serde_json::to_value(r).unwrap_or(json!({})))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_evaluate_calc_sheet" => {
+                    let raw = match parsed.get("raw_calc").and_then(Value::as_str) {
+                        Some(s) => s.to_string(),
+                        None => {
+                            let rel = parsed
+                                .get("rel_path")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "missing rel_path or raw_calc".to_string())?;
+                            self.read_project_utf8_file(rel)?
+                        }
+                    };
+                    evaluate_calc_sheet(&raw)
+                        .map(|r| serde_json::to_value(r).unwrap_or(json!({})))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_inspect_schematic" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_kicad_sch(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
+                }
+                "studio_inspect_pcb" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let include_svg = parsed.get("include_svg").and_then(Value::as_bool).unwrap_or(false);
+                    let raw = self.read_project_utf8_file(rel)?;
+                    let inspection = inspect_kicad_pcb(&raw).map_err(|e| e.to_string())?;
+                    let svg = if include_svg { render_kicad_pcb_svg(&raw).ok() } else { None };
+                    Ok(json!({ "rel_path": rel, "inspection": inspection, "svg": svg }))
+                }
+                "studio_inspect_gerber" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let include_svg = parsed.get("include_svg").and_then(Value::as_bool).unwrap_or(false);
+                    let raw = self.read_project_utf8_file(rel)?;
+                    let inspection = inspect_gerber(&raw).map_err(|e| e.to_string())?;
+                    let svg = if include_svg { render_gerber_svg(&raw).ok() } else { None };
+                    Ok(json!({ "rel_path": rel, "inspection": inspection, "svg": svg }))
+                }
+                "studio_inspect_spice" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_spice(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
+                }
+                "studio_evaluate_bom" => {
+                    let raw = match parsed.get("raw_bom").and_then(Value::as_str) {
+                        Some(s) => s.to_string(),
+                        None => {
+                            let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path or raw_bom".to_string())?;
+                            self.read_project_utf8_file(rel)?
+                        }
+                    };
+                    evaluate_bom(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
+                }
+                "studio_inspect_rtl" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_rtl(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
+                }
+                "studio_inspect_sdc" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_sdc(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
+                }
+                "studio_inspect_vcd" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let include_svg = parsed.get("include_svg").and_then(Value::as_bool).unwrap_or(false);
+                    let raw = self.read_project_utf8_file(rel)?;
+                    let inspection = inspect_vcd(&raw).map_err(|e| e.to_string())?;
+                    let svg = if include_svg { render_vcd_svg(&raw).ok() } else { None };
+                    Ok(json!({ "rel_path": rel, "inspection": inspection, "svg": svg }))
+                }
+                "studio_inspect_ic_layout" => {
+                    let rel = parsed.get("rel_path").and_then(Value::as_str).ok_or_else(|| "missing rel_path".to_string())?;
+                    let raw = self.read_project_utf8_file(rel)?;
+                    inspect_ic_layout(&raw).map(|r| serde_json::to_value(r).unwrap_or(json!({}))).map_err(|e| e.to_string())
                 }
                 "studio_checkpoint_create" => {
                     let label = parsed
@@ -3016,6 +3306,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aec_tools_are_module_gated_and_available_in_read_only_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Bridge Study".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "civil".to_string(),
+                studio_kind: Some(StudioKind::Civil),
+                modules: Some(vec![StudioModule::Civil]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        std::fs::create_dir_all(dir.path().join("drawings")).unwrap();
+        std::fs::write(
+            dir.path().join("drawings/site.dxf"),
+            "0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n6\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nC-ROAD\n10\n0\n20\n0\n11\n50\n21\n0\n0\nENDSEC\n0\nEOF\n",
+        )
+        .unwrap();
+
+        let ro = StudioToolset::new(engine, &proj.id).with_read_only(true);
+        for name in [
+            "studio_inspect_ifc",
+            "studio_inspect_dxf",
+            "studio_inspect_geojson",
+            "studio_evaluate_boq",
+            "studio_evaluate_calc_sheet",
+        ] {
+            assert!(ro.contain(name), "missing {name} in read-only AEC toolset");
+        }
+        assert!(!ro.contain("studio_capture_turntable"));
+        for def in ro.definition() {
+            assert!(
+                def.description.len() <= 160,
+                "description too long for {}",
+                def.name
+            );
+        }
+
+        let res = ro
+            .invoke(
+                "studio_inspect_dxf",
+                r#"{"rel_path":"drawings/site.dxf","include_svg":true}"#,
+            )
+            .await
+            .unwrap();
+        let payload: Value = match res {
+            ToolOutput::Text(s) => serde_json::from_str(&s).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(payload["inspection"]["units"], "m");
+        assert!(payload["svg"].as_str().unwrap().contains("<svg"));
+    }
+
+    #[tokio::test]
     async fn product_manager_board_tools_manage_milestones_and_change_requests() {
         let dir = tempfile::tempdir().unwrap();
         let engine = test_engine();
@@ -3443,6 +3789,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn submit_cr_review_resolves_issue_key_and_normalizes_feedback() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Submit Review".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Dev]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "Add login", "Need auth", vec![], None)
+            .unwrap();
+        let review_st = engine
+            .create_cr_subtask(
+                &proj.id,
+                crate::board_store::NewStudioCrSubtask {
+                    id: "sst_review_key".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "AI Review".to_string(),
+                    prompt_text: "Check login".to_string(),
+                    depends_on: Vec::new(),
+                    status: crate::board_store::StudioSubtaskStatus::Running,
+                    kind: crate::board_store::StudioSubtaskKind::Review,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        let ro = StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true);
+        let out = ro
+            .invoke(
+                "studio_submit_cr_review",
+                &json!({
+                    "change_request_id": cr.issue_key.to_ascii_lowercase(),
+                    "verdict": "needs_changes",
+                    "summary": "Missing CSRF check",
+                    "feedback": [
+                        { "file": "src/auth.rs", "line": 12, "message": "Verify origin header" },
+                        "Add regression test"
+                    ]
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        match out {
+            ToolOutput::Text(s) => {
+                assert!(s.contains(&cr.id), "got {s}");
+                assert!(s.contains("changes_requested"), "got {s}");
+            }
+            other => panic!("expected Text output, got {other:?}"),
+        }
+        let updated_st = engine
+            .get_cr_subtask(&proj.id, &review_st.id)
+            .unwrap()
+            .unwrap();
+        let outcome = updated_st.review_outcome.expect("review_outcome saved");
+        assert_eq!(outcome.verdict, StudioReviewVerdict::ChangesRequested);
+        assert_eq!(
+            outcome.feedback,
+            vec![
+                "src/auth.rs:12: Verify origin header".to_string(),
+                "Add regression test".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn capture_turntable_writes_six_snapshots_for_game_module() {
         let dir = tempfile::tempdir().unwrap();
         let engine = test_engine();
@@ -3589,7 +4015,7 @@ mod tests {
             .unwrap();
         std::fs::write(
             dir.path().join("studio.jsonc"),
-            r#"{"project_name":"MigrateTool","studio_kind":"game","modules":["game"],"target_runtime":"threejs_webgpu"}"#,
+            r#"{"project_name":"MigrateTool","studio_kind":"game","modules":["game"],"target_runtime":"ts_threejs"}"#,
         )
         .unwrap();
 

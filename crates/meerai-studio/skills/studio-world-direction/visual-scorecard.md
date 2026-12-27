@@ -28,6 +28,6 @@ Quantitative art-direction critique rubric and rendering-budget guide for upgrad
 
 Extend standard PBR materials instead of replacing full lighting shaders from scratch:
 
-- **Three.js WebGPU (`threejs_webgpu`):** Extend `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` with modular TSL nodes (`colorNode`, `roughnessNode`, `normalNode`, `positionNode`).
+- **Three.js WebGPU (`ts_threejs`):** Extend `MeshStandardNodeMaterial` / `MeshPhysicalNodeMaterial` with modular TSL nodes (`colorNode`, `roughnessNode`, `normalNode`, `positionNode`).
 - **WebGL2 fallback:** Inject compact, version-guarded `onBeforeCompile` snippets for wind sway, triplanar blending, wetness darkening, or height grime while preserving Three.js shadows, IBL, and fog.
 - Assign a unique `customProgramCacheKey` when using `onBeforeCompile` variants so unrelated materials never collide in the shader cache.

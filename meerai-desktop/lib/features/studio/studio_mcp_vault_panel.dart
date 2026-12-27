@@ -193,6 +193,8 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
       ('custom', 'Custom'),
       ('design_2d', '2D & Design'),
       ('spatial_3d', '3D & Spatial'),
+      ('aec_cad', 'Architecture & Civil'),
+      ('eda_hardware', 'EDA, PCB & IC'),
       ('video_stt', 'Video & STT'),
       ('audio_voice', 'Audio & Voice'),
       ('dev_web', 'Dev & Web'),

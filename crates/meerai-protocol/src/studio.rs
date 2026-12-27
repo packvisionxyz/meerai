@@ -2,6 +2,39 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StudioStarterOptionDto {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioStarterPromptDto {
+    pub icon: String,
+    pub title: String,
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioWorkbenchPanelDto {
+    pub id: String,
+    pub label: String,
+    pub section: String,
+    pub module_id: String,
+    pub viewport_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspect_endpoint: Option<String>,
+    #[serde(default)]
+    pub asset_kinds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disclaimer: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudioTemplateDto {
     pub id: String,
     pub name: String,
@@ -13,6 +46,32 @@ pub struct StudioTemplateDto {
     pub target_runtime: Option<String>,
     pub category: String,
     pub asset_roots: Vec<String>,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub icon_key: String,
+    #[serde(default)]
+    pub starter_options: Vec<StudioStarterOptionDto>,
+    #[serde(default)]
+    pub starter_prompts: Vec<StudioStarterPromptDto>,
+    #[serde(default)]
+    pub workbench_panels: Vec<StudioWorkbenchPanelDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedStudioPackDto {
+    pub id: String,
+    pub path: String,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioPacksResponse {
+    pub packs: Vec<StudioTemplateDto>,
+    #[serde(default)]
+    pub rejected: Vec<RejectedStudioPackDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1605,6 +1664,8 @@ pub struct StudioChatStateResponse {
     pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_preset: Option<String>,
     #[serde(default = "default_auto_approval_mode")]
     pub approval_mode: String,
     pub status: String,
