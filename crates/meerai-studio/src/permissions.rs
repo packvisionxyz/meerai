@@ -1,3 +1,5 @@
+use std::path::{Path, PathBuf};
+
 use meerai_core::network::{
     NetworkAccessMode, NetworkPolicy, normalize_network_allowlist_entry,
     suggest_network_url_pattern, validate_network_allowlist,
@@ -11,6 +13,31 @@ use crate::binaries::find_binary_spec;
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
+
+const WORKSPACE_HOOKS_REL_PATH: &str = ".meerai/hooks.json";
+
+fn should_skip_trust_notification(
+    existing: &[StudioPermissionRequest],
+    kind: StudioPermissionKind,
+    target: &str,
+    hash_tag: &str,
+) -> bool {
+    if existing.iter().any(|req| {
+        req.kind == kind && req.target == target && req.status == StudioPermissionStatus::Pending
+    }) {
+        return true;
+    }
+    existing
+        .iter()
+        .find(|req| {
+            req.kind == kind
+                && req.target == target
+                && req.status != StudioPermissionStatus::Pending
+        })
+        .is_some_and(|req| {
+            req.status == StudioPermissionStatus::Denied && req.reason.contains(hash_tag)
+        })
+}
 
 fn new_permission_request_id() -> Result<String, StudioError> {
     let mut bytes = [0u8; 8];
@@ -110,6 +137,19 @@ impl StudioEngine {
                 }
                 server
             }
+            StudioPermissionKind::Hooks => {
+                let trimmed = target.trim().replace('\\', "/");
+                if trimmed.is_empty()
+                    || trimmed == WORKSPACE_HOOKS_REL_PATH
+                    || trimmed == "hooks.json"
+                {
+                    WORKSPACE_HOOKS_REL_PATH.to_string()
+                } else {
+                    return Err(StudioError::InvalidInput(format!(
+                        "unsupported hooks target '{target}'; expected '{WORKSPACE_HOOKS_REL_PATH}'"
+                    )));
+                }
+            }
         };
         let req = self
             .store()
@@ -190,65 +230,53 @@ impl StudioEngine {
                 }
                 StudioPermissionKind::Mcp => {
                     let project = self.get_project(project_id)?;
-                    let cfg_path = std::path::Path::new(&project.root_path)
-                        .join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE);
-                    if let Ok(raw) = std::fs::read_to_string(&cfg_path)
+                    let root = Path::new(&project.root_path);
+                    let cfg_path = root.join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE);
+                    let cfg_exists = cfg_path.is_file();
+                    if cfg_exists
+                        && let Ok(raw) = std::fs::read_to_string(&cfg_path)
                         && let Ok(mut doc) = serde_json::from_str::<serde_json::Value>(&raw)
                         && let Some(entry) = doc
                             .get_mut("mcpServers")
                             .and_then(|s| s.get_mut(&req.target))
                             .and_then(serde_json::Value::as_object_mut)
+                        && entry.get("enabled").and_then(serde_json::Value::as_bool) == Some(false)
                     {
                         entry.insert("enabled".to_string(), serde_json::Value::Bool(true));
                         if let Ok(rendered) = serde_json::to_string_pretty(&doc) {
                             let _ = write_file_atomic(&cfg_path, rendered.as_bytes());
                         }
                     }
-                    let _ = self.trust_project_mcp(project_id).await;
-                    if let Ok(spec) = self.resolve_worker_role(project_id, &req.role_id) {
-                        let saved = self
-                            .store()
-                            .studio()
-                            .get_worker_config(project_id, &spec.role_id)?;
-                        let mut mcp_servers = saved
-                            .as_ref()
-                            .map(|c| c.mcp_servers.clone())
-                            .unwrap_or_else(|| spec.default_mcps.clone());
-                        if !mcp_servers.iter().any(|s| s == "*" || s == &req.target) {
-                            mcp_servers.push(req.target.clone());
-                            let tool_profile = saved
-                                .as_ref()
-                                .map(|c| c.tool_profile)
-                                .or_else(|| {
-                                    StudioToolProfile::parse(&spec.default_tool_profile).ok()
-                                })
-                                .unwrap_or(StudioToolProfile::Creative);
-                            let approval_mode = saved
-                                .as_ref()
-                                .map(|c| c.approval_mode)
-                                .or_else(|| {
-                                    StudioApprovalMode::parse(&spec.default_approval_mode).ok()
-                                })
-                                .unwrap_or(StudioApprovalMode::Auto);
-                            let _ = self.store().studio().upsert_worker_config(
-                                UpsertStudioWorkerConfig {
-                                    project_id: project_id.to_string(),
-                                    role_id: spec.role_id,
-                                    provider: saved.as_ref().and_then(|c| c.provider.clone()),
-                                    model: saved.as_ref().and_then(|c| c.model.clone()),
-                                    effort: saved.as_ref().and_then(|c| c.effort.clone()),
-                                    acp_preset: saved.as_ref().and_then(|c| c.acp_preset.clone()),
-                                    mcp_servers,
-                                    tool_profile,
-                                    approval_mode,
-                                    max_cost_usd: saved
-                                        .as_ref()
-                                        .and_then(|c| c.max_cost_usd)
-                                        .or(Some(spec.default_max_cost_usd)),
-                                },
-                            )?;
-                        }
+                    if cfg_exists {
+                        let _ = self.trust_project_mcp(project_id).await?;
+                    } else {
+                        let _ = self.trust_project_mcp(project_id).await;
                     }
+                    self.opener().invalidate_mcp(root).await;
+                    let policy = self
+                        .get_project_automation_policy(project_id)
+                        .unwrap_or_default();
+                    let mut role_ids: Vec<String> = Vec::new();
+                    if req.role_id == "workspace" {
+                        for worker in self.list_workers(project_id).unwrap_or_default() {
+                            if !role_ids.contains(&worker.role_id) {
+                                role_ids.push(worker.role_id);
+                            }
+                        }
+                    } else {
+                        role_ids.push(req.role_id.clone());
+                    }
+                    if !policy.reviewer_role.trim().is_empty()
+                        && !role_ids.contains(&policy.reviewer_role)
+                    {
+                        role_ids.push(policy.reviewer_role);
+                    }
+                    for role_id in role_ids {
+                        let _ = self.allowlist_mcp_for_role(project_id, &role_id, &req.target)?;
+                    }
+                }
+                StudioPermissionKind::Hooks => {
+                    let _ = self.trust_project_hooks(project_id).await?;
                 }
             }
         }
@@ -272,5 +300,191 @@ impl StudioEngine {
             project_id: decided.project_id.clone(),
         });
         Ok(decided)
+    }
+
+    pub async fn trust_project_hooks(&self, project_id: &str) -> Result<String, StudioError> {
+        let project = self.get_project(project_id)?;
+        let outcome = self
+            .opener()
+            .hooks_trust_project(Path::new(&project.root_path))
+            .await?;
+        self.emit(StudioEvent::ProjectUpdated {
+            project_id: project.id,
+        });
+        Ok(outcome)
+    }
+
+    fn allowlist_mcp_for_role(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        server: &str,
+    ) -> Result<bool, StudioError> {
+        let Ok(spec) = self.resolve_worker_role(project_id, role_id) else {
+            return Ok(false);
+        };
+        let saved = self
+            .store()
+            .studio()
+            .get_worker_config(project_id, &spec.role_id)?;
+        let mut mcp_servers = saved
+            .as_ref()
+            .map(|c| c.mcp_servers.clone())
+            .unwrap_or_else(|| spec.default_mcps.clone());
+        if mcp_servers.iter().any(|s| s == "*" || s == server) {
+            return Ok(false);
+        }
+        mcp_servers.push(server.to_string());
+        let tool_profile = saved
+            .as_ref()
+            .map(|c| c.tool_profile)
+            .or_else(|| StudioToolProfile::parse(&spec.default_tool_profile).ok())
+            .unwrap_or(StudioToolProfile::Creative);
+        let approval_mode = saved
+            .as_ref()
+            .map(|c| c.approval_mode)
+            .or_else(|| StudioApprovalMode::parse(&spec.default_approval_mode).ok())
+            .unwrap_or(StudioApprovalMode::Auto);
+        let _ = self
+            .store()
+            .studio()
+            .upsert_worker_config(UpsertStudioWorkerConfig {
+                project_id: project_id.to_string(),
+                role_id: spec.role_id.clone(),
+                provider: saved.as_ref().and_then(|c| c.provider.clone()),
+                model: saved.as_ref().and_then(|c| c.model.clone()),
+                effort: saved.as_ref().and_then(|c| c.effort.clone()),
+                acp_preset: saved.as_ref().and_then(|c| c.acp_preset.clone()),
+                mcp_servers,
+                tool_profile,
+                approval_mode,
+                max_cost_usd: saved
+                    .as_ref()
+                    .and_then(|c| c.max_cost_usd)
+                    .or(Some(spec.default_max_cost_usd)),
+            })?;
+        self.emit(StudioEvent::WorkerConfigUpdated {
+            project_id: project_id.to_string(),
+            role_id: spec.role_id,
+        });
+        Ok(true)
+    }
+
+    pub async fn sync_untrusted_workspace_permissions(
+        &self,
+        project_id: &str,
+        actor_role: Option<&str>,
+        context: Option<&str>,
+    ) -> Result<Vec<StudioPermissionRequest>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = PathBuf::from(&project.root_path);
+        let mut existing = self
+            .store()
+            .studio()
+            .list_permission_requests(project_id, None)?;
+        let role_id = actor_role
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("workspace");
+        let ctx_suffix = context
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|ctx| format!(" ({ctx})"))
+            .unwrap_or_default();
+        let mut created = Vec::new();
+
+        let (cfg, hash_opt, _warnings, sources) = meerai_mcp::load_workspace_only_config(&root);
+        if !sources.is_empty()
+            && let Some(hash) = hash_opt
+            && !self.opener().mcp_is_trusted(&root).await.unwrap_or(false)
+        {
+            let short = hash.trim_start_matches("sha256:");
+            let short = &short[..short.len().min(12)];
+            let hash_tag = format!("[sha256:{short}]");
+            for server in cfg.servers {
+                if !server.enabled {
+                    continue;
+                }
+                if should_skip_trust_notification(
+                    &existing,
+                    StudioPermissionKind::Mcp,
+                    &server.name,
+                    &hash_tag,
+                ) {
+                    continue;
+                }
+                let reason = format!(
+                    "Untrusted project MCP server '{}' in .meerai/mcp.json{}. Approve to trust and enable it. {}",
+                    server.name, ctx_suffix, hash_tag
+                );
+                let req = self.request_permission(
+                    project_id,
+                    None,
+                    role_id,
+                    StudioPermissionKind::Mcp,
+                    &server.name,
+                    &reason,
+                )?;
+                existing.push(req.clone());
+                created.push(req);
+            }
+        }
+
+        let hooks_path = root.join(".meerai").join("hooks.json");
+        if hooks_path.is_file()
+            && std::fs::read_to_string(&hooks_path)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+            && let Some(hash) = meerai_common::hooks::project_hooks_sha256(&root)
+            && !self.opener().hooks_is_trusted(&root).await.unwrap_or(false)
+        {
+            let short = &hash[..hash.len().min(12)];
+            let hash_tag = format!("[sha256:{short}]");
+            if !should_skip_trust_notification(
+                &existing,
+                StudioPermissionKind::Hooks,
+                WORKSPACE_HOOKS_REL_PATH,
+                &hash_tag,
+            ) {
+                let reason = format!(
+                    "Untrusted project hooks file .meerai/hooks.json{}. Approve to trust project hooks. {}",
+                    ctx_suffix, hash_tag
+                );
+                let req = self.request_permission(
+                    project_id,
+                    None,
+                    role_id,
+                    StudioPermissionKind::Hooks,
+                    WORKSPACE_HOOKS_REL_PATH,
+                    &reason,
+                )?;
+                existing.push(req.clone());
+                created.push(req);
+            }
+        }
+
+        Ok(created)
+    }
+
+    pub fn spawn_sync_untrusted_workspace_permissions(
+        &self,
+        project_id: &str,
+        actor_role: Option<String>,
+        context: Option<String>,
+    ) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let engine = self.clone();
+        let pid = project_id.to_string();
+        handle.spawn(async move {
+            let _ = engine
+                .sync_untrusted_workspace_permissions(
+                    &pid,
+                    actor_role.as_deref(),
+                    context.as_deref(),
+                )
+                .await;
+        });
     }
 }

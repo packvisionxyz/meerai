@@ -109,11 +109,11 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_request_permission",
-                "Request a network host/URL (hostname, wildcard, or full URL), binary (curated install or host-installed), or MCP server; auto-escalates an active Change Request when blocking.",
+                "Request a network host/URL, binary, MCP server, or project hooks trust; auto-escalates an active Change Request when blocking.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "kind": {"type": "string", "enum": ["network", "binary", "mcp"]},
+                        "kind": {"type": "string", "enum": ["network", "binary", "mcp", "hooks"]},
                         "target": {"type": "string"},
                         "reason": {"type": "string"},
                         "change_request_id": {"type": "string"},
@@ -241,7 +241,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_update_change_request",
-                "Update a change request title, brief, milestone, status, priority, assignee, criteria, depends_on blockers, or owned_paths.",
+                "Update a change request title, brief, milestone, status, priority, assignee, criteria, depends_on blockers, owned_paths, or append missing requirement_blockers (agents cannot resolve operator blockers).",
                 json!({
                     "type": "object",
                     "properties": {
@@ -254,7 +254,31 @@ impl StudioToolset {
                         "assignee": {"type": "string"},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
                         "depends_on": {"type": "array", "items": {"type": "string"}},
-                        "owned_paths": {"type": "array", "items": {"type": "string"}}
+                        "owned_paths": {"type": "array", "items": {"type": "string"}},
+                        "requirement_blockers": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string", "enum": ["information", "mcp", "tool", "asset", "connection", "media_provider", "decision", "other"]},
+                                    "title": {"type": "string"},
+                                    "detail": {"type": "string"},
+                                    "suggested_action": {"type": "string"}
+                                },
+                                "required": ["title"]
+                            }
+                        }
+                    },
+                    "required": ["change_request_id"]
+                }),
+            ),
+            tool_def(
+                "studio_assess_change_request",
+                "Run Product Manager feasibility assessment, requirement check, and blocker review on a change request against CONSTITUTION.md, AGENTS.md, and live project capabilities.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"}
                     },
                     "required": ["change_request_id"]
                 }),
@@ -306,6 +330,19 @@ impl StudioToolset {
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
                         "depends_on": {"type": "array", "items": {"type": "string"}},
                         "owned_paths": {"type": "array", "items": {"type": "string"}},
+                        "requirement_blockers": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type": "string", "enum": ["information", "mcp", "tool", "asset", "connection", "media_provider", "decision", "other"]},
+                                    "title": {"type": "string"},
+                                    "detail": {"type": "string"},
+                                    "suggested_action": {"type": "string"}
+                                },
+                                "required": ["title"]
+                            }
+                        },
                         "subtasks": {
                             "type": "array",
                             "items": {
@@ -978,6 +1015,7 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_create_milestone"
         | "studio_update_milestone"
         | "studio_update_change_request"
+        | "studio_assess_change_request"
         | "studio_plan_change_request"
         | "studio_update_subtask"
         | "studio_message_worker"
@@ -1224,6 +1262,17 @@ impl Toolset for StudioToolset {
                                         req.target, self.role_id
                                     ),
                                 ),
+                                meerai_store::StudioPermissionKind::Hooks => (
+                                    EscalationCategory::MissingTool,
+                                    format!(
+                                        "Untrusted project hooks '{}': {reason_text}",
+                                        req.target
+                                    ),
+                                    format!(
+                                        "Approve '{}' in Needs Review -> Access to trust project hooks, then resume this Change Request.",
+                                        req.target
+                                    ),
+                                ),
                             };
                             let payload = EscalationPayload {
                                 change_request_id: raw_cr_id,
@@ -1427,6 +1476,32 @@ impl Toolset for StudioToolset {
                                     .map(String::from)
                                     .collect()
                             });
+                        let incoming_blockers = parsed
+                            .get("requirement_blockers")
+                            .and_then(Value::as_array)
+                            .map(|arr| parse_new_requirement_blockers(arr, &self.role_id));
+                        let requirement_blockers = match incoming_blockers {
+                            Some(new_items) if !new_items.is_empty() => {
+                                let (existing_cr, _) = self
+                                    .engine
+                                    .get_change_request_detail(&self.project_id, cr_id)
+                                    .map_err(|e| e.to_string())?;
+                                let mut merged = existing_cr.requirement_blockers;
+                                for cand in new_items {
+                                    let norm = cand.title.to_ascii_lowercase();
+                                    let dup = merged.iter().any(|b| {
+                                        b.status == crate::board_store::StudioRequirementBlockerStatus::Open
+                                            && b.kind == cand.kind
+                                            && b.title.to_ascii_lowercase() == norm
+                                    });
+                                    if !dup {
+                                        merged.push(cand);
+                                    }
+                                }
+                                Some(merged)
+                            }
+                            _ => None,
+                        };
                         let patch = StudioChangeRequestPatch {
                             milestone_id: parsed
                                 .get("milestone_id")
@@ -1437,6 +1512,7 @@ impl Toolset for StudioToolset {
                             acceptance_criteria,
                             depends_on,
                             owned_paths,
+                            requirement_blockers,
                             status,
                             priority,
                             assignee,
@@ -1446,6 +1522,32 @@ impl Toolset for StudioToolset {
                         self.engine
                             .update_change_request(&self.project_id, cr_id, patch)
                             .map(|cr| json!({ "changeRequest": cr }))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_assess_change_request" => {
+                    let cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if cr_id.is_empty() {
+                        Err("change_request_id is required".to_string())
+                    } else {
+                        self.engine
+                            .review_ticket_blockers(&self.project_id, cr_id)
+                            .await
+                            .map(|res| {
+                                json!({
+                                    "changeRequest": res.change_request,
+                                    "feasible": res.feasible,
+                                    "linkedBlockers": res.linked_blockers,
+                                    "suggestedPaths": res.suggested_paths,
+                                    "addedRequirementBlockers": res.added_requirement_blockers,
+                                    "reviewedBy": res.reviewed_by,
+                                    "reason": res.reason,
+                                })
+                            })
                             .map_err(|e| e.to_string())
                     }
                 }
@@ -1604,6 +1706,16 @@ impl Toolset for StudioToolset {
                                     .collect()
                             })
                             .unwrap_or_default();
+                        let requirement_blockers = parsed
+                            .get("requirement_blockers")
+                            .and_then(Value::as_array)
+                            .map(|arr| parse_new_requirement_blockers(arr, &self.role_id))
+                            .unwrap_or_default();
+                        let initial_status = if !requirement_blockers.is_empty() {
+                            StudioChangeRequestStatus::Blocked
+                        } else {
+                            StudioChangeRequestStatus::Planned
+                        };
                         let cr = self
                             .engine
                             .store_create_change_request(NewStudioChangeRequest {
@@ -1615,7 +1727,8 @@ impl Toolset for StudioToolset {
                                 acceptance_criteria,
                                 depends_on,
                                 owned_paths,
-                                status: StudioChangeRequestStatus::Planned,
+                                requirement_blockers,
+                                status: initial_status,
                                 priority,
                                 assignee: assignee.clone(),
                                 column_id: None,
@@ -4194,6 +4307,52 @@ fn default_ext_for_modality(modality: &str) -> &'static str {
         "video" => "mp4",
         _ => "bin",
     }
+}
+
+fn parse_new_requirement_blockers(
+    arr: &[Value],
+    actor: &str,
+) -> Vec<crate::board_store::StudioRequirementBlocker> {
+    let now = meerai_core::env::now_millis() as i64;
+    arr.iter()
+        .filter_map(|item| {
+            let obj = item.as_object()?;
+            let title = obj.get("title")?.as_str()?.trim().to_string();
+            if title.is_empty() {
+                return None;
+            }
+            let kind = obj
+                .get("kind")
+                .and_then(Value::as_str)
+                .and_then(|s| crate::board_store::StudioRequirementBlockerKind::parse(s).ok())
+                .unwrap_or(crate::board_store::StudioRequirementBlockerKind::Other);
+            let detail = obj
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let suggested_action = obj
+                .get("suggested_action")
+                .or_else(|| obj.get("suggestedAction"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            Some(crate::board_store::StudioRequirementBlocker {
+                id: new_tool_id("req"),
+                kind,
+                status: crate::board_store::StudioRequirementBlockerStatus::Open,
+                title,
+                detail,
+                suggested_action,
+                resolution_note: None,
+                created_by: (!actor.trim().is_empty()).then(|| actor.trim().to_string()),
+                created_at_ms: now,
+                resolved_at_ms: None,
+            })
+        })
+        .collect()
 }
 
 fn new_tool_id(prefix: &str) -> String {

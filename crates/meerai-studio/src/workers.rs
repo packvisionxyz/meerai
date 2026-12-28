@@ -349,9 +349,15 @@ impl StudioEngine {
                           formatting, and headings. Favor Three.js WebGPU, procedural 3D/2D assets, \
                           and optional Blender/Aseprite workflows. Return ONLY the full updated \
                           markdown document with no code fences or commentary.";
+            let agents_md_excerpt = self
+                .read_workspace_agents_md(project_id)
+                .ok()
+                .flatten()
+                .map(|s| format!("\n\nRepository instructions (AGENTS.md):\n{s}"))
+                .unwrap_or_default();
             let user_prompt = format!(
-                "Current constitution (v{}):\n\n{}\n\nRequested update:\n{}",
-                project.constitution_version, current.content, prompt
+                "Current constitution (v{}):\n\n{}{}\n\nRequested update:\n{}",
+                project.constitution_version, current.content, agents_md_excerpt, prompt
             );
             self.opener()
                 .complete_prompt(&provider, &model, system, &user_prompt)
@@ -732,6 +738,60 @@ impl StudioEngine {
             .collect())
     }
 
+    pub fn read_workspace_agents_md(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<String>, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = fs::canonicalize(&project.root_path)
+            .unwrap_or_else(|_| PathBuf::from(&project.root_path));
+        let path = root.join(meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let canonical = fs::canonicalize(&path)?;
+        if !canonical.starts_with(&root) {
+            return Err(StudioError::InvalidInput(
+                "AGENTS.md escapes project root".to_string(),
+            ));
+        }
+        let raw = fs::read_to_string(&canonical)?;
+        if raw.trim().is_empty() {
+            return Ok(None);
+        }
+        let max_bytes = 32 * 1024;
+        let capped = if raw.len() > max_bytes {
+            let mut end = max_bytes;
+            while !raw.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!(
+                "{}\n\n[truncated: {} bytes omitted]",
+                &raw[..end],
+                raw.len() - end
+            )
+        } else {
+            raw
+        };
+        Ok(Some(meerai_agents::screen::screen_untrusted_text(
+            meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH,
+            &capped,
+        )))
+    }
+
+    pub fn resolve_acp_role_prompt(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<String, StudioError> {
+        let mut prompt = self.resolve_role_prompt(project_id, role_id)?;
+        if let Some(agents_md) = self.read_workspace_agents_md(project_id)? {
+            prompt.push_str("\n\n## Repository Instructions (AGENTS.md)\n\n");
+            prompt.push_str(agents_md.trim());
+        }
+        Ok(prompt)
+    }
+
     pub fn resolve_role_prompt(
         &self,
         project_id: &str,
@@ -755,6 +815,16 @@ impl StudioEngine {
         parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
         parts.push(self.format_project_environment_prompt(project_id)?);
         parts.push(self.format_worker_capabilities_prompt(project_id, role_id)?);
+
+        if Path::new(&project.root_path)
+            .join(meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH)
+            .is_file()
+        {
+            parts.push(
+                "Repository instructions in `AGENTS.md` (and any subtree `AGENTS.md`) apply alongside `CONSTITUTION.md`."
+                    .to_string(),
+            );
+        }
 
         let constitution = self.read_constitution(project_id)?;
         if !constitution.content.trim().is_empty() {
@@ -1328,6 +1398,12 @@ impl StudioEngine {
                 )
             })
             .unwrap_or_default();
+        let resolved_req_note = cr_detail
+            .as_ref()
+            .and_then(|(cr, _)| crate::change_requests::format_resolved_requirement_notes(cr))
+            .filter(|_| !prompt_text.contains("Resolved Requirements / Operator Inputs"))
+            .map(|s| format!("\n\n{s}"))
+            .unwrap_or_default();
         let git_rule = if is_review_subtask {
             ""
         } else {
@@ -1343,7 +1419,7 @@ impl StudioEngine {
             )
         };
         let enriched_prompt = format!(
-            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{git_rule}{tail_rule}"
+            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{resolved_req_note}{git_rule}{tail_rule}"
         );
         let job = self.dispatch_worker(
             project_id,
@@ -1858,7 +1934,7 @@ impl StudioEngine {
         let mut submitted_prompt = if is_acp {
             if !resumed {
                 let instructions = self
-                    .resolve_role_prompt(project_id, &job.worker_role)
+                    .resolve_acp_role_prompt(project_id, &job.worker_role)
                     .unwrap_or_default();
                 if instructions.trim().is_empty() {
                     job.prompt_text.clone()
@@ -2238,6 +2314,24 @@ impl StudioEngine {
             params.get("changeRequestId").and_then(|v| v.as_str()),
             params.get("subtaskId").and_then(|v| v.as_str()),
         ) {
+            let subtask_kind = self
+                .list_cr_subtasks(project_id, cr_id)
+                .ok()
+                .and_then(|sts| sts.into_iter().find(|s| s.id == subtask_id))
+                .map(|s| s.kind);
+            if subtask_kind != Some(crate::board_store::StudioSubtaskKind::Review) {
+                let ctx = self
+                    .get_change_request_detail(project_id, cr_id)
+                    .ok()
+                    .map(|(cr, _)| format!("CR {}", cr.issue_key));
+                let _ = self
+                    .sync_untrusted_workspace_permissions(
+                        project_id,
+                        Some(&job.worker_role),
+                        ctx.as_deref(),
+                    )
+                    .await;
+            }
             self.advance_cr_dag_after_subtask(
                 project_id,
                 cr_id,
@@ -5268,5 +5362,65 @@ mod tests {
             .filter_map(|p| p.as_str())
             .collect();
         assert_eq!(out_of_scope, vec!["other.ts"]);
+    }
+
+    #[test]
+    fn scaffold_generates_agents_md_and_acp_prompt_includes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("agents-demo");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "AgentsDemo".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: Some("ts_threejs".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+
+        let agents_path = proj_dir.join("AGENTS.md");
+        let generated = fs::read_to_string(&agents_path).unwrap();
+        assert!(generated.contains("AgentsDemo"));
+        assert!(generated.contains("CONSTITUTION.md"));
+        assert!(generated.contains("Agent mode"));
+
+        let custom = "# Custom AGENTS\nRULE_MARKER_XYZ\n";
+        fs::write(&agents_path, custom).unwrap();
+        let report = engine.migrate_project(&proj.id, true).unwrap();
+        assert!(
+            !report
+                .items
+                .iter()
+                .any(|i| i.kind == crate::migrate::StudioMigrationItemKind::AgentsDoc)
+        );
+        assert_eq!(fs::read_to_string(&agents_path).unwrap(), custom);
+
+        let native_prompt = engine
+            .resolve_role_prompt(&proj.id, "gameplay-coder")
+            .unwrap();
+        assert!(native_prompt.contains("AGENTS.md"));
+        assert!(!native_prompt.contains("RULE_MARKER_XYZ"));
+
+        let acp_prompt = engine
+            .resolve_acp_role_prompt(&proj.id, "gameplay-coder")
+            .unwrap();
+        assert!(acp_prompt.contains("RULE_MARKER_XYZ"));
     }
 }

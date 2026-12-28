@@ -255,6 +255,36 @@ impl StudioEngine {
             .map_err(|err| StudioError::Internal(err.to_string()))?;
         write_file_atomic(&config_path, format!("{rendered}\n").as_bytes())?;
         self.opener().invalidate_mcp(&root).await;
+        if let Some(pid) = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = self.trust_project_mcp(pid).await;
+            if let Ok(pending) = self
+                .store()
+                .studio()
+                .list_permission_requests(pid, Some(meerai_store::StudioPermissionStatus::Pending))
+            {
+                for req in pending {
+                    if req.kind == meerai_store::StudioPermissionKind::Mcp
+                        && req.target == server
+                        && let Ok(Some(decided)) = self.store().studio().decide_permission_request(
+                            &req.id,
+                            meerai_store::StudioPermissionStatus::Approved,
+                            Some("Trusted via Studio MCP settings"),
+                        )
+                    {
+                        self.emit(StudioEvent::PermissionUpdated {
+                            project_id: decided.project_id,
+                            request_id: decided.id,
+                            status: decided.status.as_str().to_string(),
+                        });
+                    }
+                }
+            }
+        }
         self.emit(StudioEvent::McpConfigUpdated {
             server: server.to_string(),
         });

@@ -6729,6 +6729,197 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     );
   }
 
+  Future<void> _showAddRequirementBlockerDialog() async {
+    final titleCtrl = TextEditingController();
+    final detailCtrl = TextEditingController();
+    final actionCtrl = TextEditingController();
+    var kind = 'information';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Requirement Blocker'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  initialValue: kind,
+                  decoration: const InputDecoration(labelText: 'Category'),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'information',
+                      child: Text('Information / Spec'),
+                    ),
+                    DropdownMenuItem(value: 'mcp', child: Text('MCP Server')),
+                    DropdownMenuItem(
+                      value: 'tool',
+                      child: Text('Tool / Binary'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'asset',
+                      child: Text('Asset / Media'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'connection',
+                      child: Text('Connection / Network'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'media_provider',
+                      child: Text('Media Provider'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'decision',
+                      child: Text('Decision'),
+                    ),
+                    DropdownMenuItem(value: 'other', child: Text('Other')),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setDialogState(() => kind = v);
+                  },
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(labelText: 'Title'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: detailCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(labelText: 'Detail'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: actionCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Suggested action (optional)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Block Ticket'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final title = titleCtrl.text.trim();
+    final detail = detailCtrl.text.trim();
+    final action = actionCtrl.text.trim();
+    titleCtrl.dispose();
+    detailCtrl.dispose();
+    actionCtrl.dispose();
+    if (confirmed != true || title.isEmpty || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final updated = await widget.client.addRequirementBlocker(
+        widget.projectId,
+        widget.initialCr.id,
+        kind: kind,
+        title: title,
+        detail: detail,
+        suggestedAction: action.isEmpty ? null : action,
+      );
+      if (!mounted) return;
+      setState(() {
+        final prev = _detail;
+        _detail = StudioChangeRequestDetailInfo(
+          changeRequest: updated,
+          subtasks: prev?.subtasks ?? updated.subtasks,
+          jobs: prev?.jobs ?? const [],
+          logs: prev?.logs ?? const [],
+          history: prev?.history ?? const [],
+        );
+      });
+      _syncDetailNotifier();
+      widget.onChanged();
+      await _loadDetail(silent: true);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _showResolveRequirementBlockerDialog(
+    StudioRequirementBlockerInfo blocker,
+  ) async {
+    final noteCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Resolve: ${blocker.title}'),
+        content: SizedBox(
+          width: 440,
+          child: TextField(
+            controller: noteCtrl,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Resolution note',
+              hintText: 'Describe the information, MCP, tool, asset, or connection provided…',
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Mark Resolved'),
+          ),
+        ],
+      ),
+    );
+    final note = noteCtrl.text.trim();
+    noteCtrl.dispose();
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final updated = await widget.client.resolveRequirementBlocker(
+        widget.projectId,
+        widget.initialCr.id,
+        blocker.id,
+        resolutionNote: note.isEmpty ? null : note,
+      );
+      if (!mounted) return;
+      setState(() {
+        final prev = _detail;
+        _detail = StudioChangeRequestDetailInfo(
+          changeRequest: updated,
+          subtasks: prev?.subtasks ?? updated.subtasks,
+          jobs: prev?.jobs ?? const [],
+          logs: prev?.logs ?? const [],
+          history: prev?.history ?? const [],
+        );
+      });
+      _syncDetailNotifier();
+      widget.onChanged();
+      await _loadDetail(silent: true);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<StudioBlockerReviewInfo> _runBlockerReview() async {
     setState(() {
       _suggestingBlockers = true;
@@ -8519,6 +8710,188 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                       ),
               ),
             ),
+          const SizedBox(height: 20),
+          _sectionHeader(
+            colors,
+            Icons.fact_check_outlined,
+            'Requirements & Feasibility${cr.openRequirementBlockers.isNotEmpty ? ' (${cr.openRequirementBlockers.length} blocking)' : ''}',
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: colors.surfaceElevated,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: cr.isRequirementBlocked
+                    ? colors.tintBorder(colors.destructive)
+                    : colors.hairline,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      cr.isRequirementBlocked
+                          ? 'Isolated until missing requirements are resolved.'
+                          : 'No open requirement blockers.',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: cr.isRequirementBlocked
+                            ? colors.destructive
+                            : colors.mutedForeground,
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          key: const Key('studio-cr-pm-assess-btn'),
+                          onPressed: _suggestingBlockers
+                              ? null
+                              : () => unawaited(_runBlockerReview()),
+                          icon: Icon(
+                            _suggestingBlockers
+                                ? Icons.hourglass_top
+                                : Icons.auto_awesome,
+                            size: 14,
+                          ),
+                          label: Text(
+                            _suggestingBlockers
+                                ? 'Checking…'
+                                : 'Run PM Feasibility Check',
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: const Key('studio-cr-add-req-blocker-btn'),
+                          onPressed: _busy
+                              ? null
+                              : () => unawaited(
+                                  _showAddRequirementBlockerDialog(),
+                                ),
+                          icon: const Icon(Icons.add, size: 14),
+                          label: const Text('Add Blocker'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                if (cr.requirementBlockers.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  for (final b in cr.requirementBlockers)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: colors.card,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: b.isOpen
+                              ? colors.tintBorder(colors.destructive)
+                              : colors.hairline,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: colors.secondary,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  b.kind,
+                                  style: AppTypography.monoStyle(
+                                    11,
+                                    color: colors.mutedForeground,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  b.title,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.foregroundStrong,
+                                  ),
+                                ),
+                              ),
+                              if (b.isOpen)
+                                FilledButton.tonal(
+                                  key: Key('studio-req-resolve-${b.id}'),
+                                  onPressed: _busy
+                                      ? null
+                                      : () => unawaited(
+                                          _showResolveRequirementBlockerDialog(
+                                            b,
+                                          ),
+                                        ),
+                                  child: const Text('Resolve'),
+                                )
+                              else
+                                Text(
+                                  'Resolved',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: colors.success,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          if (b.detail.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              b.detail,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: colors.foreground,
+                              ),
+                            ),
+                          ],
+                          if (b.suggestedAction != null &&
+                              b.suggestedAction!.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Suggested: ${b.suggestedAction}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                          ],
+                          if (b.resolutionNote != null &&
+                              b.resolutionNote!.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              'Resolution: ${b.resolutionNote}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: colors.success,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ),
           const SizedBox(height: 20),
           if (cr.acceptanceCriteria.isNotEmpty) ...[
             _sectionHeader(

@@ -37,9 +37,11 @@ pub use board_store::{
     NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind, StudioBoardColumn, StudioChangeRequest,
     StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
     StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestone,
-    StudioMilestonePatch, StudioMilestoneStatus, StudioReview, StudioReviewComment,
-    StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind,
-    StudioSubtaskStatus, StudioTicketCommit, StudioTicketHistoryEntry, StudioTicketOrigin,
+    StudioMilestonePatch, StudioMilestoneStatus, StudioRequirementBlocker,
+    StudioRequirementBlockerKind, StudioRequirementBlockerStatus, StudioReview,
+    StudioReviewComment, StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict,
+    StudioSubtaskKind, StudioSubtaskStatus, StudioTicketCommit, StudioTicketHistoryEntry,
+    StudioTicketOrigin,
 };
 pub use browser::{
     StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,
@@ -106,11 +108,12 @@ pub use meerai_studio_core::game::{SPINE_LICENSE_NOTICE, SpinePoseResult};
 pub use meerai_studio_core::hdl;
 pub use meerai_studio_core::kernel::{
     AEC_PACK_DISCLAIMER, CURRENT_STUDIO_SCHEMA_VERSION, EDA_PACK_DISCLAIMER, HDL_PACK_DISCLAIMER,
-    RejectedStudioPack, STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH,
-    STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
-    STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioMcpAuthMode,
-    StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
-    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioStarterOption,
+    RejectedStudioPack, STUDIO_AGENTS_MD_REL_PATH, STUDIO_BOARD_RUNTIME_REL_PATH,
+    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH,
+    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR,
+    StudioKindId, StudioManifest, StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind,
+    StudioMcpPreset, StudioMcpTransportKind, StudioModuleId, StudioPackRoleSpec,
+    StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioStarterOption,
     StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory, StudioWorkbenchPanelSpec,
     StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs, built_in_templates,
     built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix, find_built_in_pack,

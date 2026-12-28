@@ -539,16 +539,98 @@ fn is_git_repo(root: &Path) -> bool {
     meerai_host::is_git_repo(root)
 }
 
+fn ensure_no_open_requirement_blockers(cr: &StudioChangeRequest) -> Result<(), StudioError> {
+    let open = cr.open_requirement_blockers();
+    if !open.is_empty() {
+        let labels: Vec<&str> = open.iter().map(|b| b.title.as_str()).collect();
+        return Err(StudioError::Conflict(format!(
+            "ticket {} is blocked by unresolved requirement(s): {}",
+            if cr.issue_key.is_empty() {
+                cr.id.as_str()
+            } else {
+                cr.issue_key.as_str()
+            },
+            labels.join("; ")
+        )));
+    }
+    if cr.status == StudioChangeRequestStatus::Blocked {
+        return Err(StudioError::Conflict(format!(
+            "ticket {} is marked blocked; resolve its requirements before moving to To Do",
+            if cr.issue_key.is_empty() {
+                cr.id.as_str()
+            } else {
+                cr.issue_key.as_str()
+            }
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn format_resolved_requirement_notes(cr: &StudioChangeRequest) -> Option<String> {
+    let resolved: Vec<String> = cr
+        .requirement_blockers
+        .iter()
+        .filter(|b| b.status == crate::board_store::StudioRequirementBlockerStatus::Resolved)
+        .map(|b| {
+            let note = b
+                .resolution_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Resolved by operator");
+            format!("- [{}] {}: {}", b.kind.as_str(), b.title, note)
+        })
+        .collect();
+    if resolved.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Resolved Requirements / Operator Inputs:\n{}",
+            resolved.join("\n")
+        ))
+    }
+}
+
+fn truncate_for_prompt(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let mut end = max_bytes;
+    while !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{} [truncated]", &raw[..end])
+}
+
+#[derive(Clone, Debug)]
+pub struct StudioParsedRequirementBlocker {
+    pub kind: crate::board_store::StudioRequirementBlockerKind,
+    pub title: String,
+    pub detail: String,
+    pub suggested_action: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StudioParsedBlockerReview {
+    pub feasible: bool,
+    pub depends_on: Vec<String>,
+    pub owned_paths: Vec<String>,
+    pub requirement_blockers: Vec<StudioParsedRequirementBlocker>,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct StudioCrBlockerReviewResult {
     pub change_request: StudioChangeRequest,
+    pub feasible: bool,
     pub linked_blockers: Vec<String>,
     pub suggested_paths: Vec<String>,
+    pub added_requirement_blockers: Vec<crate::board_store::StudioRequirementBlocker>,
     pub reviewed_by: String,
     pub reason: String,
 }
 
-pub(crate) fn parse_blocker_review_json(raw: &str) -> Option<(Vec<String>, Vec<String>, String)> {
+pub(crate) fn parse_blocker_review_json(raw: &str) -> Option<StudioParsedBlockerReview> {
     let trimmed = raw.trim();
     let start = trimmed.find('{')?;
     let end = trimmed.rfind('}')?;
@@ -558,6 +640,10 @@ pub(crate) fn parse_blocker_review_json(raw: &str) -> Option<(Vec<String>, Vec<S
     let slice = &trimmed[start..=end];
     let val: serde_json::Value = serde_json::from_str(slice).ok()?;
     let obj = val.as_object()?;
+    let feasible = obj
+        .get("feasible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let depends_on = obj
         .get("depends_on")
         .and_then(|v| v.as_array())
@@ -582,16 +668,67 @@ pub(crate) fn parse_blocker_review_json(raw: &str) -> Option<(Vec<String>, Vec<S
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let requirement_blockers = obj
+        .get("requirement_blockers")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let bobj = item.as_object()?;
+                    let title = bobj.get("title")?.as_str()?.trim().to_string();
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let kind = bobj
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| {
+                            crate::board_store::StudioRequirementBlockerKind::parse(s).ok()
+                        })
+                        .unwrap_or(crate::board_store::StudioRequirementBlockerKind::Other);
+                    let detail = bobj
+                        .get("detail")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let suggested_action = bobj
+                        .get("suggested_action")
+                        .or_else(|| bobj.get("suggestedAction"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    Some(StudioParsedRequirementBlocker {
+                        kind,
+                        title,
+                        detail,
+                        suggested_action,
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     let reason = obj
         .get("reason")
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    Some((depends_on, owned_paths, reason))
+    Some(StudioParsedBlockerReview {
+        feasible,
+        depends_on,
+        owned_paths,
+        requirement_blockers,
+        reason,
+    })
 }
 
-fn build_blocker_review_prompt(cr: &StudioChangeRequest, others: &[StudioChangeRequest]) -> String {
+fn build_blocker_review_prompt(
+    cr: &StudioChangeRequest,
+    others: &[StudioChangeRequest],
+    readiness: &str,
+) -> String {
     let mut lines = vec![
         format!(
             "Target ticket: {} ({}) — {}",
@@ -603,7 +740,7 @@ fn build_blocker_review_prompt(cr: &StudioChangeRequest, others: &[StudioChangeR
             cr.id,
             cr.title
         ),
-        format!("Brief: {}", truncate_chars(&cr.brief, 600)),
+        format!("Brief: {}", truncate_chars(&cr.brief, 800)),
     ];
     if !cr.acceptance_criteria.is_empty() {
         lines.push(format!(
@@ -620,30 +757,270 @@ fn build_blocker_review_prompt(cr: &StudioChangeRequest, others: &[StudioChangeR
             cr.owned_paths.join(", ")
         ));
     }
-    lines.push("Existing board tickets:".to_string());
-    for other in others.iter().take(40) {
-        let key = if other.issue_key.is_empty() {
-            other.id.as_str()
-        } else {
-            other.issue_key.as_str()
-        };
+    if !cr.requirement_blockers.is_empty() {
+        let existing: Vec<String> = cr
+            .requirement_blockers
+            .iter()
+            .map(|b| format!("[{}:{}] {}", b.kind.as_str(), b.status.as_str(), b.title))
+            .collect();
         lines.push(format!(
-            "- {key} [status: {}, owned_paths: {}] {}: {}",
-            other.status.as_str(),
-            format_scope(&other.owned_paths),
-            other.title,
-            truncate_chars(&other.brief, 180)
+            "Existing requirement_blockers: {}",
+            existing.join("; ")
         ));
+    }
+    if !readiness.trim().is_empty() {
+        lines.push(format!("\nProject Readiness Snapshot:\n{readiness}"));
+    }
+    if others.is_empty() {
+        lines.push("\nExisting board tickets: none".to_string());
+    } else {
+        lines.push("\nExisting board tickets:".to_string());
+        for other in others.iter().take(40) {
+            let key = if other.issue_key.is_empty() {
+                other.id.as_str()
+            } else {
+                other.issue_key.as_str()
+            };
+            lines.push(format!(
+                "- {key} [status: {}, owned_paths: {}] {}: {}",
+                other.status.as_str(),
+                format_scope(&other.owned_paths),
+                other.title,
+                truncate_chars(&other.brief, 180)
+            ));
+        }
     }
     lines.join("\n")
 }
 
 impl StudioEngine {
     pub fn spawn_ticket_blocker_review(&self, project_id: String, cr_id: String) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
         let engine = self.clone();
         tokio::spawn(async move {
             let _ = engine.review_ticket_blockers(&project_id, &cr_id).await;
         });
+    }
+
+    pub async fn build_project_readiness_context(&self, project_id: &str) -> String {
+        let mut lines = Vec::new();
+        if let Ok(project) = self.get_project(project_id) {
+            let modules: Vec<&str> = project.modules.iter().map(|m| m.as_str()).collect();
+            lines.push(format!(
+                "- Project: {} (kind: {}, modules: {})",
+                project.name,
+                project.studio_kind.as_str(),
+                modules.join(", ")
+            ));
+            if let Ok(manifest_doc) = self.read_manifest(project_id) {
+                lines.push(format!(
+                    "- Target runtime: {}",
+                    manifest_doc
+                        .manifest
+                        .target_runtime
+                        .as_deref()
+                        .unwrap_or("none")
+                ));
+            }
+            if let Ok(net) = self.get_project_network_policy(project_id) {
+                lines.push(format!("- Network policy: {}", net.mode.as_str()));
+            }
+        }
+        if let Ok(bins) = self.list_project_binaries(project_id) {
+            let avail: Vec<String> = bins
+                .into_iter()
+                .map(|b| format!("{}={}", b.id, b.source.as_str()))
+                .collect();
+            lines.push(format!("- Curated binaries: {}", avail.join(", ")));
+        }
+        if let Ok(mcps) = self.list_mcp_catalog(Some(project_id), None).await {
+            let enabled: Vec<String> = mcps
+                .into_iter()
+                .filter(|m| m.enabled)
+                .map(|m| m.preset.id)
+                .collect();
+            lines.push(format!(
+                "- Enabled MCP servers: {}",
+                if enabled.is_empty() {
+                    "none".to_string()
+                } else {
+                    enabled.join(", ")
+                }
+            ));
+        }
+        if let Ok(providers) = self.list_media_providers() {
+            let mut mods: Vec<String> = providers
+                .into_iter()
+                .filter(|p| p.has_api_key)
+                .map(|p| p.modality)
+                .collect();
+            mods.sort();
+            mods.dedup();
+            lines.push(format!(
+                "- Configured media provider modalities: {}",
+                if mods.is_empty() {
+                    "none".to_string()
+                } else {
+                    mods.join(", ")
+                }
+            ));
+        }
+        if let Ok(assets) = self.list_assets(project_id, None) {
+            lines.push(format!("- Indexed assets count: {}", assets.len()));
+        }
+        if let Ok(constitution) = self.read_constitution(project_id)
+            && !constitution.content.trim().is_empty()
+        {
+            lines.push(format!(
+                "- CONSTITUTION.md (excerpt):\n{}",
+                truncate_for_prompt(constitution.content.trim(), 2500)
+            ));
+        }
+        if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
+            lines.push(format!(
+                "- AGENTS.md (excerpt):\n{}",
+                truncate_for_prompt(agents_md.trim(), 2000)
+            ));
+        }
+        lines.join("\n")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_requirement_blocker(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        kind: crate::board_store::StudioRequirementBlockerKind,
+        title: &str,
+        detail: &str,
+        suggested_action: Option<String>,
+        actor: &str,
+    ) -> Result<
+        (
+            StudioChangeRequest,
+            crate::board_store::StudioRequirementBlocker,
+        ),
+        StudioError,
+    > {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "blocker title must not be empty".to_string(),
+            ));
+        }
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let now = meerai_core::env::now_millis() as i64;
+        let blocker = crate::board_store::StudioRequirementBlocker {
+            id: new_prefixed_id("req")?,
+            kind,
+            status: crate::board_store::StudioRequirementBlockerStatus::Open,
+            title: title.to_string(),
+            detail: detail.trim().to_string(),
+            suggested_action: suggested_action
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            resolution_note: None,
+            created_by: (!actor.trim().is_empty()).then(|| actor.trim().to_string()),
+            created_at_ms: now,
+            resolved_at_ms: None,
+        };
+        let mut blockers = cr.requirement_blockers.clone();
+        blockers.push(blocker.clone());
+        let next_status = matches!(
+            cr.status,
+            StudioChangeRequestStatus::Planned
+                | StudioChangeRequestStatus::Draft
+                | StudioChangeRequestStatus::Queued
+        )
+        .then_some(StudioChangeRequestStatus::Blocked);
+        let updated = self
+            .store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    requirement_blockers: Some(blockers),
+                    status: next_status,
+                    actor: Some(actor.to_string()),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        self.append_cr_log(
+            &updated.id,
+            "decision",
+            actor,
+            format!("Blocked by missing {}: {}", kind.as_str(), title),
+        );
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: updated.id.clone(),
+            status: updated.status.as_str().to_string(),
+        });
+        Ok((updated, blocker))
+    }
+
+    pub fn resolve_requirement_blocker(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        blocker_id: &str,
+        resolution_note: Option<&str>,
+        actor: &str,
+    ) -> Result<StudioChangeRequest, StudioError> {
+        let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let now = meerai_core::env::now_millis() as i64;
+        let mut blockers = cr.requirement_blockers.clone();
+        let Some(target) = blockers.iter_mut().find(|b| b.id == blocker_id) else {
+            return Err(StudioError::NotFound(format!(
+                "requirement blocker '{blocker_id}'"
+            )));
+        };
+        let title = target.title.clone();
+        target.status = crate::board_store::StudioRequirementBlockerStatus::Resolved;
+        target.resolution_note = resolution_note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        target.resolved_at_ms = Some(now);
+        let any_open = blockers
+            .iter()
+            .any(|b| b.status == crate::board_store::StudioRequirementBlockerStatus::Open);
+        let next_status = if !any_open && cr.status == StudioChangeRequestStatus::Blocked {
+            Some(StudioChangeRequestStatus::Planned)
+        } else {
+            None
+        };
+        let updated = self
+            .store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    requirement_blockers: Some(blockers),
+                    status: next_status,
+                    actor: Some(actor.to_string()),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        let note_suffix = resolution_note
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        self.append_cr_log(
+            &updated.id,
+            "decision",
+            actor,
+            format!("Resolved requirement blocker: {title}{note_suffix}"),
+        );
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: updated.id.clone(),
+            status: updated.status.as_str().to_string(),
+        });
+        Ok(updated)
     }
 
     pub async fn review_ticket_blockers(
@@ -657,27 +1034,21 @@ impl StudioEngine {
             .into_iter()
             .filter(|c| c.id != cr_id && c.status != StudioChangeRequestStatus::Cancelled)
             .collect();
-        if others.is_empty() {
-            return Ok(StudioCrBlockerReviewResult {
-                change_request: cr,
-                linked_blockers: Vec::new(),
-                suggested_paths: Vec::new(),
-                reviewed_by: "scheduler".to_string(),
-                reason: "No other board tickets to link.".to_string(),
-            });
-        }
         let Some((role_used, provider, model)) =
             self.resolve_scheduler_llm(project_id, Some("product-manager"))
         else {
             return Ok(StudioCrBlockerReviewResult {
                 change_request: cr,
+                feasible: true,
                 linked_blockers: Vec::new(),
                 suggested_paths: Vec::new(),
+                added_requirement_blockers: Vec::new(),
                 reviewed_by: "scheduler".to_string(),
                 reason: "No model configured for Product Manager or Director.".to_string(),
             });
         };
-        let prompt = build_blocker_review_prompt(&cr, &others);
+        let readiness = self.build_project_readiness_context(project_id).await;
+        let prompt = build_blocker_review_prompt(&cr, &others, &readiness);
         let completion = self
             .opener()
             .complete_prompt(
@@ -688,19 +1059,20 @@ impl StudioEngine {
             )
             .await
             .map_err(|err| StudioError::Internal(format!("blocker review failed: {err}")))?;
-        let Some((raw_deps, raw_paths, reason)) = parse_blocker_review_json(&completion.text)
-        else {
+        let Some(parsed) = parse_blocker_review_json(&completion.text) else {
             return Ok(StudioCrBlockerReviewResult {
                 change_request: cr,
+                feasible: true,
                 linked_blockers: Vec::new(),
                 suggested_paths: Vec::new(),
+                added_requirement_blockers: Vec::new(),
                 reviewed_by: role_used,
                 reason: "Could not parse blocker review response.".to_string(),
             });
         };
         let mut next_deps = cr.depends_on.clone();
         let mut added_labels = Vec::new();
-        for token in raw_deps {
+        for token in parsed.depends_on {
             let trimmed = token.trim();
             if let Some(found) = others
                 .iter()
@@ -716,15 +1088,58 @@ impl StudioEngine {
             }
         }
         let suggested_paths = if cr.owned_paths.is_empty() {
-            crate::board_store::normalize_owned_paths(&raw_paths)
+            crate::board_store::normalize_owned_paths(&parsed.owned_paths)
         } else {
             Vec::new()
         };
+        let now = meerai_core::env::now_millis() as i64;
+        let mut next_req_blockers = cr.requirement_blockers.clone();
+        let mut added_req_blockers = Vec::new();
+        for cand in parsed.requirement_blockers {
+            let norm_title = cand.title.to_ascii_lowercase();
+            let already_open = next_req_blockers.iter().any(|b| {
+                b.status == crate::board_store::StudioRequirementBlockerStatus::Open
+                    && b.kind == cand.kind
+                    && b.title.to_ascii_lowercase() == norm_title
+            });
+            if !already_open && let Ok(id) = new_prefixed_id("req") {
+                let blocker = crate::board_store::StudioRequirementBlocker {
+                    id,
+                    kind: cand.kind,
+                    status: crate::board_store::StudioRequirementBlockerStatus::Open,
+                    title: cand.title,
+                    detail: cand.detail,
+                    suggested_action: cand.suggested_action,
+                    resolution_note: None,
+                    created_by: Some(role_used.clone()),
+                    created_at_ms: now,
+                    resolved_at_ms: None,
+                };
+                next_req_blockers.push(blocker.clone());
+                added_req_blockers.push(blocker);
+            }
+        }
+        let has_open_req = next_req_blockers
+            .iter()
+            .any(|b| b.status == crate::board_store::StudioRequirementBlockerStatus::Open);
+        let should_block = has_open_req
+            && matches!(
+                cr.status,
+                StudioChangeRequestStatus::Planned
+                    | StudioChangeRequestStatus::Draft
+                    | StudioChangeRequestStatus::Queued
+            );
         let mut updated_cr = cr.clone();
-        if !added_labels.is_empty() || !suggested_paths.is_empty() {
+        if !added_labels.is_empty()
+            || !suggested_paths.is_empty()
+            || !added_req_blockers.is_empty()
+            || should_block
+        {
             let patch = StudioChangeRequestPatch {
                 depends_on: (!added_labels.is_empty()).then_some(next_deps),
                 owned_paths: (!suggested_paths.is_empty()).then_some(suggested_paths.clone()),
+                requirement_blockers: (!added_req_blockers.is_empty()).then_some(next_req_blockers),
+                status: should_block.then_some(StudioChangeRequestStatus::Blocked),
                 actor: Some(role_used.clone()),
                 ..Default::default()
             };
@@ -749,12 +1164,17 @@ impl StudioEngine {
                 }
             }
         }
-        let summary_reason = if !reason.is_empty() {
-            reason
+        let summary_reason = if !parsed.reason.is_empty() {
+            parsed.reason
+        } else if !added_req_blockers.is_empty() {
+            format!(
+                "Flagged {} missing requirement(s) and isolated ticket as blocked.",
+                added_req_blockers.len()
+            )
         } else if !added_labels.is_empty() {
             format!("Linked blocker(s): {}", added_labels.join(", "))
         } else {
-            "No blocking prerequisites detected.".to_string()
+            "Feasible; no blocking prerequisites or missing requirements detected.".to_string()
         };
         self.append_cr_log(&updated_cr.id, "decision", &role_used, &summary_reason);
         self.emit(StudioEvent::ChangeRequestUpdated {
@@ -764,8 +1184,10 @@ impl StudioEngine {
         });
         Ok(StudioCrBlockerReviewResult {
             change_request: updated_cr,
+            feasible: parsed.feasible && !has_open_req,
             linked_blockers: added_labels,
             suggested_paths,
+            added_requirement_blockers: added_req_blockers,
             reviewed_by: role_used,
             reason: summary_reason,
         })
@@ -1012,6 +1434,7 @@ impl StudioEngine {
             acceptance_criteria,
             depends_on: Vec::new(),
             owned_paths: Vec::new(),
+            requirement_blockers: Vec::new(),
             status: status.unwrap_or(StudioChangeRequestStatus::Planned),
             priority: priority.unwrap_or(StudioIssuePriority::Medium),
             assignee: assignee.and_then(|a| {
@@ -1187,9 +1610,66 @@ impl StudioEngine {
         &self,
         project_id: &str,
         cr_id: &str,
-        patch: StudioChangeRequestPatch,
+        mut patch: StudioChangeRequestPatch,
     ) -> Result<StudioChangeRequest, StudioError> {
         let (prev, _) = self.get_change_request_detail(project_id, cr_id)?;
+        let effective_blockers = patch
+            .requirement_blockers
+            .as_deref()
+            .unwrap_or(&prev.requirement_blockers);
+        let has_open_blockers = effective_blockers
+            .iter()
+            .any(|b| b.status == crate::board_store::StudioRequirementBlockerStatus::Open);
+        if matches!(
+            patch.status,
+            Some(StudioChangeRequestStatus::Queued | StudioChangeRequestStatus::InProgress)
+        ) {
+            if has_open_blockers {
+                let titles: Vec<&str> = effective_blockers
+                    .iter()
+                    .filter(|b| {
+                        b.status == crate::board_store::StudioRequirementBlockerStatus::Open
+                    })
+                    .map(|b| b.title.as_str())
+                    .collect();
+                return Err(StudioError::Conflict(format!(
+                    "cannot move ticket {} to To Do/In Progress while requirement blocker(s) remain open: {}",
+                    if prev.issue_key.is_empty() {
+                        prev.id.as_str()
+                    } else {
+                        prev.issue_key.as_str()
+                    },
+                    titles.join("; ")
+                )));
+            }
+            if prev.status == StudioChangeRequestStatus::Blocked
+                && patch.requirement_blockers.is_none()
+            {
+                return Err(StudioError::Conflict(format!(
+                    "ticket {} is blocked; resolve its requirements before moving to To Do",
+                    if prev.issue_key.is_empty() {
+                        prev.id.as_str()
+                    } else {
+                        prev.issue_key.as_str()
+                    }
+                )));
+            }
+        }
+        if patch.requirement_blockers.is_some() {
+            if has_open_blockers {
+                let candidate_status = patch.status.unwrap_or(prev.status);
+                if matches!(
+                    candidate_status,
+                    StudioChangeRequestStatus::Planned
+                        | StudioChangeRequestStatus::Draft
+                        | StudioChangeRequestStatus::Queued
+                ) {
+                    patch.status = Some(StudioChangeRequestStatus::Blocked);
+                }
+            } else if prev.status == StudioChangeRequestStatus::Blocked && patch.status.is_none() {
+                patch.status = Some(StudioChangeRequestStatus::Planned);
+            }
+        }
         let updated = self
             .store_update_change_request(project_id, cr_id, patch)?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
@@ -1288,6 +1768,7 @@ impl StudioEngine {
     ) -> Result<StudioCrScheduleOutcome, StudioError> {
         let project = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        ensure_no_open_requirement_blockers(&cr)?;
         let root = PathBuf::from(&project.root_path);
         let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let all_crs = self.list_change_requests(project_id, None, None)?;
@@ -1420,11 +1901,16 @@ impl StudioEngine {
                             self.resolve_scheduler_llm(project_id, advisor_role)
                     {
                         let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
-                        let user_prompt = build_director_orchestration_prompt(
+                        let mut user_prompt = build_director_orchestration_prompt(
                             env,
                             &all_crs,
                             std::slice::from_ref(&cr),
                         );
+                        if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
+                            user_prompt
+                                .push_str("\n\nRepository instructions (AGENTS.md excerpt):\n");
+                            user_prompt.push_str(&truncate_for_prompt(agents_md.trim(), 2000));
+                        }
                         if let Ok(completion) = self
                             .opener()
                             .complete_prompt(&provider, &model, system, &user_prompt)
@@ -1586,11 +2072,15 @@ impl StudioEngine {
                 {
                     decided_by = role_used;
                     let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
-                    let user_prompt = build_director_orchestration_prompt(
+                    let mut user_prompt = build_director_orchestration_prompt(
                         env,
                         &all_crs,
                         std::slice::from_ref(&cr),
                     );
+                    if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
+                        user_prompt.push_str("\n\nRepository instructions (AGENTS.md excerpt):\n");
+                        user_prompt.push_str(&truncate_for_prompt(agents_md.trim(), 2000));
+                    }
                     if let Ok(completion) = self
                         .opener()
                         .complete_prompt(&provider, &model, system, &user_prompt)
@@ -1827,6 +2317,7 @@ impl StudioEngine {
             .iter()
             .filter(|cr| {
                 cr.status == StudioChangeRequestStatus::Queued
+                    && !cr.has_open_requirement_blockers()
                     && unmet_cr_dependencies(&all_crs, cr).is_empty()
             })
             .cloned()
@@ -1852,7 +2343,11 @@ impl StudioEngine {
         {
             decided_by = role_used;
             let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
-            let user_prompt = build_director_orchestration_prompt(env, &all_crs, &ready_queued);
+            let mut user_prompt = build_director_orchestration_prompt(env, &all_crs, &ready_queued);
+            if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
+                user_prompt.push_str("\n\nRepository instructions (AGENTS.md excerpt):\n");
+                user_prompt.push_str(&truncate_for_prompt(agents_md.trim(), 2000));
+            }
             if let Ok(completion) = self
                 .opener()
                 .complete_prompt(&provider, &model, system, &user_prompt)
@@ -1993,6 +2488,7 @@ impl StudioEngine {
             .iter()
             .filter(|cr| {
                 cr.status == StudioChangeRequestStatus::Queued
+                    && !cr.has_open_requirement_blockers()
                     && unmet_cr_dependencies(&all_crs, cr).is_empty()
             })
             .cloned()
@@ -2079,6 +2575,7 @@ impl StudioEngine {
         }
         let has_ready = all_crs.iter().any(|cr| {
             cr.status == StudioChangeRequestStatus::Queued
+                && !cr.has_open_requirement_blockers()
                 && unmet_cr_dependencies(&all_crs, cr).is_empty()
         });
         if !has_ready {
@@ -2300,6 +2797,7 @@ impl StudioEngine {
                     .to_string(),
             ));
         }
+        ensure_no_open_requirement_blockers(&cr)?;
         let prior_verdict = cr.last_review_verdict;
         let prior_review_summary = cr.last_review_summary.clone();
         let latest_review_st = subtasks
@@ -2952,6 +3450,7 @@ impl StudioEngine {
     ) -> Result<StudioChangeRequest, StudioError> {
         let project = self.get_project(project_id)?;
         let (cr, mut subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        ensure_no_open_requirement_blockers(&cr)?;
         let root = PathBuf::from(&project.root_path);
         let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let desired_mode = requested_mode
@@ -2995,6 +3494,9 @@ impl StudioEngine {
                     "Owned file scope (keep edits within these paths unless unavoidable):\n- {}",
                     cr.owned_paths.join("\n- ")
                 ));
+            }
+            if let Some(resolved_notes) = format_resolved_requirement_notes(&cr) {
+                prompt_parts.push(resolved_notes);
             }
             let st_id = new_prefixed_id("sst")?;
             let created = self.create_cr_subtask(
@@ -3786,6 +4288,7 @@ impl StudioEngine {
     ) -> Result<StudioChangeRequest, StudioError> {
         let project = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
+        ensure_no_open_requirement_blockers(&cr)?;
         let root = PathBuf::from(&project.root_path);
         let (head_cp_id, mut touched_paths) = if cr.execution_mode
             == StudioExecutionMode::GitWorktree
@@ -3889,6 +4392,18 @@ impl StudioEngine {
             }
         }
         let _ = self.reindex_project(project_id);
+        let has_trust_file = root
+            .join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE)
+            .is_file()
+            || root.join(meerai_mcp::MCP_CONFIG_FILE).is_file()
+            || root.join(".meerai/hooks.json").is_file();
+        if has_trust_file {
+            self.spawn_sync_untrusted_workspace_permissions(
+                project_id,
+                None,
+                Some(format!("CR {}", updated.issue_key)),
+            );
+        }
         self.append_cr_log(
             &updated.id,
             "info",
@@ -3904,6 +4419,26 @@ impl StudioEngine {
         );
 
         if auto_commit && is_git_repo(&root) {
+            if let Ok(subtasks) = self.list_cr_subtasks(project_id, cr_id) {
+                for st in subtasks {
+                    if st.kind == StudioSubtaskKind::Review
+                        || st.status != StudioSubtaskStatus::Completed
+                    {
+                        continue;
+                    }
+                    for raw_out in st.output_paths {
+                        let Ok(clean) = meerai_host::validate_safe_git_rel_path(&raw_out) else {
+                            continue;
+                        };
+                        let normalized = clean.replace('\\', "/");
+                        if root.join(&normalized).is_file()
+                            && !touched_paths.iter().any(|p| p == &normalized)
+                        {
+                            touched_paths.push(normalized);
+                        }
+                    }
+                }
+            }
             for rel in [
                 meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH,
                 meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH,
@@ -4541,11 +5076,18 @@ mod tests {
 
     #[test]
     fn parse_blocker_review_json_handles_fenced_and_invalid() {
-        let fenced = "Here is the review:\n```json\n{\"depends_on\":[\"DEF-1\",\" DEF-2 \"],\"owned_paths\":[\"src/hud/**\"],\"reason\":\"Needs HUD foundation.\"}\n```";
-        let (deps, paths, reason) = parse_blocker_review_json(fenced).unwrap();
-        assert_eq!(deps, vec!["DEF-1", "DEF-2"]);
-        assert_eq!(paths, vec!["src/hud/**"]);
-        assert_eq!(reason, "Needs HUD foundation.");
+        let fenced = "Here is the review:\n```json\n{\"feasible\":false,\"depends_on\":[\"DEF-1\",\" DEF-2 \"],\"owned_paths\":[\"src/hud/**\"],\"requirement_blockers\":[{\"kind\":\"mcp\",\"title\":\"Missing Stripe MCP\",\"detail\":\"Need payment server\",\"suggested_action\":\"Enable Stripe MCP\"}],\"reason\":\"Needs HUD foundation.\"}\n```";
+        let parsed = parse_blocker_review_json(fenced).unwrap();
+        assert!(!parsed.feasible);
+        assert_eq!(parsed.depends_on, vec!["DEF-1", "DEF-2"]);
+        assert_eq!(parsed.owned_paths, vec!["src/hud/**"]);
+        assert_eq!(parsed.requirement_blockers.len(), 1);
+        assert_eq!(
+            parsed.requirement_blockers[0].kind,
+            crate::board_store::StudioRequirementBlockerKind::Mcp
+        );
+        assert_eq!(parsed.requirement_blockers[0].title, "Missing Stripe MCP");
+        assert_eq!(parsed.reason, "Needs HUD foundation.");
         assert!(parse_blocker_review_json("no json here").is_none());
     }
 
@@ -4828,5 +5370,135 @@ mod tests {
             .get_change_request_detail(&proj.id, &cr_c.id)
             .unwrap();
         assert!(cr_c_after_apply.base_checkpoint_id.is_none());
+    }
+
+    #[test]
+    fn requirement_blocker_isolates_ticket_until_resolved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("iso");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "BlockerIso".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![meerai_store::StudioModule::Game]),
+                target_runtime: Some("ts_threejs".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+
+        let blocked_cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Blocked feature",
+                "Needs external MCP",
+                vec![],
+                None,
+            )
+            .unwrap();
+        let free_cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Independent feature",
+                "Can proceed immediately",
+                vec![],
+                None,
+            )
+            .unwrap();
+
+        let (blocked_cr, blocker) = engine
+            .add_requirement_blocker(
+                &proj.id,
+                &blocked_cr.id,
+                crate::board_store::StudioRequirementBlockerKind::Mcp,
+                "Missing figma MCP",
+                "Connect Figma to read design tokens",
+                Some("Enable figma in MCP Vault".to_string()),
+                "product-manager",
+            )
+            .unwrap();
+        assert_eq!(blocked_cr.status, StudioChangeRequestStatus::Blocked);
+        assert!(blocked_cr.has_open_requirement_blockers());
+
+        assert!(matches!(
+            engine.update_change_request(
+                &proj.id,
+                &blocked_cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Queued),
+                    ..Default::default()
+                },
+            ),
+            Err(StudioError::Conflict(_))
+        ));
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        assert!(matches!(
+            rt.block_on(engine.schedule_change_request(
+                &proj.id,
+                &blocked_cr.id,
+                None,
+                StudioCrScheduleMode::Auto,
+                None,
+            )),
+            Err(StudioError::Conflict(_))
+        ));
+        assert!(matches!(
+            engine.execute_change_request(&proj.id, &blocked_cr.id, None),
+            Err(StudioError::Conflict(_))
+        ));
+
+        let bulk = rt
+            .block_on(engine.schedule_backlog_change_requests(
+                &proj.id,
+                StudioCrScheduleMode::Queue,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(bulk.queued.len(), 1);
+        assert_eq!(bulk.queued[0].id, free_cr.id);
+        assert!(bulk.started.is_empty());
+
+        let unblocked = engine
+            .resolve_requirement_blocker(
+                &proj.id,
+                &blocked_cr.id,
+                &blocker.id,
+                Some("Enabled figma MCP"),
+                "operator",
+            )
+            .unwrap();
+        assert_eq!(unblocked.status, StudioChangeRequestStatus::Planned);
+        assert!(!unblocked.has_open_requirement_blockers());
+
+        let queued = engine
+            .update_change_request(
+                &proj.id,
+                &blocked_cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Queued),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(queued.status, StudioChangeRequestStatus::Queued);
     }
 }

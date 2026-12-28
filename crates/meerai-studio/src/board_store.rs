@@ -192,6 +192,7 @@ board_enum!(StudioMilestoneStatus {
 board_enum!(StudioChangeRequestStatus {
     Draft => "draft",
     Planned => "planned",
+    Blocked => "blocked",
     Queued => "queued",
     Paused => "paused",
     InProgress => "in_progress",
@@ -200,6 +201,41 @@ board_enum!(StudioChangeRequestStatus {
     Applied => "applied",
     Cancelled => "cancelled",
 });
+
+board_enum!(StudioRequirementBlockerKind {
+    Information => "information",
+    Mcp => "mcp",
+    Tool => "tool",
+    Asset => "asset",
+    Connection => "connection",
+    MediaProvider => "media_provider",
+    Decision => "decision",
+    Other => "other",
+});
+
+board_enum!(StudioRequirementBlockerStatus {
+    Open => "open",
+    Resolved => "resolved",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRequirementBlocker {
+    pub id: String,
+    pub kind: StudioRequirementBlockerKind,
+    pub status: StudioRequirementBlockerStatus,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at_ms: Option<i64>,
+}
 
 board_enum!(StudioIssuePriority {
     Low => "low",
@@ -409,6 +445,8 @@ pub struct StudioChangeRequest {
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_blockers: Vec<StudioRequirementBlocker>,
     pub status: StudioChangeRequestStatus,
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
@@ -432,6 +470,21 @@ pub struct StudioChangeRequest {
     pub updated_at_ms: i64,
 }
 
+impl StudioChangeRequest {
+    pub fn open_requirement_blockers(&self) -> Vec<&StudioRequirementBlocker> {
+        self.requirement_blockers
+            .iter()
+            .filter(|b| b.status == StudioRequirementBlockerStatus::Open)
+            .collect()
+    }
+
+    pub fn has_open_requirement_blockers(&self) -> bool {
+        self.requirement_blockers
+            .iter()
+            .any(|b| b.status == StudioRequirementBlockerStatus::Open)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewStudioChangeRequest {
     pub id: String,
@@ -442,6 +495,7 @@ pub struct NewStudioChangeRequest {
     pub acceptance_criteria: Vec<String>,
     pub depends_on: Vec<String>,
     pub owned_paths: Vec<String>,
+    pub requirement_blockers: Vec<StudioRequirementBlocker>,
     pub status: StudioChangeRequestStatus,
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
@@ -463,6 +517,7 @@ pub struct StudioChangeRequestPatch {
     pub acceptance_criteria: Option<Vec<String>>,
     pub depends_on: Option<Vec<String>>,
     pub owned_paths: Option<Vec<String>>,
+    pub requirement_blockers: Option<Vec<StudioRequirementBlocker>>,
     pub status: Option<StudioChangeRequestStatus>,
     pub priority: Option<StudioIssuePriority>,
     pub assignee: Option<Option<String>>,
@@ -678,6 +733,8 @@ struct StoredChangeRequest {
     depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     owned_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    requirement_blockers: Vec<StudioRequirementBlocker>,
     #[serde(default = "default_cr_status")]
     status: StudioChangeRequestStatus,
     #[serde(default = "default_issue_priority")]
@@ -1005,6 +1062,7 @@ fn hydrate_cr(
         acceptance_criteria: cr.acceptance_criteria,
         depends_on: cr.depends_on,
         owned_paths: cr.owned_paths,
+        requirement_blockers: cr.requirement_blockers,
         status: rt.and_then(|r| r.live_status).unwrap_or(cr.status),
         priority: cr.priority,
         assignee: cr.assignee,
@@ -1414,19 +1472,37 @@ impl StudioEngine {
                 &input.id,
                 &input.depends_on,
             )?;
+            let has_open_blockers = input
+                .requirement_blockers
+                .iter()
+                .any(|b| b.status == StudioRequirementBlockerStatus::Open);
+            let stored_status = if input.status == StudioChangeRequestStatus::InProgress {
+                if has_open_blockers {
+                    StudioChangeRequestStatus::Blocked
+                } else {
+                    StudioChangeRequestStatus::Planned
+                }
+            } else if has_open_blockers
+                && matches!(
+                    input.status,
+                    StudioChangeRequestStatus::Planned
+                        | StudioChangeRequestStatus::Draft
+                        | StudioChangeRequestStatus::Queued
+                )
+            {
+                StudioChangeRequestStatus::Blocked
+            } else {
+                input.status
+            };
             let rt_entry = CrRuntimeEntry {
                 worktree_path: input.worktree_path,
                 base_checkpoint_id: input.base_checkpoint_id,
                 head_checkpoint_id: input.head_checkpoint_id,
                 thread_id: input.thread_id,
-                live_status: (input.status == StudioChangeRequestStatus::InProgress)
+                live_status: (input.status == StudioChangeRequestStatus::InProgress
+                    && !has_open_blockers)
                     .then_some(StudioChangeRequestStatus::InProgress),
                 live_execution_mode: None,
-            };
-            let stored_status = if input.status == StudioChangeRequestStatus::InProgress {
-                StudioChangeRequestStatus::Planned
-            } else {
-                input.status
             };
             let stored = StoredChangeRequest {
                 id: input.id.clone(),
@@ -1437,6 +1513,7 @@ impl StudioEngine {
                 acceptance_criteria: input.acceptance_criteria,
                 depends_on: normalized_deps,
                 owned_paths: normalized_owned,
+                requirement_blockers: input.requirement_blockers,
                 status: stored_status,
                 priority: input.priority,
                 assignee: input.assignee,
@@ -1607,6 +1684,26 @@ impl StudioEngine {
                     cr.owned_paths = next_paths;
                     portable_changed = true;
                 }
+            }
+            if let Some(next_blockers) = patch.requirement_blockers
+                && cr.requirement_blockers != next_blockers
+            {
+                let open_count = next_blockers
+                    .iter()
+                    .filter(|b| b.status == StudioRequirementBlockerStatus::Open)
+                    .count();
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "requirements",
+                    format!(
+                        "Requirement blockers updated ({open_count} open / {} total)",
+                        next_blockers.len()
+                    ),
+                );
+                cr.requirement_blockers = next_blockers;
+                portable_changed = true;
             }
             if let Some(status) = patch.status {
                 if status == StudioChangeRequestStatus::InProgress {

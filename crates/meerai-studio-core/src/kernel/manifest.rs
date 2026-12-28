@@ -9,6 +9,7 @@ use crate::kernel::limits::{
 
 pub const STUDIO_MANIFEST_REL_PATH: &str = "studio.jsonc";
 pub const STUDIO_CONSTITUTION_REL_PATH: &str = "CONSTITUTION.md";
+pub const STUDIO_AGENTS_MD_REL_PATH: &str = "AGENTS.md";
 pub const STUDIO_PROMPTS_DIR: &str = "studio/prompts";
 pub const STUDIO_ROLES_DIR: &str = "studio/roles";
 pub const STUDIO_RENDERS_DIR: &str = "studio/renders";

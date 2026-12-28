@@ -1060,6 +1060,17 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     StudioChangeRequestInfo cr, {
     String? schedule,
   }) async {
+    if (cr.isRequirementBlocked) {
+      final openTitles = cr.openRequirementBlockers
+          .map((b) => b.title)
+          .join(', ');
+      setState(
+        () => _error = openTitles.isNotEmpty
+            ? 'Cannot start "${cr.title}": resolve requirement blocker(s) first ($openTitles).'
+            : 'Cannot start "${cr.title}": resolve requirement blockers first.',
+      );
+      return;
+    }
     final client = widget.client;
     if (client == null) return;
     setState(() {
@@ -1665,6 +1676,19 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (cr.columnId != null && cr.columnId!.isNotEmpty) {
       await _updateCrStatus(cr, cr.status, columnId: '');
     }
+    final isReqBlocked = cr.isRequirementBlocked;
+    if (isReqBlocked &&
+        (targetCol.id == 'todo' || targetCol.id == 'in_progress')) {
+      final openTitles = cr.openRequirementBlockers
+          .map((b) => b.title)
+          .join(', ');
+      setState(
+        () => _error = openTitles.isNotEmpty
+            ? 'Cannot move "${cr.title}" to ${targetCol.label}: resolve requirement blocker(s) first ($openTitles).'
+            : 'Cannot move "${cr.title}" to ${targetCol.label}: resolve requirement blockers first.',
+      );
+      return;
+    }
     switch (targetCol.id) {
       case 'todo':
         if (cr.status == 'paused') {
@@ -2231,14 +2255,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       );
     }
 
-    final accentColor = hasFailedSubtask
+    final accentColor = (hasFailedSubtask || cr.isRequirementBlocked)
         ? colors.destructive
         : ((isRunning || runningSubtaskCount > 0 || hasRunningReview)
               ? colors.info
               : null);
     final borderColor = highlightSubtaskTarget
         ? colors.info
-        : (hasFailedSubtask
+        : ((hasFailedSubtask || cr.isRequirementBlocked)
               ? colors.tintBorder(colors.destructive)
               : (accentColor != null
                     ? colors.tintBorder(colors.info)
@@ -2275,6 +2299,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       (_, _, _, _, 'in_review') when cr.reviewQueuePosition != null => (
         label: 'Review #${cr.reviewQueuePosition}',
         tone: AppTone.info,
+      ),
+      (_, _, _, _, 'blocked') => (
+        label: cr.openRequirementBlockers.isNotEmpty
+            ? 'Blocked (${cr.openRequirementBlockers.length})'
+            : 'Blocked',
+        tone: AppTone.destructive,
       ),
       (_, _, _, _, 'queued') => (label: 'Queued', tone: AppTone.warning),
       (_, _, _, _, 'paused') => (label: 'Paused', tone: AppTone.warning),

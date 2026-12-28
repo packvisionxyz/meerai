@@ -22,6 +22,28 @@ fn build_ignore_set(globs: &[String]) -> GlobSet {
     builder.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
+const WATCHED_WORKSPACE_TRUST_FILES: &[&str] = &[
+    meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE,
+    meerai_mcp::MCP_CONFIG_FILE,
+    ".meerai/hooks.json",
+];
+
+fn insert_file_meta(map: &mut FileSnapshot, root: &Path, rel_str: String) {
+    let Ok(meta) = fs::symlink_metadata(root.join(&rel_str)) else {
+        return;
+    };
+    if !meta.file_type().is_file() {
+        return;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    map.insert(rel_str, (meta.len(), mtime_nanos));
+}
+
 fn scan_snapshot(root: &Path, ignore_set: &GlobSet) -> FileSnapshot {
     let mut map = FileSnapshot::new();
     let mut walker = WalkBuilder::new(root);
@@ -48,16 +70,10 @@ fn scan_snapshot(root: &Path, ignore_set: &GlobSet) -> FileSnapshot {
         {
             continue;
         }
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        let mtime_nanos = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        map.insert(rel_str, (meta.len(), mtime_nanos));
+        insert_file_meta(&mut map, root, rel_str);
+    }
+    for rel in WATCHED_WORKSPACE_TRUST_FILES {
+        insert_file_meta(&mut map, root, (*rel).to_string());
     }
     map
 }
@@ -102,6 +118,9 @@ impl StudioEngine {
 
         self.stop_project_watcher(project_id);
         let join = handle.spawn(async move {
+            let _ = engine
+                .sync_untrusted_workspace_permissions(&pid, None, None)
+                .await;
             let mut prev = initial;
             let mut ticker = tokio::time::interval(Duration::from_millis(interval_ms));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -128,6 +147,12 @@ impl StudioEngine {
                 if paths.is_empty() {
                     continue;
                 }
+                let mcp_changed = paths.iter().any(|p| {
+                    p == meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE
+                        || p == meerai_mcp::MCP_CONFIG_FILE
+                });
+                let trust_file_changed =
+                    mcp_changed || paths.iter().any(|p| p == ".meerai/hooks.json");
                 let plan_changed = paths
                     .iter()
                     .any(|p| p == meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH);
@@ -137,6 +162,14 @@ impl StudioEngine {
                 let eng = engine.clone();
                 let pid_idx = pid.clone();
                 let _ = tokio::task::spawn_blocking(move || eng.reindex_project(&pid_idx)).await;
+                if mcp_changed {
+                    engine.opener().invalidate_mcp(&root).await;
+                }
+                if trust_file_changed {
+                    let _ = engine
+                        .sync_untrusted_workspace_permissions(&pid, None, None)
+                        .await;
+                }
                 if plan_changed {
                     engine.emit(StudioEvent::MilestoneUpdated {
                         project_id: pid.clone(),

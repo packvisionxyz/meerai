@@ -475,4 +475,172 @@ mod tests {
             StudioJobStatus::Interrupted
         );
     }
+
+    #[tokio::test]
+    async fn workspace_untrusted_mcp_and_hooks_notify_and_trust_on_approve() {
+        use meerai_host::SessionOpener;
+        use meerai_store::StudioPermissionKind;
+        use meerai_studio::{CreateStudioProjectInput, UpdateStudioMcpConfigInput};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let studio_paths = RuntimePaths::for_dirs(
+            RuntimeProfile::Studio,
+            Some(tmp.path().join("cfg/studio")),
+            Some(tmp.path().join("data/studio")),
+            Some(tmp.path().join("data/studio/meerai.db")),
+        );
+        let studio = boot_studio_runtime(StudioBootConfig {
+            paths: Some(studio_paths),
+            cli_provider: None,
+            cli_model: None,
+        })
+        .await
+        .unwrap();
+
+        let project = studio
+            .engine
+            .create_project(CreateStudioProjectInput {
+                name: "TrustCheck".to_string(),
+                root_path: tmp.path().join("trust-check"),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let root = std::path::PathBuf::from(&project.root_path);
+        let meerai_dir = root.join(".meerai");
+        std::fs::create_dir_all(&meerai_dir).unwrap();
+        let mcp_path = meerai_dir.join("mcp.json");
+        std::fs::write(
+            &mcp_path,
+            serde_json::json!({
+                "mcpServers": {
+                    "alpha": { "type": "stdio", "command": "bun", "args": ["alpha.ts"], "enabled": true },
+                    "beta": { "type": "stdio", "command": "bun", "args": ["beta.ts"], "enabled": true }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let hooks_path = meerai_dir.join("hooks.json");
+        std::fs::write(
+            &hooks_path,
+            serde_json::json!([
+                { "event": "PreToolUse", "command": "echo ok" }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+
+        let first = studio
+            .engine
+            .sync_untrusted_workspace_permissions(&project.id, None, Some("CR TC-1"))
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 3);
+        assert!(
+            first
+                .iter()
+                .any(|r| r.kind == StudioPermissionKind::Mcp && r.target == "alpha")
+        );
+        assert!(
+            first
+                .iter()
+                .any(|r| r.kind == StudioPermissionKind::Mcp && r.target == "beta")
+        );
+        assert!(
+            first
+                .iter()
+                .any(|r| r.kind == StudioPermissionKind::Hooks && r.target == ".meerai/hooks.json")
+        );
+
+        let second = studio
+            .engine
+            .sync_untrusted_workspace_permissions(&project.id, None, None)
+            .await
+            .unwrap();
+        assert!(second.is_empty());
+
+        let beta = first
+            .iter()
+            .find(|r| r.kind == StudioPermissionKind::Mcp && r.target == "beta")
+            .unwrap();
+        let _ = studio
+            .engine
+            .decide_permission_request(&project.id, &beta.id, false, None, Some("not yet"))
+            .await
+            .unwrap();
+        let after_deny = studio
+            .engine
+            .sync_untrusted_workspace_permissions(&project.id, None, None)
+            .await
+            .unwrap();
+        assert!(after_deny.is_empty());
+
+        let mcp_v2 = serde_json::json!({
+            "mcpServers": {
+                "alpha": { "type": "stdio", "command": "bun", "args": ["alpha.ts"], "enabled": true },
+                "beta": { "type": "stdio", "command": "bun", "args": ["beta-v2.ts"], "enabled": true }
+            }
+        });
+        std::fs::write(&mcp_path, mcp_v2.to_string()).unwrap();
+        let after_modify = studio
+            .engine
+            .sync_untrusted_workspace_permissions(&project.id, None, None)
+            .await
+            .unwrap();
+        assert_eq!(after_modify.len(), 1);
+        assert_eq!(after_modify[0].kind, StudioPermissionKind::Mcp);
+        assert_eq!(after_modify[0].target, "beta");
+
+        let alpha = first
+            .iter()
+            .find(|r| r.kind == StudioPermissionKind::Mcp && r.target == "alpha")
+            .unwrap();
+        let _ = studio
+            .engine
+            .decide_permission_request(&project.id, &alpha.id, true, None, None)
+            .await
+            .unwrap();
+        assert!(studio.profile.host.mcp_is_trusted(&root).await.unwrap());
+        let qa_cfg = studio
+            .engine
+            .store()
+            .studio()
+            .get_worker_config(&project.id, "critic-qa")
+            .unwrap()
+            .unwrap();
+        assert!(qa_cfg.mcp_servers.iter().any(|s| s == "alpha"));
+
+        let hooks_req = first
+            .iter()
+            .find(|r| r.kind == StudioPermissionKind::Hooks)
+            .unwrap();
+        let _ = studio
+            .engine
+            .decide_permission_request(&project.id, &hooks_req.id, true, None, None)
+            .await
+            .unwrap();
+        assert!(studio.profile.host.hooks_is_trusted(&root).await.unwrap());
+
+        studio
+            .engine
+            .upsert_mcp_server_config(
+                "gamma",
+                UpdateStudioMcpConfigInput {
+                    project_id: Some(project.id.clone()),
+                    enabled: true,
+                    transport: "stdio".to_string(),
+                    command: Some("bun".to_string()),
+                    args: vec!["gamma.ts".to_string()],
+                    url: None,
+                    env: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(studio.profile.host.mcp_is_trusted(&root).await.unwrap());
+    }
 }

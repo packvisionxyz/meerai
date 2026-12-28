@@ -10,12 +10,12 @@ pub mod workers;
 pub use jsonc::{check_json_depth, parse_jsonc, sha256_hex, strip_jsonc};
 pub use limits::*;
 pub use manifest::{
-    CURRENT_STUDIO_SCHEMA_VERSION, KernelError, STUDIO_BOARD_RUNTIME_REL_PATH,
-    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH,
-    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR,
-    StudioBudgets, StudioCodegenConfig, StudioKindId, StudioManifest, StudioModuleId,
-    StudioPreviewConfig, default_issue_key_prefix, extract_issue_key_prefix, parse_manifest,
-    render_manifest_jsonc, validate_project_name,
+    CURRENT_STUDIO_SCHEMA_VERSION, KernelError, STUDIO_AGENTS_MD_REL_PATH,
+    STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH,
+    STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH,
+    STUDIO_ROLES_DIR, StudioBudgets, StudioCodegenConfig, StudioKindId, StudioManifest,
+    StudioModuleId, StudioPreviewConfig, default_issue_key_prefix, extract_issue_key_prefix,
+    parse_manifest, render_manifest_jsonc, validate_project_name,
 };
 pub use mcp_catalog::{
     StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,

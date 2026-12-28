@@ -740,9 +740,13 @@ class _StudioProjectSettingsModalState
                             unawaited(_decidePermission(req, true));
                           }
                         },
-                        child: Text(
-                          req.kind == 'network' ? 'Add URL pattern' : 'Approve',
-                        ),
+                        child: Text(switch (req.kind) {
+                          'network' => 'Add URL pattern',
+                          'mcp' => 'Trust & Enable',
+                          'hooks' => 'Trust Hooks',
+                          'binary' => 'Install',
+                          _ => 'Approve',
+                        }),
                       ),
                       const SizedBox(width: 6),
                       OutlinedButton(

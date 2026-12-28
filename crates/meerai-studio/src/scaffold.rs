@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 pub use meerai_host::{WorkspaceGitAuthor as StudioGitAuthor, detect_default_git_author};
 
 use meerai_studio_core::kernel::{
-    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR,
-    STUDIO_ROLES_DIR, StudioManifest, StudioTemplate, render_manifest_jsonc, sha256_hex,
+    STUDIO_AGENTS_MD_REL_PATH, STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH,
+    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, StudioManifest, StudioTemplate,
+    render_manifest_jsonc, sha256_hex,
 };
 
 use crate::error::StudioError;
@@ -25,9 +26,11 @@ const STUDIO_BASE_GITIGNORE: &str = "\
 studio/renders/*
 !studio/renders/.gitkeep
 !studio/renders/baseline/
+!studio/renders/baseline/**
 ";
 
 pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Studio)\n\n\
+- `AGENTS.md` — Repository instructions for all agents in both standalone Agent mode and Studio mode.\n\
 - `studio.jsonc` — Project manifest, `issue_key_prefix`, modules, asset roots, and budgets.\n\
 - `CONSTITUTION.md` — Creative & technical rules followed by every worker.\n\
 - `src/` — Runnable application code (`src/generated/studio/` holds Studio bindings).\n\
@@ -384,6 +387,11 @@ pub fn ensure_scaffold_files(
         .target_runtime
         .as_deref()
         .and_then(find_starter_template);
+    let agents_md_path = root.join(STUDIO_AGENTS_MD_REL_PATH);
+    if !agents_md_path.exists() {
+        let agents_md = render_workspace_agents_md(manifest, starter);
+        write_file_atomic(&agents_md_path, agents_md.as_bytes())?;
+    }
     if let Some(starter) = starter {
         write_starter_template(root, starter, &manifest.project_name)?;
     }
@@ -405,6 +413,101 @@ pub fn ensure_scaffold_files(
         "chore(studio): initial project scaffold",
     );
     read_manifest_sha256(root)
+}
+
+pub(crate) fn render_workspace_agents_md(
+    manifest: &StudioManifest,
+    starter: Option<&StarterTemplateSpec>,
+) -> String {
+    let runtime = manifest.target_runtime.as_deref().unwrap_or("none");
+    let modules = if manifest.modules.is_empty() {
+        "none".to_string()
+    } else {
+        manifest
+            .modules
+            .iter()
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let commands = match starter.map(|s| s.id).unwrap_or(runtime) {
+        "ts_threejs" | "threejs_webgpu" => {
+            "- Install: `bun install`\n\
+             - Dev server: `bun run dev`\n\
+             - Build: `bun run build`\n\
+             - Typecheck: `bunx tsc --noEmit`\n\
+             - Tests: `bun test`"
+        }
+        "ts_fullstack" => {
+            "- Install: `bun install`\n\
+             - Dev / Build / Check: see `justfile` (`just --list`)\n\
+             - Tests: `bun test`"
+        }
+        "rust_api" => {
+            "- Check: `cargo check`\n\
+             - Test: `cargo test`\n\
+             - Format check: `cargo fmt --check`"
+        }
+        "go_api" => {
+            "- Test: `go test ./...`\n\
+             - Vet: `go vet ./...`\n\
+             - Build: `go build ./...`"
+        }
+        "python_aec" | "python_eda" | "python_hdl" => {
+            "- Run generator/checks: see `justfile` (`just --list`) or `uv run python ...`\n\
+             - Keep generated artifacts open-standard and flag drafts for human engineering review."
+        }
+        "polyglot_monorepo" => {
+            "- Commands: run `just --list` at repo root and follow per-app/service `AGENTS.md` files."
+        }
+        _ => {
+            "- Discover build, test, and lint commands from project manifests (`package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`, or `justfile`)."
+        }
+    };
+    let prefix = if manifest.issue_key_prefix.trim().is_empty() {
+        "PRO"
+    } else {
+        manifest.issue_key_prefix.trim()
+    };
+    format!(
+        "# AGENTS.md — {project_name}\n\n\
+Repository instructions for every agent operating in this workspace (both standalone **Agent mode** and **Studio mode**).\n\n\
+## Project Identity\n\n\
+- **Project:** `{project_name}`\n\
+- **Studio Kind:** `{studio_kind}`\n\
+- **Target Runtime:** `{runtime}`\n\
+- **Issue Key Prefix:** `{prefix}`\n\
+- **Modules:** `{modules}`\n\n\
+## Binding Rules\n\n\
+- Read `CONSTITUTION.md` and `studio.jsonc` before making substantive changes.\n\
+- If a nested directory contains its own `AGENTS.md`, follow it for files in that subtree.\n\
+- Preserve existing interfaces, serialized formats, and tests unless a task explicitly changes them.\n\
+- Keep edits scoped and avoid unrelated refactors.\n\n\
+## Working Independently in Agent Mode (`meerai`) vs Studio Mode\n\n\
+- This repository must work standalone in Agent mode without requiring Studio-only tools (`studio_*`).\n\
+- In **Agent mode**, use normal file, shell, test, and MCP tools (project MCP servers live in `.meerai/mcp.json` when configured).\n\
+- In **Studio mode**, Director, Product Manager, workers, and QA reviewers follow this file alongside `CONSTITUTION.md` and track work in `studio/plan.json` and `studio/reviews.json`.\n\
+- Prefer `.meerai/bin/<tool>` when present; otherwise use standard tools on `PATH`.\n\
+- Place temporary scratch scripts under `.meerai/tmp/` (gitignored), not `/tmp`.\n\n\
+## Repository Layout\n\n\
+- `AGENTS.md` — These workspace instructions.\n\
+- `CONSTITUTION.md` — Product, technical, and creative invariants.\n\
+- `studio.jsonc` — Project manifest, modules, asset roots, and budgets.\n\
+- `src/` — Application source code and tests.\n\
+- `assets/` — Project assets and generated media.\n\
+- `studio/plan.json` — Git-tracked milestones, tickets, and subtasks.\n\
+- `studio/reviews.json` — Git-tracked review pins and comments.\n\
+- `studio/renders/baseline/` — Committed visual baseline renders (other files under `studio/renders/` are transient and gitignored).\n\
+- `docs/` — Project specs, structure, and worker guides.\n\n\
+## Common Commands\n\n\
+{commands}\n\n\
+## Git & Hygiene\n\n\
+- Never commit `.meerai/bin/`, `.meerai/tmp/`, `.meerai/board-runtime.json`, `.meerai/checkpoints/`, `.meerai/notifications.jsonc`, or transient `studio/renders/*` files.\n\
+- Commit intentional visual baselines under `studio/renders/baseline/`.\n\
+- Use Conventional Commits: `<type>(<scope>): <description> ({prefix}-<N>)` for ticket work, or `<type>(<scope>): <description>` for standalone maintenance.\n",
+        project_name = manifest.project_name,
+        studio_kind = manifest.studio_kind.as_str(),
+    )
 }
 
 pub fn read_manifest_sha256(root: &Path) -> Result<Option<String>, StudioError> {

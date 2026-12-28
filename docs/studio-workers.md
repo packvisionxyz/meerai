@@ -24,7 +24,7 @@ All roles default to `approval_mode = "auto"` inside the project directory. `rea
 | Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
 | `director` | `full` | `director` (planning, DAG, vision) | None required (`context7` optional) | Built-in `studio_*` planning, delegation, and `studio_migrate_project` tools (runs a read-only preliminary migration check once per session and auto-migrates pending upgrades) |
-| `product-manager` | `full` | `director` (planning, specs) | None required | Built-in Board tools (`studio_list_board`, `studio_create_milestone`, `studio_update_milestone`, `studio_plan_change_request`, `studio_update_change_request`) |
+| `product-manager` | `full` | `director` (planning, specs, feasibility) | None required | Built-in Board tools (`studio_list_board`, `studio_create_milestone`, `studio_update_milestone`, `studio_plan_change_request`, `studio_update_change_request`, `studio_assess_change_request`). Runs feasibility & requirement checks against `CONSTITUTION.md`, `AGENTS.md`, and live project capabilities, isolating tickets with missing requirements in `blocked` status until the operator resolves them. |
 | `critic-qa` | `readonly` | `critic` (multimodal vision, strict QA) | `playwright` (browser visual checks) | `studio_browser_probe` (native CDP), `studio_inspect_3d`, `studio_validate_shader`, `studio_list_snapshots`, `studio_create_review`, code/test inspection |
 
 ### Game (`game`)

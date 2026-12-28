@@ -495,6 +495,10 @@ async fn dispatch_get(
                 let pending_only = parse_query_params(req.uri().query())
                     .get("pending")
                     .is_some_and(|v| v == "true" || v == "1");
+                let _ = mount
+                    .engine
+                    .sync_untrusted_workspace_permissions(id, None, None)
+                    .await;
                 return match mount.engine.list_permission_requests(id, pending_only) {
                     Ok(requests) => json_response(
                         StatusCode::OK,
@@ -506,6 +510,10 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/needs-review") {
+                let _ = mount
+                    .engine
+                    .sync_untrusted_workspace_permissions(id, None, None)
+                    .await;
                 return match mount.engine.list_needs_review(id) {
                     Ok(nr) => json_response(
                         StatusCode::OK,
@@ -3360,11 +3368,70 @@ async fn dispatch_post(
                         StatusCode::OK,
                         &meerai_protocol::studio::StudioBlockerReviewResponse {
                             change_request: map_change_request_for_mount(mount, res.change_request),
+                            feasible: res.feasible,
                             linked_blockers: res.linked_blockers,
                             suggested_paths: res.suggested_paths,
+                            added_requirement_blockers: res
+                                .added_requirement_blockers
+                                .into_iter()
+                                .map(map_requirement_blocker)
+                                .collect(),
                             reviewed_by: res.reviewed_by,
                             reason: res.reason,
                         },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, blocker_id)) = extract_cr_blocker_resolve(path) {
+                let body: meerai_protocol::studio::ResolveStudioRequirementBlockerRequest =
+                    match parse_optional_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                return match mount.engine.resolve_requirement_blocker(
+                    project_id,
+                    cr_id,
+                    blocker_id,
+                    body.resolution_note.as_deref(),
+                    "operator",
+                ) {
+                    Ok(cr) => {
+                        json_response(StatusCode::OK, &map_change_request_for_mount(mount, cr))
+                    }
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id)) =
+                extract_project_pair(path, "/change-requests/", "/blockers")
+            {
+                let body: meerai_protocol::studio::CreateStudioRequirementBlockerRequest =
+                    match parse_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                let kind = match meerai_studio::StudioRequirementBlockerKind::parse(&body.kind) {
+                    Ok(k) => k,
+                    Err(err) => {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            ApiErrorCode::BadRequest,
+                            &err.to_string(),
+                        );
+                    }
+                };
+                return match mount.engine.add_requirement_blocker(
+                    project_id,
+                    cr_id,
+                    kind,
+                    &body.title,
+                    &body.detail,
+                    body.suggested_action,
+                    "operator",
+                ) {
+                    Ok((cr, _)) => json_response(
+                        StatusCode::CREATED,
+                        &map_change_request_for_mount(mount, cr),
                     ),
                     Err(err) => studio_err_response(err),
                 };
@@ -4876,6 +4943,40 @@ fn map_change_request_for_mount(
     dto
 }
 
+fn map_requirement_blocker(
+    b: meerai_studio::StudioRequirementBlocker,
+) -> meerai_protocol::studio::StudioRequirementBlockerDto {
+    meerai_protocol::studio::StudioRequirementBlockerDto {
+        id: b.id,
+        kind: b.kind.as_str().to_string(),
+        status: b.status.as_str().to_string(),
+        title: b.title,
+        detail: b.detail,
+        suggested_action: b.suggested_action,
+        resolution_note: b.resolution_note,
+        created_by: b.created_by,
+        created_at_ms: b.created_at_ms,
+        resolved_at_ms: b.resolved_at_ms,
+    }
+}
+
+fn extract_cr_blocker_resolve(path: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = path.strip_prefix("/api/studio/projects/")?;
+    let (project_id, after_cr) = trimmed.split_once("/change-requests/")?;
+    let (cr_id, after_blockers) = after_cr.split_once("/blockers/")?;
+    let blocker_id = after_blockers.strip_suffix("/resolve")?;
+    if project_id.is_empty()
+        || cr_id.is_empty()
+        || blocker_id.is_empty()
+        || project_id.contains('/')
+        || cr_id.contains('/')
+        || blocker_id.contains('/')
+    {
+        return None;
+    }
+    Some((project_id, cr_id, blocker_id))
+}
+
 fn map_change_request_with_subtasks(
     cr: StudioChangeRequest,
     subtasks: Vec<StudioCrSubtask>,
@@ -4890,6 +4991,11 @@ fn map_change_request_with_subtasks(
         acceptance_criteria: cr.acceptance_criteria,
         depends_on: cr.depends_on,
         owned_paths: cr.owned_paths,
+        requirement_blockers: cr
+            .requirement_blockers
+            .into_iter()
+            .map(map_requirement_blocker)
+            .collect(),
         review_queue_position: None,
         status: cr.status.as_str().to_string(),
         priority: cr.priority.as_str().to_string(),

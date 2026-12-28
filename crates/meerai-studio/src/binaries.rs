@@ -22,6 +22,17 @@ pub enum StudioBinarySource {
     None,
 }
 
+impl StudioBinarySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::StudioCache => "studio_cache",
+            Self::System => "system",
+            Self::None => "none",
+        }
+    }
+}
+
 impl From<host_bin::WorkspaceBinarySource> for StudioBinarySource {
     fn from(value: host_bin::WorkspaceBinarySource) -> Self {
         match value {

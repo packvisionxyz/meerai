@@ -869,12 +869,24 @@ pub trait SessionOpener: Send + Sync {
         Ok(Vec::new())
     }
 
+    async fn mcp_is_trusted(&self, _project_root: &Path) -> Result<bool> {
+        Ok(false)
+    }
+
     async fn mcp_trust_project(&self, _project_root: &Path) -> Result<String> {
         anyhow::bail!("mcp trust is not supported by this client")
     }
 
     async fn mcp_revoke_project(&self, _project_root: &Path) -> Result<String> {
         anyhow::bail!("mcp trust is not supported by this client")
+    }
+
+    async fn hooks_is_trusted(&self, _project_root: &Path) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn hooks_trust_project(&self, _project_root: &Path) -> Result<String> {
+        anyhow::bail!("hooks trust is not supported by this client")
     }
 
     async fn mcp_reload(&self, _project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {

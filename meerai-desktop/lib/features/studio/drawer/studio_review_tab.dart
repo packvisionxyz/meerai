@@ -639,6 +639,16 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     final suggestedPattern = isNetwork
         ? suggestNetworkUrlPattern(req.target)
         : '';
+    final (title, approveLabel) = switch (req.kind) {
+      'network' => ('Allow URL pattern: $suggestedPattern', 'Add URL pattern'),
+      'mcp' => ('Trust & enable MCP: ${req.target}', 'Trust & Enable'),
+      'hooks' => ('Trust project hooks: ${req.target}', 'Trust Hooks'),
+      'binary' => ('Install binary: ${req.target}', 'Install'),
+      _ => (
+        req.target.isNotEmpty ? req.target : '${req.kind} permission',
+        'Approve & Apply',
+      ),
+    };
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: PermissionReviewCard(
@@ -647,13 +657,11 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
         denyKey: Key('studio-needs-review-perm-deny-${req.id}'),
         tone: AppTone.info,
         kind: req.kind,
-        title: isNetwork
-            ? 'Allow URL pattern: $suggestedPattern'
-            : (req.target.isNotEmpty ? req.target : '${req.kind} permission'),
+        title: title,
         kindBadge: req.kind.toUpperCase(),
         actorLabel: req.roleId,
         reason: req.reason,
-        approveLabel: isNetwork ? 'Add URL pattern' : 'Approve & Apply',
+        approveLabel: approveLabel,
         denyLabel: 'Deny',
         editableTarget: isNetwork ? suggestedPattern : null,
         editableTargetLabel: isNetwork ? 'URL pattern to whitelist' : null,

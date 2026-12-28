@@ -2499,6 +2499,26 @@ impl SessionOpener for SessionHost {
         Ok(self.project_root_for_session(session_id).await)
     }
 
+    async fn mcp_is_trusted(&self, project_root: &Path) -> Result<bool> {
+        let hash = if self.paths.profile.is_workspace_agnostic() {
+            let (_config, hash, _warnings, sources) =
+                meerai_mcp::load_workspace_only_config(project_root);
+            if sources.is_empty() {
+                return Ok(true);
+            }
+            hash
+        } else {
+            let (has_project, hash, _warnings) = meerai_mcp::load_project_config(project_root);
+            if has_project.is_none() {
+                return Ok(true);
+            }
+            hash
+        };
+        let user = self.load_merged_settings().0;
+        let stored = user.mcp.as_ref().and_then(|m| m.trusted_hash(project_root));
+        Ok(matches!((hash.as_deref(), stored), (Some(cur), Some(saved)) if cur == saved))
+    }
+
     async fn mcp_trust_project(&self, project_root: &Path) -> Result<String> {
         let hash = if self.paths.profile.is_workspace_agnostic() {
             let (_config, hash, warnings, sources) =
@@ -2555,6 +2575,42 @@ impl SessionOpener for SessionHost {
         } else {
             Ok("This project was not trusted.".to_string())
         }
+    }
+
+    async fn hooks_is_trusted(&self, project_root: &Path) -> Result<bool> {
+        if !project_root.join(".meerai").join("hooks.json").is_file() {
+            return Ok(true);
+        }
+        let env_trusted = std::env::var("MEERAI_TRUST_PROJECT_HOOKS")
+            .ok()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .is_some_and(|flag| matches!(flag.as_str(), "1" | "true" | "yes"));
+        if env_trusted {
+            return Ok(true);
+        }
+        let user = self.load_merged_settings().0;
+        Ok(user.hooks.as_ref().is_some_and(|h| {
+            h.trust_project == Some(true)
+                || meerai_common::hooks::project_is_trusted(&h.trusted_projects, project_root)
+        }))
+    }
+
+    async fn hooks_trust_project(&self, project_root: &Path) -> Result<String> {
+        let hash = meerai_common::hooks::project_hooks_sha256(project_root)
+            .with_context(|| format!("no .meerai/hooks.json in {}", project_root.display()))?;
+        let mut user = self.load_merged_settings().0;
+        let _ = meerai_common::hooks::add_trusted_project(
+            &mut user
+                .hooks
+                .get_or_insert_with(Default::default)
+                .trusted_projects,
+            project_root,
+        );
+        self.persist_user_settings(&user)?;
+        Ok(format!(
+            "Trusted .meerai/hooks.json for this project ({}).",
+            &hash[..hash.len().min(12)]
+        ))
     }
 
     async fn mcp_reload(&self, project_root: &Path) -> Result<Vec<HostMcpServerInfo>> {

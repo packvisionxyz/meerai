@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use meerai_studio_core::kernel::{
-    CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_MANIFEST_REL_PATH, STUDIO_PROMPTS_DIR,
-    STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, render_manifest_jsonc,
+    CURRENT_STUDIO_SCHEMA_VERSION, STUDIO_AGENTS_MD_REL_PATH, STUDIO_MANIFEST_REL_PATH,
+    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_ROLES_DIR, render_manifest_jsonc,
 };
 use serde::{Deserialize, Serialize};
 
@@ -12,7 +12,8 @@ use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 use crate::scaffold::{
     PROJECT_STRUCTURE_DOC, THREEJS_MAIN_TS, THREEJS_TSCONFIG_JSON, THREEJS_VITE_CONFIG_TS,
-    render_workers_guide, safe_package_name, write_file_atomic,
+    find_starter_template, render_workers_guide, render_workspace_agents_md, safe_package_name,
+    write_file_atomic,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,7 @@ pub enum StudioMigrationItemKind {
     ManifestVersion,
     IssueKeyPrefix,
     MissingDirs,
+    AgentsDoc,
     WorkersGuide,
     ProjectStructureDoc,
     PackageName,
@@ -173,6 +175,7 @@ impl StudioEngine {
         let mut items = Vec::new();
         let mut update_manifest = false;
         let mut create_dirs: Vec<String> = Vec::new();
+        let mut write_agents_doc = false;
         let mut write_structure_doc = false;
         let mut write_workers_guide = false;
         let mut write_tsconfig = false;
@@ -223,6 +226,21 @@ impl StudioEngine {
                 applied: false,
             });
             create_dirs = missing_dirs;
+        }
+
+        let agents_path = root.join(STUDIO_AGENTS_MD_REL_PATH);
+        let current_agents = fs::read_to_string(&agents_path).unwrap_or_default();
+        if !agents_path.is_file() || current_agents.trim().is_empty() {
+            write_agents_doc = true;
+            items.push(StudioMigrationItem {
+                kind: StudioMigrationItemKind::AgentsDoc,
+                action: StudioMigrationAction::AutoApply,
+                rel_path: STUDIO_AGENTS_MD_REL_PATH.to_string(),
+                summary: "Create AGENTS.md for standalone Agent mode and Studio workers."
+                    .to_string(),
+                guidance: None,
+                applied: false,
+            });
         }
 
         let structure_path = root.join("docs/PROJECT_STRUCTURE.md");
@@ -421,6 +439,15 @@ impl StudioEngine {
                 if root.join(&gitkeep_rel).is_file() {
                     migrated_paths.push(gitkeep_rel);
                 }
+            }
+            if write_agents_doc {
+                let starter = manifest
+                    .target_runtime
+                    .as_deref()
+                    .and_then(find_starter_template);
+                let agents_md = render_workspace_agents_md(&manifest, starter);
+                write_file_atomic(&root.join(STUDIO_AGENTS_MD_REL_PATH), agents_md.as_bytes())?;
+                migrated_paths.push(STUDIO_AGENTS_MD_REL_PATH.to_string());
             }
             if write_structure_doc {
                 write_file_atomic(

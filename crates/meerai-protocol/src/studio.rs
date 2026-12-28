@@ -2220,6 +2220,47 @@ pub struct StudioTicketCommitDto {
     pub committed_at_ms: i64,
 }
 
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRequirementBlockerDto {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_action: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateStudioRequirementBlockerRequest {
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_action: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveStudioRequirementBlockerRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioChangeRequestDto {
@@ -2237,6 +2278,8 @@ pub struct StudioChangeRequestDto {
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requirement_blockers: Vec<StudioRequirementBlockerDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_queue_position: Option<u32>,
     pub status: String,
@@ -2525,10 +2568,14 @@ pub struct RetryStudioCrSubtaskResponse {
 #[serde(rename_all = "camelCase")]
 pub struct StudioBlockerReviewResponse {
     pub change_request: StudioChangeRequestDto,
+    #[serde(default = "default_true_bool")]
+    pub feasible: bool,
     #[serde(default)]
     pub linked_blockers: Vec<String>,
     #[serde(default)]
     pub suggested_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_requirement_blockers: Vec<StudioRequirementBlockerDto>,
     pub reviewed_by: String,
     pub reason: String,
 }

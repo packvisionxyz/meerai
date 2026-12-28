@@ -221,6 +221,7 @@ studio_enum!(StudioPermissionKind {
     Network => "network",
     Binary => "binary",
     Mcp => "mcp",
+    Hooks => "hooks",
 });
 
 studio_enum!(StudioPermissionStatus {

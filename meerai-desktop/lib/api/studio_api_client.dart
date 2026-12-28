@@ -267,18 +267,65 @@ class StudioFileEntry {
   }
 }
 
+class StudioRequirementBlockerInfo {
+  const StudioRequirementBlockerInfo({
+    required this.id,
+    required this.kind,
+    required this.status,
+    required this.title,
+    this.detail = '',
+    this.suggestedAction,
+    this.resolutionNote,
+    this.createdBy,
+    this.createdAtMs = 0,
+    this.resolvedAtMs,
+  });
+
+  final String id;
+  final String kind;
+  final String status;
+  final String title;
+  final String detail;
+  final String? suggestedAction;
+  final String? resolutionNote;
+  final String? createdBy;
+  final int createdAtMs;
+  final int? resolvedAtMs;
+
+  bool get isOpen => status == 'open';
+
+  factory StudioRequirementBlockerInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRequirementBlockerInfo(
+      id: json['id']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? 'other',
+      status: json['status']?.toString() ?? 'open',
+      title: json['title']?.toString() ?? '',
+      detail: json['detail']?.toString() ?? '',
+      suggestedAction: json['suggestedAction']?.toString(),
+      resolutionNote: json['resolutionNote']?.toString(),
+      createdBy: json['createdBy']?.toString(),
+      createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
+      resolvedAtMs: (json['resolvedAtMs'] as num?)?.toInt(),
+    );
+  }
+}
+
 class StudioBlockerReviewInfo {
   const StudioBlockerReviewInfo({
     required this.changeRequest,
+    this.feasible = true,
     this.linkedBlockers = const [],
     this.suggestedPaths = const [],
+    this.addedRequirementBlockers = const [],
     this.reviewedBy = 'scheduler',
     this.reason = '',
   });
 
   final StudioChangeRequestInfo changeRequest;
+  final bool feasible;
   final List<String> linkedBlockers;
   final List<String> suggestedPaths;
+  final List<StudioRequirementBlockerInfo> addedRequirementBlockers;
   final String reviewedBy;
   final String reason;
 
@@ -286,14 +333,25 @@ class StudioBlockerReviewInfo {
     final rawCr = json['changeRequest'];
     final rawBlockers = json['linkedBlockers'] as List<dynamic>? ?? const [];
     final rawPaths = json['suggestedPaths'] as List<dynamic>? ?? const [];
+    final rawReqBlockers =
+        json['addedRequirementBlockers'] as List<dynamic>? ?? const [];
     return StudioBlockerReviewInfo(
       changeRequest: StudioChangeRequestInfo.fromJson(
         rawCr is Map ? Map<String, dynamic>.from(rawCr) : const {},
       ),
+      feasible: json['feasible'] as bool? ?? true,
       linkedBlockers: rawBlockers
           .map((e) => e.toString())
           .toList(growable: false),
       suggestedPaths: rawPaths.map((e) => e.toString()).toList(growable: false),
+      addedRequirementBlockers: rawReqBlockers
+          .whereType<Map>()
+          .map(
+            (e) => StudioRequirementBlockerInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
       reviewedBy: json['reviewedBy']?.toString() ?? 'scheduler',
       reason: json['reason']?.toString() ?? '',
     );
@@ -2415,6 +2473,51 @@ class StudioApiClient
       'reviewChangeRequestBlockers',
     );
     return StudioBlockerReviewInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> addRequirementBlocker(
+    String projectId,
+    String crId, {
+    required String kind,
+    required String title,
+    String detail = '',
+    String? suggestedAction,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/blockers',
+        body: {
+          'kind': kind,
+          'title': title,
+          'detail': detail,
+          if (suggestedAction != null && suggestedAction.trim().isNotEmpty)
+            'suggestedAction': suggestedAction.trim(),
+        },
+      ),
+      'addRequirementBlocker',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
+  }
+
+  Future<StudioChangeRequestInfo> resolveRequirementBlocker(
+    String projectId,
+    String crId,
+    String blockerId, {
+    String? resolutionNote,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/blockers/${Uri.encodeComponent(blockerId)}/resolve',
+        body: {
+          if (resolutionNote != null && resolutionNote.trim().isNotEmpty)
+            'resolutionNote': resolutionNote.trim(),
+        },
+      ),
+      'resolveRequirementBlocker',
+    );
+    return StudioChangeRequestInfo.fromJson(json);
   }
 
   Future<StudioAutomationPolicyInfo> getProjectAutomationPolicy(
@@ -5944,6 +6047,7 @@ class StudioChangeRequestInfo {
     this.acceptanceCriteria = const [],
     this.dependsOn = const [],
     this.ownedPaths = const [],
+    this.requirementBlockers = const [],
     this.reviewQueuePosition,
     this.status = 'planned',
     this.priority = 'medium',
@@ -5976,7 +6080,14 @@ class StudioChangeRequestInfo {
   final List<String> acceptanceCriteria;
   final List<String> dependsOn;
   final List<String> ownedPaths;
+  final List<StudioRequirementBlockerInfo> requirementBlockers;
   final int? reviewQueuePosition;
+
+  List<StudioRequirementBlockerInfo> get openRequirementBlockers =>
+      requirementBlockers.where((b) => b.isOpen).toList(growable: false);
+
+  bool get isRequirementBlocked =>
+      status == 'blocked' || requirementBlockers.any((b) => b.isOpen);
   final String status;
   final String priority;
   final String? assignee;
@@ -6008,6 +6119,7 @@ class StudioChangeRequestInfo {
     List<String>? acceptanceCriteria,
     List<String>? dependsOn,
     List<String>? ownedPaths,
+    List<StudioRequirementBlockerInfo>? requirementBlockers,
     int? reviewQueuePosition,
     bool clearReviewQueuePosition = false,
     String? status,
@@ -6043,6 +6155,7 @@ class StudioChangeRequestInfo {
       acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
       dependsOn: dependsOn ?? this.dependsOn,
       ownedPaths: ownedPaths ?? this.ownedPaths,
+      requirementBlockers: requirementBlockers ?? this.requirementBlockers,
       reviewQueuePosition: clearReviewQueuePosition
           ? null
           : (reviewQueuePosition ?? this.reviewQueuePosition),
@@ -6092,6 +6205,15 @@ class StudioChangeRequestInfo {
       ownedPaths: (json['ownedPaths'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),
+      requirementBlockers:
+          (json['requirementBlockers'] as List<dynamic>? ?? const [])
+              .whereType<Map>()
+              .map(
+                (e) => StudioRequirementBlockerInfo.fromJson(
+                  Map<String, dynamic>.from(e),
+                ),
+              )
+              .toList(growable: false),
       reviewQueuePosition: (json['reviewQueuePosition'] as num?)?.toInt(),
       status: json['status']?.toString() ?? 'planned',
       priority: json['priority']?.toString() ?? 'medium',

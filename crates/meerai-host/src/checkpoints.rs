@@ -59,7 +59,10 @@ const SHADOW_EXCLUDE_CONTENT: &str = "\
 .meerai/checkpoints
 .meerai/checkpoints/**
 .meerai/notifications.jsonc
-studio/renders/**
+studio/renders/*
+!studio/renders/.gitkeep
+!studio/renders/baseline/
+!studio/renders/baseline/**
 ";
 
 static REPO_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1320,5 +1323,69 @@ mod tests {
         assert_eq!(summary.id, "chk-1");
         assert_eq!(summary.snapshot_id, None);
         assert!(summary.tags.is_empty());
+    }
+
+    #[test]
+    fn tracks_baseline_renders_and_ignores_transient_renders() {
+        let ws = TempDir::new().unwrap();
+        let data = TempDir::new().unwrap();
+        let gitignore = "studio/renders/*\n!studio/renders/.gitkeep\n!studio/renders/baseline/\n!studio/renders/baseline/**\n";
+        crate::git_init::init_workspace_git_repo(
+            ws.path(),
+            Some(gitignore),
+            None,
+            "Test",
+            "test@example.com",
+            "init",
+        )
+        .unwrap();
+
+        fs::create_dir_all(ws.path().join("studio/renders/baseline")).unwrap();
+        fs::create_dir_all(ws.path().join("studio/renders/turntable")).unwrap();
+        fs::write(ws.path().join("studio/renders/.gitkeep"), "").unwrap();
+
+        let base = create_checkpoint(
+            ws.path(),
+            Some(data.path()),
+            CheckpointCreateRequest {
+                label: "base".to_string(),
+                created_by: "test".to_string(),
+                reason: None,
+                snapshot_id: None,
+                tags: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let baseline_rel = "studio/renders/baseline/contact-sheet.png";
+        fs::write(ws.path().join(baseline_rel), b"png-baseline").unwrap();
+        fs::write(ws.path().join("studio/renders/preview.png"), b"transient").unwrap();
+        fs::write(
+            ws.path().join("studio/renders/turntable/angle0.png"),
+            b"transient-angle",
+        )
+        .unwrap();
+
+        let diff = diff_checkpoint(ws.path(), Some(data.path()), &base.id, None, false).unwrap();
+        let paths: Vec<&str> = diff.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec![baseline_rel]);
+
+        let commit = crate::diff::commit_workspace_changes(
+            ws.path(),
+            "feat(renders): add baseline contact sheet (DEF-1)",
+            Some(&[baseline_rel.to_string()]),
+            None,
+        )
+        .unwrap()
+        .expect("baseline render should commit");
+        assert_eq!(commit.files_committed, 1);
+
+        let repo = Repository::open(ws.path()).unwrap();
+        let tree = repo.head().unwrap().peel_to_tree().unwrap();
+        assert!(tree.get_path(Path::new(baseline_rel)).is_ok());
+        assert!(
+            tree.get_path(Path::new("studio/renders/preview.png"))
+                .is_err()
+        );
     }
 }

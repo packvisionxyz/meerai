@@ -1212,7 +1212,7 @@ impl StudioEngine {
                 .is_some_and(|detail| !detail.entries.is_empty());
             let prompt_with_role = if !has_prior_entries {
                 let instructions = self
-                    .resolve_role_prompt(project_id, &role_id)
+                    .resolve_acp_role_prompt(project_id, &role_id)
                     .unwrap_or_default();
                 if instructions.trim().is_empty() {
                     trimmed_prompt.to_string()
