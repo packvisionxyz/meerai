@@ -450,6 +450,51 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   String? selectedFilePath;
   StudioTextFile? selectedFile;
   String? fileReadError;
+  List<StudioProjectRepoInfo> projectRepos = const [];
+  String? activeFilesRepoAlias;
+
+  StudioProjectRepoInfo? get activeFilesRepo {
+    final alias = activeFilesRepoAlias;
+    if (alias == null) return null;
+    for (final repo in projectRepos) {
+      if (repo.alias == alias &&
+          repo.bound &&
+          repo.existsOnDisk &&
+          repo.rootPath != null &&
+          repo.accessMode != 'none') {
+        return repo;
+      }
+    }
+    return null;
+  }
+
+  void selectFilesRepo(String? alias) {
+    final next = (alias == null || alias.trim().isEmpty || alias == 'primary')
+        ? null
+        : alias.trim();
+    if (activeFilesRepoAlias == next) return;
+    activeFilesRepoAlias = next;
+    safeNotify();
+  }
+
+  Future<void> refreshProjectRepos() async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) {
+      projectRepos = const [];
+      activeFilesRepoAlias = null;
+      return;
+    }
+    try {
+      final fetched = await client.listProjectRepos(project.id);
+      if (isDisposed || activeProjectId != project.id) return;
+      projectRepos = fetched;
+      if (activeFilesRepoAlias != null && activeFilesRepo == null) {
+        activeFilesRepoAlias = null;
+      }
+      safeNotify();
+    } catch (_) {}
+  }
 
   StudioApiClient? get client => _client;
 
@@ -623,6 +668,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       case 'asset_indexed':
       case 'asset_removed':
         unawaited(_loadAssets());
+      case 'project_updated':
+        unawaited(_loadActiveManifest());
+        unawaited(refreshProjectRepos());
     }
   }
 
@@ -635,6 +683,8 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     selectedFilePath = null;
     selectedFile = null;
     fileReadError = null;
+    projectRepos = const [];
+    activeFilesRepoAlias = null;
   }
 
   @override
@@ -710,6 +760,8 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
     safeNotify();
     await _loadActiveManifest();
+    if (isDisposed) return;
+    await refreshProjectRepos();
     if (isDisposed) return;
     await _loadAssets();
     if (isDisposed) return;

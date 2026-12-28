@@ -744,6 +744,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       onOpenStudioDefaults: widget.onOpenStudioDefaults,
       onOpenProviders: widget.onOpenProviders,
       onOpenMcpVault: widget.onOpenStudioMcpVault,
+      pickDirectory: _pickDirectory,
     );
   }
 

@@ -438,6 +438,8 @@ pub struct StudioChangeRequest {
     pub project_id: String,
     pub issue_key: String,
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_alias: Option<String>,
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
@@ -471,6 +473,10 @@ pub struct StudioChangeRequest {
 }
 
 impl StudioChangeRequest {
+    pub fn effective_repo_alias(&self) -> &str {
+        self.repo_alias.as_deref().unwrap_or("primary")
+    }
+
     pub fn open_requirement_blockers(&self) -> Vec<&StudioRequirementBlocker> {
         self.requirement_blockers
             .iter()
@@ -490,6 +496,7 @@ pub struct NewStudioChangeRequest {
     pub id: String,
     pub project_id: String,
     pub milestone_id: Option<String>,
+    pub repo_alias: Option<String>,
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
@@ -512,6 +519,7 @@ pub struct NewStudioChangeRequest {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StudioChangeRequestPatch {
     pub milestone_id: Option<Option<String>>,
+    pub repo_alias: Option<Option<String>>,
     pub title: Option<String>,
     pub brief: Option<String>,
     pub acceptance_criteria: Option<Vec<String>>,
@@ -645,6 +653,8 @@ struct PlanFile {
     schema_version: u32,
     #[serde(default = "default_next_issue_number")]
     next_issue_number: u32,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    repo_issue_numbers: BTreeMap<String, u32>,
     #[serde(default)]
     columns: Vec<StudioBoardColumn>,
     #[serde(default)]
@@ -658,6 +668,7 @@ impl Default for PlanFile {
         Self {
             schema_version: PORTABLE_SCHEMA_VERSION,
             next_issue_number: DEFAULT_FIRST_ISSUE_NUMBER,
+            repo_issue_numbers: BTreeMap::new(),
             columns: Vec::new(),
             milestones: Vec::new(),
             change_requests: Vec::new(),
@@ -724,6 +735,8 @@ struct StoredChangeRequest {
     issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repo_alias: Option<String>,
     title: String,
     #[serde(default)]
     brief: String,
@@ -1057,6 +1070,7 @@ fn hydrate_cr(
         project_id: project_id.to_string(),
         issue_key,
         milestone_id: cr.milestone_id,
+        repo_alias: cr.repo_alias,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
@@ -1157,6 +1171,34 @@ fn hydrate_comment(review_id: &str, c: StoredReviewComment) -> StudioReviewComme
     }
 }
 
+pub(crate) fn normalize_optional_repo_alias(
+    raw: Option<&str>,
+) -> Result<Option<String>, StudioError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.eq_ignore_ascii_case("primary") {
+        return Ok(None);
+    }
+    let valid = meerai_studio_core::kernel::validate_repo_alias(trimmed)
+        .map_err(|err| StudioError::InvalidInput(err.to_string()))?;
+    Ok(Some(valid))
+}
+
+fn max_existing_issue_number_for_prefix(plan: &PlanFile, prefix: &str) -> u32 {
+    let tag = format!("{prefix}-");
+    let mut max_num = 0u32;
+    for cr in &plan.change_requests {
+        if let Some(rest) = cr.issue_key.strip_prefix(&tag)
+            && let Ok(num) = rest.parse::<u32>()
+            && num > max_num
+        {
+            max_num = num;
+        }
+    }
+    max_num
+}
+
 impl StudioEngine {
     fn project_root_for_board(&self, project_id: &str) -> Result<PathBuf, StudioError> {
         let project = self.get_project(project_id)?;
@@ -1172,6 +1214,41 @@ impl StudioEngine {
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| meerai_studio_core::kernel::default_issue_key_prefix(&project.name));
         Ok((PathBuf::from(project.root_path), prefix))
+    }
+
+    fn build_repo_commit_lookups(
+        &self,
+        project_id: &str,
+        primary_root: &Path,
+    ) -> BTreeMap<String, meerai_host::WorkspaceCommitLookup> {
+        let mut lookups = BTreeMap::new();
+        if primary_root.join(".git").exists() {
+            lookups.insert(
+                "primary".to_string(),
+                meerai_host::scan_workspace_ticket_commits(primary_root, 500),
+            );
+        }
+        if let Ok(repos) = self.list_project_repos(project_id) {
+            for repo in repos {
+                if !repo.bound
+                    || !repo.exists_on_disk
+                    || repo.access_mode == meerai_store::StudioRepoAccessMode::None
+                {
+                    continue;
+                }
+                let Some(root_str) = repo.root_path.as_deref() else {
+                    continue;
+                };
+                let repo_root = Path::new(root_str);
+                if repo_root.join(".git").exists() {
+                    lookups.insert(
+                        repo.alias,
+                        meerai_host::scan_workspace_ticket_commits(repo_root, 500),
+                    );
+                }
+            }
+        }
+        lookups
     }
 
     pub(crate) fn store_list_board_columns(
@@ -1405,14 +1482,11 @@ impl StudioEngine {
         status_filter: Option<StudioChangeRequestStatus>,
     ) -> Result<Vec<StudioChangeRequest>, StudioError> {
         let (root, prefix) = self.project_root_and_prefix(project_id)?;
+        let lookups = self.build_repo_commit_lookups(project_id, &root);
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
             let runtime = load_runtime_file(&root);
             let fallbacks = fallback_issue_keys(&plan, &prefix);
-            let lookup = root
-                .join(".git")
-                .exists()
-                .then(|| meerai_host::scan_workspace_ticket_commits(&root, 500));
             plan.change_requests.sort_by(|a, b| {
                 (a.sort_order, a.created_at_ms, &a.id).cmp(&(b.sort_order, b.created_at_ms, &b.id))
             });
@@ -1432,7 +1506,8 @@ impl StudioEngine {
                         .get(&cr.id)
                         .cloned()
                         .unwrap_or_else(|| format!("{prefix}-{DEFAULT_FIRST_ISSUE_NUMBER}"));
-                    hydrate_cr(project_id, fb, cr, &runtime, lookup.as_ref())
+                    let lookup = lookups.get(cr.repo_alias.as_deref().unwrap_or("primary"));
+                    hydrate_cr(project_id, fb, cr, &runtime, lookup)
                 })
                 .collect())
         })
@@ -1442,7 +1517,23 @@ impl StudioEngine {
         &self,
         input: NewStudioChangeRequest,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let (root, prefix) = self.project_root_and_prefix(&input.project_id)?;
+        let (root, primary_prefix) = self.project_root_and_prefix(&input.project_id)?;
+        let repo_alias = normalize_optional_repo_alias(input.repo_alias.as_deref())?;
+        let repo_prefix = if let Some(alias) = repo_alias.as_deref() {
+            let repos = self.list_project_repos(&input.project_id)?;
+            let Some(repo) = repos.iter().find(|r| r.alias == alias) else {
+                return Err(StudioError::InvalidInput(format!(
+                    "repository '{alias}' is not declared or bound in this project"
+                )));
+            };
+            repo.issue_key_prefix
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| meerai_studio_core::kernel::default_issue_key_prefix(alias))
+        } else {
+            primary_prefix
+        };
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
@@ -1455,9 +1546,24 @@ impl StudioEngine {
                     .unwrap_or(-1)
                     + 1
             });
-            let next_num = plan.next_issue_number.max(DEFAULT_FIRST_ISSUE_NUMBER);
-            let issue_key = format!("{prefix}-{next_num}");
-            plan.next_issue_number = next_num + 1;
+            let (issue_key, next_num) = if let Some(ref alias) = repo_alias {
+                let stored_next = *plan
+                    .repo_issue_numbers
+                    .get(alias)
+                    .unwrap_or(&DEFAULT_FIRST_ISSUE_NUMBER);
+                let min_after_existing =
+                    max_existing_issue_number_for_prefix(&plan, &repo_prefix).saturating_add(1);
+                let num = stored_next
+                    .max(DEFAULT_FIRST_ISSUE_NUMBER)
+                    .max(min_after_existing);
+                plan.repo_issue_numbers.insert(alias.clone(), num + 1);
+                (format!("{repo_prefix}-{num}"), num)
+            } else {
+                let num = plan.next_issue_number.max(DEFAULT_FIRST_ISSUE_NUMBER);
+                plan.next_issue_number = num + 1;
+                (format!("{repo_prefix}-{num}"), num)
+            };
+            let _ = next_num;
             let mut history = Vec::new();
             push_history(
                 &mut history,
@@ -1508,6 +1614,7 @@ impl StudioEngine {
                 id: input.id.clone(),
                 issue_key: issue_key.clone(),
                 milestone_id: input.milestone_id,
+                repo_alias,
                 title: input.title,
                 brief: input.brief,
                 acceptance_criteria: input.acceptance_criteria,
@@ -1547,6 +1654,7 @@ impl StudioEngine {
         id: &str,
     ) -> Result<Option<StudioChangeRequest>, StudioError> {
         let (root, prefix) = self.project_root_and_prefix(project_id)?;
+        let lookups = self.build_repo_commit_lookups(project_id, &root);
         self.with_board_lock(|| {
             let plan = load_plan_file(&root)?;
             let runtime = load_runtime_file(&root);
@@ -1560,11 +1668,8 @@ impl StudioEngine {
                         .get(&c.id)
                         .cloned()
                         .unwrap_or_else(|| format!("{prefix}-{DEFAULT_FIRST_ISSUE_NUMBER}"));
-                    let lookup = root
-                        .join(".git")
-                        .exists()
-                        .then(|| meerai_host::scan_workspace_ticket_commits(&root, 500));
-                    hydrate_cr(project_id, fb, c, &runtime, lookup.as_ref())
+                    let lookup = lookups.get(c.repo_alias.as_deref().unwrap_or("primary"));
+                    hydrate_cr(project_id, fb, c, &runtime, lookup)
                 }))
         })
     }
@@ -1595,6 +1700,21 @@ impl StudioEngine {
         patch: StudioChangeRequestPatch,
     ) -> Result<Option<StudioChangeRequest>, StudioError> {
         let (root, prefix) = self.project_root_and_prefix(project_id)?;
+        let normalized_repo_patch = match patch.repo_alias {
+            Some(ref inner) => {
+                let norm = normalize_optional_repo_alias(inner.as_deref())?;
+                if let Some(ref alias) = norm {
+                    let repos = self.list_project_repos(project_id)?;
+                    if !repos.iter().any(|r| r.alias == *alias) {
+                        return Err(StudioError::InvalidInput(format!(
+                            "repository '{alias}' is not declared or bound in this project"
+                        )));
+                    }
+                }
+                Some(norm)
+            }
+            None => None,
+        };
         let now = now_millis() as i64;
         self.with_board_lock(|| {
             let mut plan = load_plan_file(&root)?;
@@ -1630,6 +1750,20 @@ impl StudioEngine {
                 && cr.milestone_id != milestone_id
             {
                 cr.milestone_id = milestone_id;
+                portable_changed = true;
+            }
+            if let Some(next_repo) = normalized_repo_patch
+                && cr.repo_alias != next_repo
+            {
+                let label = next_repo.as_deref().unwrap_or("primary");
+                push_history(
+                    &mut cr.history,
+                    now,
+                    actor,
+                    "updated",
+                    format!("Target repository set to '{label}'"),
+                );
+                cr.repo_alias = next_repo;
                 portable_changed = true;
             }
             if let Some(title) = patch.title

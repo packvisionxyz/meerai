@@ -44,7 +44,7 @@ fn insert_file_meta(map: &mut FileSnapshot, root: &Path, rel_str: String) {
     map.insert(rel_str, (meta.len(), mtime_nanos));
 }
 
-fn scan_snapshot(root: &Path, ignore_set: &GlobSet) -> FileSnapshot {
+fn scan_snapshot(root: &Path, ignore_set: &GlobSet, include_trust_files: bool) -> FileSnapshot {
     let mut map = FileSnapshot::new();
     let mut walker = WalkBuilder::new(root);
     walker.follow_links(false).hidden(false).git_ignore(true);
@@ -72,10 +72,46 @@ fn scan_snapshot(root: &Path, ignore_set: &GlobSet) -> FileSnapshot {
         }
         insert_file_meta(&mut map, root, rel_str);
     }
-    for rel in WATCHED_WORKSPACE_TRUST_FILES {
-        insert_file_meta(&mut map, root, (*rel).to_string());
+    if include_trust_files {
+        for rel in WATCHED_WORKSPACE_TRUST_FILES {
+            insert_file_meta(&mut map, root, (*rel).to_string());
+        }
     }
     map
+}
+
+fn scan_repo_targets(
+    engine: &StudioEngine,
+    project_id: &str,
+    primary_root: &Path,
+    ignore_set: &GlobSet,
+) -> HashMap<String, FileSnapshot> {
+    let mut snaps = HashMap::new();
+    snaps.insert(
+        "primary".to_string(),
+        scan_snapshot(primary_root, ignore_set, true),
+    );
+    if let Ok(repos) = engine.list_project_repos(project_id) {
+        for repo in repos {
+            if !repo.bound
+                || !repo.exists_on_disk
+                || repo.access_mode == meerai_store::StudioRepoAccessMode::None
+            {
+                continue;
+            }
+            let Some(root_str) = repo.root_path.as_deref() else {
+                continue;
+            };
+            let Ok(repo_root) = fs::canonicalize(root_str) else {
+                continue;
+            };
+            if !repo_root.is_dir() {
+                continue;
+            }
+            snaps.insert(repo.alias, scan_snapshot(&repo_root, ignore_set, false));
+        }
+    }
+    snaps
 }
 
 fn diff_snapshots(prev: &FileSnapshot, next: &FileSnapshot) -> Vec<String> {
@@ -92,6 +128,33 @@ fn diff_snapshots(prev: &FileSnapshot, next: &FileSnapshot) -> Vec<String> {
     }
     changed.sort();
     changed
+}
+
+fn diff_repo_snapshots(
+    prev: &HashMap<String, FileSnapshot>,
+    next: &HashMap<String, FileSnapshot>,
+) -> (Vec<String>, Vec<String>) {
+    let mut primary_paths = Vec::new();
+    let mut all_paths = Vec::new();
+    if let Some(next_primary) = next.get("primary") {
+        let empty = FileSnapshot::new();
+        let prev_primary = prev.get("primary").unwrap_or(&empty);
+        primary_paths = diff_snapshots(prev_primary, next_primary);
+        all_paths.extend(primary_paths.iter().cloned());
+    }
+    for (alias, next_snap) in next {
+        if alias == "primary" {
+            continue;
+        }
+        let Some(prev_snap) = prev.get(alias) else {
+            continue;
+        };
+        for rel in diff_snapshots(prev_snap, next_snap) {
+            all_paths.push(format!("{alias}:{rel}"));
+        }
+    }
+    all_paths.sort();
+    (primary_paths, all_paths)
 }
 
 impl StudioEngine {
@@ -112,7 +175,7 @@ impl StudioEngine {
             .map(|d| d.manifest.ignore_globs)
             .unwrap_or_default();
         let ignore_set = build_ignore_set(&ignore_globs);
-        let initial = scan_snapshot(&root, &ignore_set);
+        let initial = scan_repo_targets(self, project_id, &root, &ignore_set);
         let engine = self.clone();
         let pid = project_id.to_string();
 
@@ -126,72 +189,87 @@ impl StudioEngine {
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
+                let eng_scan = engine.clone();
+                let pid_scan = pid.clone();
                 let root_scan = root.clone();
                 let ig = ignore_set.clone();
-                let Ok(next) =
-                    tokio::task::spawn_blocking(move || scan_snapshot(&root_scan, &ig)).await
+                let Ok(next) = tokio::task::spawn_blocking(move || {
+                    scan_repo_targets(&eng_scan, &pid_scan, &root_scan, &ig)
+                })
+                .await
                 else {
                     continue;
                 };
-                if diff_snapshots(&prev, &next).is_empty() {
+                let (mut primary_check, mut all_check) = diff_repo_snapshots(&prev, &next);
+                if primary_check.is_empty() && all_check.is_empty() {
+                    prev = next;
                     continue;
                 }
                 tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+                let eng_scan2 = engine.clone();
+                let pid_scan2 = pid.clone();
                 let root_scan2 = root.clone();
                 let ig2 = ignore_set.clone();
-                let settled = tokio::task::spawn_blocking(move || scan_snapshot(&root_scan2, &ig2))
-                    .await
-                    .unwrap_or(next);
-                let paths = diff_snapshots(&prev, &settled);
+                let settled = tokio::task::spawn_blocking(move || {
+                    scan_repo_targets(&eng_scan2, &pid_scan2, &root_scan2, &ig2)
+                })
+                .await
+                .unwrap_or(next);
+                let (settled_primary, settled_all) = diff_repo_snapshots(&prev, &settled);
+                primary_check = settled_primary;
+                all_check = settled_all;
                 prev = settled;
-                if paths.is_empty() {
+                if all_check.is_empty() {
                     continue;
                 }
-                let mcp_changed = paths.iter().any(|p| {
-                    p == meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE
-                        || p == meerai_mcp::MCP_CONFIG_FILE
-                });
-                let trust_file_changed =
-                    mcp_changed || paths.iter().any(|p| p == ".meerai/hooks.json");
-                let plan_changed = paths
-                    .iter()
-                    .any(|p| p == meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH);
-                let reviews_changed = paths
-                    .iter()
-                    .any(|p| p == meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH);
-                let eng = engine.clone();
-                let pid_idx = pid.clone();
-                let _ = tokio::task::spawn_blocking(move || eng.reindex_project(&pid_idx)).await;
-                if mcp_changed {
-                    engine.opener().invalidate_mcp(&root).await;
-                }
-                if trust_file_changed {
-                    let _ = engine
-                        .sync_untrusted_workspace_permissions(&pid, None, None)
-                        .await;
-                }
-                if plan_changed {
-                    engine.emit(StudioEvent::MilestoneUpdated {
-                        project_id: pid.clone(),
-                        milestone_id: String::new(),
-                        status: "reloaded".to_string(),
+                if !primary_check.is_empty() {
+                    let mcp_changed = primary_check.iter().any(|p| {
+                        p == meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE
+                            || p == meerai_mcp::MCP_CONFIG_FILE
                     });
-                    engine.emit(StudioEvent::ChangeRequestUpdated {
-                        project_id: pid.clone(),
-                        change_request_id: String::new(),
-                        status: "reloaded".to_string(),
-                    });
-                }
-                if reviews_changed {
-                    engine.emit(StudioEvent::ReviewUpdated {
-                        project_id: pid.clone(),
-                        review_id: String::new(),
-                        status: "reloaded".to_string(),
-                    });
+                    let trust_file_changed =
+                        mcp_changed || primary_check.iter().any(|p| p == ".meerai/hooks.json");
+                    let plan_changed = primary_check
+                        .iter()
+                        .any(|p| p == meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH);
+                    let reviews_changed = primary_check
+                        .iter()
+                        .any(|p| p == meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH);
+                    let eng = engine.clone();
+                    let pid_idx = pid.clone();
+                    let _ =
+                        tokio::task::spawn_blocking(move || eng.reindex_project(&pid_idx)).await;
+                    if mcp_changed {
+                        engine.opener().invalidate_mcp(&root).await;
+                    }
+                    if trust_file_changed {
+                        let _ = engine
+                            .sync_untrusted_workspace_permissions(&pid, None, None)
+                            .await;
+                    }
+                    if plan_changed {
+                        engine.emit(StudioEvent::MilestoneUpdated {
+                            project_id: pid.clone(),
+                            milestone_id: String::new(),
+                            status: "reloaded".to_string(),
+                        });
+                        engine.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: pid.clone(),
+                            change_request_id: String::new(),
+                            status: "reloaded".to_string(),
+                        });
+                    }
+                    if reviews_changed {
+                        engine.emit(StudioEvent::ReviewUpdated {
+                            project_id: pid.clone(),
+                            review_id: String::new(),
+                            status: "reloaded".to_string(),
+                        });
+                    }
                 }
                 engine.emit(StudioEvent::WorkspaceChanged {
                     project_id: pid.clone(),
-                    paths,
+                    paths: all_check,
                 });
             }
         });

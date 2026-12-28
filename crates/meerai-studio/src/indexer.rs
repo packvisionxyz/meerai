@@ -466,8 +466,18 @@ impl StudioEngine {
         rel_dir: &str,
         show_hidden: bool,
     ) -> Result<StudioDirListing, StudioError> {
+        self.list_project_dir_in_repo(project_id, None, rel_dir, show_hidden)
+    }
+
+    pub fn list_project_dir_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        rel_dir: &str,
+        show_hidden: bool,
+    ) -> Result<StudioDirListing, StudioError> {
         let project = self.get_project(project_id)?;
-        let root = fs::canonicalize(&project.root_path)?;
+        let root = self.resolve_project_root_for_repo(project_id, repo_alias, false)?;
         let normalized_rel = normalize_rel_subpath(rel_dir)?;
         let target = if normalized_rel.is_empty() {
             root.clone()
@@ -568,14 +578,24 @@ impl StudioEngine {
         project_id: &str,
         rel_path: &str,
     ) -> Result<StudioTextFile, StudioError> {
+        self.read_project_text_file_in_repo(project_id, None, rel_path)
+    }
+
+    pub fn read_project_text_file_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        rel_path: &str,
+    ) -> Result<StudioTextFile, StudioError> {
         let project = self.get_project(project_id)?;
+        let root = self.resolve_project_root_for_repo(project_id, repo_alias, false)?;
         let normalized = normalize_rel_subpath(rel_path)?;
         if normalized.is_empty() {
             return Err(StudioError::InvalidInput(
                 "path must not be empty".to_string(),
             ));
         }
-        let safe = resolve_safe_path(&project.root_path, &normalized)?;
+        let safe = resolve_safe_path(&root.to_string_lossy(), &normalized)?;
         let mut file = fs::File::open(&safe.path)?;
         let mut buf =
             Vec::with_capacity(safe.size_bytes.min(MAX_TEXT_PREVIEW_BYTES as u64) as usize + 1);
@@ -615,7 +635,30 @@ impl StudioEngine {
         base_sha256: Option<&str>,
         create_if_missing: bool,
     ) -> Result<StudioTextFile, StudioError> {
+        self.write_project_text_file_in_repo(
+            project_id,
+            None,
+            rel_path,
+            content,
+            base_sha256,
+            create_if_missing,
+        )
+    }
+
+    pub fn write_project_text_file_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        rel_path: &str,
+        content: &str,
+        base_sha256: Option<&str>,
+        create_if_missing: bool,
+    ) -> Result<StudioTextFile, StudioError> {
         let project = self.get_project(project_id)?;
+        let is_primary = repo_alias
+            .map(str::trim)
+            .is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("primary"));
+        let canonical_root = self.resolve_project_root_for_repo(project_id, repo_alias, true)?;
         let normalized = normalize_rel_subpath(rel_path)?;
         if normalized.is_empty() || is_sensitive_rel_path(&normalized) {
             return Err(StudioError::Forbidden(
@@ -628,11 +671,10 @@ impl StudioEngine {
                 "file exceeds MAX_ASSET_BYTES ({MAX_ASSET_BYTES})"
             )));
         }
-        let canonical_root = fs::canonicalize(&project.root_path)?;
         let candidate = canonical_root.join(&normalized);
         let written_path = match fs::symlink_metadata(&candidate) {
             Ok(_) => {
-                let safe = resolve_safe_path(&project.root_path, &normalized)?;
+                let safe = resolve_safe_path(&canonical_root.to_string_lossy(), &normalized)?;
                 let current_bytes = fs::read(&safe.path)?;
                 let current_sha = sha256_hex(&current_bytes);
                 if let Some(expected) = base_sha256
@@ -675,12 +717,14 @@ impl StudioEngine {
             Err(err) => return Err(err.into()),
         };
 
-        let budgets = self
-            .read_manifest(project_id)
-            .ok()
-            .map(|doc| doc.manifest.budgets)
-            .unwrap_or_default();
-        let _ = self.index_single_file(project_id, &written_path, &normalized, &budgets);
+        if is_primary {
+            let budgets = self
+                .read_manifest(project_id)
+                .ok()
+                .map(|doc| doc.manifest.budgets)
+                .unwrap_or_default();
+            let _ = self.index_single_file(project_id, &written_path, &normalized, &budgets);
+        }
 
         Ok(StudioTextFile {
             project_id: project.id,

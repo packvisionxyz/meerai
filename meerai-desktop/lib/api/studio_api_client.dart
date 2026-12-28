@@ -658,12 +658,19 @@ class StudioApiClient
     return StudioShaderValidationInfo.fromJson(json);
   }
 
-  Future<StudioTextFile> readProjectFile(String projectId, String path) async {
+  Future<StudioTextFile> readProjectFile(
+    String projectId,
+    String path, {
+    String? repo,
+  }) async {
     final encodedPath = Uri.encodeQueryComponent(path);
+    final repoQuery = (repo != null && repo.trim().isNotEmpty)
+        ? '&repo=${Uri.encodeQueryComponent(repo.trim())}'
+        : '';
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/read?path=$encodedPath',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/files/read?path=$encodedPath$repoQuery',
       ),
       'readProjectFile',
     );
@@ -676,6 +683,7 @@ class StudioApiClient
     required String content,
     String? baseSha256,
     bool createIfMissing = false,
+    String? repo,
   }) async {
     final json = _expectMap(
       await _request(
@@ -686,6 +694,7 @@ class StudioApiClient
           'content': content,
           'baseSha256': ?baseSha256,
           'createIfMissing': createIfMissing,
+          if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
         },
       ),
       'writeProjectFile',
@@ -1139,10 +1148,16 @@ class StudioApiClient
   Future<List<WorkspaceCheckpointSummary>> fetchProjectCheckpoints(
     String projectId, {
     int limit = 50,
+    String? repo,
   }) async {
+    final query = <String, String>{
+      'limit': '$limit',
+      if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
+    };
+    final qs = Uri(queryParameters: query).query;
     final json = await _request(
       'GET',
-      '/api/studio/projects/$projectId/checkpoints?limit=$limit',
+      '/api/studio/projects/$projectId/checkpoints?$qs',
     );
     final map = json is Map
         ? Map<String, dynamic>.from(json)
@@ -1163,10 +1178,14 @@ class StudioApiClient
     String? reason,
     String? snapshotId,
     List<String> tags = const [],
+    String? repo,
   }) async {
+    final qs = (repo != null && repo.trim().isNotEmpty)
+        ? '?repo=${Uri.encodeQueryComponent(repo.trim())}'
+        : '';
     final json = await _request(
       'POST',
-      '/api/studio/projects/$projectId/checkpoints',
+      '/api/studio/projects/$projectId/checkpoints$qs',
       body: {
         'label': label,
         if (reason != null && reason.isNotEmpty) 'reason': reason,
@@ -1185,10 +1204,12 @@ class StudioApiClient
     String fromRef, {
     String? toRef,
     bool includePatch = true,
+    String? repo,
   }) async {
     final query = <String, String>{
       if (toRef != null && toRef.isNotEmpty) 'to': toRef,
       'patch': includePatch ? 'true' : 'false',
+      if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
     };
     final qs = Uri(queryParameters: query).query;
     final json = await _request(
@@ -1206,10 +1227,14 @@ class StudioApiClient
     List<String>? paths,
     String? reason,
     bool force = false,
+    String? repo,
   }) async {
+    final qs = (repo != null && repo.trim().isNotEmpty)
+        ? '?repo=${Uri.encodeQueryComponent(repo.trim())}'
+        : '';
     final json = await _request(
       'POST',
-      '/api/studio/projects/$projectId/checkpoints/$checkpointId/restore',
+      '/api/studio/projects/$projectId/checkpoints/$checkpointId/restore$qs',
       body: {
         'checkpointId': checkpointId,
         'paths': ?paths,
@@ -1222,10 +1247,10 @@ class StudioApiClient
     );
   }
 
-  WorkspaceChangesAdapter toChangesAdapter(String projectId) {
+  WorkspaceChangesAdapter toChangesAdapter(String projectId, {String? repo}) {
     return WorkspaceChangesAdapter(
       listChanges: () async {
-        final r = await listGitChanges(projectId);
+        final r = await listGitChanges(projectId, repo: repo);
         return WorkspaceGitChangesInfo(
           scopeId: r.projectId,
           isGitRepo: r.isGitRepo,
@@ -1242,7 +1267,12 @@ class StudioApiClient
         );
       },
       getFileDiff: ({required path, status = 'M'}) async {
-        final d = await getGitFileDiff(projectId, path: path, status: status);
+        final d = await getGitFileDiff(
+          projectId,
+          path: path,
+          status: status,
+          repo: repo,
+        );
         return WorkspaceGitFileDiffInfo(
           path: d.path,
           status: d.status,
@@ -1271,7 +1301,7 @@ class StudioApiClient
         );
       },
       stageFile: ({required path, required staged}) =>
-          stageGitFile(projectId, path: path, staged: staged),
+          stageGitFile(projectId, path: path, staged: staged, repo: repo),
     );
   }
 
@@ -2017,6 +2047,7 @@ class StudioApiClient
     required String title,
     String brief = '',
     String? milestoneId,
+    String? repoAlias,
     List<String> acceptanceCriteria = const [],
     List<String> dependsOn = const [],
     List<String> ownedPaths = const [],
@@ -2034,6 +2065,8 @@ class StudioApiClient
           'title': title,
           'brief': brief,
           'milestoneId': ?milestoneId,
+          if (repoAlias != null && repoAlias.trim().isNotEmpty)
+            'repoAlias': repoAlias.trim(),
           'acceptanceCriteria': acceptanceCriteria,
           if (dependsOn.isNotEmpty) 'dependsOn': dependsOn,
           if (ownedPaths.isNotEmpty) 'ownedPaths': ownedPaths,
@@ -2083,6 +2116,7 @@ class StudioApiClient
     String projectId,
     String crId, {
     String? milestoneId,
+    String? repoAlias,
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
@@ -2100,6 +2134,7 @@ class StudioApiClient
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
         body: {
           'milestoneId': ?milestoneId,
+          'repoAlias': ?repoAlias,
           'title': ?title,
           'brief': ?brief,
           'acceptanceCriteria': ?acceptanceCriteria,
@@ -2562,12 +2597,17 @@ class StudioApiClient
     String projectId, {
     required String message,
     List<String>? paths,
+    String? repo,
   }) async {
     final json = _expectMap(
       await _request(
         'POST',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/commit',
-        body: {'message': message, 'paths': ?paths},
+        body: {
+          'message': message,
+          'paths': ?paths,
+          if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
+        },
       ),
       'commitProjectGitChanges',
     );
@@ -2597,11 +2637,17 @@ class StudioApiClient
     );
   }
 
-  Future<StudioGitChangesInfo> listGitChanges(String projectId) async {
+  Future<StudioGitChangesInfo> listGitChanges(
+    String projectId, {
+    String? repo,
+  }) async {
+    final qs = (repo != null && repo.trim().isNotEmpty)
+        ? '?repo=${Uri.encodeQueryComponent(repo.trim())}'
+        : '';
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes$qs',
       ),
       'listGitChanges',
     );
@@ -2612,11 +2658,18 @@ class StudioApiClient
     String projectId, {
     required String path,
     String status = 'M',
+    String? repo,
   }) async {
+    final query = <String, String>{
+      'path': path,
+      'status': status,
+      if (repo != null && repo.trim().isNotEmpty) 'repo': repo.trim(),
+    };
+    final qs = Uri(queryParameters: query).query;
     final json = _expectMap(
       await _request(
         'GET',
-        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/diff?path=${Uri.encodeQueryComponent(path)}&status=${Uri.encodeQueryComponent(status)}',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/diff?$qs',
       ),
       'getGitFileDiff',
     );
@@ -2627,10 +2680,14 @@ class StudioApiClient
     String projectId, {
     required String path,
     required bool staged,
+    String? repo,
   }) async {
+    final qs = (repo != null && repo.trim().isNotEmpty)
+        ? '?repo=${Uri.encodeQueryComponent(repo.trim())}'
+        : '';
     await _request(
       'POST',
-      '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/stage',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/changes/stage$qs',
       body: {'path': path, 'staged': staged},
     );
   }
@@ -3594,6 +3651,81 @@ class StudioApiClient
     return direct;
   }
 
+  Future<List<StudioProjectRepoInfo>> listProjectRepos(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos',
+      ),
+      'listProjectRepos',
+    );
+    final raw = json['repos'] as List<dynamic>? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (e) => StudioProjectRepoInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioRepoGraphInfo> fetchProjectRepoGraph(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/graph',
+      ),
+      'fetchProjectRepoGraph',
+    );
+    return StudioRepoGraphInfo.fromJson(json);
+  }
+
+  Future<StudioProjectRepoInfo> bindProjectRepo(
+    String projectId, {
+    required String alias,
+    required String rootPath,
+    required String accessMode,
+    String? issueKeyPrefix,
+    String? role,
+    List<String> dependsOn = const [],
+    List<String> verifyCommands = const [],
+    bool saveToManifest = true,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/${Uri.encodeComponent(alias)}',
+        body: {
+          'rootPath': rootPath,
+          'accessMode': accessMode,
+          if (issueKeyPrefix != null && issueKeyPrefix.trim().isNotEmpty)
+            'issueKeyPrefix': issueKeyPrefix.trim(),
+          if (role != null && role.trim().isNotEmpty) 'role': role.trim(),
+          'dependsOn': dependsOn,
+          'verifyCommands': verifyCommands,
+          'saveToManifest': saveToManifest,
+        },
+      ),
+      'bindProjectRepo',
+    );
+    return StudioProjectRepoInfo.fromJson(json);
+  }
+
+  Future<bool> unbindProjectRepo(
+    String projectId,
+    String alias, {
+    bool removeFromManifest = false,
+  }) async {
+    final query = removeFromManifest ? '?removeFromManifest=true' : '';
+    final json = _expectMap(
+      await _request(
+        'DELETE',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/repos/${Uri.encodeComponent(alias)}$query',
+      ),
+      'unbindProjectRepo',
+    );
+    return json['deleted'] as bool? ?? false;
+  }
+
   Future<List<StudioProjectLinkInfo>> listProjectLinks(String projectId) async {
     final json = _expectMap(
       await _request(
@@ -3766,6 +3898,294 @@ class StudioApiClient
       'diffSnapshots',
     );
     return SnapshotDiffInfo.fromJson(json);
+  }
+}
+
+class StudioProjectRepoInfo {
+  const StudioProjectRepoInfo({
+    required this.alias,
+    this.issueKeyPrefix,
+    this.role,
+    this.dependsOn = const [],
+    this.verifyCommands = const [],
+    this.defaultAccess = 'read_only',
+    this.bound = false,
+    this.declaredInManifest = false,
+    this.rootPath,
+    this.accessMode = 'none',
+    this.existsOnDisk = false,
+    this.isGitRepo = false,
+    this.defaultBranch,
+    this.hasAgentsMd = false,
+  });
+
+  final String alias;
+  final String? issueKeyPrefix;
+  final String? role;
+  final List<String> dependsOn;
+  final List<String> verifyCommands;
+  final String defaultAccess;
+  final bool bound;
+  final bool declaredInManifest;
+  final String? rootPath;
+  final String accessMode;
+  final bool existsOnDisk;
+  final bool isGitRepo;
+  final String? defaultBranch;
+  final bool hasAgentsMd;
+
+  bool get isReadOnly => accessMode == 'read_only';
+  bool get isReadWrite => accessMode == 'read_write';
+
+  factory StudioProjectRepoInfo.fromJson(Map<String, dynamic> json) {
+    return StudioProjectRepoInfo(
+      alias: json['alias']?.toString() ?? '',
+      issueKeyPrefix: json['issueKeyPrefix']?.toString(),
+      role: json['role']?.toString(),
+      dependsOn: (json['dependsOn'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      verifyCommands: (json['verifyCommands'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      defaultAccess: json['defaultAccess']?.toString() ?? 'read_only',
+      bound: json['bound'] as bool? ?? false,
+      declaredInManifest: json['declaredInManifest'] as bool? ?? false,
+      rootPath: json['rootPath']?.toString(),
+      accessMode: json['accessMode']?.toString() ?? 'none',
+      existsOnDisk: json['existsOnDisk'] as bool? ?? false,
+      isGitRepo: json['isGitRepo'] as bool? ?? false,
+      defaultBranch: json['defaultBranch']?.toString(),
+      hasAgentsMd: json['hasAgentsMd'] as bool? ?? false,
+    );
+  }
+}
+
+class StudioRepoTicketCountsInfo {
+  const StudioRepoTicketCountsInfo({
+    this.planned = 0,
+    this.blocked = 0,
+    this.queued = 0,
+    this.inProgress = 0,
+    this.inReview = 0,
+    this.applied = 0,
+    this.total = 0,
+  });
+
+  final int planned;
+  final int blocked;
+  final int queued;
+  final int inProgress;
+  final int inReview;
+  final int applied;
+  final int total;
+
+  factory StudioRepoTicketCountsInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRepoTicketCountsInfo(
+      planned: (json['planned'] as num?)?.toInt() ?? 0,
+      blocked: (json['blocked'] as num?)?.toInt() ?? 0,
+      queued: (json['queued'] as num?)?.toInt() ?? 0,
+      inProgress: (json['inProgress'] as num?)?.toInt() ?? 0,
+      inReview: (json['inReview'] as num?)?.toInt() ?? 0,
+      applied: (json['applied'] as num?)?.toInt() ?? 0,
+      total: (json['total'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioRepoGraphNodeInfo {
+  const StudioRepoGraphNodeInfo({
+    required this.alias,
+    this.isPrimary = false,
+    this.issueKeyPrefix,
+    this.role,
+    this.bound = false,
+    this.accessMode = 'none',
+    this.existsOnDisk = false,
+    this.isGitRepo = false,
+    this.hasAgentsMd = false,
+    this.dependsOn = const [],
+    this.ticketCounts = const StudioRepoTicketCountsInfo(),
+  });
+
+  final String alias;
+  final bool isPrimary;
+  final String? issueKeyPrefix;
+  final String? role;
+  final bool bound;
+  final String accessMode;
+  final bool existsOnDisk;
+  final bool isGitRepo;
+  final bool hasAgentsMd;
+  final List<String> dependsOn;
+  final StudioRepoTicketCountsInfo ticketCounts;
+
+  factory StudioRepoGraphNodeInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRepoGraphNodeInfo(
+      alias: json['alias']?.toString() ?? '',
+      isPrimary: json['isPrimary'] as bool? ?? false,
+      issueKeyPrefix: json['issueKeyPrefix']?.toString(),
+      role: json['role']?.toString(),
+      bound: json['bound'] as bool? ?? false,
+      accessMode: json['accessMode']?.toString() ?? 'none',
+      existsOnDisk: json['existsOnDisk'] as bool? ?? false,
+      isGitRepo: json['isGitRepo'] as bool? ?? false,
+      hasAgentsMd: json['hasAgentsMd'] as bool? ?? false,
+      dependsOn: (json['dependsOn'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      ticketCounts: json['ticketCounts'] is Map
+          ? StudioRepoTicketCountsInfo.fromJson(
+              Map<String, dynamic>.from(json['ticketCounts'] as Map),
+            )
+          : const StudioRepoTicketCountsInfo(),
+    );
+  }
+}
+
+class StudioRepoGraphEdgeInfo {
+  const StudioRepoGraphEdgeInfo({
+    required this.fromAlias,
+    required this.toAlias,
+  });
+
+  final String fromAlias;
+  final String toAlias;
+
+  factory StudioRepoGraphEdgeInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRepoGraphEdgeInfo(
+      fromAlias: json['fromAlias']?.toString() ?? '',
+      toAlias: json['toAlias']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioCrossRepoTicketLinkInfo {
+  const StudioCrossRepoTicketLinkInfo({
+    required this.fromCrId,
+    required this.fromIssueKey,
+    required this.fromRepo,
+    required this.fromStatus,
+    required this.toCrId,
+    required this.toIssueKey,
+    required this.toRepo,
+    required this.toStatus,
+    required this.satisfied,
+  });
+
+  final String fromCrId;
+  final String fromIssueKey;
+  final String fromRepo;
+  final String fromStatus;
+  final String toCrId;
+  final String toIssueKey;
+  final String toRepo;
+  final String toStatus;
+  final bool satisfied;
+
+  factory StudioCrossRepoTicketLinkInfo.fromJson(Map<String, dynamic> json) {
+    return StudioCrossRepoTicketLinkInfo(
+      fromCrId: json['fromCrId']?.toString() ?? '',
+      fromIssueKey: json['fromIssueKey']?.toString() ?? '',
+      fromRepo: json['fromRepo']?.toString() ?? '',
+      fromStatus: json['fromStatus']?.toString() ?? '',
+      toCrId: json['toCrId']?.toString() ?? '',
+      toIssueKey: json['toIssueKey']?.toString() ?? '',
+      toRepo: json['toRepo']?.toString() ?? '',
+      toStatus: json['toStatus']?.toString() ?? '',
+      satisfied: json['satisfied'] as bool? ?? false,
+    );
+  }
+}
+
+class StudioRepoImpactWarningInfo {
+  const StudioRepoImpactWarningInfo({
+    required this.upstreamRepo,
+    required this.upstreamCrId,
+    required this.upstreamIssueKey,
+    required this.upstreamStatus,
+    this.affectedRepos = const [],
+    this.affectedTicketKeys = const [],
+    required this.message,
+  });
+
+  final String upstreamRepo;
+  final String upstreamCrId;
+  final String upstreamIssueKey;
+  final String upstreamStatus;
+  final List<String> affectedRepos;
+  final List<String> affectedTicketKeys;
+  final String message;
+
+  factory StudioRepoImpactWarningInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRepoImpactWarningInfo(
+      upstreamRepo: json['upstreamRepo']?.toString() ?? '',
+      upstreamCrId: json['upstreamCrId']?.toString() ?? '',
+      upstreamIssueKey: json['upstreamIssueKey']?.toString() ?? '',
+      upstreamStatus: json['upstreamStatus']?.toString() ?? '',
+      affectedRepos: (json['affectedRepos'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      affectedTicketKeys:
+          (json['affectedTicketKeys'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .toList(growable: false),
+      message: json['message']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioRepoGraphInfo {
+  const StudioRepoGraphInfo({
+    required this.projectId,
+    this.nodes = const [],
+    this.repoEdges = const [],
+    this.ticketLinks = const [],
+    this.impactWarnings = const [],
+  });
+
+  final String projectId;
+  final List<StudioRepoGraphNodeInfo> nodes;
+  final List<StudioRepoGraphEdgeInfo> repoEdges;
+  final List<StudioCrossRepoTicketLinkInfo> ticketLinks;
+  final List<StudioRepoImpactWarningInfo> impactWarnings;
+
+  factory StudioRepoGraphInfo.fromJson(Map<String, dynamic> json) {
+    return StudioRepoGraphInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      nodes: (json['nodes'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioRepoGraphNodeInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      repoEdges: (json['repoEdges'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioRepoGraphEdgeInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      ticketLinks: (json['ticketLinks'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioCrossRepoTicketLinkInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+      impactWarnings: (json['impactWarnings'] as List<dynamic>? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => StudioRepoImpactWarningInfo.fromJson(
+              Map<String, dynamic>.from(e),
+            ),
+          )
+          .toList(growable: false),
+    );
   }
 }
 
@@ -6042,6 +6462,7 @@ class StudioChangeRequestInfo {
     required this.projectId,
     this.issueKey = '',
     this.milestoneId,
+    this.repoAlias,
     required this.title,
     this.brief = '',
     this.acceptanceCriteria = const [],
@@ -6075,6 +6496,7 @@ class StudioChangeRequestInfo {
   final String projectId;
   final String issueKey;
   final String? milestoneId;
+  final String? repoAlias;
   final String title;
   final String brief;
   final List<String> acceptanceCriteria;
@@ -6114,6 +6536,7 @@ class StudioChangeRequestInfo {
     String? projectId,
     String? issueKey,
     String? milestoneId,
+    String? repoAlias,
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
@@ -6150,6 +6573,7 @@ class StudioChangeRequestInfo {
       projectId: projectId ?? this.projectId,
       issueKey: issueKey ?? this.issueKey,
       milestoneId: milestoneId ?? this.milestoneId,
+      repoAlias: repoAlias ?? this.repoAlias,
       title: title ?? this.title,
       brief: brief ?? this.brief,
       acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
@@ -6193,6 +6617,7 @@ class StudioChangeRequestInfo {
       projectId: json['projectId']?.toString() ?? '',
       issueKey: json['issueKey']?.toString() ?? '',
       milestoneId: json['milestoneId']?.toString(),
+      repoAlias: json['repoAlias']?.toString(),
       title: json['title']?.toString() ?? '',
       brief: json['brief']?.toString() ?? '',
       acceptanceCriteria:

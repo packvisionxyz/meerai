@@ -1616,6 +1616,136 @@ pub struct StudioFileReadResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StudioProjectRepoDto {
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_commands: Vec<String>,
+    pub default_access: String,
+    pub bound: bool,
+    pub declared_in_manifest: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_path: Option<String>,
+    pub access_mode: String,
+    pub exists_on_disk: bool,
+    pub is_git_repo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    pub has_agents_md: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioProjectReposResponse {
+    pub project_id: String,
+    #[serde(default)]
+    pub repos: Vec<StudioProjectRepoDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRepoTicketCountsDto {
+    pub planned: u32,
+    pub blocked: u32,
+    pub queued: u32,
+    pub in_progress: u32,
+    pub in_review: u32,
+    pub applied: u32,
+    pub total: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRepoGraphNodeDto {
+    pub alias: String,
+    pub is_primary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub bound: bool,
+    pub access_mode: String,
+    pub exists_on_disk: bool,
+    pub is_git_repo: bool,
+    pub has_agents_md: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    pub ticket_counts: StudioRepoTicketCountsDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRepoGraphEdgeDto {
+    pub from_alias: String,
+    pub to_alias: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioCrossRepoTicketLinkDto {
+    pub from_cr_id: String,
+    pub from_issue_key: String,
+    pub from_repo: String,
+    pub from_status: String,
+    pub to_cr_id: String,
+    pub to_issue_key: String,
+    pub to_repo: String,
+    pub to_status: String,
+    pub satisfied: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRepoImpactWarningDto {
+    pub upstream_repo: String,
+    pub upstream_cr_id: String,
+    pub upstream_issue_key: String,
+    pub upstream_status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_repos: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_ticket_keys: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioRepoGraphResponse {
+    pub project_id: String,
+    #[serde(default)]
+    pub nodes: Vec<StudioRepoGraphNodeDto>,
+    #[serde(default)]
+    pub repo_edges: Vec<StudioRepoGraphEdgeDto>,
+    #[serde(default)]
+    pub ticket_links: Vec<StudioCrossRepoTicketLinkDto>,
+    #[serde(default)]
+    pub impact_warnings: Vec<StudioRepoImpactWarningDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertStudioProjectRepoRequest {
+    pub root_path: String,
+    pub access_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub verify_commands: Vec<String>,
+    #[serde(default)]
+    pub save_to_manifest: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudioFileWriteRequest {
     pub rel_path: String,
     pub content: String,
@@ -1623,6 +1753,8 @@ pub struct StudioFileWriteRequest {
     pub base_sha256: Option<String>,
     #[serde(default)]
     pub create_if_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2008,6 +2140,8 @@ pub struct StudioCustomRoleRequest {
     pub approval_mode: String,
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_scope: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_usd: Option<f64>,
 }
@@ -2270,6 +2404,8 @@ pub struct StudioChangeRequestDto {
     pub issue_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_alias: Option<String>,
     pub title: String,
     pub brief: String,
     #[serde(default)]
@@ -2361,6 +2497,8 @@ pub struct CreateStudioChangeRequestRequest {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_alias: Option<String>,
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2384,6 +2522,8 @@ pub struct CreateStudioChangeRequestRequest {
 pub struct UpdateStudioChangeRequestRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub milestone_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2487,6 +2627,8 @@ pub struct StudioGitCommitRequest {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

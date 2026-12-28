@@ -103,6 +103,11 @@ impl StudioToolset {
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             tool_def(
+                "studio_list_repos",
+                "List attached repositories, access modes, prefixes, dependency edges, and active cross-repo impact warnings.",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            ),
+            tool_def(
                 "studio_list_binaries",
                 "List curated binaries (bun, uv, ffmpeg, rg, just) and install status. Installed ones are already on PATH — run by name without exporting PATH.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
@@ -249,6 +254,7 @@ impl StudioToolset {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
+                        "repo_alias": {"type": "string"},
                         "status": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
@@ -324,6 +330,7 @@ impl StudioToolset {
                         "title": {"type": "string"},
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
+                        "repo_alias": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
                         "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
@@ -1118,6 +1125,20 @@ impl Toolset for StudioToolset {
                         })
                     })
                     .map_err(|e| e.to_string()),
+                "studio_list_repos" => {
+                    let repos = self
+                        .engine
+                        .list_project_repos(&self.project_id)
+                        .map_err(|e| e.to_string())?;
+                    let graph = self
+                        .engine
+                        .get_project_repo_graph(&self.project_id)
+                        .map_err(|e| e.to_string())?;
+                    Ok(json!({
+                        "repos": repos,
+                        "graph": graph,
+                    }))
+                }
                 "studio_list_binaries" => self
                     .engine
                     .list_project_binaries(&self.project_id)
@@ -1507,6 +1528,13 @@ impl Toolset for StudioToolset {
                                 .get("milestone_id")
                                 .and_then(Value::as_str)
                                 .map(|s| Some(s.to_string())),
+                            repo_alias: parsed
+                                .get("repo_alias")
+                                .and_then(Value::as_str)
+                                .map(|s| {
+                                    let t = s.trim();
+                                    (!t.is_empty()).then(|| t.to_string())
+                                }),
                             title: parsed.get("title").and_then(Value::as_str).map(String::from),
                             brief: parsed.get("brief").and_then(Value::as_str).map(String::from),
                             acceptance_criteria,
@@ -1648,6 +1676,12 @@ impl Toolset for StudioToolset {
                             .get("milestone_id")
                             .and_then(Value::as_str)
                             .map(String::from);
+                        let repo_alias = parsed
+                            .get("repo_alias")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from);
                         let execution_mode = parsed
                             .get("execution_mode")
                             .and_then(Value::as_str)
@@ -1722,6 +1756,7 @@ impl Toolset for StudioToolset {
                                 id: cr_id.clone(),
                                 project_id: self.project_id.clone(),
                                 milestone_id,
+                                repo_alias,
                                 title,
                                 brief,
                                 acceptance_criteria,

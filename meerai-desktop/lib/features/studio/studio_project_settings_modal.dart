@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/pick_directory.dart';
 import '../../ui/shared/governance_forms.dart';
 import '../../ui/shared/network_policy_editor.dart';
 import '../../ui/shared/provider_model_controls.dart';
@@ -30,6 +31,11 @@ enum StudioSettingsSection {
     'Constitution',
     Icons.description_outlined,
     'constitution manifest rules',
+  ),
+  repositories(
+    'Repositories',
+    Icons.folder_copy_outlined,
+    'repositories repos directories multi-repo mounts',
   ),
   team('Team & Roles', Icons.groups_outlined, 'workers roles specialist team'),
   models(
@@ -74,6 +80,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
     this.onOpenStudioDefaults,
     this.onOpenProviders,
     this.onOpenMcpVault,
+    this.pickDirectory,
   });
 
   final StudioApiClient? client;
@@ -91,6 +98,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
   final VoidCallback? onOpenStudioDefaults;
   final VoidCallback? onOpenProviders;
   final VoidCallback? onOpenMcpVault;
+  final PickDirectoryCallback? pickDirectory;
 
   static Future<void> show(
     BuildContext context, {
@@ -105,6 +113,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
     VoidCallback? onOpenStudioDefaults,
     VoidCallback? onOpenProviders,
     VoidCallback? onOpenMcpVault,
+    PickDirectoryCallback? pickDirectory,
   }) {
     return showDialog<void>(
       context: context,
@@ -119,6 +128,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
         onOpenStudioDefaults: onOpenStudioDefaults,
         onOpenProviders: onOpenProviders,
         onOpenMcpVault: onOpenMcpVault,
+        pickDirectory: pickDirectory,
       ),
     );
   }
@@ -135,6 +145,7 @@ class _StudioProjectSettingsModalState
       'PROJECT',
       [
         StudioSettingsSection.constitution,
+        StudioSettingsSection.repositories,
         StudioSettingsSection.team,
         StudioSettingsSection.models,
       ],
@@ -207,6 +218,9 @@ class _StudioProjectSettingsModalState
   List<StudioWorkerInfo> _workers = const [];
   List<StudioBinaryStatusInfo> _binaries = const [];
   List<StudioPermissionRequestInfo> _pendingPermissions = const [];
+  List<StudioProjectRepoInfo> _repos = const [];
+  StudioRepoGraphInfo? _repoGraph;
+  bool _reposBusy = false;
   String? _status;
   String? _error;
 
@@ -297,8 +311,645 @@ class _StudioProjectSettingsModalState
       final workers = await client.listWorkers(widget.project.id);
       if (mounted) setState(() => _workers = workers);
     } catch (_) {}
+    await _loadRepos();
     await _loadEnvironment();
     await _loadRoleInstructions(_instructionsRole);
+  }
+
+  Future<void> _loadRepos() async {
+    final client = widget.client;
+    if (client == null) return;
+    try {
+      final repos = await client.listProjectRepos(widget.project.id);
+      StudioRepoGraphInfo? graph;
+      try {
+        graph = await client.fetchProjectRepoGraph(widget.project.id);
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _repos = repos;
+          _repoGraph = graph;
+        });
+      }
+    } catch (_) {}
+  }
+
+  String _suggestRepoAlias(String folderPath) {
+    final parts = folderPath
+        .split(RegExp(r'[/\\]'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    final base = parts.isEmpty ? 'repo' : parts.last.toLowerCase();
+    final sanitized = base
+        .replaceAll(RegExp(r'[^a-z0-9_-]'), '-')
+        .replaceAll(RegExp(r'-+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    if (sanitized.isEmpty ||
+        sanitized == 'primary' ||
+        !RegExp(r'^[a-z]').hasMatch(sanitized)) {
+      return 'repo-${sanitized.isEmpty ? 'ext' : sanitized}';
+    }
+    return sanitized.length > 32 ? sanitized.substring(0, 32) : sanitized;
+  }
+
+  String _suggestRepoPrefix(String alias) {
+    final letters = alias.toUpperCase().replaceAll(RegExp(r'[^A-Z]'), '');
+    if (letters.length >= 3) return letters.substring(0, 3);
+    if (letters.length == 2) return letters;
+    return 'REP';
+  }
+
+  Future<void> _showBindRepoDialog({StudioProjectRepoInfo? existing}) async {
+    final client = widget.client;
+    if (client == null) return;
+    final aliasCtrl = TextEditingController(text: existing?.alias ?? '');
+    final pathCtrl = TextEditingController(text: existing?.rootPath ?? '');
+    final prefixCtrl = TextEditingController(
+      text: existing?.issueKeyPrefix ?? '',
+    );
+    final roleCtrl = TextEditingController(text: existing?.role ?? '');
+    final depsCtrl = TextEditingController(
+      text: existing?.dependsOn.join(', ') ?? '',
+    );
+    var accessMode = existing?.bound == true
+        ? existing!.accessMode
+        : (existing?.defaultAccess ?? 'read_only');
+    if (accessMode == 'none') accessMode = 'read_only';
+    var saveToManifest = existing?.declaredInManifest ?? true;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(
+            existing == null
+                ? 'Add Repository Directory'
+                : 'Bind Repository: ${existing.alias}',
+          ),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: pathCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Directory path (stored locally only)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final picked =
+                              await resolvePickDirectory(
+                                widget.pickDirectory,
+                              )(
+                                initialDirectory:
+                                    pathCtrl.text.trim().isNotEmpty
+                                    ? pathCtrl.text.trim()
+                                    : widget.project.rootPath,
+                              );
+                          if (picked != null && picked.trim().isNotEmpty) {
+                            setDialogState(() {
+                              pathCtrl.text = picked;
+                              if (existing == null &&
+                                  aliasCtrl.text.trim().isEmpty) {
+                                final suggested = _suggestRepoAlias(picked);
+                                aliasCtrl.text = suggested;
+                                if (prefixCtrl.text.trim().isEmpty) {
+                                  prefixCtrl.text = _suggestRepoPrefix(
+                                    suggested,
+                                  );
+                                }
+                              }
+                            });
+                          }
+                        },
+                        icon: const Icon(Icons.folder_open_outlined, size: 16),
+                        label: const Text('Browse'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: aliasCtrl,
+                          enabled: existing == null,
+                          decoration: const InputDecoration(
+                            labelText: 'Alias (e.g. api, web, contracts)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: prefixCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Ticket prefix',
+                            hintText: 'API',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<String>(
+                    initialValue: accessMode,
+                    decoration: const InputDecoration(
+                      labelText: 'Access mode (operator-owned)',
+                    ),
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'read_only',
+                        child: Text('Read-only (reference / dependency)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'read_write',
+                        child: Text('Read-write (isolated per ticket)'),
+                      ),
+                      DropdownMenuItem(
+                        value: 'none',
+                        child: Text('None (hidden from workers)'),
+                      ),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => accessMode = v);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: roleCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Role (optional, e.g. backend, frontend)',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: depsCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Depends on aliases (comma-separated)',
+                      hintText: 'contracts',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: saveToManifest,
+                    onChanged: (v) =>
+                        setDialogState(() => saveToManifest = v ?? true),
+                    title: const Text(
+                      'Save logical alias to studio.jsonc',
+                    ),
+                    subtitle: const Text(
+                      'Absolute directory path stays in local SQLite only.',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(existing == null ? 'Add Repository' : 'Save'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final alias = aliasCtrl.text.trim();
+    final rootPath = pathCtrl.text.trim();
+    final prefix = prefixCtrl.text.trim();
+    final role = roleCtrl.text.trim();
+    final dependsOn = depsCtrl.text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    aliasCtrl.dispose();
+    pathCtrl.dispose();
+    prefixCtrl.dispose();
+    roleCtrl.dispose();
+    depsCtrl.dispose();
+    if (confirmed != true || alias.isEmpty || rootPath.isEmpty || !mounted) {
+      return;
+    }
+    setState(() {
+      _reposBusy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      await client.bindProjectRepo(
+        widget.project.id,
+        alias: alias,
+        rootPath: rootPath,
+        accessMode: accessMode,
+        issueKeyPrefix: prefix.isEmpty ? null : prefix,
+        role: role.isEmpty ? null : role,
+        dependsOn: dependsOn,
+        verifyCommands: existing?.verifyCommands ?? const [],
+        saveToManifest: saveToManifest,
+      );
+      await _loadRepos();
+      if (mounted) {
+        setState(() => _status = 'Bound repository "$alias" ($accessMode).');
+      }
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _reposBusy = false);
+    }
+  }
+
+  Future<void> _updateRepoAccess(
+    StudioProjectRepoInfo repo,
+    String accessMode,
+  ) async {
+    final client = widget.client;
+    if (client == null || repo.rootPath == null) return;
+    setState(() {
+      _reposBusy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      await client.bindProjectRepo(
+        widget.project.id,
+        alias: repo.alias,
+        rootPath: repo.rootPath!,
+        accessMode: accessMode,
+        issueKeyPrefix: repo.issueKeyPrefix,
+        role: repo.role,
+        dependsOn: repo.dependsOn,
+        verifyCommands: repo.verifyCommands,
+        saveToManifest: repo.declaredInManifest,
+      );
+      await _loadRepos();
+      if (mounted) {
+        setState(
+          () => _status = 'Updated "${repo.alias}" access to $accessMode.',
+        );
+      }
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _reposBusy = false);
+    }
+  }
+
+  Future<void> _unbindRepo(StudioProjectRepoInfo repo) async {
+    final client = widget.client;
+    if (client == null) return;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Unbind "${repo.alias}"?',
+      message: 'Files on disk will not be deleted. This removes the local mount from this project.',
+      confirmLabel: 'Unbind',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      _reposBusy = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      await client.unbindProjectRepo(
+        widget.project.id,
+        repo.alias,
+        removeFromManifest: false,
+      );
+      await _loadRepos();
+      if (mounted) {
+        setState(() => _status = 'Unbound repository "${repo.alias}".');
+      }
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _reposBusy = false);
+    }
+  }
+
+  Widget _buildRepositoriesSection(BuildContext context, Widget banner) {
+    final colors = AppColors.of(context);
+    return PageBody(
+      maxWidth: AppLayout.settingsContentMaxWidth,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Expanded(
+              child: SettingsPageHeader(
+                title: 'Repositories',
+                subtitle: 'Attach additional repository directories to this project. Local paths stay in SQLite; logical aliases can be tracked in studio.jsonc.',
+              ),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.icon(
+              key: const Key('studio-settings-add-repo-btn'),
+              onPressed: _reposBusy || widget.client == null
+                  ? null
+                  : () => unawaited(_showBindRepoDialog()),
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Add Repository'),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        banner,
+        SettingsGroup(
+          title: 'Primary Repository',
+          children: [
+            Padding(
+              padding: AppInsets.card,
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_outlined, size: 18),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'primary (${widget.project.name})',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: colors.foregroundStrong,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.project.rootPath,
+                          style: AppTypography.monoStyle(
+                            12,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const StatusBadge(label: 'Read-write', tone: AppTone.success),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        SettingsGroup(
+          title: 'Attached Repositories (${_repos.length})',
+          children: [
+            if (_repos.isEmpty)
+              Padding(
+                padding: AppInsets.card,
+                child: Text(
+                  'No extra repositories attached yet. Click "Add Repository" to mount another repo or directory (for example an API, frontend, or shared contracts repo).',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+              )
+            else
+              for (final repo in _repos)
+                Padding(
+                  padding: AppInsets.card,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            repo.bound && repo.existsOnDisk
+                                ? Icons.folder_copy_outlined
+                                : Icons.link_off_outlined,
+                            size: 18,
+                            color: repo.bound && repo.existsOnDisk
+                                ? colors.foreground
+                                : colors.warning,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      repo.issueKeyPrefix != null
+                                          ? '${repo.alias} (${repo.issueKeyPrefix})'
+                                          : repo.alias,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: colors.foregroundStrong,
+                                      ),
+                                    ),
+                                    if (!repo.bound || !repo.existsOnDisk)
+                                      const StatusBadge(
+                                        label: 'Unmapped',
+                                        tone: AppTone.warning,
+                                      ),
+                                    if (repo.isGitRepo)
+                                      StatusBadge(
+                                        label: repo.defaultBranch != null
+                                            ? 'git:${repo.defaultBranch}'
+                                            : 'git',
+                                        tone: AppTone.info,
+                                      ),
+                                    if (repo.hasAgentsMd)
+                                      const StatusBadge(
+                                        label: 'AGENTS.md',
+                                        tone: AppTone.success,
+                                      ),
+                                    if (repo.role != null &&
+                                        repo.role!.isNotEmpty)
+                                      StatusBadge(
+                                        label: repo.role!,
+                                        tone: AppTone.neutral,
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  repo.rootPath ??
+                                      'Not mapped on this machine yet.',
+                                  style: AppTypography.monoStyle(
+                                    11.5,
+                                    color: colors.mutedForeground,
+                                  ),
+                                ),
+                                if (repo.dependsOn.isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Depends on: ${repo.dependsOn.join(', ')}',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: colors.mutedForeground,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          if (repo.bound && repo.rootPath != null) ...[
+                            SizedBox(
+                              width: 140,
+                              child: Select<String>(
+                                value: repo.accessMode,
+                                onChanged: _reposBusy
+                                    ? null
+                                    : (val) {
+                                        if (val != null) {
+                                          unawaited(
+                                            _updateRepoAccess(repo, val),
+                                          );
+                                        }
+                                      },
+                                options: const [
+                                  SelectOption(
+                                    value: 'read_only',
+                                    label: 'Read-only',
+                                  ),
+                                  SelectOption(
+                                    value: 'read_write',
+                                    label: 'Read-write',
+                                  ),
+                                  SelectOption(value: 'none', label: 'None'),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          OutlinedButton(
+                            onPressed: _reposBusy
+                                ? null
+                                : () => unawaited(
+                                    _showBindRepoDialog(existing: repo),
+                                  ),
+                            child: Text(repo.bound ? 'Edit' : 'Bind…'),
+                          ),
+                          if (repo.bound) ...[
+                            const SizedBox(width: 6),
+                            TextButton(
+                              onPressed: _reposBusy
+                                  ? null
+                                  : () => unawaited(_unbindRepo(repo)),
+                              child: const Text('Unbind'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+          ],
+        ),
+        if (_repoGraph != null &&
+            (_repoGraph!.repoEdges.isNotEmpty ||
+                _repoGraph!.ticketLinks.isNotEmpty ||
+                _repoGraph!.impactWarnings.isNotEmpty)) ...[
+          const SizedBox(height: 16),
+          SettingsGroup(
+            title: 'Dependency Graph & Cross-Repo Impact',
+            children: [
+              Padding(
+                padding: AppInsets.card,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_repoGraph!.impactWarnings.isNotEmpty) ...[
+                      for (final warning in _repoGraph!.impactWarnings) ...[
+                        AppBanner(
+                          tone: AppTone.warning,
+                          message: warning.message,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    ],
+                    if (_repoGraph!.repoEdges.isNotEmpty) ...[
+                      Text(
+                        'Repository dependencies',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final edge in _repoGraph!.repoEdges)
+                            StatusBadge(
+                              label: '${edge.fromAlias} -> ${edge.toAlias}',
+                              tone: AppTone.neutral,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (_repoGraph!.ticketLinks.isNotEmpty) ...[
+                      Text(
+                        'Cross-repo ticket links',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      for (final link in _repoGraph!.ticketLinks)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${link.fromIssueKey} (${link.fromRepo}) depends on ${link.toIssueKey} (${link.toRepo})',
+                                  style: AppTypography.monoStyle(
+                                    12,
+                                    color: colors.foreground,
+                                  ),
+                                ),
+                              ),
+                              StatusBadge(
+                                label: link.satisfied ? 'Ready' : 'Waiting',
+                                tone: link.satisfied
+                                    ? AppTone.success
+                                    : AppTone.warning,
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
   }
 
   Future<void> _loadEnvironment() async {
@@ -827,6 +1478,10 @@ class _StudioProjectSettingsModalState
             ),
           ],
         ),
+      ),
+      StudioSettingsSection.repositories => _buildRepositoriesSection(
+        context,
+        banner,
       ),
       StudioSettingsSection.environment => _buildEnvironmentSection(
         context,

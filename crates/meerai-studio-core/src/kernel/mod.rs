@@ -14,8 +14,9 @@ pub use manifest::{
     STUDIO_BOARD_RUNTIME_REL_PATH, STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH,
     STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH,
     STUDIO_ROLES_DIR, StudioBudgets, StudioCodegenConfig, StudioKindId, StudioManifest,
-    StudioModuleId, StudioPreviewConfig, default_issue_key_prefix, extract_issue_key_prefix,
-    parse_manifest, render_manifest_jsonc, validate_project_name,
+    StudioManifestRepoSpec, StudioModuleId, StudioPreviewConfig, StudioRepoDefaultAccess,
+    default_issue_key_prefix, extract_issue_key_prefix, parse_manifest, render_manifest_jsonc,
+    validate_project_name, validate_repo_alias,
 };
 pub use mcp_catalog::{
     StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind,

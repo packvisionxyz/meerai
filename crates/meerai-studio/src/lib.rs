@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod packs;
 pub mod permissions;
+pub mod repos;
 pub mod reviews;
 pub mod scaffold;
 pub mod skills;
@@ -111,14 +112,14 @@ pub use meerai_studio_core::kernel::{
     RejectedStudioPack, STUDIO_AGENTS_MD_REL_PATH, STUDIO_BOARD_RUNTIME_REL_PATH,
     STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH,
     STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR,
-    StudioKindId, StudioManifest, StudioMcpAuthMode, StudioMcpCategory, StudioMcpKind,
-    StudioMcpPreset, StudioMcpTransportKind, StudioModuleId, StudioPackRoleSpec,
-    StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioStarterOption,
-    StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory, StudioWorkbenchPanelSpec,
-    StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs, built_in_templates,
-    built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix, find_built_in_pack,
-    find_mcp_preset, find_template, find_worker_role, is_editor_mcp, roles_for_modules,
-    screen_skill_security, validate_project_name,
+    StudioKindId, StudioManifest, StudioManifestRepoSpec, StudioMcpAuthMode, StudioMcpCategory,
+    StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId, StudioPackRoleSpec,
+    StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioRepoDefaultAccess,
+    StudioStarterOption, StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory,
+    StudioWorkbenchPanelSpec, StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs,
+    built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
+    find_built_in_pack, find_mcp_preset, find_template, find_worker_role, is_editor_mcp,
+    roles_for_modules, screen_skill_security, validate_project_name, validate_repo_alias,
 };
 pub use meerai_studio_core::qa::{
     FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,
@@ -131,6 +132,10 @@ pub use meerai_studio_core::sprite::{
 pub use meerai_studio_render::{Scene3dNode, Scene3dSpec};
 pub use migrate::{
     StudioMigrationAction, StudioMigrationItem, StudioMigrationItemKind, StudioMigrationReport,
+};
+pub use repos::{
+    BindStudioRepoInput, StudioCrossRepoTicketLink, StudioProjectRepoView, StudioRepoGraph,
+    StudioRepoGraphEdge, StudioRepoGraphNode, StudioRepoImpactWarning, StudioRepoTicketCounts,
 };
 pub use scaffold::{StudioGitAuthor, detect_default_git_author};
 pub use workers::{

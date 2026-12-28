@@ -492,6 +492,8 @@ class CreateCrDialog extends StatefulWidget {
     this.initialMilestoneId,
     this.initialColumnId,
     this.availableAgents = const [],
+    this.projectRepos = const [],
+    this.initialRepoAlias,
   });
 
   final StudioApiClient client;
@@ -500,6 +502,8 @@ class CreateCrDialog extends StatefulWidget {
   final String? initialMilestoneId;
   final String? initialColumnId;
   final List<({String id, String label})> availableAgents;
+  final List<StudioProjectRepoInfo> projectRepos;
+  final String? initialRepoAlias;
 
   @override
   State<CreateCrDialog> createState() => _CreateCrDialogState();
@@ -510,6 +514,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
   final _briefCtrl = TextEditingController();
   String _leadAgent = '';
   String _priority = 'medium';
+  String _repoAlias = 'primary';
   String? _milestoneId;
   bool _saving = false;
   String? _error;
@@ -518,6 +523,10 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
   void initState() {
     super.initState();
     _milestoneId = widget.initialMilestoneId;
+    if (widget.initialRepoAlias != null &&
+        widget.initialRepoAlias!.isNotEmpty) {
+      _repoAlias = widget.initialRepoAlias!;
+    }
   }
 
   @override
@@ -556,6 +565,7 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
         title: title,
         brief: _briefCtrl.text.trim(),
         milestoneId: _milestoneId,
+        repoAlias: _repoAlias == 'primary' ? null : _repoAlias,
         status: status,
         priority: _priority,
         assignee: _leadAgent.isEmpty ? null : _leadAgent,
@@ -656,6 +666,32 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
                 ),
               ],
             ),
+            if (widget.projectRepos.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Select<String>(
+                dropdownKey: const Key('studio-cr-repo-select'),
+                dense: true,
+                value: _repoAlias,
+                options: [
+                  const SelectOption<String>(
+                    value: 'primary',
+                    label: 'Repository: primary',
+                    leading: Icon(Icons.folder_outlined, size: 14),
+                  ),
+                  for (final repo in widget.projectRepos)
+                    SelectOption<String>(
+                      value: repo.alias,
+                      label: repo.issueKeyPrefix != null
+                          ? 'Repository: ${repo.alias} (${repo.issueKeyPrefix})'
+                          : 'Repository: ${repo.alias}',
+                      leading: const Icon(Icons.folder_outlined, size: 14),
+                    ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _repoAlias = v);
+                },
+              ),
+            ],
             const SizedBox(height: 10),
             Text(
               'Execution isolation: Director decides when scheduled',

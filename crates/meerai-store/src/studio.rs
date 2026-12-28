@@ -1562,6 +1562,92 @@ impl StudioRepo<'_> {
         })
     }
 
+    pub fn upsert_project_repo(
+        &self,
+        input: UpsertStudioProjectRepoMount,
+    ) -> Result<StudioProjectRepoMount> {
+        let now = now_millis() as i64;
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_project_repos (
+                    project_id, alias, root_path, access_mode, is_git_repo,
+                    default_branch, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                 ON CONFLICT(project_id, alias) DO UPDATE SET
+                    root_path = excluded.root_path,
+                    access_mode = excluded.access_mode,
+                    is_git_repo = excluded.is_git_repo,
+                    default_branch = excluded.default_branch,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![
+                    input.project_id,
+                    input.alias,
+                    input.root_path,
+                    input.access_mode.as_str(),
+                    i64::from(input.is_git_repo),
+                    input.default_branch,
+                    now,
+                ],
+            )
+            .context("upsert studio_project_repos row")?;
+            tx.query_row(
+                "SELECT project_id, alias, root_path, access_mode, is_git_repo,
+                        default_branch, created_at_ms, updated_at_ms
+                 FROM studio_project_repos
+                 WHERE project_id = ?1 AND alias = ?2",
+                params![input.project_id, input.alias],
+                row_to_project_repo,
+            )
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn list_project_repos(&self, project_id: &str) -> Result<Vec<StudioProjectRepoMount>> {
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT project_id, alias, root_path, access_mode, is_git_repo,
+                        default_branch, created_at_ms, updated_at_ms
+                 FROM studio_project_repos
+                 WHERE project_id = ?1
+                 ORDER BY alias ASC",
+            )?;
+            let rows = stmt.query_map(params![project_id], row_to_project_repo)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn get_project_repo(
+        &self,
+        project_id: &str,
+        alias: &str,
+    ) -> Result<Option<StudioProjectRepoMount>> {
+        self.store.read(|conn| {
+            conn.query_row(
+                "SELECT project_id, alias, root_path, access_mode, is_git_repo,
+                        default_branch, created_at_ms, updated_at_ms
+                 FROM studio_project_repos
+                 WHERE project_id = ?1 AND alias = ?2",
+                params![project_id, alias],
+                row_to_project_repo,
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+    }
+
+    pub fn delete_project_repo(&self, project_id: &str, alias: &str) -> Result<bool> {
+        self.store.immediate(|tx| {
+            let n = tx
+                .execute(
+                    "DELETE FROM studio_project_repos WHERE project_id = ?1 AND alias = ?2",
+                    params![project_id, alias],
+                )
+                .context("delete studio_project_repos row")?;
+            Ok(n > 0)
+        })
+    }
+
     pub fn increment_constitution_version(&self, project_id: &str) -> Result<i64> {
         let now = now_millis() as i64;
         self.store.immediate(|tx| {
@@ -2331,6 +2417,51 @@ pub struct NewStudioPlaytestRun {
     pub state: StudioPlaytestState,
 }
 
+studio_enum!(StudioRepoAccessMode {
+    None => "none",
+    ReadOnly => "read_only",
+    ReadWrite => "read_write",
+});
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioProjectRepoMount {
+    pub project_id: String,
+    pub alias: String,
+    pub root_path: String,
+    pub access_mode: StudioRepoAccessMode,
+    pub is_git_repo: bool,
+    pub default_branch: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpsertStudioProjectRepoMount {
+    pub project_id: String,
+    pub alias: String,
+    pub root_path: String,
+    pub access_mode: StudioRepoAccessMode,
+    pub is_git_repo: bool,
+    pub default_branch: Option<String>,
+}
+
+fn row_to_project_repo(row: &Row<'_>) -> rusqlite::Result<StudioProjectRepoMount> {
+    let raw_mode: String = row.get(3)?;
+    let access_mode = StudioRepoAccessMode::parse(&raw_mode).map_err(|err| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, err.into())
+    })?;
+    Ok(StudioProjectRepoMount {
+        project_id: row.get(0)?,
+        alias: row.get(1)?,
+        root_path: row.get(2)?,
+        access_mode,
+        is_git_repo: row.get::<_, i64>(4)? != 0,
+        default_branch: row.get(5)?,
+        created_at_ms: row.get(6)?,
+        updated_at_ms: row.get(7)?,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioProjectLink {
     pub project_id: String,
@@ -2364,11 +2495,12 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 24);
+        assert_eq!(version, 25);
 
         let expected_tables = [
             "studio_projects",
             "studio_project_links",
+            "studio_project_repos",
             "studio_worker_configs",
             "studio_assets",
             "studio_generation_jobs",

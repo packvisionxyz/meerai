@@ -219,6 +219,77 @@ fn default_cwd() -> String {
     ".".to_string()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioRepoDefaultAccess {
+    None,
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+impl StudioRepoDefaultAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ReadOnly => "read_only",
+            Self::ReadWrite => "read_write",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, KernelError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" => Ok(Self::None),
+            "read_only" | "readonly" | "read" => Ok(Self::ReadOnly),
+            "read_write" | "readwrite" | "write" => Ok(Self::ReadWrite),
+            other => Err(KernelError::Validation(format!(
+                "invalid repository default_access '{other}'"
+            ))),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioManifestRepoSpec {
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub default_access: StudioRepoDefaultAccess,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify_commands: Vec<String>,
+}
+
+pub fn validate_repo_alias(raw: &str) -> Result<String, KernelError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 32 {
+        return Err(KernelError::Validation(
+            "repository alias must be 1..=32 characters".to_string(),
+        ));
+    }
+    if trimmed == "primary" {
+        return Err(KernelError::Validation(
+            "repository alias 'primary' is reserved for the main project root".to_string(),
+        ));
+    }
+    let mut chars = trimmed.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_lowercase()) {
+        return Err(KernelError::Validation(format!(
+            "repository alias '{raw}' must start with an ASCII letter"
+        )));
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
+        return Err(KernelError::Validation(format!(
+            "repository alias '{raw}' may contain only lowercase letters, digits, '-', and '_'"
+        )));
+    }
+    Ok(trimmed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudioManifest {
     pub project_name: String,
@@ -251,6 +322,8 @@ pub struct StudioManifest {
     pub codegen: StudioCodegenConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<StudioPreviewConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<StudioManifestRepoSpec>,
 }
 
 fn default_legacy_schema_version() -> u32 {

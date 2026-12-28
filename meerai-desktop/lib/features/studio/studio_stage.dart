@@ -165,6 +165,7 @@ class StudioStage extends StatelessWidget {
       'board' => StudioBoardView(
         client: controller.client,
         projectId: current.id,
+        projectRepos: controller.projectRepos,
         refreshRevision: controller.boardRevision,
         detailRefreshRevision: controller.crDetailRevision,
         onRequestAiEdit: askWithContext == null
@@ -179,6 +180,7 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         projectId: current.id,
         workspaceRoot: current.rootPath,
+        projectRepos: controller.projectRepos,
         bridge: bridge,
         ideLauncher: ideLauncher,
         onOpenInFiles: (path) => unawaited(controller.openFilePreview(path)),

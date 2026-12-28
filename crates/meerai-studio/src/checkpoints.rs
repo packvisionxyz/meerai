@@ -1,11 +1,10 @@
-use std::path::Path;
-
 pub use meerai_host::checkpoints::{
     CheckpointCreateRequest, CheckpointDiff, CheckpointDiffEntry, CheckpointDiffKind,
     CheckpointRestoreReport, CheckpointSummary,
 };
 use meerai_store::StudioJobStatus;
 
+use crate::board_store::normalize_optional_repo_alias;
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 
@@ -15,9 +14,19 @@ impl StudioEngine {
         project_id: &str,
         limit: usize,
     ) -> Result<Vec<CheckpointSummary>, StudioError> {
-        let project = self.get_project(project_id)?;
+        self.list_checkpoints_in_repo(project_id, None, limit)
+    }
+
+    pub fn list_checkpoints_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CheckpointSummary>, StudioError> {
+        let normalized = normalize_optional_repo_alias(repo_alias)?;
+        let root = self.resolve_project_root_for_repo(project_id, normalized.as_deref(), false)?;
         Ok(meerai_host::checkpoints::list_checkpoints(
-            Path::new(&project.root_path),
+            &root,
             self.data_dir(),
             limit,
         )?)
@@ -31,7 +40,21 @@ impl StudioEngine {
         snapshot_id: Option<String>,
         tags: Vec<String>,
     ) -> Result<CheckpointSummary, StudioError> {
+        self.create_checkpoint_in_repo(project_id, None, label, reason, snapshot_id, tags)
+    }
+
+    pub fn create_checkpoint_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        label: String,
+        reason: Option<String>,
+        snapshot_id: Option<String>,
+        tags: Vec<String>,
+    ) -> Result<CheckpointSummary, StudioError> {
         let project = self.get_project(project_id)?;
+        let normalized = normalize_optional_repo_alias(repo_alias)?;
+        let root = self.resolve_project_root_for_repo(project_id, normalized.as_deref(), false)?;
         if let Some(sid) = snapshot_id
             .as_deref()
             .map(str::trim)
@@ -49,7 +72,7 @@ impl StudioEngine {
             }
         }
         let summary = meerai_host::checkpoints::create_checkpoint(
-            Path::new(&project.root_path),
+            &root,
             self.data_dir(),
             CheckpointCreateRequest {
                 label,
@@ -73,9 +96,21 @@ impl StudioEngine {
         to_ref: Option<&str>,
         include_patch: bool,
     ) -> Result<CheckpointDiff, StudioError> {
-        let project = self.get_project(project_id)?;
+        self.diff_checkpoint_in_repo(project_id, None, from_ref, to_ref, include_patch)
+    }
+
+    pub fn diff_checkpoint_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        from_ref: &str,
+        to_ref: Option<&str>,
+        include_patch: bool,
+    ) -> Result<CheckpointDiff, StudioError> {
+        let normalized = normalize_optional_repo_alias(repo_alias)?;
+        let root = self.resolve_project_root_for_repo(project_id, normalized.as_deref(), false)?;
         Ok(meerai_host::checkpoints::diff_checkpoint(
-            Path::new(&project.root_path),
+            &root,
             self.data_dir(),
             from_ref,
             to_ref,
@@ -91,7 +126,21 @@ impl StudioEngine {
         reason: Option<String>,
         force: bool,
     ) -> Result<CheckpointRestoreReport, StudioError> {
+        self.restore_checkpoint_in_repo(project_id, None, checkpoint_id, paths, reason, force)
+    }
+
+    pub fn restore_checkpoint_in_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        checkpoint_id: &str,
+        paths: Option<Vec<String>>,
+        reason: Option<String>,
+        force: bool,
+    ) -> Result<CheckpointRestoreReport, StudioError> {
         let project = self.get_project(project_id)?;
+        let normalized = normalize_optional_repo_alias(repo_alias)?;
+        let root = self.resolve_project_root_for_repo(project_id, normalized.as_deref(), true)?;
         if !force {
             let active_jobs: Vec<String> = self
                 .store()
@@ -109,7 +158,7 @@ impl StudioEngine {
             }
         }
         let report = meerai_host::checkpoints::restore_checkpoint(
-            Path::new(&project.root_path),
+            &root,
             self.data_dir(),
             checkpoint_id,
             paths.as_deref(),
@@ -120,7 +169,9 @@ impl StudioEngine {
             project_id: project.id,
             checkpoint_id: report.safety_checkpoint.id.clone(),
         });
-        let _ = self.reindex_project(project_id);
+        if normalized.is_none() {
+            let _ = self.reindex_project(project_id);
+        }
         Ok(report)
     }
 }

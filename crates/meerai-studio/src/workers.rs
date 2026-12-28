@@ -72,6 +72,8 @@ pub struct StudioCustomRoleSpec {
     pub approval_mode: String,
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_scope: Vec<String>,
     #[serde(default)]
     pub max_cost_usd: Option<f64>,
 }
@@ -110,6 +112,8 @@ pub struct StudioWorkerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_preset: Option<String>,
     pub mcp_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_scope: Vec<String>,
     pub tool_profile: StudioToolProfile,
     pub approval_mode: StudioApprovalMode,
     pub max_cost_usd: Option<f64>,
@@ -784,8 +788,23 @@ impl StudioEngine {
         project_id: &str,
         role_id: &str,
     ) -> Result<String, StudioError> {
-        let mut prompt = self.resolve_role_prompt(project_id, role_id)?;
-        if let Some(agents_md) = self.read_workspace_agents_md(project_id)? {
+        self.resolve_acp_role_prompt_for_repo(project_id, role_id, None)
+    }
+
+    pub fn resolve_acp_role_prompt_for_repo(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        target_repo_alias: Option<&str>,
+    ) -> Result<String, StudioError> {
+        let normalized_repo = crate::board_store::normalize_optional_repo_alias(target_repo_alias)?;
+        let mut prompt =
+            self.resolve_role_prompt_for_repo(project_id, role_id, normalized_repo.as_deref())?;
+        let agents_md = match normalized_repo.as_deref() {
+            Some(alias) => self.read_repo_agents_md(project_id, alias)?,
+            None => self.read_workspace_agents_md(project_id)?,
+        };
+        if let Some(agents_md) = agents_md {
             prompt.push_str("\n\n## Repository Instructions (AGENTS.md)\n\n");
             prompt.push_str(agents_md.trim());
         }
@@ -797,8 +816,18 @@ impl StudioEngine {
         project_id: &str,
         role_id: &str,
     ) -> Result<String, StudioError> {
+        self.resolve_role_prompt_for_repo(project_id, role_id, None)
+    }
+
+    pub fn resolve_role_prompt_for_repo(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        target_repo_alias: Option<&str>,
+    ) -> Result<String, StudioError> {
         validate_role_id(role_id)?;
         let project = self.get_project(project_id)?;
+        let normalized_repo = crate::board_store::normalize_optional_repo_alias(target_repo_alias)?;
         let mut parts = Vec::new();
         if let Ok(spec) = self.resolve_worker_role(project_id, role_id) {
             let summary = spec.summary.trim();
@@ -816,14 +845,35 @@ impl StudioEngine {
         parts.push(self.format_project_environment_prompt(project_id)?);
         parts.push(self.format_worker_capabilities_prompt(project_id, role_id)?);
 
-        if Path::new(&project.root_path)
-            .join(meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH)
-            .is_file()
+        match normalized_repo.as_deref() {
+            Some(alias) => {
+                if let Ok(repo_root) =
+                    self.resolve_project_root_for_repo(project_id, Some(alias), false)
+                    && repo_root
+                        .join(meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH)
+                        .is_file()
+                {
+                    parts.push(format!(
+                        "Repository instructions in `{alias}/AGENTS.md` (and any subtree `AGENTS.md`) apply for this repository alongside `CONSTITUTION.md`."
+                    ));
+                }
+            }
+            None => {
+                if Path::new(&project.root_path)
+                    .join(meerai_studio_core::kernel::STUDIO_AGENTS_MD_REL_PATH)
+                    .is_file()
+                {
+                    parts.push(
+                        "Repository instructions in `AGENTS.md` (and any subtree `AGENTS.md`) apply alongside `CONSTITUTION.md`."
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        if let Some(repos_block) =
+            self.format_project_repos_prompt(project_id, normalized_repo.as_deref())
         {
-            parts.push(
-                "Repository instructions in `AGENTS.md` (and any subtree `AGENTS.md`) apply alongside `CONSTITUTION.md`."
-                    .to_string(),
-            );
+            parts.push(repos_block);
         }
 
         let constitution = self.read_constitution(project_id)?;
@@ -935,6 +985,7 @@ impl StudioEngine {
                 mcp_servers: cfg
                     .map(|c| c.mcp_servers.clone())
                     .unwrap_or(spec.default_mcps),
+                repo_scope: Vec::new(),
                 tool_profile: cfg.map(|c| c.tool_profile).unwrap_or(default_profile),
                 approval_mode: cfg.map(|c| c.approval_mode).unwrap_or(default_approval),
                 max_cost_usd: cfg
@@ -970,6 +1021,7 @@ impl StudioEngine {
                 mcp_servers: cfg
                     .map(|c| c.mcp_servers.clone())
                     .unwrap_or(custom.mcp_servers),
+                repo_scope: custom.repo_scope,
                 tool_profile: cfg.map(|c| c.tool_profile).unwrap_or(default_profile),
                 approval_mode: cfg.map(|c| c.approval_mode).unwrap_or(default_approval),
                 max_cost_usd: cfg.and_then(|c| c.max_cost_usd).or(custom.max_cost_usd),
@@ -1076,6 +1128,12 @@ impl StudioEngine {
             project_id: project_id.to_string(),
             role_id: spec.role_id.clone(),
         });
+        let role_repo_scope = self
+            .list_custom_roles(project_id)
+            .ok()
+            .and_then(|roles| roles.into_iter().find(|r| r.role_id == spec.role_id))
+            .map(|r| r.repo_scope)
+            .unwrap_or_default();
         Ok(StudioWorkerView {
             project_id: saved.project_id,
             role_id: saved.role_id,
@@ -1087,6 +1145,7 @@ impl StudioEngine {
             effort: saved.effort,
             acp_preset: saved.acp_preset,
             mcp_servers: saved.mcp_servers,
+            repo_scope: role_repo_scope,
             tool_profile: saved.tool_profile,
             approval_mode: saved.approval_mode,
             max_cost_usd: saved.max_cost_usd,
@@ -1153,6 +1212,15 @@ impl StudioEngine {
         project_id: &str,
         role_id: &str,
     ) -> Result<StudioSessionPolicy, StudioError> {
+        self.build_worker_session_policy_for_repo(project_id, role_id, None)
+    }
+
+    pub fn build_worker_session_policy_for_repo(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        target_repo_alias: Option<&str>,
+    ) -> Result<StudioSessionPolicy, StudioError> {
         let spec = self.resolve_worker_role(project_id, role_id)?;
         let saved = self
             .store()
@@ -1195,6 +1263,12 @@ impl StudioEngine {
             .as_ref()
             .and_then(|c| c.max_cost_usd)
             .or(Some(spec.default_max_cost_usd));
+        let role_repo_scope = self
+            .list_custom_roles(project_id)
+            .ok()
+            .and_then(|roles| roles.into_iter().find(|r| r.role_id == spec.role_id))
+            .map(|r| r.repo_scope)
+            .unwrap_or_default();
         Ok(StudioSessionPolicy {
             project_id: project_id.to_string(),
             role_id: spec.role_id,
@@ -1209,6 +1283,12 @@ impl StudioEngine {
             } else {
                 meerai_agents::ReadOnlyDriftPolicy::Enforce
             },
+            extra_roots: self.build_repo_extra_roots_scoped(
+                project_id,
+                tool_profile,
+                target_repo_alias,
+                &role_repo_scope,
+            ),
         })
     }
 
@@ -1446,6 +1526,9 @@ impl StudioEngine {
             }
             if !cr.issue_key.trim().is_empty() {
                 params["changeRequestIssueKey"] = serde_json::Value::String(cr.issue_key.clone());
+            }
+            if let Some(alias) = cr.repo_alias.as_deref() {
+                params["repoAlias"] = serde_json::Value::String(alias.to_string());
             }
             if let Some(st) = sts.iter().find(|s| s.id == subtask_id) {
                 if !st.title.trim().is_empty() {
@@ -1725,14 +1808,34 @@ impl StudioEngine {
             });
         }
 
+        let target_repo_alias: Option<String> = params
+            .get("repoAlias")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("primary"))
+            .map(String::from)
+            .or_else(|| {
+                cr_id_opt
+                    .as_deref()
+                    .and_then(|cid| self.get_change_request_detail(project_id, cid).ok())
+                    .and_then(|(cr, _)| cr.repo_alias)
+            });
         let root = params
             .get("worktreePath")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
+            .or_else(|| {
+                self.resolve_project_root_for_repo(project_id, target_repo_alias.as_deref(), false)
+                    .ok()
+            })
             .unwrap_or_else(|| PathBuf::from(&project.root_path));
-        let mut policy = self.build_worker_session_policy(project_id, &job.worker_role)?;
+        let mut policy = self.build_worker_session_policy_for_repo(
+            project_id,
+            &job.worker_role,
+            target_repo_alias.as_deref(),
+        )?;
         let subtask_kind = subtask_id_opt
             .as_deref()
             .and_then(|subtask_id| self.get_cr_subtask(project_id, subtask_id).ok().flatten())
@@ -1934,7 +2037,11 @@ impl StudioEngine {
         let mut submitted_prompt = if is_acp {
             if !resumed {
                 let instructions = self
-                    .resolve_acp_role_prompt(project_id, &job.worker_role)
+                    .resolve_acp_role_prompt_for_repo(
+                        project_id,
+                        &job.worker_role,
+                        target_repo_alias.as_deref(),
+                    )
                     .unwrap_or_default();
                 if instructions.trim().is_empty() {
                     job.prompt_text.clone()
@@ -1951,7 +2058,11 @@ impl StudioEngine {
         } else {
             if !resumed {
                 let instructions = self
-                    .resolve_role_prompt(project_id, &job.worker_role)
+                    .resolve_role_prompt_for_repo(
+                        project_id,
+                        &job.worker_role,
+                        target_repo_alias.as_deref(),
+                    )
                     .unwrap_or_default();
                 let _ = self.registry().apply_agent(
                     &session_id,
@@ -4075,9 +4186,11 @@ impl StudioEngine {
                 .as_deref()
                 .map(PathBuf::from)
                 .filter(|p| p.is_dir())
+                .or_else(|| self.cr_repo_root(project_id, &cr, false).ok())
                 .unwrap_or_else(|| PathBuf::from(&project.root_path))
         } else {
-            PathBuf::from(&project.root_path)
+            self.cr_repo_root(project_id, &cr, false)
+                .unwrap_or_else(|_| PathBuf::from(&project.root_path))
         };
         let mut entries: Vec<_> = diff
             .files
@@ -4266,7 +4379,7 @@ impl StudioEngine {
         project_id: &str,
         cr_id: &str,
     ) -> Result<serde_json::Value, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, subtasks) = match self.get_change_request_detail(project_id, cr_id) {
             Ok(detail) => detail,
             Err(StudioError::NotFound(_)) => {
@@ -4327,13 +4440,22 @@ impl StudioEngine {
                 .as_deref()
                 .map(PathBuf::from)
                 .filter(|p| p.is_dir())
-                .unwrap_or_else(|| PathBuf::from(&project.root_path))
+                .unwrap_or(self.cr_repo_root(project_id, &cr, false)?)
         } else {
-            PathBuf::from(&project.root_path)
+            self.cr_repo_root(project_id, &cr, false)?
         };
         let policy = self.get_project_automation_policy(project_id)?;
+        let verify_commands: Vec<String> = if let Some(alias) = cr.repo_alias.as_deref() {
+            self.list_project_repos(project_id)?
+                .into_iter()
+                .find(|r| r.alias == alias)
+                .map(|r| r.verify_commands)
+                .unwrap_or_default()
+        } else {
+            policy.verify_commands
+        };
         let results = self
-            .run_verify_commands(project_id, &root, &policy.verify_commands)
+            .run_verify_commands(project_id, &root, &verify_commands)
             .await;
         let all_passed = results.iter().all(|r| r.passed);
         let subtask_rows: Vec<serde_json::Value> = subtasks
@@ -4365,7 +4487,7 @@ impl StudioEngine {
                 "outOfScopeFiles": out_of_scope_files,
             },
             "verification": {
-                "configured": !policy.verify_commands.is_empty(),
+                "configured": !verify_commands.is_empty(),
                 "allPassed": all_passed,
                 "results": results,
             }

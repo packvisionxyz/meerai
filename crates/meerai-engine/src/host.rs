@@ -74,6 +74,7 @@ pub struct EngineStudioPolicy {
     pub max_cost_usd: Option<f64>,
     pub allow_custom_workspace_tools: bool,
     pub read_only_drift: meerai_agents::ReadOnlyDriftPolicy,
+    pub extra_roots: Vec<DirPermissionRule>,
 }
 
 pub type HubToolsetFactory =
@@ -828,7 +829,7 @@ impl SessionHost {
                 policy = policy.with_extra_roots(extra_roots);
             }
         }
-        let agent_external_dirs = if !is_hub_agent {
+        let agent_external_dirs = if !is_hub_agent && !is_studio_session {
             let mut combined = settings.external_dirs.clone();
             combined.extend(self.settings.external_dirs.clone());
             resolve_configured_external_dirs(&combined, &workspace_root)
@@ -900,6 +901,26 @@ impl SessionHost {
             }
         }
         if let Some(studio) = &studio_policy {
+            let clamped_extra_roots: Vec<DirPermissionRule> = studio
+                .extra_roots
+                .iter()
+                .filter(|rule| rule.level != DirAccessLevel::None && rule.path != workspace_root)
+                .map(|rule| DirPermissionRule {
+                    path: rule.path.clone(),
+                    level: if (studio.tool_profile == EngineStudioToolProfile::Readonly
+                        || studio.approval_mode == ApprovalMode::Plan
+                        || structurally_read_only)
+                        && rule.level == DirAccessLevel::ReadWrite
+                    {
+                        DirAccessLevel::Read
+                    } else {
+                        rule.level
+                    },
+                })
+                .collect();
+            if !clamped_extra_roots.is_empty() {
+                policy = policy.with_extra_roots(clamped_extra_roots);
+            }
             let has_wildcard_mcp = studio.mcp_servers.iter().any(|s| s == "*");
             if !has_wildcard_mcp {
                 agent_rules.push(PermissionRule {
@@ -2558,6 +2579,7 @@ mod resume_cache_tests {
                     max_cost_usd: None,
                     allow_custom_workspace_tools: true,
                     read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+                    extra_roots: Vec::new(),
                 }),
             )
             .await
@@ -2600,6 +2622,7 @@ mod resume_cache_tests {
                     max_cost_usd: None,
                     allow_custom_workspace_tools: false,
                     read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                    extra_roots: Vec::new(),
                 }),
             )
             .await
@@ -2656,6 +2679,7 @@ mod resume_cache_tests {
                     max_cost_usd: None,
                     allow_custom_workspace_tools: false,
                     read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                    extra_roots: Vec::new(),
                 }),
             )
             .await

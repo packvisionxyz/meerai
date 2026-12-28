@@ -870,6 +870,43 @@ impl StudioEngine {
         if let Ok(assets) = self.list_assets(project_id, None) {
             lines.push(format!("- Indexed assets count: {}", assets.len()));
         }
+        if let Ok(repos) = self.list_project_repos(project_id)
+            && !repos.is_empty()
+        {
+            let repo_summary: Vec<String> = repos
+                .into_iter()
+                .map(|r| {
+                    let state = if r.bound && r.exists_on_disk {
+                        format!("bound:{}", r.access_mode.as_str())
+                    } else {
+                        "unmapped".to_string()
+                    };
+                    let pfx = r
+                        .issue_key_prefix
+                        .as_deref()
+                        .map(|p| format!(",prefix={p}"))
+                        .unwrap_or_default();
+                    let deps = if r.depends_on.is_empty() {
+                        String::new()
+                    } else {
+                        format!(",depends_on={}", r.depends_on.join("|"))
+                    };
+                    format!("{}({state}{pfx}{deps})", r.alias)
+                })
+                .collect();
+            lines.push(format!(
+                "- Attached repositories: {}",
+                repo_summary.join(", ")
+            ));
+            if let Ok(graph) = self.get_project_repo_graph(project_id)
+                && !graph.impact_warnings.is_empty()
+            {
+                lines.push("- Active cross-repo impact warnings:".to_string());
+                for w in graph.impact_warnings.iter().take(6) {
+                    lines.push(format!("  - {}", w.message));
+                }
+            }
+        }
         if let Ok(constitution) = self.read_constitution(project_id)
             && !constitution.content.trim().is_empty()
         {
@@ -1397,7 +1434,48 @@ impl StudioEngine {
         column_id: Option<String>,
         origin: Option<StudioTicketOrigin>,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let project = self.get_project(project_id)?;
+        self.create_change_request_in_repo(
+            project_id,
+            milestone_id,
+            None,
+            title,
+            brief,
+            acceptance_criteria,
+            execution_mode,
+            status,
+            priority,
+            assignee,
+            column_id,
+            origin,
+        )
+    }
+
+    pub(crate) fn cr_repo_root(
+        &self,
+        project_id: &str,
+        cr: &StudioChangeRequest,
+        require_write: bool,
+    ) -> Result<PathBuf, StudioError> {
+        self.resolve_project_root_for_repo(project_id, cr.repo_alias.as_deref(), require_write)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_change_request_in_repo(
+        &self,
+        project_id: &str,
+        milestone_id: Option<String>,
+        repo_alias: Option<String>,
+        title: &str,
+        brief: &str,
+        acceptance_criteria: Vec<String>,
+        execution_mode: Option<StudioExecutionMode>,
+        status: Option<StudioChangeRequestStatus>,
+        priority: Option<StudioIssuePriority>,
+        assignee: Option<String>,
+        column_id: Option<String>,
+        origin: Option<StudioTicketOrigin>,
+    ) -> Result<StudioChangeRequest, StudioError> {
+        let _ = self.get_project(project_id)?;
         let title = title.trim();
         if title.is_empty() {
             return Err(StudioError::InvalidInput(
@@ -1413,9 +1491,14 @@ impl StudioEngine {
                 .store_get_milestone(project_id, mid)?
                 .ok_or_else(|| StudioError::NotFound(format!("milestone '{mid}'")))?;
         }
-        let root = PathBuf::from(&project.root_path);
+        let normalized_repo =
+            crate::board_store::normalize_optional_repo_alias(repo_alias.as_deref())?;
+        let root = self
+            .resolve_project_root_for_repo(project_id, normalized_repo.as_deref(), false)
+            .ok();
+        let can_git_worktree = root.as_deref().is_some_and(is_git_repo);
         let resolved_mode = match execution_mode {
-            Some(StudioExecutionMode::GitWorktree) if is_git_repo(&root) => {
+            Some(StudioExecutionMode::GitWorktree) if can_git_worktree => {
                 StudioExecutionMode::GitWorktree
             }
             Some(StudioExecutionMode::GitWorktree) => StudioExecutionMode::CheckpointDirect,
@@ -1429,6 +1512,7 @@ impl StudioEngine {
                 let t = m.trim().to_string();
                 (!t.is_empty()).then_some(t)
             }),
+            repo_alias: normalized_repo,
             title: title.to_string(),
             brief: brief.trim().to_string(),
             acceptance_criteria,
@@ -1766,15 +1850,20 @@ impl StudioEngine {
         schedule: StudioCrScheduleMode,
         advisor_role: Option<&str>,
     ) -> Result<StudioCrScheduleOutcome, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
         ensure_no_open_requirement_blockers(&cr)?;
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, true)?;
         let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let all_crs = self.list_change_requests(project_id, None, None)?;
+        let target_repo = cr.effective_repo_alias().to_string();
         let ongoing: Vec<StudioChangeRequest> = all_crs
             .iter()
-            .filter(|item| item.status == StudioChangeRequestStatus::InProgress && item.id != cr_id)
+            .filter(|item| {
+                item.status == StudioChangeRequestStatus::InProgress
+                    && item.id != cr_id
+                    && item.effective_repo_alias() == target_repo
+            })
             .cloned()
             .collect();
         let unmet_deps = unmet_cr_dependencies(&all_crs, &cr);
@@ -2144,12 +2233,26 @@ impl StudioEngine {
     }
 
     pub fn has_active_review_job(&self, project_id: &str) -> bool {
+        self.has_active_review_job_for_repo(project_id, None)
+    }
+
+    pub fn has_active_review_job_for_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+    ) -> bool {
         let Ok(in_review) =
             self.list_change_requests(project_id, None, Some(StudioChangeRequestStatus::InReview))
         else {
             return false;
         };
+        let target = repo_alias.map(|s| s.trim().to_ascii_lowercase());
         in_review.iter().any(|cr| {
+            if let Some(ref alias) = target
+                && cr.effective_repo_alias() != alias
+            {
+                return false;
+            }
             self.list_cr_subtasks(project_id, &cr.id)
                 .ok()
                 .is_some_and(|sts| {
@@ -2162,6 +2265,14 @@ impl StudioEngine {
     }
 
     pub fn pending_review_queue_ids(&self, project_id: &str) -> Vec<String> {
+        self.pending_review_queue_ids_for_repo(project_id, None)
+    }
+
+    pub fn pending_review_queue_ids_for_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+    ) -> Vec<String> {
         let policy = self
             .get_project_automation_policy(project_id)
             .unwrap_or_default();
@@ -2173,6 +2284,10 @@ impl StudioEngine {
         else {
             return Vec::new();
         };
+        let target = repo_alias.map(|s| s.trim().to_ascii_lowercase());
+        if let Some(ref alias) = target {
+            in_review.retain(|cr| cr.effective_repo_alias() == alias);
+        }
         in_review.sort_by_key(|c| (c.sort_order, c.updated_at_ms, c.id.clone()));
         in_review
             .into_iter()
@@ -2201,9 +2316,14 @@ impl StudioEngine {
     }
 
     pub fn review_queue_position(&self, project_id: &str, cr_id: &str) -> Option<u32> {
-        let queue = self.pending_review_queue_ids(project_id);
+        let cr = self
+            .store_get_change_request(project_id, cr_id)
+            .ok()
+            .flatten()?;
+        let alias = cr.effective_repo_alias();
+        let queue = self.pending_review_queue_ids_for_repo(project_id, Some(alias));
         let idx = queue.iter().position(|id| id == cr_id)?;
-        if self.has_active_review_job(project_id) || idx > 0 {
+        if self.has_active_review_job_for_repo(project_id, Some(alias)) || idx > 0 {
             Some((idx + 1) as u32)
         } else {
             None
@@ -2218,37 +2338,57 @@ impl StudioEngine {
         if policy.mode == meerai_store::StudioReviewAutomationMode::Manual {
             return None;
         }
-        if self.has_active_review_job(project_id) {
+        let Ok(in_review) =
+            self.list_change_requests(project_id, None, Some(StudioChangeRequestStatus::InReview))
+        else {
+            return None;
+        };
+        let mut repos: std::collections::BTreeSet<String> = in_review
+            .iter()
+            .map(|c| c.effective_repo_alias().to_string())
+            .collect();
+        if repos.is_empty() {
             return None;
         }
-        for cr_id in self.pending_review_queue_ids(project_id) {
-            match self.trigger_cr_review(project_id, &cr_id, "scheduler") {
-                Ok(_) => return Some(cr_id),
-                Err(err) => {
-                    let summary = format!(
-                        "Could not start automated review; operator review required: {err}"
-                    );
-                    let _ = self.store_update_change_request(
-                        project_id,
-                        &cr_id,
-                        StudioChangeRequestPatch {
-                            status: Some(StudioChangeRequestStatus::InReview),
-                            last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
-                            last_review_summary: Some(Some(summary.clone())),
-                            actor: Some("reviewer".to_string()),
-                            ..Default::default()
-                        },
-                    );
-                    self.append_cr_log(&cr_id, "decision", "reviewer", summary);
-                    self.emit(StudioEvent::ChangeRequestUpdated {
-                        project_id: project_id.to_string(),
-                        change_request_id: cr_id,
-                        status: StudioChangeRequestStatus::InReview.as_str().to_string(),
-                    });
+        let mut first_started = None;
+        for alias in std::mem::take(&mut repos) {
+            if self.has_active_review_job_for_repo(project_id, Some(&alias)) {
+                continue;
+            }
+            for cr_id in self.pending_review_queue_ids_for_repo(project_id, Some(&alias)) {
+                match self.trigger_cr_review(project_id, &cr_id, "scheduler") {
+                    Ok(_) => {
+                        if first_started.is_none() {
+                            first_started = Some(cr_id);
+                        }
+                        break;
+                    }
+                    Err(err) => {
+                        let summary = format!(
+                            "Could not start automated review; operator review required: {err}"
+                        );
+                        let _ = self.store_update_change_request(
+                            project_id,
+                            &cr_id,
+                            StudioChangeRequestPatch {
+                                status: Some(StudioChangeRequestStatus::InReview),
+                                last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
+                                last_review_summary: Some(Some(summary.clone())),
+                                actor: Some("reviewer".to_string()),
+                                ..Default::default()
+                            },
+                        );
+                        self.append_cr_log(&cr_id, "decision", "reviewer", summary);
+                        self.emit(StudioEvent::ChangeRequestUpdated {
+                            project_id: project_id.to_string(),
+                            change_request_id: cr_id,
+                            status: StudioChangeRequestStatus::InReview.as_str().to_string(),
+                        });
+                    }
                 }
             }
         }
-        None
+        first_started
     }
 
     pub async fn schedule_backlog_change_requests(
@@ -2304,21 +2444,59 @@ impl StudioEngine {
         project_id: &str,
         advisor_role: Option<&str>,
     ) -> Result<StudioBulkScheduleOutcome, StudioError> {
-        let project = self.get_project(project_id)?;
-        let root = PathBuf::from(&project.root_path);
-        let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+        let _ = self.get_project(project_id)?;
         let all_crs = self.list_change_requests(project_id, None, None)?;
+        let mut repos: std::collections::BTreeSet<String> = all_crs
+            .iter()
+            .filter(|cr| cr.status == StudioChangeRequestStatus::Queued)
+            .map(|cr| cr.effective_repo_alias().to_string())
+            .collect();
+        let mut combined = StudioBulkScheduleOutcome::default();
+        for alias in std::mem::take(&mut repos) {
+            let repo_opt = (alias != "primary").then_some(alias.as_str());
+            let Ok(root) = self.resolve_project_root_for_repo(project_id, repo_opt, true) else {
+                for cr in all_crs.iter().filter(|c| {
+                    c.status == StudioChangeRequestStatus::Queued
+                        && c.effective_repo_alias() == alias
+                }) {
+                    combined.skipped.push(cr.id.clone());
+                }
+                continue;
+            };
+            let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+            let sub = self
+                .orchestrate_todo_for_repo(project_id, &alias, env, &all_crs, advisor_role)
+                .await?;
+            combined.started.extend(sub.started);
+            combined.queued.extend(sub.queued);
+            combined.skipped.extend(sub.skipped);
+        }
+        Ok(combined)
+    }
+
+    async fn orchestrate_todo_for_repo(
+        &self,
+        project_id: &str,
+        repo_alias: &str,
+        env: meerai_host::worktree::WorkspaceWorktreeEligibility,
+        all_crs: &[StudioChangeRequest],
+        advisor_role: Option<&str>,
+    ) -> Result<StudioBulkScheduleOutcome, StudioError> {
         let mut active: Vec<StudioChangeRequest> = all_crs
             .iter()
-            .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
+            .filter(|cr| {
+                cr.status == StudioChangeRequestStatus::InProgress
+                    && cr.effective_repo_alias() == repo_alias
+            })
             .cloned()
             .collect();
         let mut ready_queued: Vec<StudioChangeRequest> = all_crs
             .iter()
             .filter(|cr| {
                 cr.status == StudioChangeRequestStatus::Queued
+                    && cr.effective_repo_alias() == repo_alias
                     && !cr.has_open_requirement_blockers()
-                    && unmet_cr_dependencies(&all_crs, cr).is_empty()
+                    && unmet_cr_dependencies(all_crs, cr).is_empty()
             })
             .cloned()
             .collect();
@@ -2343,8 +2521,21 @@ impl StudioEngine {
         {
             decided_by = role_used;
             let system = meerai_core::prompt::STUDIO_CR_SCHEDULER_PROMPT;
-            let mut user_prompt = build_director_orchestration_prompt(env, &all_crs, &ready_queued);
-            if let Ok(Some(agents_md)) = self.read_workspace_agents_md(project_id) {
+            let repo_crs: Vec<StudioChangeRequest> = all_crs
+                .iter()
+                .filter(|c| c.effective_repo_alias() == repo_alias)
+                .cloned()
+                .collect();
+            let mut user_prompt =
+                build_director_orchestration_prompt(env, &repo_crs, &ready_queued);
+            let agents_md = if repo_alias == "primary" {
+                self.read_workspace_agents_md(project_id).ok().flatten()
+            } else {
+                self.read_repo_agents_md(project_id, repo_alias)
+                    .ok()
+                    .flatten()
+            };
+            if let Some(agents_md) = agents_md {
                 user_prompt.push_str("\n\nRepository instructions (AGENTS.md excerpt):\n");
                 user_prompt.push_str(&truncate_for_prompt(agents_md.trim(), 2000));
             }
@@ -2358,7 +2549,9 @@ impl StudioEngine {
         }
 
         if llm_decisions.is_empty() {
-            return Ok(self.orchestrate_todo_deterministic_inner(project_id, env, all_crs));
+            return Ok(
+                self.orchestrate_todo_deterministic_for_repo(project_id, repo_alias, env, all_crs)
+            );
         }
 
         let mut planned_starts: Vec<(usize, Option<StudioExecutionMode>, String)> = Vec::new();
@@ -2462,34 +2655,56 @@ impl StudioEngine {
     }
 
     fn orchestrate_todo_deterministic(&self, project_id: &str) -> StudioBulkScheduleOutcome {
-        let Ok(project) = self.get_project(project_id) else {
+        let Ok(_) = self.get_project(project_id) else {
             return StudioBulkScheduleOutcome::default();
         };
         let Ok(all_crs) = self.list_change_requests(project_id, None, None) else {
             return StudioBulkScheduleOutcome::default();
         };
-        let env = meerai_host::worktree::probe_worktree_eligibility(Path::new(&project.root_path));
-        self.orchestrate_todo_deterministic_inner(project_id, env, all_crs)
+        let repos: std::collections::BTreeSet<String> = all_crs
+            .iter()
+            .filter(|cr| cr.status == StudioChangeRequestStatus::Queued)
+            .map(|cr| cr.effective_repo_alias().to_string())
+            .collect();
+        let mut combined = StudioBulkScheduleOutcome::default();
+        for alias in repos {
+            let repo_opt = (alias != "primary").then_some(alias.as_str());
+            let Ok(root) = self.resolve_project_root_for_repo(project_id, repo_opt, true) else {
+                continue;
+            };
+            let env = meerai_host::worktree::probe_worktree_eligibility(&root);
+            let sub =
+                self.orchestrate_todo_deterministic_for_repo(project_id, &alias, env, &all_crs);
+            combined.started.extend(sub.started);
+            combined.queued.extend(sub.queued);
+            combined.skipped.extend(sub.skipped);
+        }
+        combined
     }
 
-    fn orchestrate_todo_deterministic_inner(
+    fn orchestrate_todo_deterministic_for_repo(
         &self,
         project_id: &str,
+        repo_alias: &str,
         env: meerai_host::worktree::WorkspaceWorktreeEligibility,
-        all_crs: Vec<StudioChangeRequest>,
+        all_crs: &[StudioChangeRequest],
     ) -> StudioBulkScheduleOutcome {
         let mut outcome = StudioBulkScheduleOutcome::default();
         let mut active: Vec<StudioChangeRequest> = all_crs
             .iter()
-            .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
+            .filter(|cr| {
+                cr.status == StudioChangeRequestStatus::InProgress
+                    && cr.effective_repo_alias() == repo_alias
+            })
             .cloned()
             .collect();
         let mut ready_queued: Vec<StudioChangeRequest> = all_crs
             .iter()
             .filter(|cr| {
                 cr.status == StudioChangeRequestStatus::Queued
+                    && cr.effective_repo_alias() == repo_alias
                     && !cr.has_open_requirement_blockers()
-                    && unmet_cr_dependencies(&all_crs, cr).is_empty()
+                    && unmet_cr_dependencies(all_crs, cr).is_empty()
             })
             .cloned()
             .collect();
@@ -2558,25 +2773,30 @@ impl StudioEngine {
         let policy = self
             .get_project_automation_policy(project_id)
             .unwrap_or_default();
-        if policy.mode == meerai_store::StudioReviewAutomationMode::Autonomous
-            && self.has_active_review_job(project_id)
-        {
-            return;
-        }
         let Ok(all_crs) = self.list_change_requests(project_id, None, None) else {
             return;
         };
-        let active_count = all_crs
-            .iter()
-            .filter(|cr| cr.status == StudioChangeRequestStatus::InProgress)
-            .count();
-        if active_count >= MAX_PARALLEL_CRS {
-            return;
-        }
         let has_ready = all_crs.iter().any(|cr| {
-            cr.status == StudioChangeRequestStatus::Queued
-                && !cr.has_open_requirement_blockers()
-                && unmet_cr_dependencies(&all_crs, cr).is_empty()
+            if cr.status != StudioChangeRequestStatus::Queued
+                || cr.has_open_requirement_blockers()
+                || !unmet_cr_dependencies(&all_crs, cr).is_empty()
+            {
+                return false;
+            }
+            let alias = cr.effective_repo_alias();
+            if policy.mode == meerai_store::StudioReviewAutomationMode::Autonomous
+                && self.has_active_review_job_for_repo(project_id, Some(alias))
+            {
+                return false;
+            }
+            let active_count = all_crs
+                .iter()
+                .filter(|item| {
+                    item.status == StudioChangeRequestStatus::InProgress
+                        && item.effective_repo_alias() == alias
+                })
+                .count();
+            active_count < MAX_PARALLEL_CRS
         });
         if !has_ready {
             return;
@@ -2690,8 +2910,9 @@ impl StudioEngine {
             self.try_start_next_pending_review(project_id);
             return Ok(updated);
         }
-        let _ = self.create_checkpoint(
+        let _ = self.create_checkpoint_in_repo(
             project_id,
+            cr.repo_alias.as_deref(),
             format!("Paused CR: {}", cr.title),
             Some(format!("Paused snapshot for change request {}", cr.id)),
             None,
@@ -3085,7 +3306,7 @@ impl StudioEngine {
         fresh_session: bool,
         clear_rate_limit_retries: bool,
     ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         if cr.status == StudioChangeRequestStatus::Applied {
             return Err(StudioError::Conflict(
@@ -3110,9 +3331,11 @@ impl StudioEngine {
             ));
         }
         let is_review = subtask.kind == StudioSubtaskKind::Review;
-        if is_review && self.has_active_review_job(project_id) {
+        if is_review
+            && self.has_active_review_job_for_repo(project_id, Some(cr.effective_repo_alias()))
+        {
             return Err(StudioError::Conflict(
-                "another AI review is already running for this project".to_string(),
+                "another AI review is already running for this repository".to_string(),
             ));
         }
         let completed_ids: std::collections::HashSet<&str> = subtasks
@@ -3134,7 +3357,7 @@ impl StudioEngine {
             )));
         }
 
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, true)?;
         let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let effective_mode = match cr.execution_mode {
             StudioExecutionMode::GitWorktree if env.can_use_worktree() => {
@@ -3146,8 +3369,9 @@ impl StudioEngine {
         let base_cp_id = if let Some(existing_cp) = cr.base_checkpoint_id.clone() {
             existing_cp
         } else {
-            self.create_checkpoint(
+            self.create_checkpoint_in_repo(
                 project_id,
+                cr.repo_alias.as_deref(),
                 format!("Base CR: {}", cr.title),
                 Some(format!("Base checkpoint for change request {}", cr.id)),
                 None,
@@ -3279,7 +3503,7 @@ impl StudioEngine {
         cr_id: &str,
         force: bool,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         let jobs = self.list_cr_jobs(project_id, cr_id)?;
         for job in jobs {
@@ -3290,7 +3514,7 @@ impl StudioEngine {
                 let _ = self.cancel_job(project_id, &job.id);
             }
         }
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, true)?;
         if cr.execution_mode == StudioExecutionMode::GitWorktree
             && cr.worktree_path.is_some()
             && cr.status != StudioChangeRequestStatus::Applied
@@ -3298,19 +3522,23 @@ impl StudioEngine {
             let data_dir = self.resolve_worktree_data_dir(&root);
             meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
         } else if let Some(base_cp_id) = cr.base_checkpoint_id.as_deref() {
-            let preserve_paths = [
-                root.join(meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH),
-                root.join(meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH),
-            ];
-            let preserved: Vec<(PathBuf, Option<Vec<u8>>)> = preserve_paths
+            let preserved: Vec<(PathBuf, Option<Vec<u8>>)> = if cr.repo_alias.is_none() {
+                [
+                    root.join(meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH),
+                    root.join(meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH),
+                ]
                 .into_iter()
                 .map(|p| {
                     let bytes = std::fs::read(&p).ok();
                     (p, bytes)
                 })
-                .collect();
-            let _ = self.restore_checkpoint(
+                .collect()
+            } else {
+                Vec::new()
+            };
+            let _ = self.restore_checkpoint_in_repo(
                 project_id,
+                cr.repo_alias.as_deref(),
                 base_cp_id,
                 None,
                 Some(format!("Revert CR: {}", cr.title)),
@@ -3355,7 +3583,9 @@ impl StudioEngine {
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
-        let _ = self.reindex_project(project_id);
+        if cr.repo_alias.is_none() {
+            let _ = self.reindex_project(project_id);
+        }
         self.append_cr_log(
             &updated.id,
             "decision",
@@ -3384,10 +3614,11 @@ impl StudioEngine {
         project_id: &str,
         cr_id: &str,
     ) -> Result<bool, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
-        if cr.worktree_path.is_some() {
-            let root = PathBuf::from(&project.root_path);
+        if cr.worktree_path.is_some()
+            && let Ok(root) = self.cr_repo_root(project_id, &cr, true)
+        {
             let data_dir = self.resolve_worktree_data_dir(&root);
             meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
         }
@@ -3448,10 +3679,10 @@ impl StudioEngine {
         cr_id: &str,
         requested_mode: Option<StudioExecutionMode>,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, mut subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         ensure_no_open_requirement_blockers(&cr)?;
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, true)?;
         let env = meerai_host::worktree::probe_worktree_eligibility(&root);
         let desired_mode = requested_mode
             .filter(|m| !m.is_auto())
@@ -3533,8 +3764,9 @@ impl StudioEngine {
         });
         let base_cp_id =
             if effective_mode == StudioExecutionMode::CheckpointDirect && !has_started_work {
-                self.create_checkpoint(
+                self.create_checkpoint_in_repo(
                     project_id,
+                    cr.repo_alias.as_deref(),
                     format!("Base CR: {}", cr.title),
                     Some(format!("Base checkpoint for change request {}", cr.id)),
                     None,
@@ -3544,8 +3776,9 @@ impl StudioEngine {
             } else if let Some(existing_cp) = cr.base_checkpoint_id.clone() {
                 existing_cp
             } else {
-                self.create_checkpoint(
+                self.create_checkpoint_in_repo(
                     project_id,
+                    cr.repo_alias.as_deref(),
                     format!("Base CR: {}", cr.title),
                     Some(format!("Base checkpoint for change request {}", cr.id)),
                     None,
@@ -3683,9 +3916,9 @@ impl StudioEngine {
         cr_id: &str,
         include_patch: bool,
     ) -> Result<StudioCrDiff, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, false)?;
         if cr.execution_mode == StudioExecutionMode::GitWorktree && cr.worktree_path.is_some() {
             let data_dir = self.resolve_worktree_data_dir(&root);
             let diff = meerai_host::worktree::diff_worktree(&data_dir, &cr.id, include_patch)?;
@@ -3700,7 +3933,13 @@ impl StudioEngine {
             });
         }
         if let Some(base_id) = cr.base_checkpoint_id.as_deref() {
-            let diff = self.diff_checkpoint(project_id, base_id, None, include_patch)?;
+            let diff = self.diff_checkpoint_in_repo(
+                project_id,
+                cr.repo_alias.as_deref(),
+                base_id,
+                None,
+                include_patch,
+            )?;
             return Ok(StudioCrDiff {
                 change_request_id: cr.id,
                 execution_mode: cr.execution_mode.as_str().to_string(),
@@ -3968,7 +4207,7 @@ impl StudioEngine {
                 "an AI review is already running for this ticket".to_string(),
             ));
         }
-        if self.has_active_review_job(project_id) {
+        if self.has_active_review_job_for_repo(project_id, Some(cr.effective_repo_alias())) {
             if actor == "operator" {
                 let _ = self.store_update_change_request(
                     project_id,
@@ -4286,10 +4525,11 @@ impl StudioEngine {
         auto_commit: bool,
         actor: &str,
     ) -> Result<StudioChangeRequest, StudioError> {
-        let project = self.get_project(project_id)?;
+        let _ = self.get_project(project_id)?;
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
         ensure_no_open_requirement_blockers(&cr)?;
-        let root = PathBuf::from(&project.root_path);
+        let root = self.cr_repo_root(project_id, &cr, true)?;
+        let is_primary_repo = cr.repo_alias.is_none();
         let (head_cp_id, mut touched_paths) = if cr.execution_mode
             == StudioExecutionMode::GitWorktree
             && cr.worktree_path.is_some()
@@ -4298,8 +4538,9 @@ impl StudioEngine {
             let diff = meerai_host::worktree::diff_worktree(&data_dir, &cr.id, false)?;
             if diff.files_changed == 0 {
                 meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
-                let cp = self.create_checkpoint(
+                let cp = self.create_checkpoint_in_repo(
                     project_id,
+                    cr.repo_alias.as_deref(),
                     format!("Applied CR: {}", cr.title),
                     Some(format!("Applied change request {}", cr.id)),
                     None,
@@ -4324,11 +4565,21 @@ impl StudioEngine {
             let paths = cr
                 .base_checkpoint_id
                 .as_deref()
-                .and_then(|base_id| self.diff_checkpoint(project_id, base_id, None, false).ok())
+                .and_then(|base_id| {
+                    self.diff_checkpoint_in_repo(
+                        project_id,
+                        cr.repo_alias.as_deref(),
+                        base_id,
+                        None,
+                        false,
+                    )
+                    .ok()
+                })
                 .map(|diff| diff.files.into_iter().map(|f| f.path).collect())
                 .unwrap_or_default();
-            let cp = self.create_checkpoint(
+            let cp = self.create_checkpoint_in_repo(
                 project_id,
+                cr.repo_alias.as_deref(),
                 format!("Applied CR: {}", cr.title),
                 Some(format!("Applied change request {}", cr.id)),
                 None,
@@ -4354,6 +4605,7 @@ impl StudioEngine {
         if let Ok(other_crs) = self.list_change_requests(project_id, None, None) {
             for other in other_crs {
                 if other.id == cr_id
+                    || other.effective_repo_alias() != cr.effective_repo_alias()
                     || matches!(
                         other.status,
                         StudioChangeRequestStatus::Applied | StudioChangeRequestStatus::Cancelled
@@ -4391,12 +4643,15 @@ impl StudioEngine {
                 }
             }
         }
-        let _ = self.reindex_project(project_id);
-        let has_trust_file = root
-            .join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE)
-            .is_file()
-            || root.join(meerai_mcp::MCP_CONFIG_FILE).is_file()
-            || root.join(".meerai/hooks.json").is_file();
+        if is_primary_repo {
+            let _ = self.reindex_project(project_id);
+        }
+        let has_trust_file = is_primary_repo
+            && (root
+                .join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE)
+                .is_file()
+                || root.join(meerai_mcp::MCP_CONFIG_FILE).is_file()
+                || root.join(".meerai/hooks.json").is_file());
         if has_trust_file {
             self.spawn_sync_untrusted_workspace_permissions(
                 project_id,
@@ -4439,12 +4694,14 @@ impl StudioEngine {
                     }
                 }
             }
-            for rel in [
-                meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH,
-                meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH,
-            ] {
-                if root.join(rel).is_file() && !touched_paths.iter().any(|p| p == rel) {
-                    touched_paths.push(rel.to_string());
+            if is_primary_repo {
+                for rel in [
+                    meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH,
+                    meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH,
+                ] {
+                    if root.join(rel).is_file() && !touched_paths.iter().any(|p| p == rel) {
+                        touched_paths.push(rel.to_string());
+                    }
                 }
             }
             let subject =

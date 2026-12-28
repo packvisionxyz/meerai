@@ -62,10 +62,11 @@ pub use studio::{
     StudioGenerationJobPatch, StudioJobKind, StudioJobStatus, StudioKind, StudioModule,
     StudioNetworkPolicy, StudioParseState, StudioPermissionKind, StudioPermissionRequest,
     StudioPermissionStatus, StudioPlaytestRun, StudioPlaytestState, StudioProject,
-    StudioProjectLink, StudioProjectPatch, StudioRepo, StudioReviewAutomationMode,
-    StudioSnapshotRecord, StudioSnapshotSource, StudioThread, StudioThreadKind, StudioThreadPatch,
-    StudioThreadStatus, StudioToolProfile, StudioWorkerConfig, UpdateStudioEvalRun,
-    UpsertStudioAsset, UpsertStudioWorkerConfig,
+    StudioProjectLink, StudioProjectPatch, StudioProjectRepoMount, StudioRepo,
+    StudioRepoAccessMode, StudioReviewAutomationMode, StudioSnapshotRecord, StudioSnapshotSource,
+    StudioThread, StudioThreadKind, StudioThreadPatch, StudioThreadStatus, StudioToolProfile,
+    StudioWorkerConfig, UpdateStudioEvalRun, UpsertStudioAsset, UpsertStudioProjectRepoMount,
+    UpsertStudioWorkerConfig,
 };
 pub use usage::{UsageEntry, UsageRepo};
 pub use workspace::{

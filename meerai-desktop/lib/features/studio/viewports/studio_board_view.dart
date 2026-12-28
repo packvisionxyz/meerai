@@ -336,6 +336,7 @@ class StudioBoardView extends StatefulWidget {
     super.key,
     required this.client,
     required this.projectId,
+    this.projectRepos = const [],
     this.refreshRevision = 0,
     this.detailRefreshRevision = 0,
     this.onRequestAiEdit,
@@ -343,6 +344,7 @@ class StudioBoardView extends StatefulWidget {
 
   final StudioApiClient? client;
   final String projectId;
+  final List<StudioProjectRepoInfo> projectRepos;
   final int refreshRevision;
   final int detailRefreshRevision;
   final void Function(String prompt, {String? roleId, String? contextLabel})?
@@ -365,6 +367,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   String _searchQuery = '';
   String? _priorityFilter;
   String? _assigneeFilter;
+  String? _repoFilter;
   StudioBoardSortMode _sortMode = StudioBoardSortMode.manual;
   bool _showFilters = false;
   bool _loading = false;
@@ -816,6 +819,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         return false;
       }
     }
+    if (_repoFilter != null && _repoFilter!.isNotEmpty) {
+      final effectiveRepo =
+          (cr.repoAlias == null || cr.repoAlias!.trim().isEmpty)
+          ? 'primary'
+          : cr.repoAlias!.trim();
+      if (effectiveRepo != _repoFilter) return false;
+    }
     return true;
   }
 
@@ -922,6 +932,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         initialMilestoneId: _selectedMilestoneId,
         initialColumnId: initialColumnId,
         availableAgents: _availableAgents,
+        projectRepos: widget.projectRepos,
+        initialRepoAlias: _repoFilter,
       ),
     );
     if (created == true && mounted) {
@@ -2355,6 +2367,13 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         color: colors.mutedForeground,
                       ),
                     ),
+                    if (cr.repoAlias != null &&
+                        cr.repoAlias!.trim().isNotEmpty &&
+                        cr.repoAlias!.trim() != 'primary')
+                      StatusBadge(
+                        label: cr.repoAlias!.trim(),
+                        tone: AppTone.info,
+                      ),
                     PriorityBadge(priority: cr.priority, compact: true),
                     if (unifiedStatus != null)
                       StatusBadge(
@@ -3247,7 +3266,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         .where((cr) => _matchesFilters(cr, keyMap[cr.id] ?? ''))
         .toList(growable: false);
     final activeFilterCount =
-        (_priorityFilter != null ? 1 : 0) + (_assigneeFilter != null ? 1 : 0);
+        (_priorityFilter != null ? 1 : 0) +
+        (_assigneeFilter != null ? 1 : 0) +
+        (_repoFilter != null ? 1 : 0);
     final hasActiveFilters =
         _searchQuery.trim().isNotEmpty ||
         activeFilterCount > 0 ||
@@ -3585,6 +3606,33 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                     ),
                   ),
                 ),
+                if (widget.projectRepos.isNotEmpty)
+                  SizedBox(
+                    width: 160,
+                    child: Select<String>(
+                      dropdownKey: const Key('studio-board-filter-repo'),
+                      dense: true,
+                      value: _repoFilter ?? '',
+                      options: [
+                        const SelectOption<String>(
+                          value: '',
+                          label: 'All repos',
+                        ),
+                        const SelectOption<String>(
+                          value: 'primary',
+                          label: 'primary',
+                        ),
+                        for (final repo in widget.projectRepos)
+                          SelectOption<String>(
+                            value: repo.alias,
+                            label: repo.alias,
+                          ),
+                      ],
+                      onChanged: (v) => setState(
+                        () => _repoFilter = (v == null || v.isEmpty) ? null : v,
+                      ),
+                    ),
+                  ),
                 if (hasActiveFilters)
                   TextButton(
                     key: const Key('studio-board-clear-filters-btn'),
@@ -3596,6 +3644,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         _searchQuery = '';
                         _priorityFilter = null;
                         _assigneeFilter = null;
+                        _repoFilter = null;
                         _selectedMilestoneId = null;
                       });
                       if (hadMilestone) unawaited(_load());

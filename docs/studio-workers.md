@@ -118,6 +118,17 @@ Pack-scoped custom roles scaffolded into `studio/roles/` and `studio/prompts/` w
 - `home_design`: `residential-architect`, `space-planner`
 - `interior_design`: `interior-designer`, `lighting-designer`, `ffe-specifier`
 
+### Multi-Repository Isolation & `repo_scope`
+
+When a ticket targets a mounted repository (`repo_alias`), Studio isolates the worker session to that repository:
+
+- `cwd` and `ReadWrite` root are set to the target repository (or its Git worktree); declared `depends_on` repositories are mounted `Read`; unrelated repositories are omitted.
+- Native workers load the target repository's own `AGENTS.md` (and subtree `AGENTS.md`) via `cwd`, and ACP workers inject only that repository's screened `AGENTS.md` via `resolve_acp_role_prompt_for_repo`.
+- `verify_commands` run from the target repository's `studio.jsonc` entry (never falling back to incompatible primary commands on secondary repos).
+- Custom roles under `studio/roles/<role_id>.yml` may set optional `repo_scope: [<alias>, ...]` to restrict writable repository access to specific mounted aliases (declared upstream `depends_on` repos remain read-only).
+- Concurrency (`MAX_PARALLEL_CRS`), `owned_paths` conflict checks, `In Review` queue serialization, checkpoints, worktrees, and Git commits are scoped per repository, while cross-repo `depends_on` links block integration tickets until prerequisite tickets in other repositories reach `applied`.
+- Workers and planners can inspect mounted repositories, dependency edges, and active upstream impact warnings with `studio_list_repos`.
+
 ### Electronics & PCB (`eda`)
 
 All EDA schematics, PCB layouts, Gerbers, and netlists are preliminary drafts requiring full ERC, DRC, DFM, and qualified electrical engineer review before fabrication.

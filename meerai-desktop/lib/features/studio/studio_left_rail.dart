@@ -696,24 +696,100 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         controller: controller,
                         searchController: widget.assetSearchController,
                       )
-                    : (current.rootPath.trim().isNotEmpty &&
-                          Directory(current.rootPath).existsSync())
-                    ? WorkspaceFilesPanel(
-                        key: ValueKey('studio-rail-files-${current.id}'),
-                        workspaceRoot: current.rootPath,
-                        displayMode: WorkspaceFilesDisplayMode.treeOnly,
-                        enableAssetBundles: true,
-                        gitChanges: widget.gitChanges,
-                        selectedFilePath: controller.activeTab == 'files'
-                            ? controller.activeFilePath
-                            : null,
-                        onFileSelected: (relPath) =>
-                            unawaited(controller.openFilePreview(relPath)),
-                        onOpenInDiff: (_) => controller.selectTab('changes'),
-                        ideLauncher: widget.ideLauncher,
-                        fileOps: widget.fileOps,
-                      )
-                    : StudioFileTreeSection(controller: controller),
+                    : () {
+                        final boundRepos = controller.projectRepos
+                            .where(
+                              (r) =>
+                                  r.bound &&
+                                  r.existsOnDisk &&
+                                  r.rootPath != null &&
+                                  r.accessMode != 'none',
+                            )
+                            .toList(growable: false);
+                        final selectedRepo = controller.activeFilesRepo;
+                        final effectiveRoot =
+                            selectedRepo?.rootPath ?? current.rootPath;
+                        final tree =
+                            (effectiveRoot.trim().isNotEmpty &&
+                                Directory(effectiveRoot).existsSync())
+                            ? WorkspaceFilesPanel(
+                                key: ValueKey(
+                                  'studio-rail-files-${current.id}-${selectedRepo?.alias ?? 'primary'}',
+                                ),
+                                workspaceRoot: effectiveRoot,
+                                displayMode: WorkspaceFilesDisplayMode.treeOnly,
+                                enableAssetBundles: selectedRepo == null,
+                                gitChanges: selectedRepo == null
+                                    ? widget.gitChanges
+                                    : const [],
+                                selectedFilePath:
+                                    selectedRepo == null &&
+                                        controller.activeTab == 'files'
+                                    ? controller.activeFilePath
+                                    : null,
+                                onFileSelected: (relPath) {
+                                  if (selectedRepo == null) {
+                                    unawaited(
+                                      controller.openFilePreview(relPath),
+                                    );
+                                  } else {
+                                    unawaited(
+                                      _showRepoFilePreview(
+                                        context,
+                                        controller,
+                                        selectedRepo,
+                                        relPath,
+                                      ),
+                                    );
+                                  }
+                                },
+                                onOpenInDiff: selectedRepo == null
+                                    ? (_) => controller.selectTab('changes')
+                                    : null,
+                                ideLauncher: widget.ideLauncher,
+                                fileOps: widget.fileOps,
+                              )
+                            : StudioFileTreeSection(controller: controller);
+                        if (boundRepos.isEmpty) return tree;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                              child: Row(
+                                children: [
+                                  ChoiceChip(
+                                    label: const Text('primary'),
+                                    selected: selectedRepo == null,
+                                    onSelected: (_) =>
+                                        controller.selectFilesRepo(null),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  for (final repo in boundRepos) ...[
+                                    const SizedBox(width: 6),
+                                    ChoiceChip(
+                                      avatar: repo.isReadOnly
+                                          ? const Icon(
+                                              Icons.lock_outline,
+                                              size: 13,
+                                            )
+                                          : null,
+                                      label: Text(repo.alias),
+                                      selected:
+                                          selectedRepo?.alias == repo.alias,
+                                      onSelected: (_) => controller
+                                          .selectFilesRepo(repo.alias),
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            Expanded(child: tree),
+                          ],
+                        );
+                      }(),
               ),
             ] else
               const Spacer(),
@@ -1475,6 +1551,62 @@ class StudioFileTreeSection extends StatelessWidget {
                 ),
         ),
       ],
+    );
+  }
+}
+
+Future<void> _showRepoFilePreview(
+  BuildContext context,
+  StudioController controller,
+  StudioProjectRepoInfo repo,
+  String relPath,
+) async {
+  final client = controller.client;
+  final project = controller.activeProject;
+  if (client == null || project == null) return;
+  try {
+    final file = await client.readProjectFile(
+      project.id,
+      relPath,
+      repo: repo.alias,
+    );
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${repo.alias}/$relPath'),
+        content: SizedBox(
+          width: 720,
+          height: 460,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              file.content,
+              style: AppTypography.monoStyle(12),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  } catch (err) {
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${repo.alias}/$relPath'),
+        content: Text('$err'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
     );
   }
 }

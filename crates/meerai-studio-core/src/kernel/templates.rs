@@ -430,5 +430,6 @@ pub fn default_manifest_for_template(
         budgets: StudioBudgets::default(),
         codegen: StudioCodegenConfig::default(),
         preview: None,
+        repositories: Vec::new(),
     }
 }

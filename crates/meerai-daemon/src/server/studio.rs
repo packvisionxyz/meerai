@@ -653,13 +653,23 @@ async fn dispatch_get(
                     .get("to")
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
+                let repo = query
+                    .get("repo")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let include_patch =
                     matches!(query.get("patch").map(String::as_str), Some("true" | "1"));
                 let engine = mount.engine.clone();
                 let pid = project_id.to_string();
                 let cid = checkpoint_id.to_string();
                 return match tokio::task::spawn_blocking(move || {
-                    engine.diff_checkpoint(&pid, &cid, to_ref.as_deref(), include_patch)
+                    engine.diff_checkpoint_in_repo(
+                        &pid,
+                        repo.as_deref(),
+                        &cid,
+                        to_ref.as_deref(),
+                        include_patch,
+                    )
                 })
                 .await
                 {
@@ -675,10 +685,14 @@ async fn dispatch_get(
                     .get("limit")
                     .and_then(|s| s.parse::<usize>().ok())
                     .unwrap_or(50);
+                let repo = query
+                    .get("repo")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let engine = mount.engine.clone();
                 let pid = id.to_string();
                 return match tokio::task::spawn_blocking(move || {
-                    engine.list_checkpoints(&pid, limit)
+                    engine.list_checkpoints_in_repo(&pid, repo.as_deref(), limit)
                 })
                 .await
                 {
@@ -732,9 +746,31 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/repos/graph") {
+                return match mount.engine.get_project_repo_graph(id) {
+                    Ok(graph) => json_response(StatusCode::OK, &map_repo_graph(graph)),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/repos") {
+                return match mount.engine.list_project_repos(id) {
+                    Ok(repos) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioProjectReposResponse {
+                            project_id: id.to_string(),
+                            repos: repos.into_iter().map(map_project_repo).collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files/read") {
                 let rel_path = query.get("path").map(String::as_str).unwrap_or("");
-                return match mount.engine.read_project_text_file(id, rel_path) {
+                let repo = query.get("repo").map(String::as_str);
+                return match mount
+                    .engine
+                    .read_project_text_file_in_repo(id, repo, rel_path)
+                {
                     Ok(file) => json_response(
                         StatusCode::OK,
                         &StudioFileReadResponse {
@@ -751,9 +787,13 @@ async fn dispatch_get(
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files") {
                 let rel_dir = query.get("path").map(String::as_str).unwrap_or("");
+                let repo = query.get("repo").map(String::as_str);
                 let show_hidden =
                     matches!(query.get("hidden").map(String::as_str), Some("true" | "1"));
-                return match mount.engine.list_project_dir(id, rel_dir, show_hidden) {
+                return match mount
+                    .engine
+                    .list_project_dir_in_repo(id, repo, rel_dir, show_hidden)
+                {
                     Ok(listing) => json_response(
                         StatusCode::OK,
                         &StudioProjectFilesResponse {
@@ -934,7 +974,11 @@ async fn dispatch_get(
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes/diff") {
                 let rel_path = query.get("path").map(String::as_str).unwrap_or("");
                 let status = query.get("status").map(String::as_str);
-                return match mount.engine.diff_project_git_file(id, rel_path, status) {
+                let repo = query.get("repo").map(String::as_str);
+                return match mount
+                    .engine
+                    .diff_project_git_file_in_repo(id, repo, rel_path, status)
+                {
                     Ok(view) => {
                         json_response(StatusCode::OK, &checkpoints::map_git_file_diff(view))
                     }
@@ -942,7 +986,8 @@ async fn dispatch_get(
                 };
             }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/changes") {
-                return match mount.engine.list_project_git_changes(id) {
+                let repo = query.get("repo").map(String::as_str);
+                return match mount.engine.list_project_git_changes_in_repo(id, repo) {
                     Ok(report) => json_response(
                         StatusCode::OK,
                         &StudioGitChangesResponse {
@@ -2113,6 +2158,11 @@ async fn dispatch_post(
             if let Some((project_id, checkpoint_id)) =
                 extract_project_pair(path, "/checkpoints/", "/restore")
             {
+                let query = parse_query_params(req.uri().query());
+                let repo = query
+                    .get("repo")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let body: meerai_protocol::RestoreWorkspaceCheckpointRequest =
                     match parse_optional_json(req).await {
                         Ok(v) => v,
@@ -2126,7 +2176,14 @@ async fn dispatch_post(
                     body.checkpoint_id
                 };
                 return match tokio::task::spawn_blocking(move || {
-                    engine.restore_checkpoint(&pid, &cid, body.paths, body.reason, body.force)
+                    engine.restore_checkpoint_in_repo(
+                        &pid,
+                        repo.as_deref(),
+                        &cid,
+                        body.paths,
+                        body.reason,
+                        body.force,
+                    )
                 })
                 .await
                 {
@@ -2139,6 +2196,11 @@ async fn dispatch_post(
             }
             if let Some(project_id) = extract_segment(path, "/api/studio/projects/", "/checkpoints")
             {
+                let query = parse_query_params(req.uri().query());
+                let repo = query
+                    .get("repo")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 let body: meerai_protocol::CreateWorkspaceCheckpointRequest =
                     match parse_json(req).await {
                         Ok(v) => v,
@@ -2147,8 +2209,9 @@ async fn dispatch_post(
                 let engine = mount.engine.clone();
                 let pid = project_id.to_string();
                 return match tokio::task::spawn_blocking(move || {
-                    engine.create_checkpoint(
+                    engine.create_checkpoint_in_repo(
                         &pid,
+                        repo.as_deref(),
                         body.label,
                         body.reason,
                         body.snapshot_id,
@@ -2949,6 +3012,7 @@ async fn dispatch_post(
                         tool_profile: body.tool_profile,
                         approval_mode: body.approval_mode,
                         mcp_servers: body.mcp_servers,
+                        repo_scope: body.repo_scope,
                         max_cost_usd: body.max_cost_usd,
                     },
                     Some(body.instructions.as_str()),
@@ -3538,9 +3602,10 @@ async fn dispatch_post(
                     },
                     _ => None,
                 };
-                return match mount.engine.create_change_request_with_meta(
+                return match mount.engine.create_change_request_in_repo(
                     project_id,
                     body.milestone_id,
+                    body.repo_alias,
                     &body.title,
                     &body.brief,
                     body.acceptance_criteria,
@@ -3666,12 +3731,15 @@ async fn dispatch_post(
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/changes/stage")
             {
+                let query = parse_query_params(req.uri().query());
+                let repo = query.get("repo").map(String::as_str);
                 let body: StudioGitStageRequest = match parse_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.stage_project_git_file(
+                return match mount.engine.stage_project_git_file_in_repo(
                     project_id,
+                    repo,
                     &body.path,
                     body.staged,
                 ) {
@@ -3682,12 +3750,16 @@ async fn dispatch_post(
             if let Some(project_id) =
                 extract_segment(path, "/api/studio/projects/", "/changes/commit")
             {
+                let query = parse_query_params(req.uri().query());
+                let query_repo = query.get("repo").map(String::as_str);
                 let body: StudioGitCommitRequest = match parse_json(req).await {
                     Ok(v) => v,
                     Err(resp) => return resp,
                 };
-                return match mount.engine.commit_project_git_changes(
+                let repo = body.repo.as_deref().or(query_repo);
+                return match mount.engine.commit_project_git_changes_in_repo(
                     project_id,
+                    repo,
                     &body.message,
                     body.paths.as_deref(),
                 ) {
@@ -4062,13 +4134,47 @@ async fn dispatch_put(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, alias)) = extract_project_pair(path, "/repos/", "") {
+        let body: meerai_protocol::studio::UpsertStudioProjectRepoRequest =
+            match parse_json(req).await {
+                Ok(v) => v,
+                Err(resp) => return resp,
+            };
+        let access_mode = match meerai_store::StudioRepoAccessMode::parse(&body.access_mode) {
+            Ok(m) => m,
+            Err(err) => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    ApiErrorCode::BadRequest,
+                    &err.to_string(),
+                );
+            }
+        };
+        return match mount.engine.bind_project_repo(
+            project_id,
+            meerai_studio::BindStudioRepoInput {
+                alias: alias.to_string(),
+                root_path: std::path::PathBuf::from(&body.root_path),
+                access_mode,
+                issue_key_prefix: body.issue_key_prefix,
+                role: body.role,
+                depends_on: body.depends_on,
+                verify_commands: body.verify_commands,
+                save_to_manifest: body.save_to_manifest,
+            },
+        ) {
+            Ok(repo) => json_response(StatusCode::OK, &map_project_repo(repo)),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(id) = extract_segment(path, "/api/studio/projects/", "/files/write") {
         let body: StudioFileWriteRequest = match parse_json(req).await {
             Ok(v) => v,
             Err(resp) => return resp,
         };
-        return match mount.engine.write_project_text_file(
+        return match mount.engine.write_project_text_file_in_repo(
             id,
+            body.repo.as_deref(),
             &body.rel_path,
             &body.content,
             body.base_sha256.as_deref(),
@@ -4384,6 +4490,22 @@ async fn dispatch_delete(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some((project_id, alias)) = extract_project_pair(path, "/repos/", "") {
+        let query = parse_query_params(req.uri().query());
+        let remove_from_manifest = matches!(
+            query.get("removeFromManifest").map(String::as_str),
+            Some("true" | "1")
+        );
+        return match mount
+            .engine
+            .unbind_project_repo(project_id, alias, remove_from_manifest)
+        {
+            Ok(deleted) => {
+                json_response(StatusCode::OK, &serde_json::json!({ "deleted": deleted }))
+            }
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some((project_id, alias)) = extract_project_pair(path, "/links/", "") {
         return match mount.engine.delete_project_link(project_id, alias) {
             Ok(deleted) => {
@@ -4585,6 +4707,10 @@ async fn dispatch_patch(
             cr_id,
             StudioChangeRequestPatch {
                 milestone_id: body.milestone_id.map(Some),
+                repo_alias: body.repo_alias.map(|r| {
+                    let t = r.trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                }),
                 title: body.title,
                 brief: body.brief,
                 acceptance_criteria: body.acceptance_criteria,
@@ -4943,6 +5069,96 @@ fn map_change_request_for_mount(
     dto
 }
 
+fn map_repo_graph(
+    graph: meerai_studio::StudioRepoGraph,
+) -> meerai_protocol::studio::StudioRepoGraphResponse {
+    meerai_protocol::studio::StudioRepoGraphResponse {
+        project_id: graph.project_id,
+        nodes: graph
+            .nodes
+            .into_iter()
+            .map(|n| meerai_protocol::studio::StudioRepoGraphNodeDto {
+                alias: n.alias,
+                is_primary: n.is_primary,
+                issue_key_prefix: n.issue_key_prefix,
+                role: n.role,
+                bound: n.bound,
+                access_mode: n.access_mode.as_str().to_string(),
+                exists_on_disk: n.exists_on_disk,
+                is_git_repo: n.is_git_repo,
+                has_agents_md: n.has_agents_md,
+                depends_on: n.depends_on,
+                ticket_counts: meerai_protocol::studio::StudioRepoTicketCountsDto {
+                    planned: n.ticket_counts.planned,
+                    blocked: n.ticket_counts.blocked,
+                    queued: n.ticket_counts.queued,
+                    in_progress: n.ticket_counts.in_progress,
+                    in_review: n.ticket_counts.in_review,
+                    applied: n.ticket_counts.applied,
+                    total: n.ticket_counts.total,
+                },
+            })
+            .collect(),
+        repo_edges: graph
+            .repo_edges
+            .into_iter()
+            .map(|e| meerai_protocol::studio::StudioRepoGraphEdgeDto {
+                from_alias: e.from_alias,
+                to_alias: e.to_alias,
+            })
+            .collect(),
+        ticket_links: graph
+            .ticket_links
+            .into_iter()
+            .map(|l| meerai_protocol::studio::StudioCrossRepoTicketLinkDto {
+                from_cr_id: l.from_cr_id,
+                from_issue_key: l.from_issue_key,
+                from_repo: l.from_repo,
+                from_status: l.from_status,
+                to_cr_id: l.to_cr_id,
+                to_issue_key: l.to_issue_key,
+                to_repo: l.to_repo,
+                to_status: l.to_status,
+                satisfied: l.satisfied,
+            })
+            .collect(),
+        impact_warnings: graph
+            .impact_warnings
+            .into_iter()
+            .map(|w| meerai_protocol::studio::StudioRepoImpactWarningDto {
+                upstream_repo: w.upstream_repo,
+                upstream_cr_id: w.upstream_cr_id,
+                upstream_issue_key: w.upstream_issue_key,
+                upstream_status: w.upstream_status,
+                affected_repos: w.affected_repos,
+                affected_ticket_keys: w.affected_ticket_keys,
+                message: w.message,
+            })
+            .collect(),
+    }
+}
+
+fn map_project_repo(
+    repo: meerai_studio::StudioProjectRepoView,
+) -> meerai_protocol::studio::StudioProjectRepoDto {
+    meerai_protocol::studio::StudioProjectRepoDto {
+        alias: repo.alias,
+        issue_key_prefix: repo.issue_key_prefix,
+        role: repo.role,
+        depends_on: repo.depends_on,
+        verify_commands: repo.verify_commands,
+        default_access: repo.default_access.as_str().to_string(),
+        bound: repo.bound,
+        declared_in_manifest: repo.declared_in_manifest,
+        root_path: repo.root_path,
+        access_mode: repo.access_mode.as_str().to_string(),
+        exists_on_disk: repo.exists_on_disk,
+        is_git_repo: repo.is_git_repo,
+        default_branch: repo.default_branch,
+        has_agents_md: repo.has_agents_md,
+    }
+}
+
 fn map_requirement_blocker(
     b: meerai_studio::StudioRequirementBlocker,
 ) -> meerai_protocol::studio::StudioRequirementBlockerDto {
@@ -4986,6 +5202,7 @@ fn map_change_request_with_subtasks(
         project_id: cr.project_id,
         issue_key: cr.issue_key,
         milestone_id: cr.milestone_id,
+        repo_alias: cr.repo_alias,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
@@ -5904,6 +6121,7 @@ mod tests {
                 content: r##"{"color":{"bg":{"$type":"color","$value":"#111114"}}}"##.to_string(),
                 base_sha256: None,
                 create_if_missing: true,
+                repo: None,
             })
             .send()
             .await
@@ -5924,6 +6142,7 @@ mod tests {
                 content: r##"{"color":{"bg":{"$type":"color","$value":"#060608"}}}"##.to_string(),
                 base_sha256: created_file.sha256.clone(),
                 create_if_missing: false,
+                repo: None,
             })
             .send()
             .await
@@ -5941,6 +6160,7 @@ mod tests {
                 content: "{}".to_string(),
                 base_sha256: created_file.sha256,
                 create_if_missing: false,
+                repo: None,
             })
             .send()
             .await
@@ -5958,6 +6178,7 @@ mod tests {
                 content: "SECRET=1".to_string(),
                 base_sha256: None,
                 create_if_missing: true,
+                repo: None,
             })
             .send()
             .await

@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use meerai_agents::{AgentCommand, AgentEvent, TurnId};
 use meerai_common::hooks::HookEntry;
 use meerai_common::settings::{ContextSettings, SandboxSettings, SessionSettings, ThemeSettings};
-use meerai_policy::{ApprovalMode, PermissionRule};
+use meerai_policy::{ApprovalMode, DirPermissionRule, PermissionRule};
 use meerai_session::{LoggedEvent, SessionId, SessionSummary};
 use meerai_store::{
     InstalledPack, MemoryCompactionOutcome, ModelRoute, NewProjectMemory, ProjectMemory,
@@ -477,6 +477,7 @@ pub struct StudioSessionPolicy {
     pub max_cost_usd: Option<f64>,
     pub allow_custom_workspace_tools: bool,
     pub read_only_drift: meerai_agents::ReadOnlyDriftPolicy,
+    pub extra_roots: Vec<DirPermissionRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

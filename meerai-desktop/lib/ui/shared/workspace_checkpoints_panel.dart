@@ -85,14 +85,26 @@ class WorkspaceCheckpointsAdapter {
 
   factory WorkspaceCheckpointsAdapter.studio(
     StudioApiClient client,
-    String projectId,
-  ) {
+    String projectId, {
+    String? repo,
+  }) {
+    final normalizedRepo =
+        (repo != null && repo.trim().isNotEmpty && repo.trim() != 'primary')
+        ? repo.trim()
+        : null;
     return WorkspaceCheckpointsAdapter(
-      scopeKey: 'studio:$projectId',
-      scopeLabel: 'Project Checkpoints',
+      scopeKey: normalizedRepo == null
+          ? 'studio:$projectId'
+          : 'studio:$projectId:$normalizedRepo',
+      scopeLabel: normalizedRepo == null
+          ? 'Project Checkpoints'
+          : 'Checkpoints ($normalizedRepo)',
       description: 'Isolated shadow-git snapshots of this Studio project. Large render and proxy caches are excluded automatically.',
-      loadCheckpoints: ({int limit = 50}) =>
-          client.fetchProjectCheckpoints(projectId, limit: limit),
+      loadCheckpoints: ({int limit = 50}) => client.fetchProjectCheckpoints(
+        projectId,
+        limit: limit,
+        repo: normalizedRepo,
+      ),
       createCheckpoint:
           ({
             required String label,
@@ -105,6 +117,7 @@ class WorkspaceCheckpointsAdapter {
             reason: reason,
             snapshotId: snapshotId,
             tags: tags,
+            repo: normalizedRepo,
           ),
       diffCheckpoint:
           (String fromRef, {String? toRef, bool includePatch = true}) =>
@@ -113,6 +126,7 @@ class WorkspaceCheckpointsAdapter {
                 fromRef,
                 toRef: toRef,
                 includePatch: includePatch,
+                repo: normalizedRepo,
               ),
       restoreCheckpoint:
           (
@@ -126,6 +140,7 @@ class WorkspaceCheckpointsAdapter {
             paths: paths,
             reason: reason,
             force: force,
+            repo: normalizedRepo,
           ),
     );
   }
