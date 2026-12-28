@@ -24,6 +24,7 @@ import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/shells.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
+import '../studio_history_search_dialog.dart';
 
 InputDecoration boardInputDecoration(
   AppColors colors, {
@@ -1031,6 +1032,9 @@ class _CrDetailSnapshot {
     required this.subtasks,
     required this.jobs,
     required this.logs,
+    required this.hasMoreLogs,
+    required this.totalLogCount,
+    required this.loadingOlderLogs,
     required this.history,
     required this.logData,
     required this.loading,
@@ -1041,6 +1045,9 @@ class _CrDetailSnapshot {
   final List<StudioCrSubtaskInfo> subtasks;
   final List<StudioJobInfo> jobs;
   final List<StudioCrLogEntryInfo> logs;
+  final bool hasMoreLogs;
+  final int totalLogCount;
+  final bool loadingOlderLogs;
   final List<StudioTicketHistoryEntryInfo> history;
   final _CrLogBuildResult logData;
   final bool loading;
@@ -1138,11 +1145,6 @@ _CrLogBuildResult _buildCrLogChannels(
     }
   }
 
-  for (final j in jobs) {
-    for (final entry in j.embeddedLogs) {
-      addEntry(entry);
-    }
-  }
   for (final entry in rawLogs) {
     addEntry(entry);
   }
@@ -1345,6 +1347,11 @@ class _CrLogEntriesPane extends StatefulWidget {
     this.tagByEntryIdentity = const {},
     this.showTaskTag = false,
     this.trailingMeta,
+    this.hasMoreLogs = false,
+    this.totalLogCount = 0,
+    this.loadingOlderLogs = false,
+    this.onLoadOlderLogs,
+    this.onSearchAllLogs,
   });
 
   final List<StudioCrLogEntryInfo> entries;
@@ -1353,6 +1360,12 @@ class _CrLogEntriesPane extends StatefulWidget {
   final Map<StudioCrLogEntryInfo, String> tagByEntryIdentity;
   final bool showTaskTag;
   final Widget? trailingMeta;
+  final bool hasMoreLogs;
+  final int totalLogCount;
+  final bool loadingOlderLogs;
+  final Future<void> Function()? onLoadOlderLogs;
+  final Future<List<StudioHistorySearchHitInfo>> Function(String query)?
+  onSearchAllLogs;
 
   @override
   State<_CrLogEntriesPane> createState() => _CrLogEntriesPaneState();
@@ -1366,6 +1379,9 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   bool _followLogs = true;
   bool _copied = false;
   String? _lastSignature;
+  Timer? _searchDebounce;
+  List<StudioHistorySearchHitInfo> _remoteHits = const [];
+  bool _searchingRemote = false;
 
   @override
   void initState() {
@@ -1385,10 +1401,44 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _scheduleRemoteSearch(String query) {
+    _searchDebounce?.cancel();
+    final trimmed = query.trim();
+    final searcher = widget.onSearchAllLogs;
+    if (!widget.hasMoreLogs || searcher == null || trimmed.isEmpty) {
+      if (_remoteHits.isNotEmpty || _searchingRemote) {
+        setState(() {
+          _remoteHits = const [];
+          _searchingRemote = false;
+        });
+      }
+      return;
+    }
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      unawaited(() async {
+        if (!mounted) return;
+        setState(() => _searchingRemote = true);
+        try {
+          final hits = await searcher(trimmed);
+          if (!mounted || _query.trim() != trimmed) return;
+          setState(() {
+            _remoteHits = hits
+                .where((h) => h.source == 'log')
+                .toList(growable: false);
+            _searchingRemote = false;
+          });
+        } catch (_) {
+          if (mounted) setState(() => _searchingRemote = false);
+        }
+      }());
+    });
   }
 
   void _onScroll() {
@@ -1562,11 +1612,17 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                           _query = v;
                           _lastSignature = null;
                         });
+                        _scheduleRemoteSearch(v);
                       },
-                      onClear: () => setState(() {
-                        _query = '';
-                        _lastSignature = null;
-                      }),
+                      onClear: () {
+                        setState(() {
+                          _query = '';
+                          _lastSignature = null;
+                          _remoteHits = const [];
+                          _searchingRemote = false;
+                        });
+                        _searchDebounce?.cancel();
+                      },
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1640,150 +1696,269 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
           child: Container(
             key: const Key('studio-cr-detail-logs-viewport'),
             color: colors.surfaceElevated,
-            child: visible.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Align(
-                      alignment: Alignment.topLeft,
-                      child: Text(
-                        widget.loading
-                            ? 'Loading logs…'
-                            : (widget.entries.isNotEmpty
-                                  ? 'No matching logs for this filter.'
-                                  : widget.emptyMessage),
-                        style: AppTypography.monoStyle(
-                          13.5,
-                          color: colors.mutedForeground,
-                        ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (widget.hasMoreLogs && widget.onLoadOlderLogs != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: colors.background.withValues(alpha: 0.4),
+                      border: Border(
+                        bottom: BorderSide(color: colors.hairline),
                       ),
                     ),
-                  )
-                : Scrollbar(
-                    controller: _scrollCtrl,
-                    thumbVisibility: visible.length > 8,
-                    child: SingleChildScrollView(
-                      controller: _scrollCtrl,
-                      primary: false,
-                      padding: const EdgeInsets.all(10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final e in visible)
-                            Builder(
-                              builder: (context) {
-                                final lvl = e.level.toLowerCase();
-                                final rowBg = lvl == 'error'
-                                    ? colors
-                                          .tintFill(colors.destructive)
-                                          .withValues(alpha: 0.45)
-                                    : (lvl == 'warn' ||
-                                              lvl == 'warning' ||
-                                              lvl == 'decision'
+                    child: Row(
+                      children: [
+                        Text(
+                          'Showing ${widget.entries.length} of ${widget.totalLogCount}',
+                          style: AppTypography.monoStyle(
+                            12.0,
+                            color: colors.mutedForeground,
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton.icon(
+                          key: const Key('studio-cr-logs-load-older'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: widget.loadingOlderLogs
+                              ? null
+                              : () {
+                                  _followLogs = false;
+                                  unawaited(widget.onLoadOlderLogs!());
+                                },
+                          icon: Icon(
+                            widget.loadingOlderLogs
+                                ? Icons.hourglass_top
+                                : Icons.history,
+                            size: 13,
+                          ),
+                          label: Text(
+                            widget.loadingOlderLogs ? 'Loading…' : 'Load older',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Expanded(
+                  child: visible.isEmpty && _remoteHits.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Align(
+                            alignment: Alignment.topLeft,
+                            child: Text(
+                              widget.loading
+                                  ? 'Loading logs…'
+                                  : (widget.entries.isNotEmpty ||
+                                            _searchingRemote
+                                        ? (_searchingRemote
+                                              ? 'Searching full ticket log history…'
+                                              : 'No matching logs for this filter.')
+                                        : widget.emptyMessage),
+                              style: AppTypography.monoStyle(
+                                13.5,
+                                color: colors.mutedForeground,
+                              ),
+                            ),
+                          ),
+                        )
+                      : Scrollbar(
+                          controller: _scrollCtrl,
+                          thumbVisibility: visible.length > 8,
+                          child: SingleChildScrollView(
+                            controller: _scrollCtrl,
+                            primary: false,
+                            padding: const EdgeInsets.all(10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final e in visible)
+                                  Builder(
+                                    builder: (context) {
+                                      final lvl = e.level.toLowerCase();
+                                      final rowBg = lvl == 'error'
                                           ? colors
-                                                .tintFill(colors.warning)
-                                                .withValues(alpha: 0.25)
-                                          : Colors.transparent);
-                                final taskTag = widget.showTaskTag
-                                    ? widget.tagByEntryIdentity[e]
-                                    : null;
-                                return Container(
-                                  margin: const EdgeInsets.only(bottom: 2),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 3,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: rowBg,
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        _formatBoardTime(e.timestampMs),
-                                        style: AppTypography.monoStyle(
-                                          12.5,
-                                          color: colors.mutedForeground,
+                                                .tintFill(colors.destructive)
+                                                .withValues(alpha: 0.45)
+                                          : (lvl == 'warn' ||
+                                                    lvl == 'warning' ||
+                                                    lvl == 'decision'
+                                                ? colors
+                                                      .tintFill(colors.warning)
+                                                      .withValues(alpha: 0.25)
+                                                : Colors.transparent);
+                                      final taskTag = widget.showTaskTag
+                                          ? widget.tagByEntryIdentity[e]
+                                          : null;
+                                      return Container(
+                                        margin: const EdgeInsets.only(
+                                          bottom: 2,
                                         ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Container(
                                         padding: const EdgeInsets.symmetric(
-                                          horizontal: 5,
-                                          vertical: 1,
+                                          horizontal: 6,
+                                          vertical: 3,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: colors.tintFill(
-                                            colors
-                                                .toneColors(
-                                                  toneForLogLevel(e.level),
-                                                )
-                                                .$1,
-                                          ),
+                                          color: rowBg,
                                           borderRadius: BorderRadius.circular(
                                             4,
                                           ),
                                         ),
-                                        child: Text(
-                                          e.level,
-                                          style: AppTypography.monoStyle(
-                                            12.0,
-                                            color: colors.toneTextColor(
-                                              toneForLogLevel(e.level),
+                                        child: Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              _formatBoardTime(e.timestampMs),
+                                              style: AppTypography.monoStyle(
+                                                12.5,
+                                                color: colors.mutedForeground,
+                                              ),
                                             ),
-                                          ),
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 5,
+                                                    vertical: 1,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: colors.tintFill(
+                                                  colors
+                                                      .toneColors(
+                                                        toneForLogLevel(
+                                                          e.level,
+                                                        ),
+                                                      )
+                                                      .$1,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Text(
+                                                e.level,
+                                                style: AppTypography.monoStyle(
+                                                  12.0,
+                                                  color: colors.toneTextColor(
+                                                    toneForLogLevel(e.level),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                            if (taskTag != null) ...[
+                                              const SizedBox(width: 5),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 4.5,
+                                                      vertical: 1,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: colors.secondary,
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                  border: Border.all(
+                                                    color: colors.hairline,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  taskTag,
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        12.0,
+                                                        color: colors
+                                                            .mutedForeground,
+                                                      ),
+                                                ),
+                                              ),
+                                            ],
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              '${e.source}:',
+                                              style: AppTypography.monoStyle(
+                                                13.0,
+                                                color: colors.foregroundStrong,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 5),
+                                            Expanded(
+                                              child: SelectableText(
+                                                e.message,
+                                                style: AppTypography.monoStyle(
+                                                  13.0,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
+                                      );
+                                    },
+                                  ),
+                                if (_remoteHits.isNotEmpty) ...[
+                                  const SizedBox(height: 10),
+                                  Divider(height: 1, color: colors.hairline),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Matches from full persisted history (${_remoteHits.length})',
+                                    style: TextStyle(
+                                      fontSize: 12.0,
+                                      fontWeight: FontWeight.w600,
+                                      color: colors.mutedForeground,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  for (final hit in _remoteHits)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 3,
                                       ),
-                                      if (taskTag != null) ...[
-                                        const SizedBox(width: 5),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 4.5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: colors.secondary,
-                                            borderRadius: BorderRadius.circular(
-                                              4,
-                                            ),
-                                            border: Border.all(
-                                              color: colors.hairline,
-                                            ),
-                                          ),
-                                          child: Text(
-                                            taskTag,
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            _formatBoardTime(hit.timestampMs),
                                             style: AppTypography.monoStyle(
                                               12.0,
                                               color: colors.mutedForeground,
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        '${e.source}:',
-                                        style: AppTypography.monoStyle(
-                                          13.0,
-                                          color: colors.foregroundStrong,
-                                        ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            '[${hit.level ?? 'log'}]',
+                                            style: AppTypography.monoStyle(
+                                              12.0,
+                                              color: colors.mutedForeground,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Expanded(
+                                            child: SelectableText(
+                                              hit.snippet,
+                                              style: AppTypography.monoStyle(
+                                                12.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 5),
-                                      Expanded(
-                                        child: SelectableText(
-                                          e.message,
-                                          style: AppTypography.monoStyle(13.0),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
+                                    ),
+                                ],
+                              ],
                             ),
-                        ],
-                      ),
-                    ),
-                  ),
+                          ),
+                        ),
+                ),
+              ],
+            ),
           ),
         ),
       ],
@@ -1796,6 +1971,8 @@ class _CrLogsDialog extends StatefulWidget {
     required this.detailListenable,
     required this.initialChannelId,
     required this.onRetrySubtask,
+    required this.onLoadOlderLogs,
+    required this.onSearchAllLogs,
   });
 
   final ValueListenable<_CrDetailSnapshot> detailListenable;
@@ -1806,6 +1983,9 @@ class _CrLogsDialog extends StatefulWidget {
     bool freshSession,
   })
   onRetrySubtask;
+  final Future<void> Function() onLoadOlderLogs;
+  final Future<List<StudioHistorySearchHitInfo>> Function(String query)
+  onSearchAllLogs;
 
   @override
   State<_CrLogsDialog> createState() => _CrLogsDialogState();
@@ -2112,6 +2292,13 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                   snap.logData.tagByEntryIdentity,
                               showTaskTag:
                                   activeChannel.kind == _CrLogChannelKind.all,
+                              hasMoreLogs:
+                                  activeChannel.kind == _CrLogChannelKind.all &&
+                                  snap.hasMoreLogs,
+                              totalLogCount: snap.totalLogCount,
+                              loadingOlderLogs: snap.loadingOlderLogs,
+                              onLoadOlderLogs: widget.onLoadOlderLogs,
+                              onSearchAllLogs: widget.onSearchAllLogs,
                               trailingMeta:
                                   (activeChannel.kind ==
                                           _CrLogChannelKind.subtask ||
@@ -6155,6 +6342,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   late final ValueNotifier<_CrDetailSnapshot> _detailNotifier;
 
   StudioChangeRequestDetailInfo? _detail;
+  List<StudioCrLogEntryInfo> _olderLogs = const [];
+  bool _hasMoreLogs = false;
+  int _totalLogCount = 0;
+  bool _loadingOlderLogs = false;
   bool _loading = true;
   bool _fetchingDetail = false;
   bool _reloadDetailPending = false;
@@ -6170,17 +6361,38 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
   Timer? _pollTimer;
   Timer? _liveRefreshDebounce;
 
+  List<StudioCrLogEntryInfo> _mergedLogs(List<StudioCrLogEntryInfo> latest) {
+    if (_olderLogs.isEmpty) return latest;
+    final map = <String, StudioCrLogEntryInfo>{};
+    for (final e in [..._olderLogs, ...latest]) {
+      final key = e.id > 0
+          ? 'id:${e.id}'
+          : '${e.timestampMs}:${e.level}:${e.source}:${e.message}';
+      map[key] = e;
+    }
+    final merged = map.values.toList()
+      ..sort((a, b) {
+        final cmp = a.timestampMs.compareTo(b.timestampMs);
+        if (cmp != 0) return cmp;
+        return a.id.compareTo(b.id);
+      });
+    return merged;
+  }
+
   _CrDetailSnapshot _buildSnapshot() {
     final cr = _detail?.changeRequest ?? widget.initialCr;
     final subtasks = _detail?.subtasks ?? cr.subtasks;
     final jobs = _detail?.jobs ?? const <StudioJobInfo>[];
-    final logs = _detail?.logs ?? const <StudioCrLogEntryInfo>[];
+    final logs = _mergedLogs(_detail?.logs ?? const <StudioCrLogEntryInfo>[]);
     final history = _detail?.history ?? const <StudioTicketHistoryEntryInfo>[];
     return _CrDetailSnapshot(
       cr: cr,
       subtasks: subtasks,
       jobs: jobs,
       logs: logs,
+      hasMoreLogs: _hasMoreLogs,
+      totalLogCount: _totalLogCount,
+      loadingOlderLogs: _loadingOlderLogs,
       history: history,
       logData: _buildCrLogChannels(subtasks, jobs, logs),
       loading: _loading,
@@ -6313,6 +6525,10 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           silent && prev != null && _boardVisibleStateChanged(prev, fetched);
       setState(() {
         _detail = fetched;
+        if (_olderLogs.isEmpty) {
+          _hasMoreLogs = fetched.hasMoreLogs;
+        }
+        _totalLogCount = fetched.totalLogCount;
         if (!_editingTitle) _titleCtrl.text = fetched.changeRequest.title;
         if (!_editingBrief) _briefCtrl.text = fetched.changeRequest.brief;
         _loading = false;
@@ -6742,6 +6958,38 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     );
   }
 
+  Future<void> _loadOlderLogs() async {
+    if (_loadingOlderLogs || !_hasMoreLogs) return;
+    final current = _mergedLogs(_detail?.logs ?? const []);
+    if (current.isEmpty) return;
+    final earliest = current.first;
+    setState(() => _loadingOlderLogs = true);
+    _syncDetailNotifier();
+    try {
+      final fetched = await widget.client.getChangeRequestDetail(
+        widget.projectId,
+        widget.initialCr.id,
+        logLimit: 400,
+        logBefore: '${earliest.timestampMs}:${earliest.id}',
+      );
+      if (!mounted) return;
+      setState(() {
+        _olderLogs = [...fetched.logs, ..._olderLogs];
+        _hasMoreLogs = fetched.hasMoreLogs;
+        _totalLogCount = fetched.totalLogCount;
+        _loadingOlderLogs = false;
+      });
+      _syncDetailNotifier();
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _error = err.toString();
+        _loadingOlderLogs = false;
+      });
+      _syncDetailNotifier();
+    }
+  }
+
   void _openLogsModal({String initialChannelId = 'all'}) {
     unawaited(
       showDialog<void>(
@@ -6751,6 +6999,13 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           initialChannelId: initialChannelId,
           onRetrySubtask: (cr, st, {bool freshSession = false}) =>
               _retryOne(cr, st, freshSession: freshSession),
+          onLoadOlderLogs: _loadOlderLogs,
+          onSearchAllLogs: (query) => widget.client.searchHistory(
+            widget.projectId,
+            query,
+            crId: widget.initialCr.id,
+            limit: 50,
+          ),
         ),
       ),
     );
@@ -9709,6 +9964,39 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             preview: latestHistoryPreview,
             onTap: _openHistoryModal,
           ),
+          if ((cr.status == 'applied' || cr.status == 'cancelled') &&
+              cr.issueKey.trim().isNotEmpty) ...[
+            const SizedBox(height: 8),
+            _buildLauncherRow(
+              colors,
+              key: Key('studio-detail-history-summary-btn-${cr.id}'),
+              icon: Icons.article_outlined,
+              title: 'History Summary',
+              badge: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: colors.secondary,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  cr.issueKey,
+                  style: AppTypography.monoStyle(
+                    12.0,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+              ),
+              preview: 'studio/history/${cr.issueKey}.md',
+              onTap: () => unawaited(
+                showStudioHistoryDocumentDialog(
+                  context,
+                  client: widget.client,
+                  projectId: widget.projectId,
+                  issueKey: cr.issueKey,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

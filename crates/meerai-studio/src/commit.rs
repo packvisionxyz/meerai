@@ -247,7 +247,10 @@ fn path_scope(rel_path: &str) -> Option<&str> {
         return None;
     }
     let joined = parts.join("/");
-    if joined == STUDIO_PLAN_REL_PATH || joined == STUDIO_REVIEWS_REL_PATH {
+    if joined == STUDIO_PLAN_REL_PATH
+        || joined == STUDIO_REVIEWS_REL_PATH
+        || crate::history::is_history_rel_path(&joined)
+    {
         return None;
     }
     match parts[0] {
@@ -267,7 +270,10 @@ fn infer_scope_from_paths(touched_paths: &[String]) -> Option<String> {
     let mut scope: Option<String> = None;
     for path in touched_paths {
         let normalized = path.trim().replace('\\', "/");
-        if normalized == STUDIO_PLAN_REL_PATH || normalized == STUDIO_REVIEWS_REL_PATH {
+        if normalized == STUDIO_PLAN_REL_PATH
+            || normalized == STUDIO_REVIEWS_REL_PATH
+            || crate::history::is_history_rel_path(&normalized)
+        {
             continue;
         }
         let next = path_scope(&normalized).and_then(sanitize_scope)?;

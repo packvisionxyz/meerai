@@ -176,6 +176,7 @@ class StudioProjectInfo {
     required this.modules,
     this.targetRuntime,
     this.manifestSha256,
+    this.retentionDaysInfo,
     this.lastIndexedAtMs,
     required this.createdAtMs,
     required this.updatedAtMs,
@@ -188,6 +189,7 @@ class StudioProjectInfo {
   final List<String> modules;
   final String? targetRuntime;
   final String? manifestSha256;
+  final int? retentionDaysInfo;
   final int? lastIndexedAtMs;
   final int createdAtMs;
   final int updatedAtMs;
@@ -203,6 +205,7 @@ class StudioProjectInfo {
           .toList(growable: false),
       targetRuntime: json['targetRuntime']?.toString(),
       manifestSha256: json['manifestSha256']?.toString(),
+      retentionDaysInfo: (json['retentionDaysInfo'] as num?)?.toInt(),
       lastIndexedAtMs: (json['lastIndexedAtMs'] as num?)?.toInt(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,
@@ -2084,16 +2087,82 @@ class StudioApiClient
 
   Future<StudioChangeRequestDetailInfo> getChangeRequestDetail(
     String projectId,
-    String crId,
-  ) async {
+    String crId, {
+    int? logLimit,
+    String? logBefore,
+  }) async {
     final json = _expectMap(
       await _request(
         'GET',
         '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}',
+        query: {
+          if (logLimit != null) 'logLimit': '$logLimit',
+          if (logBefore != null && logBefore.isNotEmpty) 'logBefore': logBefore,
+        },
       ),
       'getChangeRequestDetail',
     );
     return StudioChangeRequestDetailInfo.fromJson(json);
+  }
+
+  Future<int?> updateProjectRetention(
+    String projectId, {
+    int? retentionDaysInfo,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'PUT',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/retention',
+        body: {'retentionDaysInfo': retentionDaysInfo},
+      ),
+      'updateProjectRetention',
+    );
+    return (json['retentionDaysInfo'] as num?)?.toInt();
+  }
+
+  Future<List<StudioHistorySearchHitInfo>> searchHistory(
+    String projectId,
+    String query, {
+    String? status,
+    String? crId,
+    int? limit,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/history/search',
+        query: {
+          'q': query,
+          if (status != null && status.isNotEmpty && status != 'all')
+            'status': status,
+          if (crId != null && crId.isNotEmpty) 'crId': crId,
+          if (limit != null) 'limit': '$limit',
+        },
+      ),
+      'searchHistory',
+    );
+    return (json['hits'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => StudioHistorySearchHitInfo.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  Future<StudioHistoryDocumentInfo> getHistoryDocument(
+    String projectId,
+    String issueKey,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/history/${Uri.encodeComponent(issueKey)}',
+      ),
+      'getHistoryDocument',
+    );
+    return StudioHistoryDocumentInfo.fromJson(json);
   }
 
   Future<StudioChangeRequestInfo> createChangeRequestFromReview(
@@ -6693,6 +6762,7 @@ class StudioChangeRequestInfo {
 
 class StudioCrLogEntryInfo {
   const StudioCrLogEntryInfo({
+    this.id = 0,
     required this.timestampMs,
     required this.level,
     required this.source,
@@ -6701,6 +6771,7 @@ class StudioCrLogEntryInfo {
     this.subtaskId,
   });
 
+  final int id;
   final int timestampMs;
   final String level;
   final String source;
@@ -6712,12 +6783,74 @@ class StudioCrLogEntryInfo {
     final jobId = json['jobId']?.toString().trim();
     final subtaskId = json['subtaskId']?.toString().trim();
     return StudioCrLogEntryInfo(
+      id: (json['id'] as num?)?.toInt() ?? 0,
       timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
       level: json['level']?.toString() ?? 'info',
       source: json['source']?.toString() ?? 'scheduler',
       message: json['message']?.toString() ?? '',
       jobId: (jobId == null || jobId.isEmpty) ? null : jobId,
       subtaskId: (subtaskId == null || subtaskId.isEmpty) ? null : subtaskId,
+    );
+  }
+}
+
+class StudioHistorySearchHitInfo {
+  const StudioHistorySearchHitInfo({
+    required this.issueKey,
+    this.crId,
+    required this.title,
+    required this.source,
+    required this.status,
+    this.level,
+    required this.snippet,
+    required this.timestampMs,
+  });
+
+  final String issueKey;
+  final String? crId;
+  final String title;
+  final String source;
+  final String status;
+  final String? level;
+  final String snippet;
+  final int timestampMs;
+
+  factory StudioHistorySearchHitInfo.fromJson(Map<String, dynamic> json) {
+    return StudioHistorySearchHitInfo(
+      issueKey: json['issueKey']?.toString() ?? '',
+      crId: json['crId']?.toString(),
+      title: json['title']?.toString() ?? '',
+      source: json['source']?.toString() ?? 'summary',
+      status: json['status']?.toString() ?? 'applied',
+      level: json['level']?.toString(),
+      snippet: json['snippet']?.toString() ?? '',
+      timestampMs: (json['timestampMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class StudioHistoryDocumentInfo {
+  const StudioHistoryDocumentInfo({
+    required this.issueKey,
+    required this.title,
+    required this.status,
+    required this.content,
+    required this.truncated,
+  });
+
+  final String issueKey;
+  final String title;
+  final String status;
+  final String content;
+  final bool truncated;
+
+  factory StudioHistoryDocumentInfo.fromJson(Map<String, dynamic> json) {
+    return StudioHistoryDocumentInfo(
+      issueKey: json['issueKey']?.toString() ?? '',
+      title: json['title']?.toString() ?? '',
+      status: json['status']?.toString() ?? 'applied',
+      content: json['content']?.toString() ?? '',
+      truncated: json['truncated'] == true,
     );
   }
 }
@@ -6751,6 +6884,8 @@ class StudioChangeRequestDetailInfo {
     this.subtasks = const [],
     this.jobs = const [],
     this.logs = const [],
+    this.hasMoreLogs = false,
+    this.totalLogCount = 0,
     this.history = const [],
   });
 
@@ -6758,10 +6893,18 @@ class StudioChangeRequestDetailInfo {
   final List<StudioCrSubtaskInfo> subtasks;
   final List<StudioJobInfo> jobs;
   final List<StudioCrLogEntryInfo> logs;
+  final bool hasMoreLogs;
+  final int totalLogCount;
   final List<StudioTicketHistoryEntryInfo> history;
 
   factory StudioChangeRequestDetailInfo.fromJson(Map<String, dynamic> json) {
     final crJson = json['changeRequest'];
+    final logs = (json['logs'] as List<dynamic>? ?? const [])
+        .whereType<Map>()
+        .map(
+          (e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)),
+        )
+        .toList(growable: false);
     return StudioChangeRequestDetailInfo(
       changeRequest: StudioChangeRequestInfo.fromJson(
         crJson is Map ? Map<String, dynamic>.from(crJson) : const {},
@@ -6776,12 +6919,9 @@ class StudioChangeRequestDetailInfo {
           .whereType<Map>()
           .map((e) => StudioJobInfo.fromJson(Map<String, dynamic>.from(e)))
           .toList(growable: false),
-      logs: (json['logs'] as List<dynamic>? ?? const [])
-          .whereType<Map>()
-          .map(
-            (e) => StudioCrLogEntryInfo.fromJson(Map<String, dynamic>.from(e)),
-          )
-          .toList(growable: false),
+      logs: logs,
+      hasMoreLogs: json['hasMoreLogs'] == true,
+      totalLogCount: (json['totalLogCount'] as num?)?.toInt() ?? logs.length,
       history: (json['history'] as List<dynamic>? ?? const [])
           .whereType<Map>()
           .map(

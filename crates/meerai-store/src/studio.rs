@@ -385,6 +385,124 @@ pub struct NewStudioPermissionRequest {
     pub reason: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioCrLogLevel {
+    Info,
+    Tool,
+    Output,
+    Warning,
+    Decision,
+    Error,
+}
+
+impl StudioCrLogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Tool => "tool",
+            Self::Output => "output",
+            Self::Warning => "warning",
+            Self::Decision => "decision",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tool" => Self::Tool,
+            "output" => Self::Output,
+            "warn" | "warning" => Self::Warning,
+            "decision" => Self::Decision,
+            "error" => Self::Error,
+            _ => Self::Info,
+        }
+    }
+
+    pub fn is_prunable_routine(self) -> bool {
+        matches!(self, Self::Info | Self::Tool | Self::Output)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StudioCrLogRecord {
+    pub id: i64,
+    pub project_id: String,
+    pub cr_id: String,
+    pub job_id: Option<String>,
+    pub subtask_id: Option<String>,
+    pub level: StudioCrLogLevel,
+    pub source: String,
+    pub message: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewStudioCrLogRecord {
+    pub project_id: String,
+    pub cr_id: String,
+    pub job_id: Option<String>,
+    pub subtask_id: Option<String>,
+    pub level: StudioCrLogLevel,
+    pub source: String,
+    pub message: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StudioCrLogCursor {
+    pub timestamp_ms: i64,
+    pub id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioCrLogPage {
+    pub entries: Vec<StudioCrLogRecord>,
+    pub has_more: bool,
+    pub total_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioHistoryDoc {
+    pub id: i64,
+    pub project_id: String,
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub body: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpsertStudioHistoryDoc {
+    pub project_id: String,
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub body: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioHistoryDocSearchRow {
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub snippet: String,
+    pub updated_at_ms: i64,
+    pub rank: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioCrLogSearchRow {
+    pub cr_id: String,
+    pub level: StudioCrLogLevel,
+    pub source: String,
+    pub snippet: String,
+    pub timestamp_ms: i64,
+    pub rank: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioProject {
     pub id: String,
@@ -404,6 +522,8 @@ pub struct StudioProject {
     pub network_policy: Option<StudioNetworkPolicy>,
     #[serde(default)]
     pub automation_policy: Option<StudioAutomationPolicy>,
+    #[serde(default)]
+    pub log_retention_days_info: Option<u32>,
     pub last_indexed_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -437,6 +557,7 @@ pub struct StudioProjectPatch {
     pub manifest_sha256: Option<Option<String>>,
     pub network_policy: Option<Option<StudioNetworkPolicy>>,
     pub automation_policy: Option<Option<StudioAutomationPolicy>>,
+    pub log_retention_days_info: Option<Option<u32>>,
     pub last_indexed_at_ms: Option<Option<i64>>,
 }
 
@@ -583,6 +704,7 @@ impl StudioRepo<'_> {
             constitution_version: 1,
             network_policy: None,
             automation_policy: None,
+            log_retention_days_info: None,
             last_indexed_at_ms: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -593,8 +715,8 @@ impl StudioRepo<'_> {
                     id, root_path, name, studio_kind, modules_json, target_runtime,
                     manifest_sha256, project_max_cost_usd, role_tier_models_json,
                     constitution_version, network_policy_json, automation_policy_json,
-                    last_indexed_at_ms, created_at_ms, updated_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', 1, NULL, NULL, NULL, ?8, ?9)",
+                    log_retention_days_info, last_indexed_at_ms, created_at_ms, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', 1, NULL, NULL, NULL, NULL, ?8, ?9)",
                 params![
                     project.id,
                     project.root_path,
@@ -618,7 +740,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json, automation_policy_json
+                        network_policy_json, automation_policy_json, log_retention_days_info
                  FROM studio_projects WHERE id = ?1",
                 params![id],
                 row_to_project,
@@ -634,7 +756,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json, automation_policy_json
+                        network_policy_json, automation_policy_json, log_retention_days_info
                  FROM studio_projects WHERE root_path = ?1",
                 params![root_path],
                 row_to_project,
@@ -650,7 +772,7 @@ impl StudioRepo<'_> {
                 "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                         manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                         project_max_cost_usd, role_tier_models_json, constitution_version,
-                        network_policy_json, automation_policy_json
+                        network_policy_json, automation_policy_json, log_retention_days_info
                  FROM studio_projects
                  ORDER BY updated_at_ms DESC, name ASC, id ASC",
             )?;
@@ -672,7 +794,7 @@ impl StudioRepo<'_> {
                     "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                             manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                             project_max_cost_usd, role_tier_models_json, constitution_version,
-                            network_policy_json, automation_policy_json
+                            network_policy_json, automation_policy_json, log_retention_days_info
                      FROM studio_projects WHERE id = ?1",
                     params![id],
                     row_to_project,
@@ -703,6 +825,9 @@ impl StudioRepo<'_> {
             if let Some(automation_policy) = patch.automation_policy {
                 project.automation_policy = automation_policy;
             }
+            if let Some(retention) = patch.log_retention_days_info {
+                project.log_retention_days_info = retention.map(|d| d.clamp(1, 3650));
+            }
             if let Some(last_indexed_at_ms) = patch.last_indexed_at_ms {
                 project.last_indexed_at_ms = last_indexed_at_ms;
             }
@@ -721,12 +846,13 @@ impl StudioRepo<'_> {
                 .map(serde_json::to_string)
                 .transpose()
                 .context("serialize studio automation policy")?;
+            let retention_sql = project.log_retention_days_info.map(i64::from);
             tx.execute(
                 "UPDATE studio_projects
                  SET name = ?1, studio_kind = ?2, modules_json = ?3, target_runtime = ?4,
                      manifest_sha256 = ?5, network_policy_json = ?6, automation_policy_json = ?7,
-                     last_indexed_at_ms = ?8, updated_at_ms = ?9
-                 WHERE id = ?10",
+                     log_retention_days_info = ?8, last_indexed_at_ms = ?9, updated_at_ms = ?10
+                 WHERE id = ?11",
                 params![
                     project.name,
                     project.studio_kind.as_str(),
@@ -735,6 +861,7 @@ impl StudioRepo<'_> {
                     project.manifest_sha256,
                     network_policy_json,
                     automation_policy_json,
+                    retention_sql,
                     project.last_indexed_at_ms,
                     project.updated_at_ms,
                     project.id,
@@ -979,12 +1106,13 @@ impl StudioRepo<'_> {
             completed_at_ms,
         };
         self.store.immediate(|tx| {
+            let cr_id = extract_job_cr_id(&job.params_json);
             tx.execute(
                 "INSERT INTO studio_generation_jobs (
                     id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
                     prompt_text, params_json, seed, source_asset_id, output_asset_id,
-                    cost_usd, error_message, created_at_ms, completed_at_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    cost_usd, error_message, created_at_ms, completed_at_ms, cr_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     job.id,
                     job.project_id,
@@ -1002,6 +1130,7 @@ impl StudioRepo<'_> {
                     job.error_message,
                     job.created_at_ms,
                     job.completed_at_ms,
+                    cr_id,
                 ],
             )
             .context("insert studio_generation_jobs row")?;
@@ -1080,11 +1209,12 @@ impl StudioRepo<'_> {
             if let Some(completed_at_ms) = patch.completed_at_ms {
                 job.completed_at_ms = completed_at_ms;
             }
+            let cr_id = extract_job_cr_id(&job.params_json);
             tx.execute(
                 "UPDATE studio_generation_jobs
                  SET status = ?1, params_json = ?2, output_asset_id = ?3, cost_usd = ?4,
-                     error_message = ?5, completed_at_ms = ?6
-                 WHERE id = ?7",
+                     error_message = ?5, completed_at_ms = ?6, cr_id = ?7
+                 WHERE id = ?8",
                 params![
                     job.status.as_str(),
                     job.params_json,
@@ -1092,11 +1222,435 @@ impl StudioRepo<'_> {
                     job.cost_usd,
                     job.error_message,
                     job.completed_at_ms,
+                    cr_id,
                     job.id,
                 ],
             )
             .context("update studio_generation_jobs row")?;
             Ok(Some(job))
+        })
+    }
+
+    pub fn list_jobs_for_cr(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        extra_job_ids: &[String],
+    ) -> Result<Vec<StudioGenerationJob>> {
+        self.store.read(|conn| {
+            if extra_job_ids.is_empty() {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                            prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                            cost_usd, error_message, created_at_ms, completed_at_ms
+                     FROM studio_generation_jobs
+                     WHERE project_id = ?1 AND cr_id = ?2
+                     ORDER BY created_at_ms ASC, id ASC",
+                )?;
+                let rows = stmt.query_map(params![project_id, cr_id], row_to_job)?;
+                return rows
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .context("list studio_generation_jobs for cr");
+            }
+            let placeholders = (0..extra_job_ids.len())
+                .map(|idx| format!("?{}", idx + 3))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, project_id, job_kind, worker_role, mcp_server, mcp_tool, status,
+                        prompt_text, params_json, seed, source_asset_id, output_asset_id,
+                        cost_usd, error_message, created_at_ms, completed_at_ms
+                 FROM studio_generation_jobs
+                 WHERE project_id = ?1 AND (cr_id = ?2 OR id IN ({placeholders}))
+                 ORDER BY created_at_ms ASC, id ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let mut values: Vec<rusqlite::types::Value> =
+                Vec::with_capacity(extra_job_ids.len() + 2);
+            values.push(project_id.to_string().into());
+            values.push(cr_id.to_string().into());
+            for jid in extra_job_ids {
+                values.push(jid.clone().into());
+            }
+            let rows = stmt.query_map(rusqlite::params_from_iter(values), row_to_job)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_generation_jobs for cr")
+        })
+    }
+
+    pub fn insert_cr_log(&self, entry: &NewStudioCrLogRecord) -> Result<StudioCrLogRecord> {
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_cr_log_entries (
+                    project_id, cr_id, timestamp_ms, level, source, message, job_id, subtask_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    entry.project_id,
+                    entry.cr_id,
+                    entry.timestamp_ms,
+                    entry.level.as_str(),
+                    entry.source,
+                    entry.message,
+                    entry.job_id,
+                    entry.subtask_id,
+                ],
+            )
+            .context("insert studio_cr_log_entries row")?;
+            let id = tx.last_insert_rowid();
+            Ok(StudioCrLogRecord {
+                id,
+                project_id: entry.project_id.clone(),
+                cr_id: entry.cr_id.clone(),
+                job_id: entry.job_id.clone(),
+                subtask_id: entry.subtask_id.clone(),
+                level: entry.level,
+                source: entry.source.clone(),
+                message: entry.message.clone(),
+                timestamp_ms: entry.timestamp_ms,
+            })
+        })
+    }
+
+    pub fn list_cr_logs(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        limit: usize,
+        before: Option<StudioCrLogCursor>,
+    ) -> Result<StudioCrLogPage> {
+        let cap = limit.clamp(1, 2000);
+        let fetch_limit = (cap + 1) as i64;
+        self.store.read(|conn| {
+            let total_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM studio_cr_log_entries
+                     WHERE project_id = ?1 AND cr_id = ?2",
+                    params![project_id, cr_id],
+                    |row| row.get(0),
+                )
+                .context("count studio_cr_log_entries")?;
+            let mut entries = if let Some(cursor) = before {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, cr_id, job_id, subtask_id, level, source, message,
+                            timestamp_ms
+                     FROM studio_cr_log_entries
+                     WHERE project_id = ?1 AND cr_id = ?2
+                       AND (timestamp_ms < ?3 OR (timestamp_ms = ?3 AND id < ?4))
+                     ORDER BY timestamp_ms DESC, id DESC
+                     LIMIT ?5",
+                )?;
+                let rows = stmt.query_map(
+                    params![
+                        project_id,
+                        cr_id,
+                        cursor.timestamp_ms,
+                        cursor.id,
+                        fetch_limit
+                    ],
+                    row_to_cr_log,
+                )?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .context("list studio_cr_log_entries before cursor")?
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, project_id, cr_id, job_id, subtask_id, level, source, message,
+                            timestamp_ms
+                     FROM studio_cr_log_entries
+                     WHERE project_id = ?1 AND cr_id = ?2
+                     ORDER BY timestamp_ms DESC, id DESC
+                     LIMIT ?3",
+                )?;
+                let rows =
+                    stmt.query_map(params![project_id, cr_id, fetch_limit], row_to_cr_log)?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()
+                    .context("list studio_cr_log_entries")?
+            };
+            let has_more = entries.len() > cap;
+            if has_more {
+                entries.truncate(cap);
+            }
+            entries.reverse();
+            Ok(StudioCrLogPage {
+                entries,
+                has_more,
+                total_count: usize::try_from(total_count).unwrap_or(0),
+            })
+        })
+    }
+
+    pub fn list_cr_logs_by_levels(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        levels: &[StudioCrLogLevel],
+        limit: usize,
+    ) -> Result<Vec<StudioCrLogRecord>> {
+        if levels.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let placeholders = (0..levels.len())
+            .map(|idx| format!("?{}", idx + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cap_param = levels.len() + 3;
+        let sql = format!(
+            "SELECT id, project_id, cr_id, job_id, subtask_id, level, source, message, timestamp_ms
+             FROM studio_cr_log_entries
+             WHERE project_id = ?1 AND cr_id = ?2 AND level IN ({placeholders})
+             ORDER BY timestamp_ms DESC, id DESC
+             LIMIT ?{cap_param}"
+        );
+        self.store.read(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(levels.len() + 3);
+            values.push(project_id.to_string().into());
+            values.push(cr_id.to_string().into());
+            for lvl in levels {
+                values.push(lvl.as_str().to_string().into());
+            }
+            values.push((limit as i64).into());
+            let mut rows = stmt
+                .query_map(rusqlite::params_from_iter(values), row_to_cr_log)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .context("list studio_cr_log_entries by levels")?;
+            rows.reverse();
+            Ok(rows)
+        })
+    }
+
+    pub fn delete_cr_logs(&self, project_id: &str, cr_id: &str) -> Result<usize> {
+        self.store.immediate(|tx| {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM studio_cr_log_entries WHERE project_id = ?1 AND cr_id = ?2",
+                    params![project_id, cr_id],
+                )
+                .context("delete studio_cr_log_entries for cr")?;
+            Ok(deleted)
+        })
+    }
+
+    pub fn prune_routine_cr_logs_batch(
+        &self,
+        project_id: &str,
+        eligible_cr_ids: &[String],
+        cutoff_ms: i64,
+        batch_size: usize,
+    ) -> Result<usize> {
+        if eligible_cr_ids.is_empty() || batch_size == 0 {
+            return Ok(0);
+        }
+        let placeholders = (0..eligible_cr_ids.len())
+            .map(|idx| format!("?{}", idx + 3))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let limit_param = eligible_cr_ids.len() + 3;
+        let sql = format!(
+            "DELETE FROM studio_cr_log_entries
+             WHERE id IN (
+                 SELECT id FROM studio_cr_log_entries
+                 WHERE project_id = ?1
+                   AND timestamp_ms < ?2
+                   AND level IN ('info', 'tool', 'output')
+                   AND cr_id IN ({placeholders})
+                 LIMIT ?{limit_param}
+             )"
+        );
+        self.store.immediate(|tx| {
+            let mut values: Vec<rusqlite::types::Value> =
+                Vec::with_capacity(eligible_cr_ids.len() + 3);
+            values.push(project_id.to_string().into());
+            values.push(cutoff_ms.into());
+            for cr_id in eligible_cr_ids {
+                values.push(cr_id.clone().into());
+            }
+            values.push((batch_size as i64).into());
+            let deleted = tx
+                .execute(&sql, rusqlite::params_from_iter(values))
+                .context("prune routine studio_cr_log_entries batch")?;
+            Ok(deleted)
+        })
+    }
+
+    pub fn search_cr_logs(
+        &self,
+        project_id: &str,
+        query: &str,
+        cr_id: Option<&str>,
+        allowed_levels: Option<&[StudioCrLogLevel]>,
+        limit: usize,
+    ) -> Result<Vec<StudioCrLogSearchRow>> {
+        let Some(match_query) = crate::memory::fts_match_query(query) else {
+            return Ok(Vec::new());
+        };
+        if allowed_levels.is_some_and(<[_]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let cap = limit.clamp(1, 50) as i64;
+        self.store.read(|conn| {
+            let mut conditions = vec![
+                "studio_cr_log_fts MATCH ?1".to_string(),
+                "l.project_id = ?2".to_string(),
+            ];
+            let mut values: Vec<rusqlite::types::Value> =
+                vec![match_query.into(), project_id.to_string().into()];
+            if let Some(cid) = cr_id {
+                let idx = values.len() + 1;
+                conditions.push(format!("l.cr_id = ?{idx}"));
+                values.push(cid.to_string().into());
+            }
+            if let Some(levels) = allowed_levels {
+                let ph = levels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| format!("?{}", values.len() + i + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                conditions.push(format!("l.level IN ({ph})"));
+                for lvl in levels {
+                    values.push(lvl.as_str().to_string().into());
+                }
+            }
+            let limit_idx = values.len() + 1;
+            values.push(cap.into());
+            let sql = format!(
+                "SELECT l.cr_id, l.level, l.source,
+                        snippet(studio_cr_log_fts, 0, '', '', '...', 32),
+                        l.timestamp_ms, bm25(studio_cr_log_fts) AS rank
+                 FROM studio_cr_log_fts
+                 JOIN studio_cr_log_entries l ON l.id = studio_cr_log_fts.rowid
+                 WHERE {}
+                 ORDER BY rank ASC, l.timestamp_ms DESC
+                 LIMIT ?{limit_idx}",
+                conditions.join(" AND ")
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                let lvl_raw: String = row.get(1)?;
+                Ok(StudioCrLogSearchRow {
+                    cr_id: row.get(0)?,
+                    level: StudioCrLogLevel::parse_lossy(&lvl_raw),
+                    source: row.get(2)?,
+                    snippet: row.get(3)?,
+                    timestamp_ms: row.get(4)?,
+                    rank: row.get(5)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("search studio_cr_log_fts")
+        })
+    }
+
+    pub fn upsert_history_doc(&self, doc: &UpsertStudioHistoryDoc) -> Result<()> {
+        self.store.immediate(|tx| {
+            tx.execute(
+                "INSERT INTO studio_history_docs (
+                    project_id, issue_key, title, status, body, updated_at_ms
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(project_id, issue_key) DO UPDATE SET
+                    title = excluded.title,
+                    status = excluded.status,
+                    body = excluded.body,
+                    updated_at_ms = excluded.updated_at_ms",
+                params![
+                    doc.project_id,
+                    doc.issue_key,
+                    doc.title,
+                    doc.status,
+                    doc.body,
+                    doc.updated_at_ms,
+                ],
+            )
+            .context("upsert studio_history_docs row")?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_missing_history_docs(
+        &self,
+        project_id: &str,
+        present_issue_keys: &[String],
+    ) -> Result<usize> {
+        self.store.immediate(|tx| {
+            if present_issue_keys.is_empty() {
+                let deleted = tx
+                    .execute(
+                        "DELETE FROM studio_history_docs WHERE project_id = ?1",
+                        params![project_id],
+                    )
+                    .context("clear studio_history_docs")?;
+                return Ok(deleted);
+            }
+            let placeholders = (0..present_issue_keys.len())
+                .map(|idx| format!("?{}", idx + 2))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "DELETE FROM studio_history_docs
+                 WHERE project_id = ?1 AND issue_key NOT IN ({placeholders})"
+            );
+            let mut values: Vec<rusqlite::types::Value> =
+                Vec::with_capacity(present_issue_keys.len() + 1);
+            values.push(project_id.to_string().into());
+            for key in present_issue_keys {
+                values.push(key.clone().into());
+            }
+            let deleted = tx
+                .execute(&sql, rusqlite::params_from_iter(values))
+                .context("delete missing studio_history_docs")?;
+            Ok(deleted)
+        })
+    }
+
+    pub fn search_history_docs(
+        &self,
+        project_id: &str,
+        query: &str,
+        status: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StudioHistoryDocSearchRow>> {
+        let Some(match_query) = crate::memory::fts_match_query(query) else {
+            return Ok(Vec::new());
+        };
+        let cap = limit.clamp(1, 50) as i64;
+        self.store.read(|conn| {
+            let mut conditions = vec![
+                "studio_history_docs_fts MATCH ?1".to_string(),
+                "d.project_id = ?2".to_string(),
+            ];
+            let mut values: Vec<rusqlite::types::Value> =
+                vec![match_query.into(), project_id.to_string().into()];
+            if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
+                let idx = values.len() + 1;
+                conditions.push(format!("d.status = ?{idx}"));
+                values.push(st.to_string().into());
+            }
+            let limit_idx = values.len() + 1;
+            values.push(cap.into());
+            let sql = format!(
+                "SELECT d.issue_key, d.title, d.status,
+                        snippet(studio_history_docs_fts, 2, '', '', '...', 32),
+                        d.updated_at_ms, bm25(studio_history_docs_fts) AS rank
+                 FROM studio_history_docs_fts
+                 JOIN studio_history_docs d ON d.id = studio_history_docs_fts.rowid
+                 WHERE {}
+                 ORDER BY rank ASC, d.updated_at_ms DESC
+                 LIMIT ?{limit_idx}",
+                conditions.join(" AND ")
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                Ok(StudioHistoryDocSearchRow {
+                    issue_key: row.get(0)?,
+                    title: row.get(1)?,
+                    status: row.get(2)?,
+                    snippet: row.get(3)?,
+                    updated_at_ms: row.get(4)?,
+                    rank: row.get(5)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .context("search studio_history_docs_fts")
         })
     }
 
@@ -1679,7 +2233,7 @@ impl StudioRepo<'_> {
                     "SELECT id, root_path, name, studio_kind, modules_json, target_runtime,
                             manifest_sha256, last_indexed_at_ms, created_at_ms, updated_at_ms,
                             project_max_cost_usd, role_tier_models_json, constitution_version,
-                            network_policy_json, automation_policy_json
+                            network_policy_json, automation_policy_json, log_retention_days_info
                      FROM studio_projects WHERE id = ?1",
                     params![project_id],
                     row_to_project,
@@ -1733,6 +2287,20 @@ impl StudioRepo<'_> {
             project_id,
             StudioProjectPatch {
                 automation_policy: Some(Some(policy.clone().normalized())),
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn set_project_log_retention(
+        &self,
+        project_id: &str,
+        days: Option<u32>,
+    ) -> Result<Option<StudioProject>> {
+        self.update_project(
+            project_id,
+            StudioProjectPatch {
+                log_retention_days_info: Some(days.map(|d| d.clamp(1, 3650))),
                 ..Default::default()
             },
         )
@@ -2080,6 +2648,8 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         })?),
         _ => None,
     };
+    let retention_raw: Option<i64> = row.get(15)?;
+    let log_retention_days_info = retention_raw.and_then(|v| u32::try_from(v).ok());
     Ok(StudioProject {
         id: row.get(0)?,
         root_path: row.get(1)?,
@@ -2096,6 +2666,32 @@ fn row_to_project(row: &Row<'_>) -> rusqlite::Result<StudioProject> {
         constitution_version: row.get(12)?,
         network_policy,
         automation_policy,
+        log_retention_days_info,
+    })
+}
+
+fn extract_job_cr_id(params_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(params_json)
+        .ok()?
+        .get("changeRequestId")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+fn row_to_cr_log(row: &Row<'_>) -> rusqlite::Result<StudioCrLogRecord> {
+    let level_raw: String = row.get(5)?;
+    Ok(StudioCrLogRecord {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        cr_id: row.get(2)?,
+        job_id: row.get(3)?,
+        subtask_id: row.get(4)?,
+        level: StudioCrLogLevel::parse_lossy(&level_raw),
+        source: row.get(6)?,
+        message: row.get(7)?,
+        timestamp_ms: row.get(8)?,
     })
 }
 
@@ -2495,7 +3091,7 @@ mod tests {
                     .map_err(Into::into)
             })
             .unwrap();
-        assert_eq!(version, 25);
+        assert_eq!(version, 26);
 
         let expected_tables = [
             "studio_projects",
@@ -2504,6 +3100,10 @@ mod tests {
             "studio_worker_configs",
             "studio_assets",
             "studio_generation_jobs",
+            "studio_cr_log_entries",
+            "studio_cr_log_fts",
+            "studio_history_docs",
+            "studio_history_docs_fts",
             "studio_asset_edges",
             "studio_eval_runs",
             "studio_snapshots",
@@ -2780,5 +3380,115 @@ mod tests {
             .unwrap();
         assert_eq!(done.status, StudioEvalStatus::Completed);
         assert_eq!(repo.list_eval_runs("proj-w", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cr_logs_and_jobs_persist_past_global_200_job_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("studio.db");
+        {
+            let store = Store::open(&db_path).unwrap();
+            let repo = store.studio();
+            repo.create_project(NewStudioProject {
+                id: "proj-logs".to_string(),
+                root_path: "/tmp/proj-logs".to_string(),
+                name: "Logs".to_string(),
+                studio_kind: StudioKind::Dev,
+                modules: vec![StudioModule::Dev],
+                target_runtime: None,
+                manifest_sha256: None,
+            })
+            .unwrap();
+            repo.create_job(NewStudioGenerationJob {
+                id: "job-target".to_string(),
+                project_id: "proj-logs".to_string(),
+                job_kind: StudioJobKind::Generate,
+                worker_role: "dev".to_string(),
+                mcp_server: None,
+                mcp_tool: None,
+                status: StudioJobStatus::Completed,
+                prompt_text: "target".to_string(),
+                params_json: r#"{"changeRequestId":"cr-target"}"#.to_string(),
+                seed: None,
+                source_asset_id: None,
+                output_asset_id: None,
+                cost_usd: None,
+            })
+            .unwrap();
+            for i in 0..5 {
+                repo.insert_cr_log(&NewStudioCrLogRecord {
+                    project_id: "proj-logs".to_string(),
+                    cr_id: "cr-target".to_string(),
+                    job_id: Some("job-target".to_string()),
+                    subtask_id: None,
+                    level: if i == 2 {
+                        StudioCrLogLevel::Decision
+                    } else {
+                        StudioCrLogLevel::Info
+                    },
+                    source: "dev".to_string(),
+                    message: format!("entry-{i}"),
+                    timestamp_ms: 1000 + i,
+                })
+                .unwrap();
+            }
+            for i in 0..220 {
+                repo.create_job(NewStudioGenerationJob {
+                    id: format!("job-other-{i:03}"),
+                    project_id: "proj-logs".to_string(),
+                    job_kind: StudioJobKind::Generate,
+                    worker_role: "dev".to_string(),
+                    mcp_server: None,
+                    mcp_tool: None,
+                    status: StudioJobStatus::Completed,
+                    prompt_text: "other".to_string(),
+                    params_json: format!(r#"{{"changeRequestId":"cr-other-{i}"}}"#),
+                    seed: None,
+                    source_asset_id: None,
+                    output_asset_id: None,
+                    cost_usd: None,
+                })
+                .unwrap();
+            }
+        }
+
+        let reopened = Store::open(&db_path).unwrap();
+        let repo = reopened.studio();
+        let jobs = repo
+            .list_jobs_for_cr("proj-logs", "cr-target", &[])
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "job-target");
+
+        let page1 = repo
+            .list_cr_logs("proj-logs", "cr-target", 2, None)
+            .unwrap();
+        assert_eq!(page1.total_count, 5);
+        assert!(page1.has_more);
+        assert_eq!(
+            page1
+                .entries
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["entry-3", "entry-4"]
+        );
+
+        let cursor = StudioCrLogCursor {
+            timestamp_ms: page1.entries[0].timestamp_ms,
+            id: page1.entries[0].id,
+        };
+        let page2 = repo
+            .list_cr_logs("proj-logs", "cr-target", 10, Some(cursor))
+            .unwrap();
+        assert!(!page2.has_more);
+        assert_eq!(
+            page2
+                .entries
+                .iter()
+                .map(|e| e.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["entry-0", "entry-1", "entry-2"]
+        );
     }
 }

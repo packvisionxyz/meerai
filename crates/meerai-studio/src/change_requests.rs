@@ -985,6 +985,7 @@ impl StudioEngine {
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
         self.append_cr_log(
+            project_id,
             &updated.id,
             "decision",
             actor,
@@ -1047,6 +1048,7 @@ impl StudioEngine {
             .map(|n| format!(" ({n})"))
             .unwrap_or_default();
         self.append_cr_log(
+            project_id,
             &updated.id,
             "decision",
             actor,
@@ -1213,7 +1215,13 @@ impl StudioEngine {
         } else {
             "Feasible; no blocking prerequisites or missing requirements detected.".to_string()
         };
-        self.append_cr_log(&updated_cr.id, "decision", &role_used, &summary_reason);
+        self.append_cr_log(
+            project_id,
+            &updated_cr.id,
+            "decision",
+            &role_used,
+            &summary_reason,
+        );
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
             change_request_id: updated_cr.id.clone(),
@@ -1759,6 +1767,7 @@ impl StudioEngine {
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
         if prev.status != updated.status {
             self.append_cr_log(
+                project_id,
                 &updated.id,
                 "info",
                 "scheduler",
@@ -1768,6 +1777,9 @@ impl StudioEngine {
                     updated.status.as_str()
                 ),
             );
+            if updated.status == StudioChangeRequestStatus::Cancelled {
+                let _ = self.write_ticket_history_summary(project_id, &updated.id);
+            }
         }
         self.emit(StudioEvent::ChangeRequestUpdated {
             project_id: project_id.to_string(),
@@ -1794,27 +1806,11 @@ impl StudioEngine {
         cr_id: &str,
     ) -> Result<Vec<StudioGenerationJob>, StudioError> {
         let (_, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
-        let subtask_job_ids: std::collections::HashSet<String> =
-            subtasks.into_iter().filter_map(|s| s.job_id).collect();
-        let all_jobs = self.store().studio().list_jobs(project_id, 200)?;
-        let mut matched: Vec<StudioGenerationJob> = all_jobs
-            .into_iter()
-            .filter(|job| {
-                if subtask_job_ids.contains(&job.id) {
-                    return true;
-                }
-                serde_json::from_str::<serde_json::Value>(&job.params_json)
-                    .ok()
-                    .and_then(|v| {
-                        v.get("changeRequestId")
-                            .and_then(|id| id.as_str())
-                            .map(|id| id == cr_id)
-                    })
-                    .unwrap_or(false)
-            })
-            .collect();
-        matched.sort_by_key(|j| (j.created_at_ms, j.id.clone()));
-        Ok(matched)
+        let subtask_job_ids: Vec<String> = subtasks.into_iter().filter_map(|s| s.job_id).collect();
+        Ok(self
+            .store()
+            .studio()
+            .list_jobs_for_cr(project_id, cr_id, &subtask_job_ids)?)
     }
 
     fn resolve_scheduler_llm(
@@ -1885,7 +1881,7 @@ impl StudioEngine {
                     ..Default::default()
                 },
             )?;
-            self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+            self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
             return Ok(StudioCrScheduleOutcome {
                 change_request: updated,
                 decision: "queued".to_string(),
@@ -1926,7 +1922,7 @@ impl StudioEngine {
                         ongoing.len()
                     )
                 };
-                self.append_cr_log(&updated.id, "decision", "operator", &reason);
+                self.append_cr_log(project_id, &updated.id, "decision", "operator", &reason);
                 Ok(StudioCrScheduleOutcome {
                     change_request: updated,
                     decision: "started_parallel".to_string(),
@@ -1944,7 +1940,7 @@ impl StudioEngine {
                         ..Default::default()
                     },
                 )?;
-                self.append_cr_log(&updated.id, "decision", "operator", &reason);
+                self.append_cr_log(project_id, &updated.id, "decision", "operator", &reason);
                 Ok(StudioCrScheduleOutcome {
                     change_request: updated,
                     decision: "queued".to_string(),
@@ -1968,7 +1964,13 @@ impl StudioEngine {
                         let updated =
                             self.execute_change_request(project_id, cr_id, Some(clamped))?;
                         let reason = "No ongoing Change Requests; started immediately".to_string();
-                        self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                        self.append_cr_log(
+                            project_id,
+                            &updated.id,
+                            "decision",
+                            "scheduler",
+                            &reason,
+                        );
                         return Ok(StudioCrScheduleOutcome {
                             change_request: updated,
                             decision: "started_now".to_string(),
@@ -1988,6 +1990,7 @@ impl StudioEngine {
                     let updated =
                         self.execute_change_request(project_id, cr_id, Some(chosen_mode))?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         &decided_by,
@@ -2013,6 +2016,7 @@ impl StudioEngine {
                         },
                     )?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         "scheduler",
@@ -2037,6 +2041,7 @@ impl StudioEngine {
                         },
                     )?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         "scheduler",
@@ -2062,6 +2067,7 @@ impl StudioEngine {
                         },
                     )?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         "scheduler",
@@ -2087,7 +2093,7 @@ impl StudioEngine {
                             ..Default::default()
                         },
                     )?;
-                    self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                    self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
                         decision: "queued".to_string(),
@@ -2103,7 +2109,7 @@ impl StudioEngine {
                         cr_id,
                         Some(StudioExecutionMode::GitWorktree),
                     )?;
-                    self.append_cr_log(&updated.id, "decision", "scheduler", &reason);
+                    self.append_cr_log(project_id, &updated.id, "decision", "scheduler", &reason);
                     return Ok(StudioCrScheduleOutcome {
                         change_request: updated,
                         decision: "started_parallel".to_string(),
@@ -2159,6 +2165,7 @@ impl StudioEngine {
                         Some(StudioExecutionMode::GitWorktree),
                     )?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         &decided_by,
@@ -2180,6 +2187,7 @@ impl StudioEngine {
                         },
                     )?;
                     self.append_cr_log(
+                        project_id,
                         &updated.id,
                         "decision",
                         &decided_by,
@@ -2343,7 +2351,7 @@ impl StudioEngine {
                                 ..Default::default()
                             },
                         );
-                        self.append_cr_log(&cr_id, "decision", "reviewer", summary);
+                        self.append_cr_log(project_id, &cr_id, "decision", "reviewer", summary);
                         self.emit(StudioEvent::ChangeRequestUpdated {
                             project_id: project_id.to_string(),
                             change_request_id: cr_id,
@@ -2589,7 +2597,7 @@ impl StudioEngine {
                 } else {
                     format!("Orchestrated start ({}): {reason}", concrete_mode.as_str())
                 };
-                self.append_cr_log(&cand.id, "decision", &decided_by, log_msg);
+                self.append_cr_log(project_id, &cand.id, "decision", &decided_by, log_msg);
                 match self.execute_change_request(project_id, &cand.id, Some(concrete_mode)) {
                     Ok(started) => {
                         active.push(started.clone());
@@ -2605,12 +2613,12 @@ impl StudioEngine {
                 {
                     let msg = format!("Queued: {}", dec.reason);
                     let already_logged = self
-                        .list_cr_logs(project_id, &cand.id)
+                        .list_cr_logs(project_id, &cand.id, Some(1), None)
                         .ok()
-                        .and_then(|logs| logs.last().map(|l| l.message.clone()))
+                        .and_then(|page| page.entries.last().map(|l| l.message.clone()))
                         .is_some_and(|last| last == msg);
                     if !already_logged {
-                        self.append_cr_log(&cand.id, "decision", &decided_by, msg);
+                        self.append_cr_log(project_id, &cand.id, "decision", &decided_by, msg);
                     }
                 }
                 outcome.queued.push(cand);
@@ -2679,6 +2687,7 @@ impl StudioEngine {
             && let Some(first) = ready_queued.first().cloned()
         {
             self.append_cr_log(
+                project_id,
                 &first.id,
                 "decision",
                 "scheduler",
@@ -2709,6 +2718,7 @@ impl StudioEngine {
                 && cand.execution_mode != StudioExecutionMode::CheckpointDirect
             {
                 self.append_cr_log(
+                    project_id,
                     &cand.id,
                     "decision",
                     "scheduler",
@@ -2855,6 +2865,7 @@ impl StudioEngine {
                 )?
                 .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
             self.append_cr_log(
+                project_id,
                 &updated.id,
                 "decision",
                 "operator",
@@ -2895,6 +2906,7 @@ impl StudioEngine {
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
         self.append_cr_log(
+            project_id,
             &updated.id,
             "decision",
             "operator",
@@ -2956,6 +2968,7 @@ impl StudioEngine {
             ));
         }
         self.append_cr_log(
+            project_id,
             cr_id,
             "decision",
             "operator",
@@ -3216,6 +3229,7 @@ impl StudioEngine {
             )?;
         }
         self.append_cr_log(
+            project_id,
             cr_id,
             "decision",
             "operator",
@@ -3436,6 +3450,7 @@ impl StudioEngine {
             self.spawn_job_execution(project_id.to_string(), job.id);
         }
         self.append_cr_log(
+            project_id,
             cr_id,
             "decision",
             "operator",
@@ -3552,6 +3567,7 @@ impl StudioEngine {
             let _ = self.reindex_project(project_id);
         }
         self.append_cr_log(
+            project_id,
             &updated.id,
             "decision",
             "operator",
@@ -3589,6 +3605,7 @@ impl StudioEngine {
         }
         let deleted = self.store_delete_change_request(project_id, cr_id)?;
         if deleted {
+            let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
                 change_request_id: cr_id.to_string(),
@@ -3858,6 +3875,7 @@ impl StudioEngine {
         }
 
         self.append_cr_log(
+            project_id,
             &updated.id,
             "info",
             "scheduler",
@@ -4048,6 +4066,7 @@ impl StudioEngine {
                     },
                 );
                 self.append_cr_log(
+                    project_id,
                     &cr.id,
                     "decision",
                     "scheduler",
@@ -4102,6 +4121,7 @@ impl StudioEngine {
                 );
             }
             self.append_cr_log(
+                project_id,
                 &cr.id,
                 "decision",
                 "scheduler",
@@ -4197,6 +4217,7 @@ impl StudioEngine {
                     },
                 );
                 self.append_cr_log(
+                    project_id,
                     cr_id,
                     "decision",
                     actor,
@@ -4285,6 +4306,7 @@ impl StudioEngine {
                 ""
             };
             self.append_cr_log(
+                project_id,
                 cr_id,
                 "info",
                 actor,
@@ -4485,6 +4507,7 @@ impl StudioEngine {
             self.spawn_job_execution(project_id.to_string(), job.id);
         }
         self.append_cr_log(
+            project_id,
             cr_id,
             "info",
             actor,
@@ -4644,6 +4667,7 @@ impl StudioEngine {
             );
         }
         self.append_cr_log(
+            project_id,
             &updated.id,
             "info",
             actor,
@@ -4656,6 +4680,9 @@ impl StudioEngine {
             "applied",
             "Applied changes to workspace",
         );
+        let summary_rel = self
+            .write_ticket_history_summary(project_id, &updated.id)
+            .ok();
 
         if auto_commit && is_git_repo(&root) {
             if let Ok(subtasks) = self.list_cr_subtasks(project_id, cr_id) {
@@ -4687,6 +4714,12 @@ impl StudioEngine {
                         touched_paths.push(rel.to_string());
                     }
                 }
+                if let Some(rel) = summary_rel.as_deref()
+                    && root.join(rel).is_file()
+                    && !touched_paths.iter().any(|p| p == rel)
+                {
+                    touched_paths.push(rel.to_string());
+                }
             }
             let subject =
                 crate::commit::format_ticket_commit(&cr.issue_key, &cr.title, &touched_paths);
@@ -4695,6 +4728,7 @@ impl StudioEngine {
                 crate::commit::StudioCommitRule::RequireScopeAndTicket,
             ) {
                 self.append_cr_log(
+                    project_id,
                     &updated.id,
                     "error",
                     actor,
@@ -4716,6 +4750,7 @@ impl StudioEngine {
                             .or(Some(commit.commit_oid));
                         updated.commits = commits;
                         self.append_cr_log(
+                            project_id,
                             &updated.id,
                             "info",
                             actor,
@@ -4732,6 +4767,7 @@ impl StudioEngine {
                     Ok(None) => {}
                     Err(err) => {
                         self.append_cr_log(
+                            project_id,
                             &updated.id,
                             "error",
                             actor,

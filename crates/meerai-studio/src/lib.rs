@@ -13,6 +13,7 @@ pub mod engine;
 pub mod error;
 pub mod game;
 pub mod git_changes;
+pub mod history;
 pub mod indexer;
 pub mod links;
 pub mod mcp;
@@ -91,14 +92,19 @@ pub use toolset::{StudioToolset, studio_lazy_toolset};
 
 pub use engine::{
     CreateStudioProjectInput, OpenStudioProjectOutcome, SaveStudioMediaProviderInput,
-    StudioCrLogEntry, StudioEngine, StudioEngineConfig, StudioEvent, StudioManifestDocument,
-    StudioMediaProvider,
+    StudioCrLogEntry, StudioCrLogPageView, StudioEngine, StudioEngineConfig, StudioEvent,
+    StudioManifestDocument, StudioMediaProvider,
 };
 pub use error::StudioError;
 pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;
 pub use git_changes::{
     DiffCell, DiffRow, DiffRowKind, FileChangeEntry, FileDiffView, StudioGitChangesReport,
     WorkspaceGitCommitReport,
+};
+pub use history::{
+    MAX_HISTORY_READ_BYTES_API, MAX_HISTORY_READ_BYTES_WORKER, MAX_HISTORY_SUMMARY_BYTES,
+    StudioHistoryDocument, StudioHistoryHitSource, StudioHistorySearchHit,
+    history_summary_rel_path, is_history_rel_path, sanitize_history_issue_key,
 };
 pub use indexer::{
     SafeAssetFile, StudioDirListing, StudioDocumentData, StudioFileEntry, StudioGraphData,
@@ -112,16 +118,17 @@ pub use meerai_studio_core::hdl;
 pub use meerai_studio_core::kernel::{
     AEC_PACK_DISCLAIMER, CURRENT_STUDIO_SCHEMA_VERSION, EDA_PACK_DISCLAIMER, HDL_PACK_DISCLAIMER,
     RejectedStudioPack, STUDIO_AGENTS_MD_REL_PATH, STUDIO_BOARD_RUNTIME_REL_PATH,
-    STUDIO_CONSTITUTION_REL_PATH, STUDIO_MANIFEST_REL_PATH, STUDIO_PLAN_REL_PATH,
-    STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH, STUDIO_ROLES_DIR,
-    StudioKindId, StudioManifest, StudioManifestRepoSpec, StudioMcpAuthMode, StudioMcpCategory,
-    StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId, StudioPackRoleSpec,
-    StudioPackSkillSpec, StudioPackSource, StudioPackSpec, StudioRepoDefaultAccess,
-    StudioStarterOption, StudioStarterPromptSpec, StudioTemplate, StudioTemplateCategory,
-    StudioWorkbenchPanelSpec, StudioWorkerRoleSpec, built_in_mcp_presets, built_in_packs,
-    built_in_templates, built_in_worker_roles, default_issue_key_prefix, extract_issue_key_prefix,
-    find_built_in_pack, find_mcp_preset, find_template, find_worker_role, is_editor_mcp,
-    roles_for_modules, screen_skill_security, validate_project_name, validate_repo_alias,
+    STUDIO_CONSTITUTION_REL_PATH, STUDIO_HISTORY_DIR, STUDIO_MANIFEST_REL_PATH,
+    STUDIO_PLAN_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_RENDERS_DIR, STUDIO_REVIEWS_REL_PATH,
+    STUDIO_ROLES_DIR, StudioKindId, StudioManifest, StudioManifestRepoSpec, StudioMcpAuthMode,
+    StudioMcpCategory, StudioMcpKind, StudioMcpPreset, StudioMcpTransportKind, StudioModuleId,
+    StudioPackRoleSpec, StudioPackSkillSpec, StudioPackSource, StudioPackSpec,
+    StudioRepoDefaultAccess, StudioStarterOption, StudioStarterPromptSpec, StudioTemplate,
+    StudioTemplateCategory, StudioWorkbenchPanelSpec, StudioWorkerRoleSpec, built_in_mcp_presets,
+    built_in_packs, built_in_templates, built_in_worker_roles, default_issue_key_prefix,
+    extract_issue_key_prefix, find_built_in_pack, find_mcp_preset, find_template, find_worker_role,
+    is_editor_mcp, roles_for_modules, screen_skill_security, validate_project_name,
+    validate_repo_alias,
 };
 pub use meerai_studio_core::qa::{
     FlickerAnalysisReport, FlickerHotspot, FrameTimeHitch, FrameTimeReport, VisualPopEvent,

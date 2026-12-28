@@ -50,6 +50,33 @@ fn parse_criterion_line(line: &str) -> Option<(usize, bool)> {
     Some((index, is_done))
 }
 
+pub(crate) fn evaluate_acceptance_criteria(
+    criteria: &[String],
+    notes: &[&str],
+) -> Vec<(String, bool)> {
+    let mut covered: BTreeMap<usize, bool> = BTreeMap::new();
+    for note in notes {
+        let mut last: BTreeMap<usize, bool> = BTreeMap::new();
+        for line in note.lines() {
+            if let Some((index, is_done)) = parse_criterion_line(line) {
+                last.insert(index, is_done);
+            }
+        }
+        for (index, is_done) in last {
+            let entry = covered.entry(index).or_insert(false);
+            *entry = *entry || is_done;
+        }
+    }
+    criteria
+        .iter()
+        .enumerate()
+        .map(|(idx, text)| {
+            let done = covered.get(&(idx + 1)).copied().unwrap_or(false);
+            (text.clone(), done)
+        })
+        .collect()
+}
+
 pub(crate) fn unmet_criteria(count: usize, notes: &[&str]) -> Vec<usize> {
     let mut covered: BTreeMap<usize, bool> = BTreeMap::new();
     for note in notes {
@@ -130,6 +157,7 @@ impl StudioEngine {
                 return CompletionGate::Held;
             }
             self.append_cr_log(
+                project_id,
                 &cr.id,
                 "decision",
                 "scheduler",
@@ -151,6 +179,7 @@ impl StudioEngine {
             Ok(()) => CompletionGate::Held,
             Err(err) => {
                 self.append_cr_log(
+                    project_id,
                     &cr.id,
                     "error",
                     "scheduler",
@@ -269,6 +298,7 @@ impl StudioEngine {
             },
         );
         self.append_cr_log(
+            project_id,
             &cr.id,
             "decision",
             "scheduler",
@@ -305,6 +335,7 @@ impl StudioEngine {
             },
         );
         self.append_cr_log(
+            project_id,
             cr_id,
             "error",
             "scheduler",

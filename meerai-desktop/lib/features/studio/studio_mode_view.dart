@@ -17,10 +17,12 @@ import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/drawer_tab_controller.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/quick_pick_dialog.dart';
+import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
 import '../../ui/widgets/workbench_scaffold.dart';
 import 'studio_controller.dart';
 import 'studio_drawer_panel.dart';
+import 'studio_history_search_dialog.dart';
 import 'studio_left_rail.dart';
 import 'studio_project_settings_modal.dart';
 import 'studio_stage.dart';
@@ -778,10 +780,13 @@ class _StudioModeViewState extends State<StudioModeView> {
   }
 
   Future<void> _openStudioSearch() async {
-    if (_controller.activeProject == null) return;
+    final project = _controller.activeProject;
+    if (project == null) return;
+    final client = _controller.client;
+    var openHistory = false;
     final picked = await showDialog<StudioAssetInfo>(
       context: context,
-      builder: (_) => QuickPickDialog<StudioAssetInfo>(
+      builder: (dialogContext) => QuickPickDialog<StudioAssetInfo>(
         dialogKey: const Key('studio-search-dialog'),
         searchKey: const Key('studio-search-input'),
         title: 'Search project assets',
@@ -796,9 +801,50 @@ class _StudioModeViewState extends State<StudioModeView> {
         subtitleOf: (a) => a.kind,
         iconOf: (_) => Icons.perm_media_outlined,
         itemKeyOf: (a) => Key('studio-search-result-${a.id}'),
+        footer: client == null
+            ? null
+            : TapSurface(
+                key: const Key('studio-search-open-history'),
+                borderRadius: AppRadii.radiusMd,
+                onTap: () {
+                  openHistory = true;
+                  Navigator.of(dialogContext).pop();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.history, size: 15),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Search ticket history…',
+                          style: TextStyle(
+                            fontSize: 13.0,
+                            fontWeight: FontWeight.w500,
+                            color: AppColors.of(dialogContext).foreground,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
       ),
     );
-    if (picked != null && mounted) {
+    if (!mounted) return;
+    if (openHistory && client != null) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) =>
+            StudioHistorySearchDialog(client: client, projectId: project.id),
+      );
+      return;
+    }
+    if (picked != null) {
       _controller.openAsset(picked);
     }
   }

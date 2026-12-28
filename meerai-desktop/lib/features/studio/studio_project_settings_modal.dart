@@ -199,6 +199,7 @@ class _StudioProjectSettingsModalState
     text: '3',
   );
   final TextEditingController _verifyCommandsCtrl = TextEditingController();
+  final TextEditingController _retentionDaysCtrl = TextEditingController();
   String _automationMode = 'autonomous';
   bool _autoCommit = true;
   String _reviewerRole = 'critic-qa';
@@ -231,6 +232,9 @@ class _StudioProjectSettingsModalState
     _defaultProvider = widget.manifest?.defaultProvider ?? '';
     _defaultModel = widget.manifest?.defaultModel ?? '';
     _defaultEffort = widget.manifest?.defaultEffort ?? '';
+    _retentionDaysCtrl.text = widget.project.retentionDaysInfo == null
+        ? ''
+        : '${widget.project.retentionDaysInfo}';
     _modules = widget.project.modules.toSet();
     unawaited(_loadMetadata());
   }
@@ -246,6 +250,7 @@ class _StudioProjectSettingsModalState
     _networkAllowlistCtrl.dispose();
     _maxReviewRoundsCtrl.dispose();
     _verifyCommandsCtrl.dispose();
+    _retentionDaysCtrl.dispose();
     super.dispose();
   }
 
@@ -1992,6 +1997,28 @@ class _StudioProjectSettingsModalState
           ),
           const SizedBox(height: AppSpacing.xl),
           SettingsGroup(
+            title: 'Log Retention',
+            children: [
+              SettingsRow(
+                title: 'Routine Log Retention (Days)',
+                subtitle: 'Optional. Prunes info, tool, and output logs of finished tickets older than this many days. Decisions, errors, warnings, and summary files are always kept.',
+                trailing: SizedBox(
+                  width: 150,
+                  child: TextField(
+                    key: const Key('studio-retention-days-info-field'),
+                    controller: _retentionDaysCtrl,
+                    keyboardType: TextInputType.number,
+                    style: AppTypography.monoStyle(13.5),
+                    decoration: const InputDecoration(
+                      hintText: 'Off (keep all)',
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xl),
+          SettingsGroup(
             title: 'Review & Automation',
             children: [
               SettingsRow(
@@ -2298,6 +2325,14 @@ class _StudioProjectSettingsModalState
         reviewerRole: _reviewerRole,
         verifyCommands: verifyCommands,
       );
+      final rawRetention = _retentionDaysCtrl.text.trim();
+      final parsedRetention = rawRetention.isEmpty
+          ? null
+          : int.tryParse(rawRetention)?.clamp(1, 3650);
+      final savedRetention = await client.updateProjectRetention(
+        widget.project.id,
+        retentionDaysInfo: parsedRetention,
+      );
       if (!mounted) return;
       setState(() {
         _savingAll = false;
@@ -2306,7 +2341,10 @@ class _StudioProjectSettingsModalState
         _maxReviewRoundsCtrl.text = '${saved.maxReviewRounds}';
         _reviewerRole = saved.reviewerRole;
         _verifyCommandsCtrl.text = saved.verifyCommands.join('\n');
-        _status = 'Saved budget and automation policy.';
+        _retentionDaysCtrl.text = savedRetention == null
+            ? ''
+            : '$savedRetention';
+        _status = 'Saved budget, retention, and automation policy.';
       });
     } catch (err) {
       if (mounted) {

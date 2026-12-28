@@ -13,6 +13,7 @@ pub const STUDIO_AGENTS_MD_REL_PATH: &str = "AGENTS.md";
 pub const STUDIO_PROMPTS_DIR: &str = "studio/prompts";
 pub const STUDIO_ROLES_DIR: &str = "studio/roles";
 pub const STUDIO_RENDERS_DIR: &str = "studio/renders";
+pub const STUDIO_HISTORY_DIR: &str = "studio/history";
 pub const STUDIO_PLAN_REL_PATH: &str = "studio/plan.json";
 pub const STUDIO_REVIEWS_REL_PATH: &str = "studio/reviews.json";
 pub const STUDIO_BOARD_RUNTIME_REL_PATH: &str = ".meerai/board-runtime.json";

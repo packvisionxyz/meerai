@@ -36,28 +36,29 @@ use meerai_protocol::studio::{
     StudioDocumentResponse, StudioEvalRunDto, StudioEvalRunsResponse, StudioFileEntryDto,
     StudioFileReadResponse, StudioFileWriteRequest, StudioGitChangesResponse,
     StudioGitCommitRequest, StudioGitCommitResponse, StudioGitDefaultsResponse,
-    StudioGitStageRequest, StudioGraphResponse, StudioIndexSummaryDto, StudioJobDto,
-    StudioJobsResponse, StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
-    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
-    StudioMcpProjectRequest, StudioMediaProviderDto, StudioMediaProvidersResponse,
-    StudioMilestoneDto, StudioMilestonesResponse, StudioNeedsReviewApprovalDto,
-    StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
-    StudioNetworkPolicyDto, StudioPacksResponse, StudioPermissionRequestDto,
-    StudioPermissionRequestsResponse, StudioPlaytestLogsResponse, StudioPlaytestRunDto,
-    StudioProjectDto, StudioProjectFilesResponse, StudioProjectGovernanceRequest,
-    StudioProjectLinkDto, StudioProjectLinksResponse, StudioProjectsResponse,
-    StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto, StudioReviewsResponse,
-    StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse, StudioSnapshotDto,
-    StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto, StudioTemplateDto,
-    StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse, StudioTicketCommitDto,
-    StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto, StudioWorkersResponse,
-    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
+    StudioGitStageRequest, StudioGraphResponse, StudioHistoryDocumentResponse,
+    StudioHistorySearchHitDto, StudioHistorySearchResponse, StudioIndexSummaryDto, StudioJobDto,
+    StudioJobsResponse, StudioLogRetentionDto, StudioManifestResponse, StudioMcpAuthStatusDto,
+    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
+    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
+    StudioMediaProvidersResponse, StudioMilestoneDto, StudioMilestonesResponse,
+    StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto,
+    StudioNeedsReviewResponse, StudioNetworkPolicyDto, StudioPacksResponse,
+    StudioPermissionRequestDto, StudioPermissionRequestsResponse, StudioPlaytestLogsResponse,
+    StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
+    StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
+    StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
+    StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
+    StudioSnapshotDto, StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto,
+    StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse,
+    StudioTicketCommitDto, StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto,
+    StudioWorkersResponse, TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
     TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
     TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
     UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
     UpdateStudioConstitutionRequest, UpdateStudioCrSubtaskRequest, UpdateStudioDocumentRequest,
-    UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest, UpdateStudioMilestoneRequest,
-    UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
+    UpdateStudioLogRetentionRequest, UpdateStudioManifestRequest, UpdateStudioMcpConfigRequest,
+    UpdateStudioMilestoneRequest, UpdateStudioModulesRequest, UpdateStudioNetworkPolicyRequest,
     UpdateStudioProjectDefaultsRequest, UpdateStudioReviewStatusRequest,
     UpdateStudioRoleInstructionsRequest, UpdateStudioThreadRequest, UpdateStudioWorkerRequest,
     UploadSnapshotRequest, ValidateA2aCardRequest, ValidateA2aCardResponse,
@@ -480,6 +481,70 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/retention") {
+                return match mount.engine.get_project_log_retention(id) {
+                    Ok(retention_days_info) => json_response(
+                        StatusCode::OK,
+                        &StudioLogRetentionDto {
+                            retention_days_info,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/history/search") {
+                let q = query.get("q").map(String::as_str).unwrap_or("");
+                let status = query.get("status").map(String::as_str);
+                let cr_id = query.get("crId").map(String::as_str);
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(20)
+                    .clamp(1, 50);
+                return match mount
+                    .engine
+                    .search_history(id, q, status, cr_id, limit, false)
+                {
+                    Ok(hits) => json_response(
+                        StatusCode::OK,
+                        &StudioHistorySearchResponse {
+                            hits: hits
+                                .into_iter()
+                                .map(|h| StudioHistorySearchHitDto {
+                                    issue_key: h.issue_key,
+                                    cr_id: h.cr_id,
+                                    title: h.title,
+                                    source: h.source.as_str().to_string(),
+                                    status: h.status,
+                                    level: h.level,
+                                    snippet: h.snippet,
+                                    timestamp_ms: h.timestamp_ms,
+                                })
+                                .collect(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, issue_key)) = extract_project_pair(path, "/history/", "") {
+                return match mount.engine.get_history_document(
+                    project_id,
+                    issue_key,
+                    meerai_studio::MAX_HISTORY_READ_BYTES_API,
+                ) {
+                    Ok(doc) => json_response(
+                        StatusCode::OK,
+                        &StudioHistoryDocumentResponse {
+                            issue_key: doc.issue_key,
+                            title: doc.title,
+                            status: doc.status,
+                            content: doc.content,
+                            truncated: doc.truncated,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/binaries") {
                 return match mount.engine.list_project_binaries(id) {
                     Ok(binaries) => json_response(
@@ -887,12 +952,33 @@ async fn dispatch_get(
                             .into_iter()
                             .map(map_job)
                             .collect();
-                        let logs = mount
+                        let log_limit = query.get("logLimit").and_then(|s| s.parse::<usize>().ok());
+                        let log_before = query.get("logBefore").and_then(|raw| {
+                            if let Some((ts_s, id_s)) = raw.split_once(':') {
+                                Some(meerai_store::StudioCrLogCursor {
+                                    timestamp_ms: ts_s.parse::<i64>().ok()?,
+                                    id: id_s.parse::<i64>().ok()?,
+                                })
+                            } else {
+                                Some(meerai_store::StudioCrLogCursor {
+                                    timestamp_ms: raw.parse::<i64>().ok()?,
+                                    id: i64::MAX,
+                                })
+                            }
+                        });
+                        let log_page = mount
                             .engine
-                            .list_cr_logs(project_id, cr_id)
-                            .unwrap_or_default()
+                            .list_cr_logs(project_id, cr_id, log_limit, log_before)
+                            .unwrap_or(meerai_studio::StudioCrLogPageView {
+                                entries: Vec::new(),
+                                has_more: false,
+                                total_count: 0,
+                            });
+                        let logs = log_page
+                            .entries
                             .into_iter()
                             .map(|entry| StudioCrLogEntryDto {
+                                id: entry.id,
                                 timestamp_ms: entry.timestamp_ms,
                                 level: entry.level,
                                 source: entry.source,
@@ -922,6 +1008,8 @@ async fn dispatch_get(
                                 subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
                                 jobs,
                                 logs,
+                                has_more_logs: log_page.has_more,
+                                total_log_count: log_page.total_count,
                                 history,
                             },
                         )
@@ -1042,6 +1130,7 @@ async fn dispatch_post(
             };
             match mount.engine.open_project(Path::new(&body.root_path)) {
                 Ok(OpenStudioProjectOutcome::AlreadyRegistered(project)) => {
+                    let _ = mount.engine.sync_history_docs(&project.id);
                     let _ = mount.engine.start_project_watcher(&project.id, None);
                     let _ = mount
                         .engine
@@ -1058,6 +1147,7 @@ async fn dispatch_post(
                     )
                 }
                 Ok(OpenStudioProjectOutcome::Opened(project)) => {
+                    let _ = mount.engine.sync_history_docs(&project.id);
                     let _ = mount.engine.start_project_watcher(&project.id, None);
                     let _ = mount
                         .engine
@@ -4062,6 +4152,24 @@ async fn dispatch_put(
             Err(err) => studio_err_response(err),
         };
     }
+    if let Some(id) = extract_segment(path, "/api/studio/projects/", "/retention") {
+        let body: UpdateStudioLogRetentionRequest = match parse_json(req).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
+        return match mount
+            .engine
+            .update_project_log_retention(id, body.retention_days_info)
+        {
+            Ok(retention_days_info) => json_response(
+                StatusCode::OK,
+                &StudioLogRetentionDto {
+                    retention_days_info,
+                },
+            ),
+            Err(err) => studio_err_response(err),
+        };
+    }
     if let Some(id) = extract_segment(path, "/api/studio/projects/", "/automation") {
         let body: UpdateStudioAutomationPolicyRequest = match parse_json(req).await {
             Ok(v) => v,
@@ -5340,6 +5448,7 @@ fn map_project(project: StudioProject) -> StudioProjectDto {
             .collect(),
         target_runtime: project.target_runtime,
         manifest_sha256: project.manifest_sha256,
+        retention_days_info: project.log_retention_days_info,
         last_indexed_at_ms: project.last_indexed_at_ms,
         created_at_ms: project.created_at_ms,
         updated_at_ms: project.updated_at_ms,

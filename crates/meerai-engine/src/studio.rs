@@ -99,10 +99,12 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
 
     if let Ok(projects) = engine.list_projects() {
         for project in projects {
+            let _ = engine.sync_history_docs(&project.id);
             let _ = engine.start_project_watcher(&project.id, None);
             let _ = engine.reconcile_interrupted_change_requests(&project.id);
         }
     }
+    engine.start_log_retention_scheduler();
 
     Ok(StudioRuntime {
         profile,

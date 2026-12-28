@@ -941,7 +941,7 @@ pub fn parse_compacted_memories_json(
     (!out.is_empty()).then_some(out)
 }
 
-fn fts_match_query(query: &str) -> Option<String> {
+pub(crate) fn fts_match_query(query: &str) -> Option<String> {
     let terms: Vec<String> = query
         .split_whitespace()
         .filter(|term| !term.is_empty())

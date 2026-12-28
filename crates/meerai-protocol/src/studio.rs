@@ -93,6 +93,8 @@ pub struct StudioProjectDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days_info: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_indexed_at_ms: Option<i64>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
@@ -2468,7 +2470,55 @@ pub struct StudioChangeRequestsResponse {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StudioLogRetentionDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days_info: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStudioLogRetentionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days_info: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioHistorySearchHitDto {
+    pub issue_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cr_id: Option<String>,
+    pub title: String,
+    pub source: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    pub snippet: String,
+    pub timestamp_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioHistorySearchResponse {
+    #[serde(default)]
+    pub hits: Vec<StudioHistorySearchHitDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioHistoryDocumentResponse {
+    pub issue_key: String,
+    pub title: String,
+    pub status: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudioCrLogEntryDto {
+    #[serde(default)]
+    pub id: i64,
     pub timestamp_ms: i64,
     pub level: String,
     pub source: String,
@@ -2489,6 +2539,10 @@ pub struct StudioChangeRequestDetailResponse {
     pub jobs: Vec<StudioJobDto>,
     #[serde(default)]
     pub logs: Vec<StudioCrLogEntryDto>,
+    #[serde(default)]
+    pub has_more_logs: bool,
+    #[serde(default)]
+    pub total_log_count: usize,
     #[serde(default)]
     pub history: Vec<StudioTicketHistoryEntryDto>,
 }

@@ -19,6 +19,7 @@ class QuickPickDialog<T> extends StatefulWidget {
     this.subtitleOf,
     this.iconOf,
     this.itemKeyOf,
+    this.footer,
     this.maxWidth = 520,
     this.maxHeight = 460,
   });
@@ -34,6 +35,7 @@ class QuickPickDialog<T> extends StatefulWidget {
   final String? Function(T item)? subtitleOf;
   final IconData Function(T item)? iconOf;
   final Key? Function(T item)? itemKeyOf;
+  final Widget? footer;
   final double maxWidth;
   final double maxHeight;
 
@@ -150,6 +152,12 @@ class _QuickPickDialogState<T> extends State<QuickPickDialog<T>> {
                       },
                     ),
             ),
+            if (widget.footer != null) ...[
+              const SizedBox(height: 8),
+              Divider(height: 1, color: colors.hairline),
+              const SizedBox(height: 6),
+              widget.footer!,
+            ],
           ],
         ),
       ),

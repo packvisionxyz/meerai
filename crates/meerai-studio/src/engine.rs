@@ -7,7 +7,8 @@ use meerai_common::secrets::SecretStore;
 use meerai_host::{SessionOpener, SessionRegistry};
 use meerai_session::SessionId;
 use meerai_store::{
-    NewStudioProject, Store, StudioKind, StudioModule, StudioProject, StudioProjectPatch,
+    NewStudioCrLogRecord, NewStudioProject, Store, StudioCrLogCursor, StudioCrLogLevel, StudioKind,
+    StudioModule, StudioProject, StudioProjectPatch,
 };
 use meerai_studio_core::kernel::{
     RejectedStudioPack, STUDIO_MANIFEST_REL_PATH, STUDIO_PROMPTS_DIR, STUDIO_ROLES_DIR,
@@ -210,6 +211,8 @@ pub struct StudioManifestDocument {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioCrLogEntry {
+    #[serde(default)]
+    pub id: i64,
     pub timestamp_ms: i64,
     pub level: String,
     pub source: String,
@@ -218,6 +221,13 @@ pub struct StudioCrLogEntry {
     pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtask_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StudioCrLogPageView {
+    pub entries: Vec<StudioCrLogEntry>,
+    pub has_more: bool,
+    pub total_count: usize,
 }
 
 pub(crate) struct ActivePlaytestProcess {
@@ -237,8 +247,8 @@ struct StudioEngineInner {
     forwarded_sessions: Mutex<HashSet<String>>,
     notified_migration_sessions: Mutex<HashMap<String, u32>>,
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    retention_task: Mutex<Option<tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
-    cr_logs: Mutex<HashMap<String, Vec<StudioCrLogEntry>>>,
     active_jobs: Mutex<HashSet<String>>,
     orchestrating_projects: Mutex<HashSet<String>>,
     subtask_rate_limit_retries: Mutex<HashMap<String, u32>>,
@@ -251,6 +261,11 @@ impl Drop for StudioEngineInner {
             for (_, handle) in map.drain() {
                 handle.abort();
             }
+        }
+        if let Ok(mut task) = self.retention_task.lock()
+            && let Some(handle) = task.take()
+        {
+            handle.abort();
         }
         if let Ok(mut procs) = self.playtest_procs.lock() {
             for (_, proc) in procs.drain() {
@@ -292,8 +307,8 @@ impl StudioEngine {
                 forwarded_sessions: Mutex::new(HashSet::new()),
                 notified_migration_sessions: Mutex::new(HashMap::new()),
                 watchers: Mutex::new(HashMap::new()),
+                retention_task: Mutex::new(None),
                 playtest_procs: Mutex::new(HashMap::new()),
-                cr_logs: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
                 orchestrating_projects: Mutex::new(HashSet::new()),
                 subtask_rate_limit_retries: Mutex::new(HashMap::new()),
@@ -376,16 +391,19 @@ impl StudioEngine {
 
     pub(crate) fn append_cr_log(
         &self,
+        project_id: &str,
         cr_id: &str,
         level: &str,
         source: &str,
         message: impl Into<String>,
     ) {
-        self.append_cr_log_for_task(cr_id, level, source, message, None, None);
+        self.append_cr_log_for_task(project_id, cr_id, level, source, message, None, None);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn append_cr_log_for_task(
         &self,
+        project_id: &str,
         cr_id: &str,
         level: &str,
         source: &str,
@@ -393,80 +411,75 @@ impl StudioEngine {
         job_id: Option<String>,
         subtask_id: Option<String>,
     ) {
-        let entry = StudioCrLogEntry {
-            timestamp_ms: meerai_core::env::now_millis() as i64,
-            level: level.to_string(),
-            source: source.to_string(),
-            message: message.into(),
+        let _ = self.store().studio().insert_cr_log(&NewStudioCrLogRecord {
+            project_id: project_id.to_string(),
+            cr_id: cr_id.to_string(),
             job_id,
             subtask_id,
-        };
-        if let Ok(mut map) = self.inner.cr_logs.lock() {
-            let list = map.entry(cr_id.to_string()).or_default();
-            list.push(entry);
-            if list.len() > 400 {
-                let drop_count = list.len() - 400;
-                list.drain(0..drop_count);
-            }
-        }
+            level: StudioCrLogLevel::parse_lossy(level),
+            source: source.to_string(),
+            message: message.into(),
+            timestamp_ms: meerai_core::env::now_millis() as i64,
+        });
     }
 
     pub fn list_cr_logs(
         &self,
         project_id: &str,
         cr_id: &str,
-    ) -> Result<Vec<StudioCrLogEntry>, StudioError> {
+        limit: Option<usize>,
+        before: Option<StudioCrLogCursor>,
+    ) -> Result<StudioCrLogPageView, StudioError> {
         let (_, _) = self.get_change_request_detail(project_id, cr_id)?;
-        let mut out: Vec<StudioCrLogEntry> = Vec::new();
-        if let Ok(jobs) = self.list_cr_jobs(project_id, cr_id) {
-            for job in jobs {
-                if let Ok(params) = serde_json::from_str::<serde_json::Value>(&job.params_json)
-                    && let Some(arr) = params.get("logs").and_then(|v| v.as_array())
-                {
-                    let job_subtask_id = params
-                        .get("subtaskId")
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                    for item in arr {
-                        if let Ok(mut entry) =
-                            serde_json::from_value::<StudioCrLogEntry>(item.clone())
-                        {
-                            if entry.job_id.is_none() {
-                                entry.job_id = Some(job.id.clone());
-                            }
-                            if entry.subtask_id.is_none() {
-                                entry.subtask_id = job_subtask_id.clone();
-                            }
-                            out.push(entry);
-                        }
-                    }
-                }
-            }
-        }
-        if let Ok(map) = self.inner.cr_logs.lock()
-            && let Some(live) = map.get(cr_id)
+        let page =
+            self.store()
+                .studio()
+                .list_cr_logs(project_id, cr_id, limit.unwrap_or(400), before)?;
+        Ok(StudioCrLogPageView {
+            entries: page
+                .entries
+                .into_iter()
+                .map(|r| StudioCrLogEntry {
+                    id: r.id,
+                    timestamp_ms: r.timestamp_ms,
+                    level: r.level.as_str().to_string(),
+                    source: r.source,
+                    message: r.message,
+                    job_id: r.job_id,
+                    subtask_id: r.subtask_id,
+                })
+                .collect(),
+            has_more: page.has_more,
+            total_count: page.total_count,
+        })
+    }
+
+    pub fn get_project_log_retention(&self, project_id: &str) -> Result<Option<u32>, StudioError> {
+        Ok(self.get_project(project_id)?.log_retention_days_info)
+    }
+
+    pub fn update_project_log_retention(
+        &self,
+        project_id: &str,
+        days: Option<u32>,
+    ) -> Result<Option<u32>, StudioError> {
+        let project = self
+            .store()
+            .studio()
+            .set_project_log_retention(project_id, days)?
+            .ok_or_else(|| StudioError::NotFound(format!("project '{project_id}'")))?;
+        self.emit(StudioEvent::ProjectUpdated {
+            project_id: project.id.clone(),
+        });
+        Ok(project.log_retention_days_info)
+    }
+
+    pub(crate) fn register_retention_task(&self, handle: tokio::task::AbortHandle) {
+        if let Ok(mut task) = self.inner.retention_task.lock()
+            && let Some(prev) = task.replace(handle)
         {
-            out.extend(live.iter().cloned());
+            prev.abort();
         }
-        out.sort_by(|a, b| {
-            a.timestamp_ms
-                .cmp(&b.timestamp_ms)
-                .then_with(|| a.source.cmp(&b.source))
-                .then_with(|| a.message.cmp(&b.message))
-                .then_with(|| b.job_id.is_some().cmp(&a.job_id.is_some()))
-                .then_with(|| b.subtask_id.is_some().cmp(&a.subtask_id.is_some()))
-        });
-        out.dedup_by(|a, b| {
-            a.timestamp_ms == b.timestamp_ms
-                && a.level == b.level
-                && a.source == b.source
-                && a.message == b.message
-        });
-        if out.len() > 400 {
-            let drop_count = out.len() - 400;
-            out.drain(0..drop_count);
-        }
-        Ok(out)
     }
 
     pub(crate) fn register_watcher(&self, project_id: &str, handle: tokio::task::AbortHandle) {
@@ -990,6 +1003,7 @@ impl StudioEngine {
                 manifest_sha256: Some(Some(sha256.clone())),
                 network_policy: None,
                 automation_policy: None,
+                log_retention_days_info: None,
                 last_indexed_at_ms: None,
             },
         )?;
@@ -1034,6 +1048,7 @@ impl StudioEngine {
                     manifest_sha256: new_sha.map(Some),
                     network_policy: None,
                     automation_policy: None,
+                    log_retention_days_info: None,
                     last_indexed_at_ms: None,
                 },
             )?

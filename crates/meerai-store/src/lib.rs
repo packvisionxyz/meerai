@@ -55,17 +55,19 @@ pub use memory::{
 pub use packs::{InstalledPack, PackRepo, PackSourceKind};
 pub use routes::{ModelRoute, RoutesRepo, RoutingSettings, TaskType};
 pub use studio::{
-    CreateStudioEvalRun, NewStudioGenerationJob, NewStudioPermissionRequest, NewStudioPlaytestRun,
-    NewStudioProject, NewStudioProjectLink, NewStudioSnapshot, NewStudioThread, StudioApprovalMode,
-    StudioAssetEdge, StudioAssetKind, StudioAssetRecord, StudioAutomationPolicy,
-    StudioEdgeRelation, StudioEvalRun, StudioEvalStatus, StudioGenerationJob,
-    StudioGenerationJobPatch, StudioJobKind, StudioJobStatus, StudioKind, StudioModule,
-    StudioNetworkPolicy, StudioParseState, StudioPermissionKind, StudioPermissionRequest,
-    StudioPermissionStatus, StudioPlaytestRun, StudioPlaytestState, StudioProject,
-    StudioProjectLink, StudioProjectPatch, StudioProjectRepoMount, StudioRepo,
-    StudioRepoAccessMode, StudioReviewAutomationMode, StudioSnapshotRecord, StudioSnapshotSource,
-    StudioThread, StudioThreadKind, StudioThreadPatch, StudioThreadStatus, StudioToolProfile,
-    StudioWorkerConfig, UpdateStudioEvalRun, UpsertStudioAsset, UpsertStudioProjectRepoMount,
+    CreateStudioEvalRun, NewStudioCrLogRecord, NewStudioGenerationJob, NewStudioPermissionRequest,
+    NewStudioPlaytestRun, NewStudioProject, NewStudioProjectLink, NewStudioSnapshot,
+    NewStudioThread, StudioApprovalMode, StudioAssetEdge, StudioAssetKind, StudioAssetRecord,
+    StudioAutomationPolicy, StudioCrLogCursor, StudioCrLogLevel, StudioCrLogPage,
+    StudioCrLogRecord, StudioCrLogSearchRow, StudioEdgeRelation, StudioEvalRun, StudioEvalStatus,
+    StudioGenerationJob, StudioGenerationJobPatch, StudioHistoryDoc, StudioHistoryDocSearchRow,
+    StudioJobKind, StudioJobStatus, StudioKind, StudioModule, StudioNetworkPolicy,
+    StudioParseState, StudioPermissionKind, StudioPermissionRequest, StudioPermissionStatus,
+    StudioPlaytestRun, StudioPlaytestState, StudioProject, StudioProjectLink, StudioProjectPatch,
+    StudioProjectRepoMount, StudioRepo, StudioRepoAccessMode, StudioReviewAutomationMode,
+    StudioSnapshotRecord, StudioSnapshotSource, StudioThread, StudioThreadKind, StudioThreadPatch,
+    StudioThreadStatus, StudioToolProfile, StudioWorkerConfig, UpdateStudioEvalRun,
+    UpsertStudioAsset, UpsertStudioHistoryDoc, UpsertStudioProjectRepoMount,
     UpsertStudioWorkerConfig,
 };
 pub use usage::{UsageEntry, UsageRepo};

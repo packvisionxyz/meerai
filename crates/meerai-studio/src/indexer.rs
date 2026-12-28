@@ -140,6 +140,7 @@ impl StudioEngine {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if rel_str.starts_with(".git/")
                 || rel_str == ".git"
+                || crate::history::is_history_rel_path(&rel_str)
                 || is_sensitive_rel_path(&rel_str)
                 || ignore_set.is_match(&rel_str)
                 || !seen_paths.insert(rel_str.clone())

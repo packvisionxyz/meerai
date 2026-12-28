@@ -1779,6 +1779,7 @@ impl StudioEngine {
         let push_log =
             |logs: &mut Vec<crate::engine::StudioCrLogEntry>, level: &str, msg: String| {
                 let entry = crate::engine::StudioCrLogEntry {
+                    id: 0,
                     timestamp_ms: meerai_core::env::now_millis() as i64,
                     level: level.to_string(),
                     source: job.worker_role.clone(),
@@ -1793,6 +1794,7 @@ impl StudioEngine {
                 }
                 if let Some(cr_id) = cr_id_opt.as_deref() {
                     self.append_cr_log_for_task(
+                        project_id,
                         cr_id,
                         level,
                         &job.worker_role,
@@ -2042,7 +2044,14 @@ impl StudioEngine {
         let summary = self.registry().register_opened(opened);
         let session_id = summary.session_id;
         params["sessionId"] = serde_json::Value::String(session_id.to_string());
+        if let Some(p) = eff_provider.as_deref().filter(|s| !s.trim().is_empty()) {
+            params["provider"] = serde_json::Value::String(p.to_string());
+        }
+        if let Some(m) = eff_model.as_deref().filter(|s| !s.trim().is_empty()) {
+            params["model"] = serde_json::Value::String(m.to_string());
+        }
         if let Some(preset) = acp_preset {
+            params["acpPreset"] = serde_json::Value::String(preset.to_string());
             push_log(
                 &mut job_logs,
                 "decision",
@@ -2332,6 +2341,28 @@ impl StudioEngine {
             }
         }
 
+        if let (Some(err), Some(cr_id), Some(subtask_id)) = (
+            final_error.clone(),
+            cr_id_opt.as_deref(),
+            subtask_id_opt.as_deref(),
+        ) && self.should_preserve_completed_subtask_on_turn_error(
+            project_id,
+            job_id,
+            cr_id,
+            subtask_id,
+            is_review_subtask,
+            &err,
+        ) {
+            push_log(
+                &mut job_logs,
+                "decision",
+                format!(
+                    "Turn ended with error after subtask was already published/completed; preserving completed deliverable and advancing Change Request: {err}"
+                ),
+            );
+            final_error = None;
+        }
+
         if is_fix_subtask
             && final_error.is_none()
             && let Some(cr_id) = cr_id_opt.as_deref()
@@ -2514,6 +2545,7 @@ impl StudioEngine {
         let push_log =
             |logs: &mut Vec<crate::engine::StudioCrLogEntry>, level: &str, msg: String| {
                 let entry = crate::engine::StudioCrLogEntry {
+                    id: 0,
                     timestamp_ms: meerai_core::env::now_millis() as i64,
                     level: level.to_string(),
                     source: worker_role.to_string(),
@@ -2528,6 +2560,7 @@ impl StudioEngine {
                 }
                 if let Some(cr_id) = cr_id_opt {
                     self.append_cr_log_for_task(
+                        project_id,
                         cr_id,
                         level,
                         worker_role,
@@ -2856,7 +2889,52 @@ pub(crate) fn rate_limit_cooldown_secs(error: &str, attempt: u32) -> Option<u64>
     Some(raw.clamp(5, 120))
 }
 
+pub(crate) fn is_continuation_handoff_note(note: &str) -> bool {
+    note.contains("Continuing previously paused/stopped work")
+        || note.contains("Returning Change Request from review to In Progress")
+}
+
 impl StudioEngine {
+    pub(crate) fn should_preserve_completed_subtask_on_turn_error(
+        &self,
+        project_id: &str,
+        job_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        is_review_subtask: bool,
+        error: &str,
+    ) -> bool {
+        if is_review_subtask || error.starts_with("turn aborted") {
+            return false;
+        }
+        let job_cancelled = self
+            .store()
+            .studio()
+            .get_job(job_id)
+            .ok()
+            .flatten()
+            .is_some_and(|j| j.status == StudioJobStatus::Cancelled);
+        if job_cancelled {
+            return false;
+        }
+        let cr_escalated = self
+            .get_change_request_detail(project_id, cr_id)
+            .ok()
+            .is_some_and(|(cr, _)| {
+                cr.last_review_verdict == Some(crate::board_store::StudioReviewVerdict::Escalated)
+            });
+        if cr_escalated {
+            return false;
+        }
+        self.get_cr_subtask(project_id, subtask_id)
+            .ok()
+            .flatten()
+            .is_some_and(|st| {
+                st.status == crate::board_store::StudioSubtaskStatus::Completed
+                    && st.job_id.as_deref() == Some(job_id)
+            })
+    }
+
     pub(crate) fn advance_cr_dag_after_subtask(
         &self,
         project_id: &str,
@@ -2893,10 +2971,6 @@ impl StudioEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
-        let is_continuation_note = |s: &str| {
-            s.contains("Continuing previously paused/stopped work")
-                || s.contains("Returning Change Request from review to In Progress")
-        };
         let existing_handoff = prev_st
             .as_ref()
             .and_then(|s| s.handoff_note.as_deref())
@@ -2923,7 +2997,7 @@ impl StudioEngine {
                 next_note.clone().map(Some)
             }
         } else if effective_status == StudioSubtaskStatus::Completed {
-            if existing_handoff.is_some_and(|n| !is_continuation_note(n)) {
+            if existing_handoff.is_some_and(|n| !is_continuation_handoff_note(n)) {
                 None
             } else {
                 next_note.clone().map(Some)
@@ -3011,6 +3085,7 @@ impl StudioEngine {
                 },
             );
             self.append_cr_log(
+                project_id,
                 cr_id,
                 "decision",
                 "scheduler",
@@ -3044,6 +3119,7 @@ impl StudioEngine {
                 .map(|s| s.role_id.as_str())
                 .unwrap_or("scheduler");
             self.append_cr_log(
+                project_id,
                 cr_id,
                 "info",
                 "scheduler",
@@ -3065,7 +3141,7 @@ impl StudioEngine {
                     ..Default::default()
                 },
             );
-            self.append_cr_log(cr_id, "decision", "reviewer", summary);
+            self.append_cr_log(project_id, cr_id, "decision", "reviewer", summary);
             self.emit(StudioEvent::ChangeRequestUpdated {
                 project_id: project_id.to_string(),
                 change_request_id: cr_id.to_string(),
@@ -3086,6 +3162,7 @@ impl StudioEngine {
                     .map(|s| s.title.as_str())
                     .unwrap_or(subtask_id);
                 self.append_cr_log(
+                    project_id,
                     cr_id,
                     "decision",
                     "scheduler",
@@ -3164,6 +3241,7 @@ impl StudioEngine {
                     },
                 );
                 self.append_cr_log(
+                    project_id,
                     cr_id,
                     "error",
                     "scheduler",
@@ -3223,6 +3301,7 @@ impl StudioEngine {
                             },
                         );
                         self.append_cr_log(
+                            project_id,
                             cr_id,
                             "info",
                             "scheduler",
@@ -3247,6 +3326,7 @@ impl StudioEngine {
                             },
                         );
                         self.append_cr_log_for_task(
+                            project_id,
                             cr_id,
                             "error",
                             "scheduler",
@@ -3258,6 +3338,7 @@ impl StudioEngine {
                             Some(st.id.clone()),
                         );
                         self.append_cr_log(
+                            project_id,
                             cr_id,
                             "error",
                             "scheduler",
@@ -3304,6 +3385,7 @@ impl StudioEngine {
                 },
             );
             self.append_cr_log(
+                project_id,
                 cr_id,
                 "error",
                 "scheduler",
@@ -3353,6 +3435,7 @@ impl StudioEngine {
                     },
                 );
                 self.append_cr_log(
+                    project_id,
                     cr_id,
                     "info",
                     "scheduler",
@@ -3379,6 +3462,7 @@ impl StudioEngine {
                             );
                         } else if self.has_active_review_job(project_id) {
                             self.append_cr_log(
+                                project_id,
                                 cr_id,
                                 "decision",
                                 "scheduler",
@@ -3436,6 +3520,7 @@ impl StudioEngine {
                         },
                     );
                     self.append_cr_log(
+                        project_id,
                         cr_id,
                         "decision",
                         "reviewer",
@@ -3598,6 +3683,7 @@ impl StudioEngine {
                                             },
                                         );
                                         self.append_cr_log(
+                                            project_id,
                                             cr_id,
                                             "decision",
                                             "reviewer",
@@ -3707,6 +3793,7 @@ impl StudioEngine {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
         job_logs.push(crate::engine::StudioCrLogEntry {
+            id: 0,
             timestamp_ms: now,
             level: "error".to_string(),
             source: worker_role.to_string(),
@@ -3723,6 +3810,7 @@ impl StudioEngine {
         }
         if let Some(cr_id) = params.get("changeRequestId").and_then(|v| v.as_str()) {
             self.append_cr_log_for_task(
+                project_id,
                 cr_id,
                 "error",
                 worker_role,
@@ -4253,6 +4341,7 @@ pub(crate) fn is_studio_board_metadata_path(path: &str) -> bool {
     norm == meerai_studio_core::kernel::STUDIO_PLAN_REL_PATH
         || norm == meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH
         || norm == meerai_studio_core::kernel::STUDIO_BOARD_RUNTIME_REL_PATH
+        || crate::history::is_history_rel_path(norm)
 }
 
 pub(crate) fn extract_handoff_summary(raw: &str, max_chars: usize) -> String {
@@ -5838,6 +5927,173 @@ mod tests {
                 .resolve_verify_commands_for_repo(&proj.id, Some("missing"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_deliverable_noop_and_trailing_error_preserve_completion_for_review() {
+        use crate::board_store::{
+            NewStudioCrSubtask, StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioSubtaskKind,
+            StudioSubtaskStatus,
+        };
+        use meerai_core::Toolset;
+        use meerai_store::StudioReviewAutomationMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(tmp.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Preserve Completed".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
+        policy.mode = StudioReviewAutomationMode::ReviewOnly;
+        engine
+            .update_project_automation_policy(&proj.id, policy)
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "Ship HUD", "Brief", vec![], None)
+            .unwrap();
+        let st = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_preserve_1".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "ui-designer".to_string(),
+                    title: "Complete Remaining Work".to_string(),
+                    prompt_text: "Finish work".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Fix,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        let job = engine
+            .dispatch_cr_subtask_job(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                "ui-designer",
+                "Finish work",
+                None,
+                true,
+            )
+            .unwrap();
+        engine
+            .store()
+            .studio()
+            .update_job(
+                &job.id,
+                StudioGenerationJobPatch {
+                    status: Some(StudioJobStatus::Running),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &st.id,
+                StudioCrSubtaskPatch {
+                    job_id: Some(Some(job.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let ts = crate::toolset::StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("ui-designer");
+        let first = ts
+            .invoke(
+                "studio_publish_deliverable",
+                &serde_json::json!({
+                    "subtask_id": st.id,
+                    "output_paths": ["src/hud/layout.ts"],
+                    "handoff_note": "Authoritative published handoff"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(first, meerai_core::ToolOutput::Text(_)));
+
+        let dup = ts
+            .invoke(
+                "studio_publish_deliverable",
+                &serde_json::json!({
+                    "subtask_id": st.id,
+                    "output_paths": [],
+                    "handoff_note": "noop"
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(dup, meerai_core::ToolOutput::Fail(_)));
+
+        assert!(engine.should_preserve_completed_subtask_on_turn_error(
+            &proj.id,
+            &job.id,
+            &cr.id,
+            &st.id,
+            false,
+            "provider returned an empty stream",
+        ));
+        assert!(!engine.should_preserve_completed_subtask_on_turn_error(
+            &proj.id,
+            &job.id,
+            &cr.id,
+            &st.id,
+            false,
+            "turn aborted (User)",
+        ));
+
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &st.id,
+            StudioSubtaskStatus::Completed,
+            Some(String::new()),
+            None,
+        );
+        let (after_cr, after_subtasks) =
+            engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert_eq!(after_cr.status, StudioChangeRequestStatus::InReview);
+        let saved_st = after_subtasks.iter().find(|s| s.id == st.id).unwrap();
+        assert_eq!(saved_st.output_paths, vec!["src/hud/layout.ts"]);
+        assert_eq!(
+            saved_st.handoff_note.as_deref(),
+            Some("Authoritative published handoff")
+        );
+        assert!(
+            after_subtasks
+                .iter()
+                .any(|s| s.kind == StudioSubtaskKind::Review)
         );
     }
 }

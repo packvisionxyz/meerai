@@ -235,10 +235,18 @@ impl StudioEngine {
                     let reviews_changed = primary_check
                         .iter()
                         .any(|p| p == meerai_studio_core::kernel::STUDIO_REVIEWS_REL_PATH);
+                    let history_changed = primary_check
+                        .iter()
+                        .any(|p| crate::history::is_history_rel_path(p));
                     let eng = engine.clone();
                     let pid_idx = pid.clone();
-                    let _ =
-                        tokio::task::spawn_blocking(move || eng.reindex_project(&pid_idx)).await;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = eng.reindex_project(&pid_idx);
+                        if history_changed {
+                            let _ = eng.sync_history_docs(&pid_idx);
+                        }
+                    })
+                    .await;
                     if mcp_changed {
                         engine.opener().invalidate_mcp(&root).await;
                     }
