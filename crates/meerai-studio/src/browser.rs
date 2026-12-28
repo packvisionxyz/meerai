@@ -12,8 +12,9 @@ use meerai_studio_core::sprite::inspect_png_header;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 use crate::engine::StudioEngine;
 use crate::error::StudioError;
@@ -24,7 +25,12 @@ const MAX_WS_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_CAMERAS: usize = 8;
 const MAX_STEP_TICKS: u32 = 600;
+const MAX_ACTIONS: usize = 32;
+const MAX_EVAL_EXPRESSION_BYTES: usize = 8 * 1024;
+const MAX_EVAL_RESULT_BYTES: usize = 16 * 1024;
 const MAX_DIAGNOSTIC_ITEMS: usize = 100;
+const STATIC_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const EPHEMERAL_PROBE_REL_DIR: &str = ".meerai/tmp/qa_probe";
 const STDERR_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const CDP_CMD_TIMEOUT: Duration = Duration::from_secs(15);
 const LOAD_EVENT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,9 +53,109 @@ pub struct StudioBrowserStatus {
     pub managed_dir: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StudioBrowserCaptureStorage {
+    None,
+    EphemeralTmp,
+    ProjectRenders,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioPointerButton {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
+impl StudioPointerButton {
+    fn as_cdp(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Middle => "middle",
+            Self::Right => "right",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StudioBrowserAction {
+    Click {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+        #[serde(default)]
+        button: StudioPointerButton,
+    },
+    Tap {
+        #[serde(default)]
+        selector: Option<String>,
+        #[serde(default)]
+        x: Option<f64>,
+        #[serde(default)]
+        y: Option<f64>,
+    },
+    Key {
+        key: String,
+        #[serde(default)]
+        code: Option<String>,
+        #[serde(default)]
+        hold_ms: Option<u64>,
+    },
+    Wait {
+        ms: u64,
+    },
+    SetCamera {
+        camera: String,
+    },
+    Step {
+        ticks: u32,
+        #[serde(default)]
+        dt_sec: Option<f64>,
+    },
+    Eval {
+        expression: String,
+    },
+}
+
+impl StudioBrowserAction {
+    fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Click { .. } => "click",
+            Self::Tap { .. } => "tap",
+            Self::Key { .. } => "key",
+            Self::Wait { .. } => "wait",
+            Self::SetCamera { .. } => "set_camera",
+            Self::Step { .. } => "step",
+            Self::Eval { .. } => "eval",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StudioBrowserActionResult {
+    pub index: usize,
+    pub action: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StudioBrowserProbeRequest {
-    pub url: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub static_dir: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
     #[serde(default = "default_width")]
     pub width: u32,
     #[serde(default = "default_height")]
@@ -63,7 +169,11 @@ pub struct StudioBrowserProbeRequest {
     #[serde(default = "default_step_dt")]
     pub step_dt_sec: f64,
     #[serde(default)]
+    pub actions: Vec<StudioBrowserAction>,
+    #[serde(default)]
     pub save_snapshots: bool,
+    #[serde(default)]
+    pub save_ephemeral: bool,
     #[serde(default)]
     pub asset_id: Option<String>,
     #[serde(default)]
@@ -127,6 +237,8 @@ pub struct StudioBrowserProbeReport {
     pub console_warnings: Vec<String>,
     pub page_exceptions: Vec<String>,
     pub captures: Vec<StudioBrowserCapture>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub action_results: Vec<StudioBrowserActionResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flicker_analysis: Option<meerai_studio_core::qa::FlickerAnalysisReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -896,6 +1008,689 @@ fn sanitize_camera_name(raw: &str) -> String {
     }
 }
 
+fn resolve_safe_static_dir(base_root: &Path, rel_dir: &str) -> Result<PathBuf, StudioError> {
+    let trimmed = rel_dir.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err(StudioError::InvalidInput(
+            "static_dir must be a non-empty relative path".to_string(),
+        ));
+    }
+    if trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return Err(StudioError::InvalidInput(
+            "static_dir must be relative to the project root".to_string(),
+        ));
+    }
+    let rel_path = Path::new(trimmed);
+    if rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(StudioError::InvalidInput(
+            "static_dir must not contain parent traversal or absolute prefixes".to_string(),
+        ));
+    }
+    let canonical_root = fs::canonicalize(base_root)
+        .map_err(|e| StudioError::Io(format!("failed to resolve workspace root: {e}")))?;
+    let candidate = canonical_root.join(rel_path);
+    let canonical_dir = fs::canonicalize(&candidate)
+        .map_err(|e| StudioError::InvalidInput(format!("static_dir '{trimmed}' not found: {e}")))?;
+    if !canonical_dir.starts_with(&canonical_root) {
+        return Err(StudioError::InvalidInput(
+            "static_dir escapes workspace root".to_string(),
+        ));
+    }
+    if !canonical_dir.is_dir() {
+        return Err(StudioError::InvalidInput(format!(
+            "static_dir '{trimmed}' is not a directory"
+        )));
+    }
+    Ok(canonical_dir)
+}
+
+fn normalize_static_probe_path(raw: Option<&str>) -> Result<String, StudioError> {
+    let trimmed = raw.unwrap_or("/").trim();
+    if trimmed.is_empty() {
+        return Ok("/".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(StudioError::InvalidInput(
+            "path must not contain control characters".to_string(),
+        ));
+    }
+    if trimmed.contains("://") {
+        return Err(StudioError::InvalidInput(
+            "path must be a relative URL path, not a full URL".to_string(),
+        ));
+    }
+    if trimmed.starts_with('/') {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("/{trimmed}"))
+    }
+}
+
+fn percent_decode_path(raw: &str) -> Result<String, ()> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(());
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16).ok_or(())?;
+            let lo = (bytes[i + 2] as char).to_digit(16).ok_or(())?;
+            let byte = ((hi << 4) | lo) as u8;
+            if byte == 0 || byte < 0x20 || byte == 0x7f {
+                return Err(());
+            }
+            out.push(byte);
+            i += 3;
+        } else {
+            if bytes[i] < 0x20 || bytes[i] == 0x7f {
+                return Err(());
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+fn content_type_for_path(path: &Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("html") | Some("htm") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") | Some("cjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") | Some("map") | Some("gltf") => "application/json; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("glb") => "model/gltf-binary",
+        Some("woff2") => "font/woff2",
+        Some("woff") => "font/woff",
+        Some("ttf") => "font/ttf",
+        Some("otf") => "font/otf",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("txt") | Some("glsl") | Some("wgsl") | Some("vert") | Some("frag") => {
+            "text/plain; charset=utf-8"
+        }
+        Some("xml") => "application/xml; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    send_body: bool,
+) {
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes()).await;
+    if send_body && !body.is_empty() {
+        let _ = stream.write_all(body).await;
+    }
+    let _ = stream.flush().await;
+}
+
+async fn handle_static_connection(mut stream: TcpStream, serve_root: PathBuf) {
+    let (read_half, _) = stream.split();
+    let mut reader = BufReader::new(read_half);
+    let mut request_line = String::new();
+    let read_res =
+        tokio::time::timeout(STATIC_REQUEST_TIMEOUT, reader.read_line(&mut request_line)).await;
+    let Ok(Ok(n)) = read_res else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let mut headers_read = 0usize;
+    loop {
+        let mut line = String::new();
+        let Ok(Ok(hn)) =
+            tokio::time::timeout(STATIC_REQUEST_TIMEOUT, reader.read_line(&mut line)).await
+        else {
+            return;
+        };
+        if hn == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        headers_read += hn;
+        if headers_read > MAX_HEADER_BYTES {
+            write_http_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain; charset=utf-8",
+                b"headers too large",
+                true,
+            )
+            .await;
+            return;
+        }
+    }
+    drop(reader);
+
+    let mut parts = request_line.split_whitespace();
+    let Some(method) = parts.next() else {
+        write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"bad request",
+            true,
+        )
+        .await;
+        return;
+    };
+    let Some(raw_target) = parts.next() else {
+        write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"bad request",
+            true,
+        )
+        .await;
+        return;
+    };
+    let send_body = match method {
+        "GET" => true,
+        "HEAD" => false,
+        _ => {
+            write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "text/plain; charset=utf-8",
+                b"method not allowed",
+                true,
+            )
+            .await;
+            return;
+        }
+    };
+
+    let target_no_frag = raw_target.split('#').next().unwrap_or("/");
+    let target_path = target_no_frag.split('?').next().unwrap_or("/");
+    let Ok(decoded) = percent_decode_path(target_path) else {
+        write_http_response(
+            &mut stream,
+            "400 Bad Request",
+            "text/plain; charset=utf-8",
+            b"invalid path encoding",
+            send_body,
+        )
+        .await;
+        return;
+    };
+    if decoded.contains('\\') {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"forbidden",
+            send_body,
+        )
+        .await;
+        return;
+    }
+    let rel = decoded.trim_start_matches('/');
+    let rel_path = Path::new(rel);
+    if rel_path.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::Prefix(_)
+        )
+    }) {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"forbidden",
+            send_body,
+        )
+        .await;
+        return;
+    }
+
+    let mut candidate = if rel.is_empty() {
+        serve_root.join("index.html")
+    } else {
+        serve_root.join(rel_path)
+    };
+    if candidate.is_dir() {
+        candidate = candidate.join("index.html");
+    }
+    let Ok(canonical_file) = fs::canonicalize(&candidate) else {
+        write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"not found",
+            send_body,
+        )
+        .await;
+        return;
+    };
+    if !canonical_file.starts_with(&serve_root) {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            "text/plain; charset=utf-8",
+            b"forbidden",
+            send_body,
+        )
+        .await;
+        return;
+    }
+    if !canonical_file.is_file() {
+        write_http_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain; charset=utf-8",
+            b"not found",
+            send_body,
+        )
+        .await;
+        return;
+    }
+    match tokio::fs::read(&canonical_file).await {
+        Ok(bytes) => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                content_type_for_path(&canonical_file),
+                &bytes,
+                send_body,
+            )
+            .await;
+        }
+        Err(_) => {
+            write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                b"not found",
+                send_body,
+            )
+            .await;
+        }
+    }
+}
+
+struct LoopbackStaticServer {
+    port: u16,
+    task: Option<JoinHandle<()>>,
+}
+
+impl LoopbackStaticServer {
+    async fn start(serve_root: PathBuf) -> Result<Self, StudioError> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| StudioError::Io(format!("failed to bind static probe server: {e}")))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| StudioError::Io(format!("failed to read static probe port: {e}")))?
+            .port();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let root = serve_root.clone();
+                tokio::spawn(async move {
+                    handle_static_connection(stream, root).await;
+                });
+            }
+        });
+        Ok(Self {
+            port,
+            task: Some(task),
+        })
+    }
+
+    fn shutdown(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for LoopbackStaticServer {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+async fn resolve_action_coords(
+    cdp: &mut CdpClient,
+    selector: Option<&str>,
+    x: Option<f64>,
+    y: Option<f64>,
+) -> Result<(f64, f64), String> {
+    if let Some(sel) = selector.map(str::trim).filter(|s| !s.is_empty()) {
+        let sel_json = serde_json::to_string(sel).map_err(|e| e.to_string())?;
+        let expr = format!(
+            "(() => {{\
+                const el = document.querySelector({sel_json});\
+                if (!el) return null;\
+                if (typeof el.scrollIntoView === 'function') el.scrollIntoView({{ block: 'center', inline: 'center' }});\
+                const r = el.getBoundingClientRect();\
+                return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }};\
+            }})()"
+        );
+        let res = cdp
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": expr, "returnByValue": true }),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        let val = res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+        let rx = val.get("x").and_then(Value::as_f64);
+        let ry = val.get("y").and_then(Value::as_f64);
+        match (rx, ry) {
+            (Some(px), Some(py)) if px.is_finite() && py.is_finite() => Ok((px, py)),
+            _ => Err(format!("selector '{sel}' not found")),
+        }
+    } else if let (Some(px), Some(py)) = (x, y) {
+        if !px.is_finite() || !py.is_finite() || px < 0.0 || py < 0.0 {
+            Err("coordinates x and y must be finite non-negative numbers".to_string())
+        } else {
+            Ok((px, py))
+        }
+    } else {
+        Err("provide either selector or finite x/y coordinates".to_string())
+    }
+}
+
+async fn wait_one_raf(cdp: &mut CdpClient) {
+    let _ = cdp
+        .call(
+            "Runtime.evaluate",
+            json!({
+                "expression": "new Promise(r => requestAnimationFrame(() => r(true)))",
+                "awaitPromise": true,
+                "returnByValue": true
+            }),
+        )
+        .await;
+}
+
+fn cap_json_value(value: Value, max_bytes: usize) -> Value {
+    let serialized = serde_json::to_string(&value).unwrap_or_default();
+    if serialized.len() <= max_bytes {
+        return value;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !serialized.is_char_boundary(end) {
+        end -= 1;
+    }
+    json!({
+        "truncated": true,
+        "preview": &serialized[..end],
+    })
+}
+
+async fn execute_browser_actions(
+    cdp: &mut CdpClient,
+    actions: &[StudioBrowserAction],
+    default_step_dt: f64,
+) -> Vec<StudioBrowserActionResult> {
+    let mut results = Vec::with_capacity(actions.len().min(MAX_ACTIONS));
+    for (index, action) in actions.iter().take(MAX_ACTIONS).enumerate() {
+        let kind = action.kind_name().to_string();
+        let outcome: Result<Option<Value>, String> = match action {
+            StudioBrowserAction::Click {
+                selector,
+                x,
+                y,
+                button,
+            } => match resolve_action_coords(cdp, selector.as_deref(), *x, *y).await {
+                Err(err) => Err(err),
+                Ok((px, py)) => {
+                    let btn = button.as_cdp();
+                    let moved = cdp
+                        .call(
+                            "Input.dispatchMouseEvent",
+                            json!({ "type": "mouseMoved", "x": px, "y": py }),
+                        )
+                        .await;
+                    let pressed = if moved.is_ok() {
+                        cdp.call(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mousePressed",
+                                "x": px,
+                                "y": py,
+                                "button": btn,
+                                "clickCount": 1
+                            }),
+                        )
+                        .await
+                    } else {
+                        moved
+                    };
+                    let released = if pressed.is_ok() {
+                        cdp.call(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mouseReleased",
+                                "x": px,
+                                "y": py,
+                                "button": btn,
+                                "clickCount": 1
+                            }),
+                        )
+                        .await
+                    } else {
+                        pressed
+                    };
+                    match released {
+                        Ok(_) => {
+                            wait_one_raf(cdp).await;
+                            Ok(Some(json!({ "x": px, "y": py, "button": btn })))
+                        }
+                        Err(err) => Err(err.to_string()),
+                    }
+                }
+            },
+            StudioBrowserAction::Tap { selector, x, y } => {
+                match resolve_action_coords(cdp, selector.as_deref(), *x, *y).await {
+                    Err(err) => Err(err),
+                    Ok((px, py)) => {
+                        let start = cdp
+                            .call(
+                                "Input.dispatchTouchEvent",
+                                json!({
+                                    "type": "touchStart",
+                                    "touchPoints": [{ "x": px, "y": py }]
+                                }),
+                            )
+                            .await;
+                        if let Err(err) = start {
+                            Err(err.to_string())
+                        } else {
+                            cdp.drain_events_for(Duration::from_millis(30)).await;
+                            match cdp
+                                .call(
+                                    "Input.dispatchTouchEvent",
+                                    json!({
+                                        "type": "touchEnd",
+                                        "touchPoints": []
+                                    }),
+                                )
+                                .await
+                            {
+                                Ok(_) => {
+                                    wait_one_raf(cdp).await;
+                                    Ok(Some(json!({ "x": px, "y": py })))
+                                }
+                                Err(err) => Err(err.to_string()),
+                            }
+                        }
+                    }
+                }
+            }
+            StudioBrowserAction::Key { key, code, hold_ms } => {
+                let trimmed = key.trim();
+                if trimmed.is_empty() || trimmed.len() > 64 {
+                    Err("key must be non-empty and at most 64 bytes".to_string())
+                } else {
+                    let mut down = json!({ "type": "keyDown", "key": trimmed });
+                    let mut up = json!({ "type": "keyUp", "key": trimmed });
+                    if let Some(c) = code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        down["code"] = json!(c);
+                        up["code"] = json!(c);
+                    }
+                    if trimmed.chars().count() == 1 && trimmed.chars().all(|ch| !ch.is_control()) {
+                        down["text"] = json!(trimmed);
+                    }
+                    match cdp.call("Input.dispatchKeyEvent", down).await {
+                        Err(err) => Err(err.to_string()),
+                        Ok(_) => {
+                            let hold = hold_ms.unwrap_or(50).min(2000);
+                            if hold > 0 {
+                                cdp.drain_events_for(Duration::from_millis(hold)).await;
+                            }
+                            match cdp.call("Input.dispatchKeyEvent", up).await {
+                                Ok(_) => Ok(Some(json!({ "key": trimmed, "hold_ms": hold }))),
+                                Err(err) => Err(err.to_string()),
+                            }
+                        }
+                    }
+                }
+            }
+            StudioBrowserAction::Wait { ms } => {
+                let clamped = (*ms).clamp(10, 10_000);
+                cdp.drain_events_for(Duration::from_millis(clamped)).await;
+                Ok(Some(json!({ "ms": clamped })))
+            }
+            StudioBrowserAction::SetCamera { camera } => {
+                let cam_json =
+                    serde_json::to_string(camera).unwrap_or_else(|_| "\"hero\"".to_string());
+                let expr = format!(
+                    "(async () => {{\
+                        if (window.__MEERAI_STUDIO__?.setCamera) window.__MEERAI_STUDIO__.setCamera({cam_json});\
+                        else if (window.__MEERAI_PREVIEW__?.setCamera) window.__MEERAI_PREVIEW__.setCamera({cam_json});\
+                        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
+                        return true;\
+                    }})()"
+                );
+                match cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({ "expression": expr, "awaitPromise": true, "returnByValue": true }),
+                    )
+                    .await
+                {
+                    Ok(_) => Ok(Some(json!({ "camera": camera }))),
+                    Err(err) => Err(err.to_string()),
+                }
+            }
+            StudioBrowserAction::Step { ticks, dt_sec } => {
+                let clamped_ticks = (*ticks).min(MAX_STEP_TICKS);
+                let dt = dt_sec
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(default_step_dt)
+                    .min(0.1);
+                let expr = format!(
+                    "(async () => {{\
+                        if (window.__MEERAI_STUDIO__?.step) {{\
+                            for (let i = 0; i < {clamped_ticks}; i++) window.__MEERAI_STUDIO__.step({dt});\
+                        }}\
+                        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\
+                        return true;\
+                    }})()"
+                );
+                match cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({ "expression": expr, "awaitPromise": true, "returnByValue": true }),
+                    )
+                    .await
+                {
+                    Ok(_) => Ok(Some(json!({ "ticks": clamped_ticks, "dt_sec": dt }))),
+                    Err(err) => Err(err.to_string()),
+                }
+            }
+            StudioBrowserAction::Eval { expression } => {
+                if expression.len() > MAX_EVAL_EXPRESSION_BYTES {
+                    Err(format!(
+                        "eval expression exceeds {MAX_EVAL_EXPRESSION_BYTES} bytes"
+                    ))
+                } else {
+                    match cdp
+                        .call(
+                            "Runtime.evaluate",
+                            json!({
+                                "expression": expression,
+                                "awaitPromise": true,
+                                "returnByValue": true,
+                                "timeout": 5000.0
+                            }),
+                        )
+                        .await
+                    {
+                        Err(err) => Err(err.to_string()),
+                        Ok(res) => {
+                            if let Some(exc) = res.get("exceptionDetails") {
+                                let msg = exc
+                                    .pointer("/exception/description")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| exc.get("text").and_then(Value::as_str))
+                                    .unwrap_or("evaluation threw an exception");
+                                Err(msg.to_string())
+                            } else {
+                                let val =
+                                    res.pointer("/result/value").cloned().unwrap_or(Value::Null);
+                                Ok(Some(cap_json_value(val, MAX_EVAL_RESULT_BYTES)))
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match outcome {
+            Ok(value) => results.push(StudioBrowserActionResult {
+                index,
+                action: kind,
+                ok: true,
+                value,
+                error: None,
+            }),
+            Err(error) => results.push(StudioBrowserActionResult {
+                index,
+                action: kind,
+                ok: false,
+                value: None,
+                error: Some(error),
+            }),
+        }
+    }
+    results
+}
+
 impl StudioEngine {
     pub fn browser_status(&self) -> StudioBrowserStatus {
         let dir = self
@@ -1054,10 +1849,62 @@ impl StudioEngine {
         project_id: &str,
         req: StudioBrowserProbeRequest,
     ) -> Result<StudioBrowserProbeReport, StudioError> {
+        self.probe_browser_url_with_root(project_id, req, None, false)
+            .await
+    }
+
+    pub async fn probe_browser_url_with_root(
+        &self,
+        project_id: &str,
+        req: StudioBrowserProbeRequest,
+        workspace_root: Option<&Path>,
+        read_only: bool,
+    ) -> Result<StudioBrowserProbeReport, StudioError> {
         let project = self.get_project(project_id)?;
-        let url = validate_loopback_probe_url(&req.url)?;
+        if read_only && req.save_snapshots {
+            return Err(StudioError::InvalidInput(
+                "save_snapshots=true writes to studio/renders/ and is not allowed in readonly studio profile; pass save_ephemeral=true to write disposable QA PNGs under .meerai/tmp/qa_probe/ or omit both for metrics-only QA".to_string(),
+            ));
+        }
+        let base_root = workspace_root.unwrap_or_else(|| Path::new(&project.root_path));
+        let explicit_url = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let static_dir = req
+            .static_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (url, static_server) = match (explicit_url, static_dir) {
+            (Some(u), None) => (validate_loopback_probe_url(u)?, None),
+            (None, Some(rel_dir)) => {
+                let serve_root = resolve_safe_static_dir(base_root, rel_dir)?;
+                let req_path = normalize_static_probe_path(req.path.as_deref())?;
+                let server = LoopbackStaticServer::start(serve_root).await?;
+                let target = format!("http://127.0.0.1:{}{req_path}", server.port);
+                (target, Some(server))
+            }
+            (Some(_), Some(_)) => {
+                return Err(StudioError::InvalidInput(
+                    "provide either url or static_dir, not both".to_string(),
+                ));
+            }
+            (None, None) => {
+                return Err(StudioError::InvalidInput(
+                    "provide either url or static_dir".to_string(),
+                ));
+            }
+        };
+        let storage = if req.save_snapshots {
+            StudioBrowserCaptureStorage::ProjectRenders
+        } else if req.save_ephemeral {
+            StudioBrowserCaptureStorage::EphemeralTmp
+        } else {
+            StudioBrowserCaptureStorage::None
+        };
         let status = self.browser_status();
         let Some(binary_path) = status.binary_path.clone() else {
+            if let Some(server) = static_server {
+                server.shutdown();
+            }
             return Err(StudioError::InvalidInput(
                 "no Chromium-based browser found; install Chrome/Edge/Chromium, set MEERAI_STUDIO_BROWSER_PATH, or call POST /api/studio/browser/install".to_string(),
             ));
@@ -1097,9 +1944,19 @@ impl StudioEngine {
         } else {
             req.cameras.into_iter().take(MAX_CAMERAS).collect()
         };
+        let actions = req.actions;
 
-        let (guard, debug_port) =
-            HeadlessBrowserGuard::launch(Path::new(&binary_path), width, height).await?;
+        let guard = match HeadlessBrowserGuard::launch(Path::new(&binary_path), width, height).await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                if let Some(server) = static_server {
+                    server.shutdown();
+                }
+                return Err(err);
+            }
+        };
+        let (guard, debug_port) = guard;
         let probe_res = async {
             let mut cdp = CdpClient::connect_page(debug_port).await?;
             let _ = cdp.call("Page.enable", json!({})).await?;
@@ -1120,6 +1977,12 @@ impl StudioEngine {
             let _ = cdp.call("Page.navigate", json!({ "url": url })).await?;
             cdp.pump_until_load_or_timeout(LOAD_EVENT_TIMEOUT).await;
             cdp.drain_events_for(Duration::from_millis(wait_ms)).await;
+
+            let action_results = if actions.is_empty() {
+                Vec::new()
+            } else {
+                execute_browser_actions(&mut cdp, &actions, step_dt).await
+            };
 
             let mut captures = Vec::with_capacity(cameras.len());
             for (idx, cam) in cameras.iter().enumerate() {
@@ -1216,32 +2079,42 @@ impl StudioEngine {
                     .map_err(|e| StudioError::Internal(format!("invalid PNG capture: {e}")))?;
                 let sha = sha256_hex(&png_bytes);
 
-                let (snapshot_id, image_rel_path) = if req.save_snapshots {
-                    let rel = format!(
-                        "{STUDIO_RENDERS_DIR}/probe_{safe_cam}_{}.png",
-                        &sha[..12]
-                    );
-                    let full = Path::new(&project.root_path).join(&rel);
-                    write_file_atomic(&full, &png_bytes)?;
-                    let sid = format!("ssnap_probe_{safe_cam}_{}", &sha[..12]);
-                    let _ = self.store().studio().create_snapshot(NewStudioSnapshot {
-                        id: sid.clone(),
-                        project_id: project_id.to_string(),
-                        asset_id: req.asset_id.clone(),
-                        source_kind: StudioSnapshotSource::Capture,
-                        source_ref: Some(format!("cdp:{safe_cam}")),
-                        image_rel_path: rel.clone(),
-                        width_px: info.width as i64,
-                        height_px: info.height as i64,
-                        camera_json: Some(json!({ "preset": cam }).to_string()),
-                        anim_state_json: diag
-                            .get("studioState")
-                            .map(|s| s.to_string()),
-                        content_sha256: sha.clone(),
-                    })?;
-                    (Some(sid), Some(rel))
-                } else {
-                    (None, None)
+                let (snapshot_id, image_rel_path) = match storage {
+                    StudioBrowserCaptureStorage::ProjectRenders => {
+                        let rel = format!(
+                            "{STUDIO_RENDERS_DIR}/probe_{safe_cam}_{}.png",
+                            &sha[..12]
+                        );
+                        let full = Path::new(&project.root_path).join(&rel);
+                        write_file_atomic(&full, &png_bytes)?;
+                        let sid = format!("ssnap_probe_{safe_cam}_{}", &sha[..12]);
+                        let _ = self.store().studio().create_snapshot(NewStudioSnapshot {
+                            id: sid.clone(),
+                            project_id: project_id.to_string(),
+                            asset_id: req.asset_id.clone(),
+                            source_kind: StudioSnapshotSource::Capture,
+                            source_ref: Some(format!("cdp:{safe_cam}")),
+                            image_rel_path: rel.clone(),
+                            width_px: info.width as i64,
+                            height_px: info.height as i64,
+                            camera_json: Some(json!({ "preset": cam }).to_string()),
+                            anim_state_json: diag
+                                .get("studioState")
+                                .map(|s| s.to_string()),
+                            content_sha256: sha.clone(),
+                        })?;
+                        (Some(sid), Some(rel))
+                    }
+                    StudioBrowserCaptureStorage::EphemeralTmp => {
+                        let rel = format!(
+                            "{EPHEMERAL_PROBE_REL_DIR}/probe_{safe_cam}_{}.png",
+                            &sha[..12]
+                        );
+                        let full = base_root.join(&rel);
+                        write_file_atomic(&full, &png_bytes)?;
+                        (None, Some(rel))
+                    }
+                    StudioBrowserCaptureStorage::None => (None, None),
                 };
 
                 let dom_metrics = diag
@@ -1279,7 +2152,9 @@ impl StudioEngine {
                 });
             }
 
-            if req.save_snapshots && captures.iter().any(|c| c.snapshot_id.is_some()) {
+            if storage == StudioBrowserCaptureStorage::ProjectRenders
+                && captures.iter().any(|c| c.snapshot_id.is_some())
+            {
                 let _ = self.reindex_project(project_id);
             }
 
@@ -1391,6 +2266,7 @@ impl StudioEngine {
                 console_warnings: cdp.console_warnings,
                 page_exceptions: cdp.page_exceptions,
                 captures,
+                action_results,
                 flicker_analysis,
                 frame_time_report,
             })
@@ -1398,6 +2274,9 @@ impl StudioEngine {
         .await;
 
         guard.shutdown().await;
+        if let Some(server) = static_server {
+            server.shutdown();
+        }
         probe_res
     }
 }
@@ -1429,5 +2308,106 @@ mod tests {
                 "expected reject for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn browser_probe_request_keeps_url_compatibility_and_parses_actions() {
+        let legacy: StudioBrowserProbeRequest =
+            serde_json::from_str(r#"{"url":"http://127.0.0.1:5173/"}"#).unwrap();
+        assert_eq!(legacy.url.as_deref(), Some("http://127.0.0.1:5173/"));
+        assert!(legacy.static_dir.is_none());
+        assert!(!legacy.save_ephemeral);
+        assert!(legacy.actions.is_empty());
+
+        let modern: StudioBrowserProbeRequest = serde_json::from_str(
+            r##"{
+                "static_dir": "dist",
+                "path": "play.html",
+                "save_ephemeral": true,
+                "actions": [
+                    {"type": "click", "selector": "#start"},
+                    {"type": "tap", "x": 100, "y": 200},
+                    {"type": "key", "key": "Space", "hold_ms": 80},
+                    {"type": "wait", "ms": 200},
+                    {"type": "set_camera", "camera": "hero"},
+                    {"type": "step", "ticks": 4, "dt_sec": 0.016},
+                    {"type": "eval", "expression": "document.title"}
+                ]
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(modern.static_dir.as_deref(), Some("dist"));
+        assert_eq!(modern.path.as_deref(), Some("play.html"));
+        assert!(modern.save_ephemeral);
+        assert_eq!(modern.actions.len(), 7);
+    }
+
+    #[tokio::test]
+    async fn static_server_serves_dist_and_blocks_traversal_and_methods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dist = tmp.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("index.html"), "<h1>ok</h1>").unwrap();
+        fs::write(dist.join("app.js"), "console.log('hi');").unwrap();
+        fs::write(tmp.path().join("secret.txt"), "secret").unwrap();
+
+        assert!(resolve_safe_static_dir(tmp.path(), "../etc").is_err());
+        assert!(resolve_safe_static_dir(tmp.path(), "/etc").is_err());
+
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("leak.txt"), "nope").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), tmp.path().join("link_out")).unwrap();
+            assert!(resolve_safe_static_dir(tmp.path(), "link_out").is_err());
+        }
+
+        let serve_root = resolve_safe_static_dir(tmp.path(), "dist").unwrap();
+        let server = LoopbackStaticServer::start(serve_root).await.unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let base = format!("http://127.0.0.1:{}", server.port);
+
+        let root_resp = client.get(format!("{base}/")).send().await.unwrap();
+        assert_eq!(root_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            root_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("text/html")
+        );
+        assert_eq!(root_resp.text().await.unwrap(), "<h1>ok</h1>");
+
+        let js_resp = client.get(format!("{base}/app.js")).send().await.unwrap();
+        assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            js_resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("javascript")
+        );
+
+        let missing = client.get(format!("{base}/nope.js")).send().await.unwrap();
+        assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let post = client.post(format!("{base}/")).send().await.unwrap();
+        assert_eq!(post.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
+
+        let mut raw = TcpStream::connect(("127.0.0.1", server.port))
+            .await
+            .unwrap();
+        raw.write_all(b"GET /%2e%2e/secret.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        raw.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403"), "unexpected: {resp}");
+
+        server.shutdown();
     }
 }

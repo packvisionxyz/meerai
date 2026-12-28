@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use meerai_core::{
     EffectClass, LazyToolset, ToolDefinition, ToolError, ToolOutput, Toolset, async_trait,
@@ -35,6 +36,7 @@ pub struct StudioToolset {
     role_id: String,
     modules: HashSet<StudioModule>,
     read_only: bool,
+    workspace_root: Option<PathBuf>,
 }
 
 impl StudioToolset {
@@ -50,6 +52,7 @@ impl StudioToolset {
             role_id: "director".to_string(),
             modules,
             read_only: false,
+            workspace_root: None,
         }
     }
 
@@ -73,11 +76,17 @@ impl StudioToolset {
             role_id: "director".to_string(),
             modules: modules.into_iter().collect(),
             read_only: false,
+            workspace_root: None,
         }
     }
 
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    pub fn with_workspace_root(mut self, root: PathBuf) -> Self {
+        self.workspace_root = Some(root);
         self
     }
 
@@ -622,26 +631,51 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_browser_probe",
-                "Probe a loopback URL via Chrome CDP for screenshots, errors, DOM, flicker/pop, and frame-time checks.",
+                "Probe a loopback URL or static_dir via Chrome CDP with optional actions, screenshots, and QA metrics.",
                 json!({
                     "type": "object",
                     "properties": {
                         "url": {"type": "string", "description": "Loopback http:// URL (127.0.0.1, localhost, or [::1]) with explicit port."},
+                        "static_dir": {"type": "string", "description": "Project-relative directory (e.g. dist) served ephemerally on loopback 127.0.0.1."},
+                        "path": {"type": "string", "description": "Initial request path when using static_dir (default /)."},
                         "width": {"type": "integer", "description": "Viewport CSS width in px (64-3840, default 1280)."},
                         "height": {"type": "integer", "description": "Viewport CSS height in px (64-2160, default 720)."},
                         "wait_ms": {"type": "integer", "description": "Initial settle wait after load in ms (100-15000, default 1000)."},
                         "cameras": {"type": "array", "items": {"type": "string"}, "description": "Named camera presets passed to __MEERAI_STUDIO__.setCamera (max 8)."},
                         "step_ticks": {"type": "integer", "description": "Deterministic simulation ticks via __MEERAI_STUDIO__.step (max 600)."},
                         "step_dt_sec": {"type": "number", "description": "Seconds per simulation tick (default 1/60, max 0.1)."},
+                        "actions": {
+                            "type": "array",
+                            "description": "Ordered CDP actions (max 32): click, tap, key, wait, set_camera, step, eval.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "type": {"type": "string", "enum": ["click", "tap", "key", "wait", "set_camera", "step", "eval"]},
+                                    "selector": {"type": "string"},
+                                    "x": {"type": "number"},
+                                    "y": {"type": "number"},
+                                    "button": {"type": "string", "enum": ["left", "middle", "right"]},
+                                    "key": {"type": "string"},
+                                    "code": {"type": "string"},
+                                    "hold_ms": {"type": "integer"},
+                                    "ms": {"type": "integer"},
+                                    "camera": {"type": "string"},
+                                    "ticks": {"type": "integer"},
+                                    "dt_sec": {"type": "number"},
+                                    "expression": {"type": "string"}
+                                },
+                                "required": ["type"]
+                            }
+                        },
                         "save_snapshots": {"type": "boolean", "description": "Persist PNG captures under studio/renders/ (blocked in readonly profile)."},
+                        "save_ephemeral": {"type": "boolean", "description": "Persist disposable PNG captures under .meerai/tmp/qa_probe/ (allowed in readonly)."},
                         "asset_id": {"type": "string", "description": "Optional Studio asset ID to associate saved snapshots with."},
                         "device_scale_factor": {"type": "number", "description": "Emulated device pixel ratio (1.0-3.0, default 1.0)."},
                         "mobile": {"type": "boolean", "description": "Enable mobile viewport emulation (default false)."},
                         "burst_frames": {"type": "integer", "description": "Capture 4-30 consecutive frames for temporal flicker and tile-pop analysis."},
                         "measure_frame_times_ms": {"type": "integer", "description": "Measure requestAnimationFrame deltas for 100-5000 ms to grade p99 and hitches."},
                         "target_fps": {"type": "number", "description": "Target frame rate for frame-time budget grading (15-240, default 60)."}
-                    },
-                    "required": ["url"]
+                    }
                 }),
             ),
             tool_def(
@@ -1050,7 +1084,10 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
         return false;
     }
     tool_effect(fn_name) == EffectClass::Read
-        || matches!(fn_name, "studio_create_review" | "studio_submit_cr_review")
+        || matches!(
+            fn_name,
+            "studio_create_review" | "studio_submit_cr_review" | "studio_verify_change_request"
+        )
 }
 
 pub fn studio_lazy_toolset(engine: StudioEngine, project_id: impl Into<String>) -> LazyToolset {
@@ -3038,24 +3075,20 @@ impl Toolset for StudioToolset {
                     .map(|snaps| json!({ "snapshots": snaps }))
                     .map_err(|e| e.to_string()),
                 "studio_browser_probe" => {
-                    let save_snapshots = parsed
-                        .get("save_snapshots")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if self.read_only && save_snapshots {
-                        Err("save_snapshots=true is not allowed in readonly studio profile; omit save_snapshots for read-only browser QA".to_string())
-                    } else {
-                        match serde_json::from_value::<crate::StudioBrowserProbeRequest>(
-                            parsed.clone(),
-                        ) {
-                            Err(err) => Err(format!("invalid browser probe request: {err}")),
-                            Ok(req) => self
-                                .engine
-                                .probe_browser_url(&self.project_id, req)
-                                .await
-                                .map(|report| serde_json::to_value(report).unwrap_or(json!({})))
-                                .map_err(|e| e.to_string()),
-                        }
+                    match serde_json::from_value::<crate::StudioBrowserProbeRequest>(parsed.clone())
+                    {
+                        Err(err) => Err(format!("invalid browser probe request: {err}")),
+                        Ok(req) => self
+                            .engine
+                            .probe_browser_url_with_root(
+                                &self.project_id,
+                                req,
+                                self.workspace_root.as_deref(),
+                                self.read_only,
+                            )
+                            .await
+                            .map(|report| serde_json::to_value(report).unwrap_or(json!({})))
+                            .map_err(|e| e.to_string()),
                     }
                 }
                 "studio_validate_shader" => {
@@ -3597,6 +3630,9 @@ impl StudioToolset {
                     &resolved_cr_id,
                     StudioChangeRequestPatch {
                         status: Some(StudioChangeRequestStatus::InReview),
+                        attention_reason: Some(Some(
+                            crate::board_store::StudioAttentionReason::NeedsOperator,
+                        )),
                         column_id: Some(None),
                         last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
                         last_review_summary: Some(Some(summary.clone())),
@@ -4466,11 +4502,30 @@ mod tests {
         assert!(ro.contain("studio_diff_change_request"));
         assert!(ro.contain("studio_submit_cr_review"));
         assert!(ro.contain("studio_list_snapshots"));
-        assert!(!ro.contain("studio_verify_change_request"));
+        assert!(ro.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_apply_codegen"));
         let rw = StudioToolset::new(engine.clone(), &proj.id);
         assert!(rw.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_capture_turntable"));
+
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Verify in readonly",
+                "Check verify tool access",
+                vec!["Passes".to_string()],
+                None,
+            )
+            .unwrap();
+        let verified = ro
+            .invoke(
+                "studio_verify_change_request",
+                &json!({ "change_request_id": cr.id }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(verified, ToolOutput::Text(ref s) if s.contains("\"verification\"")));
 
         engine
             .store()
@@ -4722,5 +4777,60 @@ mod tests {
         let esc_val: Value = serde_json::from_str(&esc_raw).unwrap();
         assert_eq!(esc_val["dropPath"], drop_path);
         assert_eq!(esc_val["referencePaths"][0], mannequin_path);
+    }
+
+    #[tokio::test]
+    async fn browser_probe_readonly_rejects_save_snapshots_but_allows_ephemeral_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "ProbeRO".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let ro = StudioToolset::new(engine, &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true)
+            .with_workspace_root(dir.path().to_path_buf());
+
+        let rejected = ro
+            .invoke(
+                "studio_browser_probe",
+                &json!({
+                    "url": "http://127.0.0.1:5173/",
+                    "save_snapshots": true
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Fail(msg) = rejected else {
+            panic!("expected save_snapshots rejection, got {rejected:?}");
+        };
+        assert!(msg.contains("save_ephemeral=true"), "got: {msg}");
+
+        let ephemeral = ro
+            .invoke(
+                "studio_browser_probe",
+                &json!({
+                    "save_ephemeral": true
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        let ToolOutput::Fail(eph_msg) = ephemeral else {
+            panic!("expected target validation error, got {ephemeral:?}");
+        };
+        assert!(
+            eph_msg.contains("provide either url or static_dir"),
+            "unexpected error: {eph_msg}"
+        );
     }
 }

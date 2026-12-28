@@ -202,6 +202,25 @@ board_enum!(StudioChangeRequestStatus {
     Cancelled => "cancelled",
 });
 
+impl StudioChangeRequestStatus {
+    pub fn can_need_attention(self) -> bool {
+        matches!(self, Self::Paused | Self::InReview)
+    }
+}
+
+board_enum!(StudioAttentionReason {
+    NeedsOperator => "needs_operator",
+    WorkIncomplete => "work_incomplete",
+    ReviewStalled => "review_stalled",
+    ReviewExhausted => "review_exhausted",
+    ReviewFailed => "review_failed",
+    ApplyFailed => "apply_failed",
+    SubtaskFailed => "subtask_failed",
+    ProviderUnavailable => "provider_unavailable",
+    BudgetExceeded => "budget_exceeded",
+    Interrupted => "interrupted",
+});
+
 board_enum!(StudioRequirementBlockerKind {
     Information => "information",
     Mcp => "mcp",
@@ -450,6 +469,7 @@ pub struct StudioChangeRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requirement_blockers: Vec<StudioRequirementBlocker>,
     pub status: StudioChangeRequestStatus,
+    pub attention_reason: Option<StudioAttentionReason>,
     pub priority: StudioIssuePriority,
     pub assignee: Option<String>,
     pub column_id: Option<String>,
@@ -527,6 +547,7 @@ pub struct StudioChangeRequestPatch {
     pub owned_paths: Option<Vec<String>>,
     pub requirement_blockers: Option<Vec<StudioRequirementBlocker>>,
     pub status: Option<StudioChangeRequestStatus>,
+    pub attention_reason: Option<Option<StudioAttentionReason>>,
     pub priority: Option<StudioIssuePriority>,
     pub assignee: Option<Option<String>>,
     pub column_id: Option<Option<String>>,
@@ -750,6 +771,8 @@ struct StoredChangeRequest {
     requirement_blockers: Vec<StudioRequirementBlocker>,
     #[serde(default = "default_cr_status")]
     status: StudioChangeRequestStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attention_reason: Option<StudioAttentionReason>,
     #[serde(default = "default_issue_priority")]
     priority: StudioIssuePriority,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1078,6 +1101,7 @@ fn hydrate_cr(
         owned_paths: cr.owned_paths,
         requirement_blockers: cr.requirement_blockers,
         status: rt.and_then(|r| r.live_status).unwrap_or(cr.status),
+        attention_reason: cr.attention_reason,
         priority: cr.priority,
         assignee: cr.assignee,
         column_id: cr.column_id,
@@ -1622,6 +1646,7 @@ impl StudioEngine {
                 owned_paths: normalized_owned,
                 requirement_blockers: input.requirement_blockers,
                 status: stored_status,
+                attention_reason: None,
                 priority: input.priority,
                 assignee: input.assignee,
                 column_id: input.column_id,
@@ -1936,6 +1961,21 @@ impl StudioEngine {
                 && cr.last_review_summary != summary
             {
                 cr.last_review_summary = summary;
+                portable_changed = true;
+            }
+            let next_attention = match patch.attention_reason {
+                Some(reason) => reason,
+                None if patch.status.is_some_and(|s| !s.can_need_attention())
+                    || patch
+                        .last_review_verdict
+                        .is_some_and(|v| v != Some(StudioReviewVerdict::Escalated)) =>
+                {
+                    None
+                }
+                None => cr.attention_reason,
+            };
+            if cr.attention_reason != next_attention {
+                cr.attention_reason = next_attention;
                 portable_changed = true;
             }
             if let Some(sort_order) = patch.sort_order

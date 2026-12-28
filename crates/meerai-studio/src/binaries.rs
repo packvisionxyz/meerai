@@ -178,34 +178,34 @@ impl StudioEngine {
             self.data_dir(),
             host_bin::STUDIO_BINARY_IDS,
         );
+        let mut available = Vec::new();
+        let mut missing = Vec::new();
+        for bin in binaries {
+            if bin.resolved_path.is_some() {
+                available.push(format!("`{}` (replaces {})", bin.id, bin.replaces));
+            } else {
+                missing.push(format!("`{}`", bin.id));
+            }
+        }
         let mut lines = vec![
             "## Project Runtime & Tools".to_string(),
             format!(
-                "- Scratch / temp scripts: write under `{STUDIO_PROJECT_TMP_REL_DIR}/` (`TMPDIR`/`TEMP`/`TMP` point there). Never write to `/tmp`."
+                "- Scratch files: `{STUDIO_PROJECT_TMP_REL_DIR}/` (`TMPDIR` points there); never `/tmp`."
             ),
-            format!("- Outbound network policy: {network_line}."),
-            "- Standalone binaries (`.meerai/bin/` and Studio cache are already prepended to `PATH` on every shell command — run them directly by name, e.g. `bun`, `uv`, `rg`, `just`, `ffmpeg`; never `export PATH` or prefix `./.meerai/bin/`):"
-                .to_string(),
+            format!("- Network policy: {network_line}."),
+            format!(
+                "- On `PATH` (run by name; never `export PATH`): {}.",
+                if available.is_empty() {
+                    "none".to_string()
+                } else {
+                    available.join(", ")
+                }
+            ),
         ];
-        for bin in binaries {
-            let detail = match (bin.source, bin.resolved_path.as_deref()) {
-                (host_bin::WorkspaceBinarySource::Workspace, Some(path)) => {
-                    format!("available (project): `{path}`")
-                }
-                (host_bin::WorkspaceBinarySource::ProfileCache, Some(path)) => {
-                    format!("available (studio_cache): `{path}`")
-                }
-                (host_bin::WorkspaceBinarySource::System, Some(path)) => {
-                    format!("available (system): `{path}`")
-                }
-                _ => format!(
-                    "not installed — call `studio_request_permission(kind: \"binary\", target: \"{}\", reason: \"...\")`",
-                    bin.id
-                ),
-            };
+        if !missing.is_empty() {
             lines.push(format!(
-                "  - `{}` (replaces {}): {detail}",
-                bin.id, bin.replaces
+                "- Not installed: {}. Request with `studio_request_permission(kind: \"binary\", target: \"<id>\")`.",
+                missing.join(", ")
             ));
         }
         Ok(lines.join("\n"))

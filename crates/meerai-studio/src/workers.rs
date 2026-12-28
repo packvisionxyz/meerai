@@ -841,8 +841,16 @@ impl StudioEngine {
             }
         }
         parts.push(base_role_instruction(role_id).to_string());
-        parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
-        parts.push(self.format_project_environment_prompt(project_id)?);
+        let is_readonly = self
+            .build_worker_session_policy(project_id, role_id)
+            .ok()
+            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
+        if is_readonly {
+            parts.push(prompt::STUDIO_READONLY_CHARTER.to_string());
+        } else {
+            parts.push(prompt::STUDIO_AGENTIC_CHARTER.to_string());
+            parts.push(self.format_project_environment_prompt(project_id)?);
+        }
         parts.push(self.format_worker_capabilities_prompt(project_id, role_id)?);
 
         match normalized_repo.as_deref() {
@@ -933,15 +941,30 @@ impl StudioEngine {
                 "- Allowlisted MCP servers for `{role_id}`: none allowlisted."
             ));
         } else {
+            let mcp_states = self.configured_mcp_server_states(project_id);
+            let annotated: Vec<String> = mcp_servers
+                .iter()
+                .map(|name| match mcp_states.get(name) {
+                    Some(true) => format!("{name} (configured)"),
+                    Some(false) => format!("{name} (disabled in MCP Vault)"),
+                    None => format!("{name} (not configured in MCP Vault)"),
+                })
+                .collect();
             lines.push(format!(
                 "- Allowlisted MCP servers for `{role_id}`: {}.",
-                mcp_servers.join(", ")
+                annotated.join(", ")
             ));
         }
         let is_readonly = policy
             .as_ref()
             .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
         if is_readonly {
+            let browser_line = if self.browser_status().available {
+                "- Headless browser probe (`studio_browser_probe`): available (supports `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
+            } else {
+                "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium binary found)."
+            };
+            lines.push(browser_line.to_string());
             lines.push(
                 "- Blocked by missing tool, MCP, media provider, asset, or inaccessible URL? Call `studio_escalate` or submit `studio_submit_cr_review(verdict: \"escalate\")`."
                     .to_string(),
@@ -1467,6 +1490,10 @@ impl StudioEngine {
             .as_ref()
             .and_then(|(_, sts)| sts.iter().find(|s| s.id == subtask_id))
             .is_some_and(|s| s.kind == crate::board_store::StudioSubtaskKind::Review);
+        let is_readonly = self
+            .build_worker_session_policy(project_id, role_id)
+            .ok()
+            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
         let scope_note = cr_detail
             .as_ref()
             .map(|(cr, _)| cr)
@@ -1484,22 +1511,19 @@ impl StudioEngine {
             .filter(|_| !prompt_text.contains("Resolved Requirements / Operator Inputs"))
             .map(|s| format!("\n\n{s}"))
             .unwrap_or_default();
-        let git_rule = if is_review_subtask {
-            ""
-        } else {
-            "\n\nDo not run mutating git commands (`git commit`, `git push`, `git stash`, `git branch`, `git checkout`, `git reset`, `git rebase`). Studio owns commits and worktree merges. Put temporary scripts in `.meerai/tmp/` and remove them before reporting."
-        };
         let tail_rule = if is_review_subtask {
             format!(
-                "\n\nSubmit your verdict via studio_submit_cr_review with change_request_id \"{cr_id}\" (load it with studio-load_tool if needed), and end your final response with a single JSON object: {{\"verdict\":\"approve\"|\"request_changes\"|\"escalate\",\"summary\":\"...\",\"feedback\":[\"...\"],\"target_role\":\"role-id\"}}."
+                "\n\nSubmit your verdict with studio_submit_cr_review (change_request_id \"{cr_id}\")."
+            )
+        } else if is_readonly {
+            format!(
+                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request, probe apps via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`), record findings with studio_create_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
             )
         } else {
-            format!(
-                "\n\nKeep deliverables in visible project directories (`src/`, `assets/`, `studio/`, `docs/`), call studio_verify_change_request (load via studio-load_tool) to check diff and gates, and summarize created or modified files. Missing binary, network host, or MCP? Call studio_request_permission with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\" (auto-escalates when blocking). For missing media providers, assets, or decisions, call studio_escalate."
-            )
+            format!("\n\n{}", prompt::STUDIO_CR_WORKER_RULES)
         };
         let enriched_prompt = format!(
-            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{resolved_req_note}{git_rule}{tail_rule}"
+            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{resolved_req_note}{tail_rule}"
         );
         let job = self.dispatch_worker(
             project_id,
@@ -1836,12 +1860,16 @@ impl StudioEngine {
             &job.worker_role,
             target_repo_alias.as_deref(),
         )?;
-        let subtask_kind = subtask_id_opt
+        let subtask_meta = subtask_id_opt
             .as_deref()
             .and_then(|subtask_id| self.get_cr_subtask(project_id, subtask_id).ok().flatten())
-            .map(|st| st.kind);
+            .map(|st| (st.kind, crate::completion::is_completion_nudge(&st)));
+        let subtask_kind = subtask_meta.map(|(kind, _)| kind);
         let is_review_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Review);
-        let is_fix_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Fix);
+        let is_readonly_cr_subtask =
+            policy.tool_profile == StudioSessionToolProfile::Readonly && cr_id_opt.is_some();
+        let is_fix_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Fix)
+            && !subtask_meta.is_some_and(|(_, is_nudge)| is_nudge);
         if is_review_subtask {
             policy.read_only_drift = meerai_agents::ReadOnlyDriftPolicy::Exempt;
         }
@@ -2115,13 +2143,27 @@ impl StudioEngine {
             job.prompt_text.clone()
         };
 
-        if is_review_subtask && !resumed {
-            let policy = self
-                .get_project_automation_policy(project_id)
+        if (is_review_subtask || is_readonly_cr_subtask) && !resumed {
+            let verify_plan = self
+                .resolve_verify_plan(project_id, target_repo_alias.as_deref(), &root)
                 .unwrap_or_default();
-            if !policy.verify_commands.is_empty() {
+            for skipped in &verify_plan.skipped {
+                push_log(&mut job_logs, "warning", format!("Verify {skipped}"));
+            }
+            if verify_plan.source == StudioVerifySource::AutoDetected {
+                push_log(
+                    &mut job_logs,
+                    "info",
+                    format!(
+                        "Verify commands auto-detected: {}",
+                        verify_plan.commands.join(", ")
+                    ),
+                );
+            }
+            let verify_commands = verify_plan.commands;
+            if !verify_commands.is_empty() {
                 let verify_results = self
-                    .run_verify_commands(project_id, &root, &policy.verify_commands)
+                    .run_verify_commands(project_id, &root, &verify_commands)
                     .await;
                 for res in &verify_results {
                     let status = if res.timed_out {
@@ -2309,10 +2351,7 @@ impl StudioEngine {
             if !job_cancelled && !worker_escalated && pre_fix_diff_hash.is_some() {
                 let post_fix_diff_hash = self.compute_cr_content_diff_hash(project_id, cr_id);
                 if post_fix_diff_hash == pre_fix_diff_hash {
-                    final_error = Some(
-                        "Fix subtask finished with zero workspace file changes; paused to avoid repeating QA on an unchanged diff."
-                            .to_string(),
-                    );
+                    final_error = Some(FIX_NO_CHANGES_ERROR.to_string());
                 }
             }
         }
@@ -2740,23 +2779,60 @@ impl StudioEngine {
     }
 }
 
-pub(crate) fn rate_limit_cooldown_secs(error: &str, attempt: u32) -> Option<u64> {
-    if attempt == 0 || attempt > 2 {
-        return None;
+pub(crate) const MAX_RATE_LIMIT_RETRIES: u32 = 4;
+
+pub(crate) const FIX_NO_CHANGES_ERROR: &str = "Fix subtask finished with zero workspace file changes; paused to avoid repeating QA on an unchanged diff.";
+
+pub(crate) fn failure_attention_reason(detail: &str) -> crate::board_store::StudioAttentionReason {
+    use crate::board_store::StudioAttentionReason;
+    if detail.to_ascii_lowercase().contains("budget exceeded") {
+        StudioAttentionReason::BudgetExceeded
+    } else if detail.starts_with(FIX_NO_CHANGES_ERROR) {
+        StudioAttentionReason::WorkIncomplete
+    } else if is_rate_limit_error(detail) {
+        StudioAttentionReason::ProviderUnavailable
+    } else {
+        StudioAttentionReason::SubtaskFailed
     }
+}
+
+fn contains_status_code(lower: &str, code: &str) -> bool {
+    lower.match_indices(code).any(|(idx, _)| {
+        let before = lower[..idx].chars().next_back();
+        let after = lower[idx + code.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric())
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric())
+    })
+}
+
+pub(crate) fn is_rate_limit_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    let is_rate_limited = lower.contains("429")
-        || lower.contains("too many requests")
+    lower.contains("too many requests")
         || lower.contains("rate limit")
         || lower.contains("rate_limit")
         || lower.contains("quota exceeded")
         || lower.contains("resource_exhausted")
         || lower.contains("overloaded")
-        || lower.contains("503")
-        || lower.contains("529");
-    if !is_rate_limited {
+        || (["429", "503", "529"]
+            .iter()
+            .any(|code| contains_status_code(&lower, code))
+            && [
+                "status",
+                "http",
+                "code",
+                "unavailable",
+                "capacity",
+                "too many",
+            ]
+            .iter()
+            .any(|hint| lower.contains(hint)))
+}
+
+pub(crate) fn rate_limit_cooldown_secs(error: &str, attempt: u32) -> Option<u64> {
+    if attempt == 0 || attempt > MAX_RATE_LIMIT_RETRIES || !is_rate_limit_error(error) {
         return None;
     }
+    let lower = error.to_ascii_lowercase();
     let extract_secs = |needle: &str| -> Option<u64> {
         let idx = lower.find(needle)?;
         let rest = lower[idx + needle.len()..].trim_start_matches([':', '=', ' ', '"', '\'']);
@@ -2776,8 +2852,8 @@ pub(crate) fn rate_limit_cooldown_secs(error: &str, attempt: u32) -> Option<u64>
     let hinted = extract_secs("retrydelay")
         .or_else(|| extract_secs("retry in "))
         .or_else(|| extract_secs("retry-after"));
-    let raw = hinted.unwrap_or(15 * u64::from(attempt));
-    Some(raw.clamp(5, 90))
+    let raw = hinted.unwrap_or(15u64 << (attempt - 1).min(3));
+    Some(raw.clamp(5, 120))
 }
 
 impl StudioEngine {
@@ -2791,8 +2867,9 @@ impl StudioEngine {
         worktree_path: Option<&str>,
     ) {
         use crate::board_store::{
-            NewStudioCrSubtask, StudioChangeRequestPatch, StudioChangeRequestStatus,
-            StudioCrSubtaskPatch, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
+            NewStudioCrSubtask, StudioAttentionReason, StudioChangeRequestPatch,
+            StudioChangeRequestStatus, StudioCrSubtaskPatch, StudioReviewVerdict,
+            StudioSubtaskKind, StudioSubtaskStatus,
         };
         use meerai_store::StudioReviewAutomationMode;
         let prev_cr = self.get_change_request_detail(project_id, cr_id).ok();
@@ -2926,6 +3003,7 @@ impl StudioEngine {
                 cr_id,
                 StudioChangeRequestPatch {
                     status: Some(StudioChangeRequestStatus::InReview),
+                    attention_reason: Some(Some(StudioAttentionReason::NeedsOperator)),
                     column_id: Some(None),
                     last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
                     actor: Some("scheduler".to_string()),
@@ -2973,12 +3051,13 @@ impl StudioEngine {
             );
         }
 
-        let escalate_to_human = |summary: String| {
+        let escalate_to_human = |reason: StudioAttentionReason, summary: String| {
             let _ = self.store_update_change_request(
                 project_id,
                 cr_id,
                 StudioChangeRequestPatch {
                     status: Some(StudioChangeRequestStatus::InReview),
+                    attention_reason: Some(Some(reason)),
                     column_id: Some(None),
                     last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
                     last_review_summary: Some(Some(summary.clone())),
@@ -3011,7 +3090,7 @@ impl StudioEngine {
                     "decision",
                     "scheduler",
                     format!(
-                        "Rate limit hit on subtask '{title}'; auto-retrying in {delay_secs}s (attempt {attempt}/2)"
+                        "Rate limit hit on subtask '{title}'; auto-retrying in {delay_secs}s (attempt {attempt}/{MAX_RATE_LIMIT_RETRIES})"
                     ),
                 );
                 self.emit(StudioEvent::ChangeRequestUpdated {
@@ -3055,9 +3134,14 @@ impl StudioEngine {
             }
             self.clear_subtask_rate_limit_attempts(subtask_id);
             if finished_kind == StudioSubtaskKind::Review {
-                escalate_to_human(format!(
-                    "Automated review failed; operator review required: {err_detail}"
-                ));
+                escalate_to_human(
+                    if is_rate_limit_error(&err_detail) {
+                        StudioAttentionReason::ProviderUnavailable
+                    } else {
+                        StudioAttentionReason::ReviewFailed
+                    },
+                    format!("Automated review failed; operator review required: {err_detail}"),
+                );
                 return;
             }
             let other_running = subtasks
@@ -3073,6 +3157,7 @@ impl StudioEngine {
                     cr_id,
                     StudioChangeRequestPatch {
                         status: Some(StudioChangeRequestStatus::Paused),
+                        attention_reason: Some(Some(failure_attention_reason(&err_detail))),
                         column_id: Some(None),
                         actor: Some("scheduler".to_string()),
                         ..Default::default()
@@ -3200,11 +3285,19 @@ impl StudioEngine {
                 .iter()
                 .any(|s| s.status == StudioSubtaskStatus::Failed)
         {
+            let failure_reason = subtasks
+                .iter()
+                .rev()
+                .find(|s| s.status == StudioSubtaskStatus::Failed)
+                .and_then(|s| s.handoff_note.as_deref())
+                .map(failure_attention_reason)
+                .unwrap_or(StudioAttentionReason::SubtaskFailed);
             let _ = self.store_update_change_request(
                 project_id,
                 cr_id,
                 StudioChangeRequestPatch {
                     status: Some(StudioChangeRequestStatus::Paused),
+                    attention_reason: Some(Some(failure_reason)),
                     column_id: Some(None),
                     actor: Some("scheduler".to_string()),
                     ..Default::default()
@@ -3235,6 +3328,19 @@ impl StudioEngine {
                 .unwrap_or_default();
 
             if finished_kind != StudioSubtaskKind::Review {
+                if matches!(
+                    self.evaluate_completion_gate(
+                        project_id,
+                        &cr,
+                        &subtasks,
+                        finished_st.as_ref(),
+                        note.as_deref(),
+                        worktree_path,
+                    ),
+                    crate::completion::CompletionGate::Held
+                ) {
+                    return;
+                }
                 let _ = self.store_update_change_request(
                     project_id,
                     cr_id,
@@ -3264,10 +3370,13 @@ impl StudioEngine {
                     StudioReviewAutomationMode::ReviewOnly
                     | StudioReviewAutomationMode::Autonomous => {
                         if cr.review_round >= policy.max_review_rounds {
-                            escalate_to_human(format!(
-                                "Reached maximum automated review rounds ({}/{}); operator review required.",
-                                cr.review_round, policy.max_review_rounds
-                            ));
+                            escalate_to_human(
+                                StudioAttentionReason::ReviewExhausted,
+                                format!(
+                                    "Reached maximum automated review rounds ({}/{}); operator review required.",
+                                    cr.review_round, policy.max_review_rounds
+                                ),
+                            );
                         } else if self.has_active_review_job(project_id) {
                             self.append_cr_log(
                                 cr_id,
@@ -3291,6 +3400,7 @@ impl StudioEngine {
                 .or_else(|| parse_cr_review_outcome_from_text(note.as_deref()));
             let Some(ref mut parsed_outcome) = outcome else {
                 escalate_to_human(
+                    StudioAttentionReason::ReviewFailed,
                     "Automated reviewer did not return a structured verdict; operator review required."
                         .to_string(),
                 );
@@ -3338,9 +3448,10 @@ impl StudioEngine {
                             policy.auto_commit,
                             "reviewer",
                         ) {
-                            escalate_to_human(format!(
-                                "Approved by reviewer, but auto-apply failed: {err}"
-                            ));
+                            escalate_to_human(
+                                StudioAttentionReason::ApplyFailed,
+                                format!("Approved by reviewer, but auto-apply failed: {err}"),
+                            );
                         }
                     } else {
                         self.emit(StudioEvent::ChangeRequestUpdated {
@@ -3391,7 +3502,7 @@ impl StudioEngine {
                                 cr.review_round, policy.max_review_rounds, outcome.summary
                             )
                         };
-                        escalate_to_human(reason);
+                        escalate_to_human(StudioAttentionReason::ReviewStalled, reason);
                     } else if cr.review_round < policy.max_review_rounds {
                         let fix_role = self.resolve_fix_role(
                             project_id,
@@ -3522,16 +3633,23 @@ impl StudioEngine {
                                                 ..Default::default()
                                             },
                                         );
-                                        escalate_to_human(format!(
-                                            "Reviewer requested changes, but dispatching fix failed: {msg}"
-                                        ));
+                                        escalate_to_human(
+                                            failure_attention_reason(&msg),
+                                            format!(
+                                                "Reviewer requested changes, but dispatching fix failed: {msg}"
+                                            ),
+                                        );
                                     }
                                 }
                             }
                             Err(err) => {
-                                escalate_to_human(format!(
-                                    "Reviewer requested changes, but dispatching fix failed: {err}"
-                                ));
+                                let msg = err.to_string();
+                                escalate_to_human(
+                                    failure_attention_reason(&msg),
+                                    format!(
+                                        "Reviewer requested changes, but dispatching fix failed: {msg}"
+                                    ),
+                                );
                             }
                         }
                     } else {
@@ -3540,10 +3658,13 @@ impl StudioEngine {
                         } else {
                             format!(" Feedback: {}", outcome.feedback.join("; "))
                         };
-                        escalate_to_human(format!(
-                            "Max automated review rounds reached ({}/{}): {}{extra}",
-                            cr.review_round, policy.max_review_rounds, outcome.summary
-                        ));
+                        escalate_to_human(
+                            StudioAttentionReason::ReviewExhausted,
+                            format!(
+                                "Max automated review rounds reached ({}/{}): {}{extra}",
+                                cr.review_round, policy.max_review_rounds, outcome.summary
+                            ),
+                        );
                     }
                 }
                 StudioReviewVerdict::Escalated => {
@@ -3556,7 +3677,7 @@ impl StudioEngine {
                             outcome.feedback.join("; ")
                         )
                     };
-                    escalate_to_human(summary);
+                    escalate_to_human(StudioAttentionReason::NeedsOperator, summary);
                 }
             }
         } else {
@@ -3757,7 +3878,7 @@ fn new_job_id() -> Result<String, StudioError> {
     Ok(format!("sjob_{hex}"))
 }
 
-fn new_prefixed_subtask_id() -> String {
+pub(crate) fn new_prefixed_subtask_id() -> String {
     let mut bytes = [0u8; 8];
     let _ = getrandom::fill(&mut bytes);
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -4374,6 +4495,58 @@ impl StudioEngine {
         sections.join("\n\n")
     }
 
+    pub(crate) fn resolve_verify_commands_for_repo(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+    ) -> Result<Vec<String>, StudioError> {
+        if let Some(alias) = repo_alias {
+            Ok(self
+                .list_project_repos(project_id)?
+                .into_iter()
+                .find(|r| r.alias == alias)
+                .map(|r| r.verify_commands)
+                .unwrap_or_default())
+        } else {
+            Ok(self
+                .get_project_automation_policy(project_id)?
+                .verify_commands)
+        }
+    }
+
+    pub(crate) fn resolve_verify_plan(
+        &self,
+        project_id: &str,
+        repo_alias: Option<&str>,
+        root: &Path,
+    ) -> Result<StudioVerifyPlan, StudioError> {
+        let configured = self.resolve_verify_commands_for_repo(project_id, repo_alias)?;
+        if !configured.is_empty() {
+            return Ok(StudioVerifyPlan {
+                commands: configured,
+                ..Default::default()
+            });
+        }
+        if let Some(alias) = repo_alias
+            && !self
+                .list_project_repos(project_id)?
+                .iter()
+                .any(|r| r.alias == alias)
+        {
+            return Ok(StudioVerifyPlan::default());
+        }
+        let detected = crate::verify_detect::detect_verify_commands(root);
+        Ok(StudioVerifyPlan {
+            source: if detected.commands.is_empty() {
+                StudioVerifySource::Configured
+            } else {
+                StudioVerifySource::AutoDetected
+            },
+            commands: detected.commands,
+            skipped: detected.skipped,
+        })
+    }
+
     pub(crate) async fn verify_change_request(
         &self,
         project_id: &str,
@@ -4444,16 +4617,8 @@ impl StudioEngine {
         } else {
             self.cr_repo_root(project_id, &cr, false)?
         };
-        let policy = self.get_project_automation_policy(project_id)?;
-        let verify_commands: Vec<String> = if let Some(alias) = cr.repo_alias.as_deref() {
-            self.list_project_repos(project_id)?
-                .into_iter()
-                .find(|r| r.alias == alias)
-                .map(|r| r.verify_commands)
-                .unwrap_or_default()
-        } else {
-            policy.verify_commands
-        };
+        let verify_plan = self.resolve_verify_plan(project_id, cr.repo_alias.as_deref(), &root)?;
+        let verify_commands = verify_plan.commands;
         let results = self
             .run_verify_commands(project_id, &root, &verify_commands)
             .await;
@@ -4488,11 +4653,27 @@ impl StudioEngine {
             },
             "verification": {
                 "configured": !verify_commands.is_empty(),
+                "autoDetected": verify_plan.source == StudioVerifySource::AutoDetected,
+                "skipped": verify_plan.skipped,
                 "allPassed": all_passed,
                 "results": results,
             }
         }))
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum StudioVerifySource {
+    #[default]
+    Configured,
+    AutoDetected,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StudioVerifyPlan {
+    pub source: StudioVerifySource,
+    pub commands: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -5544,5 +5725,119 @@ mod tests {
             .resolve_acp_role_prompt(&proj.id, "gameplay-coder")
             .unwrap();
         assert!(acp_prompt.contains("RULE_MARKER_XYZ"));
+    }
+
+    #[test]
+    fn readonly_qa_prompt_and_subtask_dispatch_reflect_profile_and_live_mcp_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("qa_proj");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "QaPrompt".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: Some("ts_threejs".to_string()),
+                scaffold: true,
+            })
+            .unwrap();
+
+        let qa_prompt_missing = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+        assert!(qa_prompt_missing.contains("Read-Only Studio QA Charter"));
+        assert!(!qa_prompt_missing.contains("Agentic Studio Operating Charter"));
+        assert!(!qa_prompt_missing.contains("studio_request_permission("));
+        assert!(qa_prompt_missing.contains("playwright (not configured in MCP Vault)"));
+        assert!(qa_prompt_missing.contains("Headless browser probe (`studio_browser_probe`)"));
+
+        fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
+        fs::write(
+            proj_dir.join(".meerai/mcp.json"),
+            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"npx","args":["@playwright/mcp"],"enabled":true}}}"#,
+        )
+        .unwrap();
+        let qa_prompt_configured = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+        assert!(qa_prompt_configured.contains("playwright (configured)"));
+
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Vertical slice QA",
+                "Check rendered gameplay",
+                vec!["No errors".to_string()],
+                None,
+            )
+            .unwrap();
+        let st = engine
+            .create_cr_subtask(
+                &proj.id,
+                crate::board_store::NewStudioCrSubtask {
+                    id: "sst_slice_qa".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "slice-qa".to_string(),
+                    prompt_text: "Verify the playable slice.".to_string(),
+                    depends_on: Vec::new(),
+                    status: crate::board_store::StudioSubtaskStatus::Pending,
+                    kind: crate::board_store::StudioSubtaskKind::Implementation,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        let job = engine
+            .dispatch_cr_subtask_job(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                "critic-qa",
+                "Verify the playable slice.",
+                None,
+                true,
+            )
+            .unwrap();
+        assert!(job.prompt_text.contains("Read-only QA mode"));
+        assert!(job.prompt_text.contains("studio_verify_change_request"));
+        assert!(job.prompt_text.contains("save_ephemeral: true"));
+        assert!(job.prompt_text.contains("studio_escalate"));
+        assert!(!job.prompt_text.contains("studio_request_permission"));
+
+        let mut policy = engine.get_project_automation_policy(&proj.id).unwrap();
+        policy.verify_commands = vec!["echo ok".to_string()];
+        engine
+            .update_project_automation_policy(&proj.id, policy)
+            .unwrap();
+        assert_eq!(
+            engine
+                .resolve_verify_commands_for_repo(&proj.id, None)
+                .unwrap(),
+            vec!["echo ok".to_string()]
+        );
+        assert!(
+            engine
+                .resolve_verify_commands_for_repo(&proj.id, Some("missing"))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

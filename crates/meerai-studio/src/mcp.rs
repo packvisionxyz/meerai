@@ -60,6 +60,22 @@ impl StudioEngine {
         Ok((Some(root), Some(cfg)))
     }
 
+    pub(crate) fn configured_mcp_server_states(&self, project_id: &str) -> BTreeMap<String, bool> {
+        let mut states = BTreeMap::new();
+        if let Some(cfg_dir) = self.config_dir() {
+            for (name, (enabled, _)) in read_mcp_json_servers(&cfg_dir.join("mcp.json")) {
+                states.insert(name, enabled);
+            }
+        }
+        if let Ok(project) = self.get_project(project_id) {
+            let project_cfg = PathBuf::from(&project.root_path).join(WORKSPACE_MCP_CONFIG_FILE);
+            for (name, (enabled, _)) in read_mcp_json_servers(&project_cfg) {
+                states.insert(name, enabled);
+            }
+        }
+        states
+    }
+
     pub async fn list_mcp_catalog(
         &self,
         project_id: Option<&str>,

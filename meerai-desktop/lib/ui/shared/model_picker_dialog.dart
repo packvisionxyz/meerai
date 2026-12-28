@@ -338,7 +338,9 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     for (final p in _catalog.providers) {
       if (p.id == providerId) {
         return p.isCustom &&
-            (p.adapter == 'openai' || p.adapter == 'ollama') &&
+            (p.adapter == 'openai' ||
+                p.adapter == 'openai_resp' ||
+                p.adapter == 'ollama') &&
             (p.baseUrl?.isNotEmpty == true);
       }
     }

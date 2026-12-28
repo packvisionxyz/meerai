@@ -27,11 +27,10 @@ import 'hf_models_panel.dart';
 import 'llama_models_ini.dart';
 import 'local_model_runtime.dart';
 
-typedef PickFileCallback =
-    Future<String?> Function({
-      String? initialDirectory,
-      List<String> extensions,
-    });
+typedef PickFileCallback = Future<String?> Function({
+  String? initialDirectory,
+  List<String> extensions,
+});
 
 Future<String?> _defaultPickFile({
   String? initialDirectory,
@@ -1177,8 +1176,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     final hasLocal = preset.model != null && preset.model!.isNotEmpty;
     final hasHf = preset.hfRepo != null && preset.hfRepo!.isNotEmpty;
     final hasVision = preset.mmproj != null || preset.imageMaxTokens != null;
-    final hasDraft =
-        preset.modelDraft != null && preset.modelDraft!.isNotEmpty;
+    final hasDraft = preset.modelDraft != null && preset.modelDraft!.isNotEmpty;
 
     return TapSurface(
       borderRadius: AppRadii.radiusMd,
@@ -1383,7 +1381,9 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                                       tone: AppTone.neutral,
                                     )
                                   : FilledButton(
-                                      key: Key('llama-discover-add-${model.id}'),
+                                      key: Key(
+                                        'llama-discover-add-${model.id}',
+                                      ),
                                       style: AppButtonStyles.compactFilled(
                                         context,
                                       ),
@@ -1411,8 +1411,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       return EmptyState(
         icon: Icons.layers_outlined,
         title: 'No model presets configured',
-        description:
-            'Add a model section to configure local GGUF paths, Hugging Face repos, context size, and sampling overrides.',
+        description: 'Add a model section to configure local GGUF paths, Hugging Face repos, context size, and sampling overrides.',
         actions: [
           FilledButton.icon(
             style: AppButtonStyles.toolbarFilled(context),
@@ -1691,8 +1690,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                 const AppDivider(),
                 SwitchRow(
                   title: 'Load on startup',
-                  subtitle:
-                      'Clears load-on-startup = true from other model sections.',
+                  subtitle: 'Clears load-on-startup = true from other model sections.',
                   value: _loadOnStartup,
                   onChanged: _busy
                       ? null
@@ -2099,8 +2097,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
           const SizedBox(height: AppSpacing.lg),
           AppCard(
             title: 'Model cache (LLAMA_CACHE)',
-            trailing:
-                _status?.cacheDir != null && _status!.cacheDir!.isNotEmpty
+            trailing: _status?.cacheDir != null && _status!.cacheDir!.isNotEmpty
                 ? StatusBadge(
                     label: formatCacheSourceLabel(_status!.cacheSource),
                     tone: AppTone.neutral,

@@ -1117,7 +1117,7 @@ class _SamplingBar extends StatelessWidget {
       children: [
         const AppDivider(),
         Container(
-          color: colors.bandFooter.withValues(alpha: 0.6),
+          color: colors.surfaceElevated,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1157,102 +1157,129 @@ class _SamplingBar extends StatelessWidget {
                 ),
               ),
               if (props.showSampling)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          Text(
-                            'Effort',
-                            style: AppTypography.controlLabel(
-                              colors.mutedForeground,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: SegmentedControl<String>(
-                                value: props.activeEffort,
-                                onChanged: props.onEffortChanged,
-                                options: [
-                                  for (final eff in props.efforts)
-                                    SegmentOption<String>(
-                                      value: eff,
-                                      label: eff,
-                                    ),
-                                ],
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final tempField = _SamplingTempField(props: props);
+                        final contextField = props.showContextField
+                            ? ContextWindowField(
+                                fieldKey: const Key(
+                                  'model-picker-context-field',
+                                ),
+                                controller: props.contextController,
+                                label: 'Max context window (active model)',
+                                hintText: props.contextHint,
+                                onChanged: (_) {},
+                                onSubmitted: (_) => props.onApplyContext(),
+                                trailing: OutlinedButton(
+                                  style: AppButtonStyles.fieldOutlined(context),
+                                  onPressed: props.onApplyContext,
+                                  child: const Text('Apply'),
+                                ),
+                              )
+                            : null;
+                        final sideBySide =
+                            contextField != null && constraints.maxWidth >= 640;
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Effort',
+                              style: AppTypography.controlLabel(
+                                colors.mutedForeground,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.sm),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          SizedBox(
-                            width: 160,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Temperature',
-                                  style: AppTypography.controlLabel(
-                                    colors.mutedForeground,
-                                  ),
+                            const SizedBox(height: 6),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: constraints.maxWidth,
                                 ),
-                                const SizedBox(height: 4),
-                                SizedBox(
-                                  height: AppControlSize.field,
-                                  child: TextField(
-                                    controller: props.tempController,
-                                    style: AppTypography.monoStyle(
-                                      13.5,
-                                      color: colors.foreground,
-                                    ),
-                                    onSubmitted: (_) => props.onApplyTemp(),
-                                    decoration: const InputDecoration(
-                                      hintText: 'auto (0–2)',
-                                      isDense: true,
-                                    ),
-                                  ),
+                                child: SegmentedControl<String>(
+                                  value: props.activeEffort,
+                                  onChanged: props.onEffortChanged,
+                                  options: [
+                                    for (final eff in props.efforts)
+                                      SegmentOption<String>(
+                                        value: eff,
+                                        label: eff,
+                                      ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          OutlinedButton(
-                            style: AppButtonStyles.fieldOutlined(context),
-                            onPressed: props.onApplyTemp,
-                            child: const Text('Apply temp'),
-                          ),
-                        ],
-                      ),
-                      if (props.showContextField) ...[
-                        const SizedBox(height: AppSpacing.sm),
-                        ContextWindowField(
-                          fieldKey: const Key('model-picker-context-field'),
-                          controller: props.contextController,
-                          label: 'Max context window (active model)',
-                          hintText: props.contextHint,
-                          onChanged: (_) {},
-                          onSubmitted: (_) => props.onApplyContext(),
-                          trailing: OutlinedButton(
-                            style: AppButtonStyles.fieldOutlined(context),
-                            onPressed: props.onApplyContext,
-                            child: const Text('Apply'),
-                          ),
-                        ),
-                      ],
-                    ],
+                            const SizedBox(height: AppSpacing.md),
+                            if (sideBySide)
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(child: tempField),
+                                  const SizedBox(width: AppSpacing.md),
+                                  Expanded(child: contextField),
+                                ],
+                              )
+                            else ...[
+                              tempField,
+                              if (contextField != null) ...[
+                                const SizedBox(height: AppSpacing.md),
+                                contextField,
+                              ],
+                            ],
+                          ],
+                        );
+                      },
+                    ),
                   ),
                 ),
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SamplingTempField extends StatelessWidget {
+  const _SamplingTempField({required this.props});
+
+  final ModelPickerSamplingProps props;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'Temperature',
+          style: AppTypography.controlLabel(colors.mutedForeground),
+        ),
+        const SizedBox(height: 6),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('model-picker-temp-field'),
+                controller: props.tempController,
+                style: AppTypography.monoStyle(13.5, color: colors.foreground),
+                onSubmitted: (_) => props.onApplyTemp(),
+                decoration: const InputDecoration(hintText: 'auto (0–2)'),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            OutlinedButton(
+              style: AppButtonStyles.fieldOutlined(context),
+              onPressed: props.onApplyTemp,
+              child: const Text('Apply temp'),
+            ),
+          ],
         ),
       ],
     );

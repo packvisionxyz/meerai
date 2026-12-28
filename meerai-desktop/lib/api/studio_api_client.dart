@@ -6471,6 +6471,7 @@ class StudioChangeRequestInfo {
     this.requirementBlockers = const [],
     this.reviewQueuePosition,
     this.status = 'planned',
+    this.attentionReason,
     this.priority = 'medium',
     this.assignee,
     this.columnId,
@@ -6510,7 +6511,22 @@ class StudioChangeRequestInfo {
 
   bool get isRequirementBlocked =>
       status == 'blocked' || requirementBlockers.any((b) => b.isOpen);
+
+  String? get attentionLabel => switch (attentionReason) {
+    'needs_operator' => 'Needs your decision',
+    'work_incomplete' => 'Work incomplete',
+    'review_stalled' => 'Review stalled',
+    'review_exhausted' => 'Review rounds used up',
+    'review_failed' => 'Review failed',
+    'apply_failed' => 'Apply failed',
+    'subtask_failed' => 'Worker failed',
+    'provider_unavailable' => 'Provider unavailable',
+    'budget_exceeded' => 'Budget exceeded',
+    'interrupted' => 'Interrupted',
+    _ => null,
+  };
   final String status;
+  final String? attentionReason;
   final String priority;
   final String? assignee;
   final String? columnId;
@@ -6546,6 +6562,8 @@ class StudioChangeRequestInfo {
     int? reviewQueuePosition,
     bool clearReviewQueuePosition = false,
     String? status,
+    String? attentionReason,
+    bool clearAttentionReason = false,
     String? priority,
     String? assignee,
     bool clearAssignee = false,
@@ -6584,6 +6602,9 @@ class StudioChangeRequestInfo {
           ? null
           : (reviewQueuePosition ?? this.reviewQueuePosition),
       status: status ?? this.status,
+      attentionReason: clearAttentionReason
+          ? null
+          : (attentionReason ?? this.attentionReason),
       priority: priority ?? this.priority,
       assignee: clearAssignee ? null : (assignee ?? this.assignee),
       columnId: clearColumnId ? null : (columnId ?? this.columnId),
@@ -6641,6 +6662,7 @@ class StudioChangeRequestInfo {
               .toList(growable: false),
       reviewQueuePosition: (json['reviewQueuePosition'] as num?)?.toInt(),
       status: json['status']?.toString() ?? 'planned',
+      attentionReason: json['attentionReason']?.toString(),
       priority: json['priority']?.toString() ?? 'medium',
       assignee: json['assignee']?.toString(),
       columnId: json['columnId']?.toString(),

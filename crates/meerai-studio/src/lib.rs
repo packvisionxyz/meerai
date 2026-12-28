@@ -6,6 +6,7 @@ pub mod change_requests;
 pub mod chat;
 pub mod checkpoints;
 pub mod commit;
+mod completion;
 pub mod design;
 pub mod dev;
 pub mod engine;
@@ -24,6 +25,7 @@ pub mod scaffold;
 pub mod skills;
 pub mod sprite_png;
 pub mod toolset;
+mod verify_detect;
 pub mod video;
 pub mod watcher;
 pub mod workers;
@@ -45,9 +47,9 @@ pub use board_store::{
     StudioTicketOrigin,
 };
 pub use browser::{
-    StudioBrowserCapture, StudioBrowserDomMetrics, StudioBrowserProbeReport,
-    StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus, current_cft_platform,
-    detect_browser_status, validate_loopback_probe_url,
+    StudioBrowserAction, StudioBrowserActionResult, StudioBrowserCapture, StudioBrowserDomMetrics,
+    StudioBrowserProbeReport, StudioBrowserProbeRequest, StudioBrowserSource, StudioBrowserStatus,
+    StudioPointerButton, current_cft_platform, detect_browser_status, validate_loopback_probe_url,
 };
 pub use change_requests::{
     MAX_PARALLEL_CRS, StudioBulkScheduleOutcome, StudioCrDiff, StudioCrReconcileReport,

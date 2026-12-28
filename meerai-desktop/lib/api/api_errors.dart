@@ -20,7 +20,8 @@ bool isRetryableTransportError(Object error) {
 
 bool isNotFoundApiError(Object error) {
   if (error is HttpException) {
-    return error.message.contains('(404)') || error.message.contains('notFound');
+    return error.message.contains('(404)') ||
+        error.message.contains('notFound');
   }
   return false;
 }

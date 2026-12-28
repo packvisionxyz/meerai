@@ -70,13 +70,16 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
     .map_err(|err| anyhow::anyhow!("{err}"))?;
 
     let factory_engine = engine.clone();
-    let _ = studio_toolset_slot.set(Arc::new(move |project_id, role_id, read_only| {
-        Some(Box::new(
-            meerai_studio::toolset::StudioToolset::new(factory_engine.clone(), project_id)
-                .with_role_id(role_id)
-                .with_read_only(read_only),
-        ))
-    }));
+    let _ = studio_toolset_slot.set(Arc::new(
+        move |project_id, role_id, read_only, workspace_root| {
+            Some(Box::new(
+                meerai_studio::toolset::StudioToolset::new(factory_engine.clone(), project_id)
+                    .with_role_id(role_id)
+                    .with_read_only(read_only)
+                    .with_workspace_root(workspace_root.to_path_buf()),
+            ))
+        },
+    ));
     let env_engine = engine.clone();
     let _ = studio_env_resolver_slot.set(Arc::new(move |project_id| {
         let engine = env_engine.clone();

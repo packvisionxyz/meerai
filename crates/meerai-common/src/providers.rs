@@ -1369,7 +1369,10 @@ impl RuntimeProviderState {
         }
         matches!(canonical.as_str(), "llama-cpp" | "mlx")
             || (!is_bundled_provider(&canonical)
-                && matches!(provider.adapter.as_str(), "openai" | "ollama"))
+                && matches!(
+                    provider.adapter.as_str(),
+                    "openai" | "openai_resp" | "ollama"
+                ))
     }
 }
 
@@ -1532,6 +1535,31 @@ fn format_auth_list_with_env(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_openai_resp_provider_supports_probing() {
+        let validated = validate_custom_provider_spec(
+            CustomProviderSpec {
+                id: Some("resp-proxy".to_string()),
+                display_name: "Resp Proxy".to_string(),
+                adapter: "openai_resp".to_string(),
+                base_url: "http://127.0.0.1:8080/v1".to_string(),
+                api_key: None,
+                requires_api_key: Some(false),
+                model: None,
+                context_window_tokens: None,
+                effort: None,
+                temperature: None,
+            },
+            false,
+        )
+        .unwrap();
+        let mut rt =
+            RuntimeProviderState::from_settings(&AppSettings::default(), ProviderCatalog::new());
+        rt.apply_custom_provider(validated.info, validated.base_url);
+        assert!(rt.can_probe_provider("resp-proxy"));
+        assert!(!rt.can_probe_provider("openai"));
+    }
 
     #[test]
     fn bundled_providers_yml_loads_opencode_and_direct_providers() {

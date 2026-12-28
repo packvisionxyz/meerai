@@ -106,8 +106,10 @@ LlamaServerConfig _parseFixtureConfig(String path, String content) {
 }
 
 void main() {
-  test('INI helpers round-trip presets, startup flags, comments, and defaults', () {
-    const initial = '''
+  test(
+    'INI helpers round-trip presets, startup flags, comments, and defaults',
+    () {
+      const initial = '''
 # shared defaults
 [*]
 ngl = 99
@@ -128,79 +130,92 @@ hf-repo = org/repo-b:Q4_K_M
 ctx-size = 65536
 ''';
 
-    final renamed = upsertLlamaIniModelSection(
-      initial,
-      originalId: 'org/model-a',
-      draft: const LlamaPresetDraft(
-        id: 'org/model-a-renamed',
-        source: LlamaPresetSource.local,
-        modelPath: '/models/a.gguf',
-        loadOnStartup: false,
-        ctxSize: null,
-        extraEntries: [LlamaIniKeyValue(key: 'cache-reuse', value: '512')],
-      ),
-    );
-    expect(renamed, contains('# keep this comment'));
-    expect(renamed, contains('[org/model-a-renamed]'));
-    expect(renamed, isNot(contains('[org/model-a]\n')));
-    expect(renamed, isNot(contains('ctx-size = 262144')));
-    expect(renamed, contains('cache-reuse = 512'));
-    expect(renamed, contains('[*]\nngl = 99\nnp = 1\nfa = on\nload-on-startup = true'));
-    expect(
-      RegExp(r'^load-on-startup = true$', multiLine: true)
-          .allMatches(renamed)
-          .length,
-      1,
-    );
+      final renamed = upsertLlamaIniModelSection(
+        initial,
+        originalId: 'org/model-a',
+        draft: const LlamaPresetDraft(
+          id: 'org/model-a-renamed',
+          source: LlamaPresetSource.local,
+          modelPath: '/models/a.gguf',
+          loadOnStartup: false,
+          ctxSize: null,
+          extraEntries: [LlamaIniKeyValue(key: 'cache-reuse', value: '512')],
+        ),
+      );
+      expect(renamed, contains('# keep this comment'));
+      expect(renamed, contains('[org/model-a-renamed]'));
+      expect(renamed, isNot(contains('[org/model-a]\n')));
+      expect(renamed, isNot(contains('ctx-size = 262144')));
+      expect(renamed, contains('cache-reuse = 512'));
+      expect(
+        renamed,
+        contains('[*]\nngl = 99\nnp = 1\nfa = on\nload-on-startup = true'),
+      );
+      expect(
+        RegExp(
+          r'^load-on-startup = true$',
+          multiLine: true,
+        ).allMatches(renamed).length,
+        1,
+      );
 
-    final withStartupOnB = upsertLlamaIniModelSection(
-      '[ * ]\nload-on-startup = true\n\n[a]\nmodel = /a.gguf\nload-on-startup = true\n\n[b]\nmodel = /b.gguf\n',
-      originalId: 'b',
-      draft: const LlamaPresetDraft(
-        id: 'b',
-        source: LlamaPresetSource.local,
-        modelPath: '/b.gguf',
-        loadOnStartup: true,
-      ),
-    );
-    expect(withStartupOnB, contains('[ * ]\nload-on-startup = true'));
-    expect(withStartupOnB, isNot(contains('[a]\nmodel = /a.gguf\nload-on-startup = true')));
-    expect(withStartupOnB, contains('[b]\nmodel = /b.gguf\nload-on-startup = true'));
+      final withStartupOnB = upsertLlamaIniModelSection(
+        '[ * ]\nload-on-startup = true\n\n[a]\nmodel = /a.gguf\nload-on-startup = true\n\n[b]\nmodel = /b.gguf\n',
+        originalId: 'b',
+        draft: const LlamaPresetDraft(
+          id: 'b',
+          source: LlamaPresetSource.local,
+          modelPath: '/b.gguf',
+          loadOnStartup: true,
+        ),
+      );
+      expect(withStartupOnB, contains('[ * ]\nload-on-startup = true'));
+      expect(
+        withStartupOnB,
+        isNot(contains('[a]\nmodel = /a.gguf\nload-on-startup = true')),
+      );
+      expect(
+        withStartupOnB,
+        contains('[b]\nmodel = /b.gguf\nload-on-startup = true'),
+      );
 
-    final updatedDefaults = updateLlamaIniDefaults(
-      renamed,
-      structuredDefaults: const {
-        'ngl': '80',
-        'np': '2',
-        'fa': 'auto',
-        'ctk': 'f16',
-        'ctv': '',
-        'fit-target': '2048',
-      },
-      extraEntries: const [
-        LlamaIniKeyValue(key: 'load-on-startup', value: 'true'),
-        LlamaIniKeyValue(key: 'batch-size', value: '1024'),
-      ],
-    );
-    expect(updatedDefaults, contains('ngl = 80'));
-    expect(updatedDefaults, contains('np = 2'));
-    expect(updatedDefaults, contains('fa = auto'));
-    expect(updatedDefaults, contains('ctk = f16'));
-    expect(updatedDefaults, contains('fit-target = 2048'));
-    expect(updatedDefaults, contains('batch-size = 1024'));
-    expect(updatedDefaults, contains('[org/model-a-renamed]'));
-    expect(updatedDefaults, contains('[org/model-b]'));
-  });
+      final updatedDefaults = updateLlamaIniDefaults(
+        renamed,
+        structuredDefaults: const {
+          'ngl': '80',
+          'np': '2',
+          'fa': 'auto',
+          'ctk': 'f16',
+          'ctv': '',
+          'fit-target': '2048',
+        },
+        extraEntries: const [
+          LlamaIniKeyValue(key: 'load-on-startup', value: 'true'),
+          LlamaIniKeyValue(key: 'batch-size', value: '1024'),
+        ],
+      );
+      expect(updatedDefaults, contains('ngl = 80'));
+      expect(updatedDefaults, contains('np = 2'));
+      expect(updatedDefaults, contains('fa = auto'));
+      expect(updatedDefaults, contains('ctk = f16'));
+      expect(updatedDefaults, contains('fit-target = 2048'));
+      expect(updatedDefaults, contains('batch-size = 1024'));
+      expect(updatedDefaults, contains('[org/model-a-renamed]'));
+      expect(updatedDefaults, contains('[org/model-b]'));
+    },
+  );
 
-  testWidgets('LlamaServerConfigDialog edits presets, defaults, and raw INI without Use button', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(1280, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
+  testWidgets(
+    'LlamaServerConfigDialog edits presets, defaults, and raw INI without Use button',
+    (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
 
-    var currentIni = '''
+      var currentIni = '''
 [*]
 ngl = 99
 np = 1
@@ -218,73 +233,82 @@ model = /models/two.gguf
 ctx-size = 262144
 mmproj = /models/mmproj.gguf
 ''';
-    const path = '/tmp/llama-cpp/models.ini';
-    final savedContents = <String>[];
+      const path = '/tmp/llama-cpp/models.ini';
+      final savedContents = <String>[];
 
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildAppTheme(Brightness.dark),
-        home: Scaffold(
-          body: LlamaServerConfigDialog(
-            loadConfig: () async => _parseFixtureConfig(path, currentIni),
-            onSaveConfig: (content) async {
-              savedContents.add(content);
-              currentIni = content;
-              return _parseFixtureConfig(path, content);
-            },
-            onUpsertModel: (_) async => _parseFixtureConfig(path, currentIni),
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: LlamaServerConfigDialog(
+              loadConfig: () async => _parseFixtureConfig(path, currentIni),
+              onSaveConfig: (content) async {
+                savedContents.add(content);
+                currentIni = content;
+                return _parseFixtureConfig(path, content);
+              },
+              onUpsertModel: (_) async => _parseFixtureConfig(path, currentIni),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    expect(
-      find.byKey(const Key('llama-preset-item-org/model-one')),
-      findsOneWidget,
-    );
-    expect(
-      find.byKey(const Key('llama-preset-item-org/model-two')),
-      findsOneWidget,
-    );
-    expect(find.text('Use'), findsNothing);
-    expect(find.byIcon(Icons.check), findsNothing);
-    expect(find.text('128K'), findsWidgets);
-    expect(find.text('256K'), findsWidgets);
+      expect(
+        find.byKey(const Key('llama-preset-item-org/model-one')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('llama-preset-item-org/model-two')),
+        findsOneWidget,
+      );
+      expect(find.text('Use'), findsNothing);
+      expect(find.byIcon(Icons.check), findsNothing);
+      expect(find.text('128K'), findsWidgets);
+      expect(find.text('256K'), findsWidgets);
 
-    await tester.tap(find.byKey(const Key('llama-preset-item-org/model-two')));
-    await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('llama-preset-item-org/model-two')),
+      );
+      await tester.pumpAndSettle();
 
-    final ctxField = find.widgetWithText(TextField, '262144');
-    expect(ctxField, findsOneWidget);
-    await tester.enterText(ctxField, '');
-    await tester.pumpAndSettle();
+      final ctxField = find.widgetWithText(TextField, '262144');
+      expect(ctxField, findsOneWidget);
+      await tester.enterText(ctxField, '');
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('llama-preset-save-button')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('llama-preset-save-button')));
+      await tester.pumpAndSettle();
 
-    expect(savedContents, isNotEmpty);
-    expect(savedContents.last, isNot(contains('ctx-size = 262144')));
-    expect(savedContents.last, contains('[org/model-two]'));
+      expect(savedContents, isNotEmpty);
+      expect(savedContents.last, isNot(contains('ctx-size = 262144')));
+      expect(savedContents.last, contains('[org/model-two]'));
 
-    await tester.tap(find.byKey(const Key('llama-config-tab-defaults')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('llama-config-tab-defaults')));
+      await tester.pumpAndSettle();
 
-    final nglField = find.byKey(const Key('llama-defaults-ngl-input'));
-    expect(nglField, findsOneWidget);
-    await tester.enterText(nglField, '64');
-    await tester.pumpAndSettle();
+      final nglField = find.byKey(const Key('llama-defaults-ngl-input'));
+      expect(nglField, findsOneWidget);
+      await tester.enterText(nglField, '64');
+      await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('llama-defaults-save-button')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('llama-defaults-save-button')));
+      await tester.pumpAndSettle();
 
-    expect(savedContents.last, contains('ngl = 64'));
-    expect(savedContents.last, contains('[org/model-one]'));
+      expect(savedContents.last, contains('ngl = 64'));
+      expect(savedContents.last, contains('[org/model-one]'));
 
-    await tester.tap(find.byKey(const Key('llama-config-tab-raw')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('llama-config-tab-raw')));
+      await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('llama-server-raw-ini-input')), findsOneWidget);
-    expect(find.byKey(const Key('llama-server-save-ini-button')), findsOneWidget);
-  });
+      expect(
+        find.byKey(const Key('llama-server-raw-ini-input')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('llama-server-save-ini-button')),
+        findsOneWidget,
+      );
+    },
+  );
 }

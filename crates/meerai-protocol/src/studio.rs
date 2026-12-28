@@ -2055,6 +2055,8 @@ pub struct StudioNeedsReviewChangeRequestDto {
     pub issue_key: String,
     pub title: String,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_reason: Option<String>,
     pub execution_mode: String,
     #[serde(default)]
     pub review_round: u32,
@@ -2419,6 +2421,8 @@ pub struct StudioChangeRequestDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_queue_position: Option<u32>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_reason: Option<String>,
     #[serde(default = "default_issue_priority_str")]
     pub priority: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

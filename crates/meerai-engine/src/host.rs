@@ -80,7 +80,7 @@ pub struct EngineStudioPolicy {
 pub type HubToolsetFactory =
     Arc<dyn Fn(&str, Option<&str>) -> Option<Box<dyn Toolset>> + Send + Sync>;
 pub type StudioToolsetFactory =
-    Arc<dyn Fn(&str, &str, bool) -> Option<Box<dyn Toolset>> + Send + Sync>;
+    Arc<dyn Fn(&str, &str, bool, &Path) -> Option<Box<dyn Toolset>> + Send + Sync>;
 pub type StudioToolsetSlot = Arc<std::sync::OnceLock<StudioToolsetFactory>>;
 pub type StudioEnvResolverFactory =
     Arc<dyn Fn(&str) -> Option<meerai_tools::SharedEnvResolver> + Send + Sync>;
@@ -662,13 +662,7 @@ impl SessionHost {
         let mode = if effective_read_only {
             ApprovalMode::Plan
         } else if let Some(studio) = &studio_policy {
-            if studio.tool_profile == EngineStudioToolProfile::Readonly
-                && !studio_allows_mcp_in_readonly
-            {
-                ApprovalMode::Plan
-            } else {
-                studio.approval_mode
-            }
+            studio.approval_mode
         } else if let Some(agent) = &hub_agent {
             if agent.role == HubAgentRole::Orchestrator {
                 ApprovalMode::Auto
@@ -1345,7 +1339,8 @@ impl SessionHost {
         );
         let memory_project_root = policy_project_root.clone();
         if let Some(store) = &shared_store {
-            let memory_read_only = effective_read_only || mode == ApprovalMode::Plan;
+            let memory_read_only =
+                effective_read_only || is_readonly_profile || mode == ApprovalMode::Plan;
             initial_tools.push(Box::new(
                 MemoryToolset::new(store.clone(), &memory_project_root)
                     .with_scope(worker_memory_scope.clone())
@@ -1377,6 +1372,7 @@ impl SessionHost {
                 &studio.project_id,
                 &studio.role_id,
                 studio.tool_profile == EngineStudioToolProfile::Readonly,
+                &workspace_root,
             )
         {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(studio_tools)));
@@ -2714,5 +2710,50 @@ mod resume_cache_tests {
             tool_name: "mcp__other__tool".to_string(),
         });
         assert!(matches!(other_dec, meerai_policy::Decision::Deny { .. }));
+    }
+
+    #[tokio::test]
+    async fn studio_readonly_reviewer_without_mcp_keeps_operator_approval_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let session = Session::open_or_create(
+            &host.session_config,
+            SessionId::new(),
+            host.workspace_root.clone(),
+        )
+        .await
+        .unwrap();
+        let agent = host
+            .build_agent_with_studio_policy(
+                session,
+                "openai",
+                "gpt-4o",
+                "System".to_string(),
+                false,
+                ApprovalMode::Auto,
+                None,
+                None,
+                Some(EngineStudioPolicy {
+                    project_id: "proj-1".to_string(),
+                    role_id: "code-reviewer".to_string(),
+                    tool_profile: EngineStudioToolProfile::Readonly,
+                    approval_mode: ApprovalMode::Auto,
+                    mcp_servers: Vec::new(),
+                    ask_mcp_servers: Vec::new(),
+                    max_cost_usd: None,
+                    allow_custom_workspace_tools: false,
+                    read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Exempt,
+                    extra_roots: Vec::new(),
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(agent.harness().unwrap().policy.mode(), ApprovalMode::Auto);
+        assert!(
+            !agent
+                .registered_tool_names()
+                .iter()
+                .any(|t| t == "code-shell")
+        );
     }
 }

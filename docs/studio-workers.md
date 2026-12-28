@@ -17,7 +17,7 @@ Assign default `provider/model` pairs per tier in **Project Settings → Models 
 
 ## 2. Per-Worker Recommendations
 
-All roles default to `approval_mode = "auto"` inside the project directory. `readonly` roles cannot mutate project files.
+All roles default to `approval_mode = "auto"` inside the project directory. `readonly` roles cannot mutate project files: they get no `code-write_file`, `code-edit_file`, `code-shell`, or custom tools, and read-only memory. They keep the operator's `approval_mode`, so reviewers (`critic-qa`, `code-reviewer`, `drc-reviewer`, `signoff-reviewer`) can run `studio_verify_change_request` and `studio_submit_cr_review` even with no MCP server allowlisted. Only an explicit `plan` approval mode makes a readonly role fully passive. Worker spend caps (`max_cost_usd`) count all jobs of a role in the project, so a reviewer with a low cap stops reviewing once the cap is used (`attentionReason = budget_exceeded`); raise the cap in **Project Settings → Workers → Configure**.
 
 ### Shared
 
@@ -203,6 +203,7 @@ Put the role instructions in `studio/prompts/<role_id>.md`. Studio appends that 
 - Set per-worker caps in **Project Settings → Workers → Configure → Max Cost (USD)**.
 - Set project ceiling (`project_max_cost_usd`) in **Project Settings → Governance / Budgets**.
 - Change `approval_mode` from `auto` to `ask` or `plan` on any worker when stricter gating is needed.
+- Keep reviewer roles on `auto`: with `ask`, every verdict and verify call waits for an operator approval.
 
 ### F. Optional Media Provider Endpoints (`studio_generate_media`)
 Configure OpenAI-compatible or generic HTTP endpoints under **Studio Settings → Media Providers**. Once configured, workers can invoke `studio_generate_media` for `image`, `3d`, `audio`, `tts`, `video`, or `stt` and save outputs directly under `assets/generated/`.

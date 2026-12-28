@@ -483,6 +483,8 @@ Repository instructions for every agent operating in this workspace (both standa
 - If a nested directory contains its own `AGENTS.md`, follow it for files in that subtree.\n\
 - Preserve existing interfaces, serialized formats, and tests unless a task explicitly changes them.\n\
 - Keep edits scoped and avoid unrelated refactors.\n\n\
+## Code & Communication Style\n\n\
+{style_rules}\n\n\
 ## Working Independently in Agent Mode (`meerai`) vs Studio Mode\n\n\
 - This repository must work standalone in Agent mode without requiring Studio-only tools (`studio_*`).\n\
 - In **Agent mode**, use normal file, shell, test, and MCP tools (project MCP servers live in `.meerai/mcp.json` when configured).\n\
@@ -507,6 +509,7 @@ Repository instructions for every agent operating in this workspace (both standa
 - Use Conventional Commits: `<type>(<scope>): <description> ({prefix}-<N>)` for ticket work, or `<type>(<scope>): <description>` for standalone maintenance.\n",
         project_name = manifest.project_name,
         studio_kind = manifest.studio_kind.as_str(),
+        style_rules = meerai_core::prompt::STUDIO_AGENTS_STYLE_RULES,
     )
 }
 

@@ -8321,6 +8321,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             ),
             if (cr.reviewRound > 0 ||
                 cr.lastReviewVerdict != null ||
+                cr.attentionLabel != null ||
                 cr.reviewQueuePosition != null)
               _sidebarMetaRow(
                 colors,
@@ -8332,6 +8333,11 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   children: [
                     if (cr.reviewRound > 0)
                       StatusBadge(label: 'Round ${cr.reviewRound}'),
+                    if (cr.attentionLabel != null)
+                      StatusBadge(
+                        label: cr.attentionLabel!,
+                        tone: AppTone.warning,
+                      ),
                     if (cr.reviewQueuePosition != null)
                       StatusBadge(
                         label: 'Queue #${cr.reviewQueuePosition}',
