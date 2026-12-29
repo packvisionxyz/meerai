@@ -18,6 +18,7 @@ pub(super) const DYNAMIC_POLLING_TOOLS: [&str; 4] = [
 ];
 const BATCH_CYCLE_WINDOW: usize = 12;
 const PAGINATED_READ_NOVEL_CHUNKS: usize = 4;
+const MAX_TOOL_IMAGES_PER_STEP: usize = 8;
 
 #[derive(Default)]
 struct ToolFailureStreak {
@@ -1290,6 +1291,7 @@ impl MultiTurnAgent {
         let mut attempted_file_edit = false;
         let mut attempted_execute_or_external = false;
         let mut batch_notes: Vec<String> = Vec::new();
+        let mut batch_images: Vec<ToolImage> = Vec::new();
         let mut step_any_failure = false;
         let mut step_any_success = false;
         let mut step_last_failure: Option<(String, String)> = None;
@@ -1525,36 +1527,44 @@ impl MultiTurnAgent {
                 ),
             });
 
-            if let Some(run) = run
-                && !run.file_changes.is_empty()
-            {
-                let real_changes = run
-                    .file_changes
-                    .iter()
-                    .filter(|diff| !diff.unified_diff.is_empty())
-                    .count();
-                self.file_changes_this_step =
-                    self.file_changes_this_step.saturating_add(real_changes);
-                let status = if matches!(run.output, ToolOutput::Text(_)) {
-                    ItemStatus::Succeeded
-                } else {
-                    ItemStatus::Failed
-                };
-                let change_id = ItemId::new();
-                let _ = event_tx.send(AgentEvent::ItemStarted {
-                    item: SessionItem::FileChange {
-                        id: change_id.clone(),
-                        changes: run.file_changes.clone(),
-                        status: ItemStatus::InProgress,
-                    },
-                });
-                let _ = event_tx.send(AgentEvent::ItemCompleted {
-                    item: SessionItem::FileChange {
-                        id: change_id,
-                        changes: run.file_changes,
-                        status,
-                    },
-                });
+            if let Some(mut run) = run {
+                if matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped)
+                    && !run.images.is_empty()
+                {
+                    let remaining = MAX_TOOL_IMAGES_PER_STEP.saturating_sub(batch_images.len());
+                    if remaining > 0 {
+                        batch_images.extend(run.images.drain(..run.images.len().min(remaining)));
+                    }
+                }
+                if !run.file_changes.is_empty() {
+                    let real_changes = run
+                        .file_changes
+                        .iter()
+                        .filter(|diff| !diff.unified_diff.is_empty())
+                        .count();
+                    self.file_changes_this_step =
+                        self.file_changes_this_step.saturating_add(real_changes);
+                    let status = if matches!(run.output, ToolOutput::Text(_)) {
+                        ItemStatus::Succeeded
+                    } else {
+                        ItemStatus::Failed
+                    };
+                    let change_id = ItemId::new();
+                    let _ = event_tx.send(AgentEvent::ItemStarted {
+                        item: SessionItem::FileChange {
+                            id: change_id.clone(),
+                            changes: run.file_changes.clone(),
+                            status: ItemStatus::InProgress,
+                        },
+                    });
+                    let _ = event_tx.send(AgentEvent::ItemCompleted {
+                        item: SessionItem::FileChange {
+                            id: change_id,
+                            changes: run.file_changes,
+                            status,
+                        },
+                    });
+                }
             }
 
             let call_succeeded = matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped);
@@ -1715,15 +1725,79 @@ impl MultiTurnAgent {
             }
         }
 
-        if !batch_notes.is_empty() {
-            self.log_event(
-                event_tx,
-                SessionEvent::UserMessage {
-                    source: InputSource::RuntimeContext,
-                    content: batch_notes.into_iter().map(ContentBlock::Text).collect(),
-                },
-            )
-            .await;
+        if !batch_notes.is_empty() || !batch_images.is_empty() {
+            if let Some(harness) = &self.harness {
+                let mut content: Vec<ContentBlock> =
+                    batch_notes.into_iter().map(ContentBlock::Text).collect();
+                if !batch_images.is_empty() {
+                    if content.is_empty() {
+                        content.push(ContentBlock::Text(
+                            "Attached image(s) returned by tool call:".to_string(),
+                        ));
+                    }
+                    for image in batch_images {
+                        let label = image.name.as_deref().unwrap_or("image");
+                        let Some(mime_type) = ImageMime::parse(&image.mime_type) else {
+                            content.push(ContentBlock::Text(format!(
+                                "[image {label} was not attached: unsupported type {}]",
+                                image.mime_type
+                            )));
+                            continue;
+                        };
+                        match harness
+                            .session
+                            .put_image(image.data_base64, mime_type)
+                            .await
+                        {
+                            Ok(blob_key) => content.push(ContentBlock::Image(ImageRef {
+                                blob_key,
+                                mime_type,
+                                name: image.name,
+                            })),
+                            Err(error) => {
+                                let _ = event_tx.send(AgentEvent::Error {
+                                    code: ErrorCode::Internal,
+                                    message: format!(
+                                        "failed to store tool image {label}: {error:#}"
+                                    ),
+                                });
+                                content.push(ContentBlock::Text(format!(
+                                    "[image {label} could not be stored and was not sent]"
+                                )));
+                            }
+                        }
+                    }
+                }
+                self.log_event(
+                    event_tx,
+                    SessionEvent::UserMessage {
+                        source: InputSource::RuntimeContext,
+                        content,
+                    },
+                )
+                .await;
+            } else if !batch_images.is_empty() {
+                let mut parts: Vec<genai::chat::ContentPart> = batch_notes
+                    .into_iter()
+                    .map(genai::chat::ContentPart::Text)
+                    .collect();
+                if parts.is_empty() {
+                    parts.push(genai::chat::ContentPart::Text(
+                        "Attached image(s) returned by tool call:".to_string(),
+                    ));
+                }
+                for image in batch_images {
+                    parts.push(genai::chat::ContentPart::from_binary_base64(
+                        image.mime_type,
+                        image.data_base64,
+                        image.name,
+                    ));
+                }
+                self.chat_history
+                    .push(ChatMessage::user(genai::chat::MessageContent::from_parts(
+                        parts,
+                    )));
+            }
         }
 
         let stop_reason = if cancel.is_cancelled() {

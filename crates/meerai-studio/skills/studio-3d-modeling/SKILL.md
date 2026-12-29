@@ -16,7 +16,9 @@ Build clean, game-ready and staging-ready 3D meshes procedurally in Three.js or 
 3. **Compute normals cleanly:** Recompute smooth or creased normals explicitly; split sharp edges exceeding `35–45 deg` so specular highlights do not pillow.
 4. **Calibrate materials:** Pack PBR materials within calibrated metallic/roughness ranges from [topology-and-pbr.md](topology-and-pbr.md).
 5. **Export deterministically:** Run `bun` scripts with `GLTFExporter` (or `uv run` scripts under `.meerai/tmp/`) into `assets/models/`.
-6. **Optional Blender bridge:** For hero sculpting or complex booleans, use optional Blender MCP or headless `bpy` scripts ([blender-bpy-bridge.md](blender-bpy-bridge.md)). On a single machine, run heavy GPU jobs (renders, bakes, generation) one at a time in a queue.
+6. **Reference-image reconstruction:** When rebuilding a 2D concept or photo as procedural Three.js TypeScript, follow the 6-stage quality-gated pipeline in [img2threejs-workflow.md](img2threejs-workflow.md) and inspect both the reference and turntable PNGs with `code-read_file`.
+7. **Precision CAD CLI (`sculta`):** For watertight hard-surface or mechanical `.glb`/`.obj`/`.step` parts, request the curated `sculta` binary via `studio_request_permission(kind: "binary", target: "sculta")` (or run `bunx sculta-3d`). Sculta is headless, pure Rust, and requires no MCP trust setup.
+8. **Optional Blender bridge:** For hero sculpting or complex booleans, use optional Blender MCP or headless `bpy` scripts ([blender-bpy-bridge.md](blender-bpy-bridge.md)). On a single machine, run heavy GPU jobs (renders, bakes, generation) one at a time in a queue.
 
 ## Verification
 
@@ -30,3 +32,4 @@ Build clean, game-ready and staging-ready 3D meshes procedurally in Three.js or 
 - [detail-and-props.md](detail-and-props.md) — architectural reveals/eaves/arches/cobblestones, close-up hero prop recipes, multi-point sloped grounding, material bevel ramps, and screenshot-only discipline.
 - [topology-and-pbr.md](topology-and-pbr.md) — quad flow, bevels, UV texel density, LOD budgets, and PBR ranges.
 - [blender-bpy-bridge.md](blender-bpy-bridge.md) — optional headless Blender `bpy` exit-code/depsgraph/BVH guards, 5.2+ API shifts, modifier stack, and `.glb` export traps.
+- [img2threejs-workflow.md](img2threejs-workflow.md) — 6-stage quality-gated pipeline for reconstructing a 2D reference image into editable procedural Three.js TypeScript.

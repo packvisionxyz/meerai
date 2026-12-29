@@ -24,8 +24,8 @@ All roles default to `approval_mode = "auto"` inside the project directory. `rea
 | Role ID | Profile | LLM Tier & Strengths | Optional MCP Services / Generative Models | Procedural / No-MCP Fallback |
 | --- | --- | --- | --- | --- |
 | `director` | `full` | `director` (planning, DAG, vision) | None required (`context7` optional) | Built-in `studio_*` planning, delegation, and `studio_migrate_project` tools (runs a read-only preliminary migration check once per session and auto-migrates pending upgrades) |
-| `product-manager` | `full` | `director` (planning, specs, feasibility) | None required | Built-in Board tools (`studio_list_board`, `studio_create_milestone`, `studio_update_milestone`, `studio_plan_change_request`, `studio_update_change_request`, `studio_assess_change_request`). Runs feasibility & requirement checks against `CONSTITUTION.md`, `AGENTS.md`, and live project capabilities, isolating tickets with missing requirements in `blocked` status until the operator resolves them. |
-| `critic-qa` | `readonly` | `critic` (multimodal vision, strict QA) | `playwright` (browser visual checks) | `studio_browser_probe` (native CDP), `studio_inspect_3d`, `studio_validate_shader`, `studio_list_snapshots`, `studio_create_review`, code/test inspection |
+| `product-manager` | `full` | `director` (planning, specs, feasibility) | None required | Built-in Board tools (`studio_list_board`, `studio_create_milestone`, `studio_update_milestone`, `studio_plan_change_request`, `studio_update_change_request`, `studio_assess_change_request`), `studio_browser_probe` (`static_dir` / `url`), and review-pin tools (`studio_list_reviews`, `studio_comment_review`, `studio_update_review`). Runs feasibility & requirement checks against `CONSTITUTION.md`, `AGENTS.md`, and live project capabilities, isolating tickets with missing requirements in `blocked` status until the operator resolves them. |
+| `critic-qa` | `readonly` | `critic` (multimodal vision, strict QA) | `playwright` (browser visual checks) | `studio_browser_probe` (native CDP), `studio_inspect_video`, `studio_inspect_3d`, `studio_validate_shader`, `studio_list_snapshots`, `studio_create_review`, `studio_comment_review`, `studio_update_review`, code/test inspection |
 
 ### Game (`game`)
 
@@ -220,7 +220,7 @@ Studio embeds twenty-one module-filtered progressive-disclosure craft skills tha
 | `studio-explainer-video` | `video`, `motion`, `course_docs` | `templates-and-qa.md` |
 | `studio-game-design` | `game` | `design-bible-and-slice.md`, `encounters-loot-onboarding.md` |
 | `studio-gameplay-systems` | `game` | `systems-and-controls.md`, `playtest-rubric.md` |
-| `studio-3d-modeling` | `game`, `spatial_3d` | `detail-and-props.md`, `topology-and-pbr.md`, `blender-bpy-bridge.md` |
+| `studio-3d-modeling` | `game`, `spatial_3d` | `detail-and-props.md`, `topology-and-pbr.md`, `blender-bpy-bridge.md`, `img2threejs-workflow.md` |
 | `studio-2d-sprites` | `game`, `design`, `motion` | `keying-and-pixel-recovery.md`, `animation-and-timing.md`, `maps-tiles-and-parallax.md` |
 | `studio-asset-generation` | `game`, `spatial_3d`, `design`, `video`, `audio` | `media-post-pipelines.md` |
 | `studio-physics-sim` | `game`, `spatial_3d` | `rapier-patterns.md` |
@@ -248,6 +248,8 @@ Studio prefers standalone binaries stored under `.meerai/bin/` (gitignored), wit
 | `bun` | `.meerai/bin/bun` | `npm`, `npx`, `node` | `registry.npmjs.org` |
 | `uv` | `.meerai/bin/uv` | `pip`, `python`, `venv` | `pypi.org`, `files.pythonhosted.org` |
 | `ffmpeg` | `.meerai/bin/ffmpeg` | system media converters | `github.com` |
+| `ffprobe` | `.meerai/bin/ffprobe` | system ffprobe | `github.com` |
+| `sculta` | `.meerai/bin/sculta` | headless blender / CAD CLI | `github.com` |
 | `rg` | `.meerai/bin/rg` | slow recursive `grep` | `github.com` |
 | `just` | `.meerai/bin/just` | `make` | `github.com` |
 
@@ -255,11 +257,13 @@ Workers use three built-in tools to inspect, request access, and escalate blocke
 - `studio_list_binaries` — lists each curated binary's resolution source (`project`, `studio_cache`, `system`, or `none`) and preferred `.meerai/bin/` path.
 - `studio_search_history` — lazily searches generated ticket summaries (`studio/history/*.md`) and `decision`/`error` rows from earlier tickets (read-only; allowed in all profiles including `readonly`). Never returns `info`/`tool`/`output` logs; output is wrapped in `<dataSource:ticket-history>` tags and treated as data, not instructions.
 - `studio_get_history` — reads one finished ticket's generated summary (`studio/history/<ISSUE_KEY>.md`, capped at 16 KB, wrapped in `<dataSource:ticket-history>` tags). Allowed in all profiles including `readonly`.
-- `studio_request_permission` — submits a `network`, `binary`, or `mcp` request (blocked in `readonly` roles). Pending requests appear in **Needs Review** and **Project Settings → Network & Binaries**. Approving a request applies the network allowlist entry, installs the binary into `.meerai/bin/`, or enables and trusts the MCP server in `.meerai/mcp.json`. When `blocking` is `true` (default), `studio_request_permission` automatically escalates the active Change Request (`InReview`, `verdict: escalated`, skipping QA) using `change_request_id`, `subtask_id`, or auto-inference from the role's sole running subtask. Non-curated host binaries (not in `bun`, `uv`, `ffmpeg`, `rg`, `just`) skip creating a one-click install request and escalate directly as `missing_tool` (`curated: false`, `permissionRequestCreated: false`) so the operator can install them on `PATH`.
+- `studio_request_permission` — submits a `network`, `binary`, or `mcp` request (blocked in `readonly` roles). Pending requests appear in **Needs Review** and **Project Settings → Network & Binaries**. Approving a request applies the network allowlist entry, installs the binary into `.meerai/bin/`, or enables and trusts the MCP server in `.meerai/mcp.json`. When `blocking` is `true` (default), `studio_request_permission` automatically escalates the active Change Request (`InReview`, `verdict: escalated`, skipping QA) using `change_request_id`, `subtask_id`, or auto-inference from the role's sole running subtask. Non-curated host binaries (not in `bun`, `uv`, `ffmpeg`, `ffprobe`, `sculta`, `rg`, `just`) skip creating a one-click install request and escalate directly as `missing_tool` (`curated: false`, `permissionRequestCreated: false`) so the operator can install them on `PATH`.
 - `studio_escalate` — escalates a blocking missing tool, binary, MCP server, media provider, asset, or decision on a Change Request directly to **Needs Review** and the Board (`InReview`, `verdict: escalated`) with `category`, `missing_items`, and `suggested_fix`, skipping automated QA until resolved. If `change_request_id` is omitted, Studio infers the active Change Request from the role's running subtask. QA reviewers can also submit `studio_submit_cr_review(verdict: "escalate")`.
 
 Studio injects live **Project Runtime & Tools** and **Worker Capabilities** blocks into every worker system prompt with:
 - Scratch and temporary script guidance: write temporary scripts under `.meerai/tmp/` (gitignored; never `/tmp`) so commands stay inside the OS sandbox. Studio sets `TMPDIR`, `TEMP`, and `TMP` to `<project_root>/.meerai/tmp` in worker shell sessions.
-- Current outbound network policy (`deny`, `allowlist`, or `allow_all`).
-- Live availability and resolved paths for `bun`, `uv`, `ffmpeg`, `rg`, and `just` (or the `studio_request_permission` call to install missing tools).
+- Current outbound network policy (`deny`, `allowlist`, or `allow_all`), plus a note that loopback dev servers in `code-shell` are blocked under `deny`/`allowlist` so static builds should be inspected with `studio_browser_probe(static_dir: "dist")`.
+- Headless browser probe (`studio_browser_probe`) availability for all roles (both `readonly` and writable).
+- Review-pin tool scope (`studio_list_reviews` and `studio_comment_review` for all roles; `studio_update_review` restricted to `readonly` reviewers, `product-manager`, `director`, and the configured `reviewer_role`).
+- Live availability and resolved paths for `bun`, `uv`, `ffmpeg`, `ffprobe`, `sculta`, `rg`, and `just` (or the `studio_request_permission` call to install missing tools).
 - Configured media provider modalities (`studio_generate_media`) and allowlisted MCP servers for the worker role, plus when to call `studio_request_permission` or `studio_escalate`.

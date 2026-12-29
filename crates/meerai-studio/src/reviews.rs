@@ -8,6 +8,20 @@ use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
 
 impl StudioEngine {
+    pub(crate) fn role_can_update_review_status(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        is_readonly: bool,
+    ) -> bool {
+        if is_readonly || matches!(role_id, "director" | "product-manager") {
+            return true;
+        }
+        self.get_project_automation_policy(project_id)
+            .ok()
+            .is_some_and(|policy| policy.reviewer_role == role_id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn create_review(
         &self,

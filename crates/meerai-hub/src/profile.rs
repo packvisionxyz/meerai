@@ -3,6 +3,7 @@ use meerai_store::HubToolProfile;
 pub const ORCHESTRATOR_DELEGATE_ONLY_TOOLS: &[&str] = &[
     "hub-*",
     "code-read_file",
+    "code-inspect_video",
     "code-list_dir",
     "code-grep",
     "code-glob",
@@ -19,6 +20,7 @@ pub fn is_non_writing_tool_pattern(pattern: &str) -> bool {
     matches!(
         trimmed,
         "code-read_file"
+            | "code-inspect_video"
             | "code-list_dir"
             | "code-grep"
             | "code-glob"
@@ -112,6 +114,7 @@ pub fn allowed_code_tools(profile: HubToolProfile) -> Option<&'static [&'static 
         HubToolProfile::Full => None,
         HubToolProfile::Content => Some(&[
             "read_file",
+            "inspect_video",
             "list_dir",
             "grep",
             "glob",
@@ -119,7 +122,7 @@ pub fn allowed_code_tools(profile: HubToolProfile) -> Option<&'static [&'static 
             "edit_file",
         ]),
         HubToolProfile::Support | HubToolProfile::Readonly => {
-            Some(&["read_file", "list_dir", "grep", "glob"])
+            Some(&["read_file", "inspect_video", "list_dir", "grep", "glob"])
         }
     }
 }

@@ -20,7 +20,7 @@ use meerai_common::settings::{ContextSettings, EffortLevel};
 use meerai_core::env::{generate_opencode_session_id, resolve_lexical_subpath, session_headers};
 use meerai_core::text::floor_char_boundary;
 use meerai_core::{
-    EffectClass, ObservationStatus, ToolDefinition, ToolObservation, ToolOutput,
+    EffectClass, ObservationStatus, ToolDefinition, ToolImage, ToolObservation, ToolOutput,
     ToolPermissionSpec, ToolRun, Toolset,
 };
 use meerai_policy::{

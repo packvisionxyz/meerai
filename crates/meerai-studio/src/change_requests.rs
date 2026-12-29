@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::board_store::{
     NewStudioChangeRequest, NewStudioCrSubtask, NewStudioMilestone, StudioAttentionReason,
-    StudioBoardColumn, StudioChangeRequest, StudioChangeRequestPatch, StudioChangeRequestStatus,
-    StudioCrSubtask, StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority,
-    StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus, StudioReviewVerdict,
-    StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
+    StudioAuthorKind, StudioBoardColumn, StudioChangeRequest, StudioChangeRequestPatch,
+    StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch, StudioExecutionMode,
+    StudioIssuePriority, StudioMilestone, StudioMilestonePatch, StudioMilestoneStatus,
+    StudioReviewStatus, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
+    StudioTicketOrigin,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
@@ -1483,6 +1484,40 @@ impl StudioEngine {
         column_id: Option<String>,
         origin: Option<StudioTicketOrigin>,
     ) -> Result<StudioChangeRequest, StudioError> {
+        self.create_change_request_internal(
+            project_id,
+            milestone_id,
+            repo_alias,
+            None,
+            title,
+            brief,
+            acceptance_criteria,
+            execution_mode,
+            status,
+            priority,
+            assignee,
+            column_id,
+            origin,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_change_request_internal(
+        &self,
+        project_id: &str,
+        milestone_id: Option<String>,
+        repo_alias: Option<String>,
+        source_review_id: Option<String>,
+        title: &str,
+        brief: &str,
+        acceptance_criteria: Vec<String>,
+        execution_mode: Option<StudioExecutionMode>,
+        status: Option<StudioChangeRequestStatus>,
+        priority: Option<StudioIssuePriority>,
+        assignee: Option<String>,
+        column_id: Option<String>,
+        origin: Option<StudioTicketOrigin>,
+    ) -> Result<StudioChangeRequest, StudioError> {
         let _ = self.get_project(project_id)?;
         let title = title.trim();
         if title.is_empty() {
@@ -1521,6 +1556,10 @@ impl StudioEngine {
                 (!t.is_empty()).then_some(t)
             }),
             repo_alias: normalized_repo,
+            source_review_id: source_review_id.and_then(|r| {
+                let t = r.trim().to_string();
+                (!t.is_empty()).then_some(t)
+            }),
             title: title.to_string(),
             brief: brief.trim().to_string(),
             acceptance_criteria,
@@ -3640,9 +3679,11 @@ impl StudioEngine {
             review.id, review.title
         )];
         let _ = project;
-        self.create_change_request_with_meta(
+        self.create_change_request_internal(
             project_id,
             milestone_id,
+            None,
+            Some(review.id.clone()),
             &title,
             &brief,
             ac,
@@ -4680,6 +4721,21 @@ impl StudioEngine {
             "applied",
             "Applied changes to workspace",
         );
+        if let Some(review_id) = updated.source_review_id.as_deref()
+            && let Ok(Some(review)) = self.get_review(project_id, review_id)
+            && review.status != StudioReviewStatus::Resolved
+        {
+            let _ = self.update_review_status(project_id, review_id, StudioReviewStatus::Resolved);
+            let _ = self.add_review_comment(
+                project_id,
+                review_id,
+                StudioAuthorKind::Agent,
+                &format!(
+                    "[{actor}] Auto-resolved when {} was applied.",
+                    updated.issue_key
+                ),
+            );
+        }
         let summary_rel = self
             .write_ticket_history_summary(project_id, &updated.id)
             .ok();
@@ -5860,5 +5916,64 @@ mod tests {
             )
             .unwrap();
         assert_eq!(queued.status, StudioChangeRequestStatus::Queued);
+    }
+
+    #[test]
+    fn apply_change_request_from_review_auto_resolves_source_pin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("pin");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "PinResolve".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let review = engine
+            .create_review(
+                &proj.id,
+                "asset-hud",
+                None,
+                "HUD overlaps minimap",
+                crate::board_store::StudioReviewSeverity::Major,
+                crate::board_store::StudioAnchorKind::Image2d,
+                "{}",
+            )
+            .unwrap();
+        let cr = engine
+            .create_change_request_from_review(&proj.id, &review.id, None)
+            .unwrap();
+        assert_eq!(cr.source_review_id.as_deref(), Some(review.id.as_str()));
+
+        let applied = engine
+            .apply_change_request_with_options(&proj.id, &cr.id, false, "operator")
+            .unwrap();
+        assert_eq!(applied.status, StudioChangeRequestStatus::Applied);
+
+        let updated_review = engine.get_review(&proj.id, &review.id).unwrap().unwrap();
+        assert_eq!(updated_review.status, StudioReviewStatus::Resolved);
+        let comments = engine.list_review_comments(&proj.id, &review.id).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].author_kind, StudioAuthorKind::Agent);
+        assert!(comments[0].body.contains(&applied.issue_key));
     }
 }

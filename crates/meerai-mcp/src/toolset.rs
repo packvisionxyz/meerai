@@ -354,6 +354,7 @@ impl Toolset for McpToolset {
             output: ToolOutput::from(observation.clone()),
             observation,
             file_changes: Vec::new(),
+            images: Vec::new(),
         })
     }
 }

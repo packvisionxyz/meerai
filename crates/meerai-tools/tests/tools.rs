@@ -48,7 +48,7 @@ fn definitions_and_effect_classes_cover_all_tools() {
     let tools = workspace.tools();
     let definitions = tools.definition();
 
-    assert_eq!(definitions.len(), 7);
+    assert_eq!(definitions.len(), 8);
     assert_eq!(tools.name(), "code");
 
     let names: Vec<&str> = definitions.iter().map(|item| item.name.as_str()).collect();
@@ -56,6 +56,7 @@ fn definitions_and_effect_classes_cover_all_tools() {
         names,
         vec![
             "code-read_file",
+            "code-inspect_video",
             "code-write_file",
             "code-edit_file",
             "code-list_dir",
@@ -81,13 +82,16 @@ fn definitions_and_effect_classes_cover_all_tools() {
     assert_eq!(definitions[0].parameters["required"], json!(["path"]));
     assert!(definitions[0].parameters["properties"]["offset"].is_object());
     assert!(definitions[0].parameters["properties"]["limit"].is_object());
-    assert_eq!(definitions[6].parameters["required"], json!(["command"]));
-    assert!(definitions[6].parameters["properties"]["timeout_ms"].is_object());
+    assert_eq!(definitions[1].parameters["required"], json!(["path"]));
+    assert!(definitions[1].parameters["properties"]["max_frames"].is_object());
+    assert_eq!(definitions[7].parameters["required"], json!(["command"]));
+    assert!(definitions[7].parameters["properties"]["timeout_ms"].is_object());
 
     assert!(!tools.contain("read_file"));
     assert!(!tools.contain("code-remove_file"));
 
     assert_eq!(tools.effect_of("code-read_file"), EffectClass::Read);
+    assert_eq!(tools.effect_of("code-inspect_video"), EffectClass::Read);
     assert_eq!(tools.effect_of("code-list_dir"), EffectClass::Read);
     assert_eq!(tools.effect_of("code-grep"), EffectClass::Read);
     assert_eq!(tools.effect_of("code-glob"), EffectClass::Read);
@@ -159,4 +163,102 @@ async fn web_tools_enforce_network_policy_and_emit_escalation_hint() {
             .as_deref()
             .is_some_and(|h| h.contains("blocked.example.com"))
     );
+}
+
+#[tokio::test]
+async fn read_file_loads_webp_image_and_rejects_corrupt_header() {
+    use base64::Engine as _;
+
+    let workspace = Workspace::new();
+    let webp_bytes = b"RIFF\x0c\x00\x00\x00WEBPVP8 \x00\x00\x00\x00";
+    let valid_path = workspace.root().join("preview.WEBP");
+    std::fs::write(&valid_path, webp_bytes).unwrap();
+    let corrupt_path = workspace.root().join("bad.webp");
+    std::fs::write(&corrupt_path, b"not a webp image").unwrap();
+
+    let tools = workspace.tools();
+    let ok_run = tools
+        .invoke_structured("code-read_file", r#"{"path":"preview.WEBP"}"#)
+        .await
+        .unwrap();
+    assert!(matches!(ok_run.output, ToolOutput::Text(_)));
+    assert_eq!(ok_run.images.len(), 1);
+    assert_eq!(ok_run.images[0].mime_type, "image/webp");
+    assert_eq!(
+        ok_run.images[0].data_base64,
+        base64::engine::general_purpose::STANDARD.encode(webp_bytes)
+    );
+
+    let bad_run = tools
+        .invoke_structured("code-read_file", r#"{"path":"bad.webp"}"#)
+        .await
+        .unwrap();
+    assert!(matches!(bad_run.output, ToolOutput::Fail(_)));
+    assert!(bad_run.images.is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inspect_video_and_read_file_sample_frames_via_workspace_bin() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ts =
+        meerai_tools::video::compute_sample_timestamps(Some(10.0), Some(0.0), None, 20).unwrap();
+    assert_eq!(ts.len(), meerai_tools::video::MAX_VIDEO_FRAMES_CAP);
+    assert!(
+        meerai_tools::video::compute_sample_timestamps(Some(10.0), Some(5.0), Some(2.0), 4)
+            .is_err()
+    );
+
+    let workspace = Workspace::new();
+    let bin_dir = workspace.root().join(".meerai/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    let ffprobe = bin_dir.join("ffprobe");
+    std::fs::write(
+        &ffprobe,
+        "#!/bin/sh\nprintf '%s' '{\"format\":{\"format_name\":\"mov,mp4\",\"duration\":\"4.0\"},\"streams\":[{\"codec_type\":\"video\",\"codec_name\":\"h264\",\"width\":1280,\"height\":720,\"avg_frame_rate\":\"30/1\",\"pix_fmt\":\"yuv420p\"},{\"codec_type\":\"audio\",\"codec_name\":\"aac\",\"sample_rate\":\"48000\",\"channels\":2}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffprobe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ffmpeg = bin_dir.join("ffmpeg");
+    std::fs::write(
+        &ffmpeg,
+        "#!/bin/sh\nprintf '\\377\\330\\377\\340\\000\\020JFIF\\000'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    std::fs::write(workspace.root().join("clip.mp4"), b"fake-mp4-bytes").unwrap();
+
+    let tools = workspace.tools();
+    let inspected = tools
+        .invoke_structured(
+            "code-inspect_video",
+            r#"{"path":"clip.mp4","start_sec":0,"end_sec":4,"max_frames":3}"#,
+        )
+        .await
+        .unwrap();
+    let ToolOutput::Text(ref json_text) = inspected.output else {
+        panic!("expected text output, got {:?}", inspected.output);
+    };
+    let parsed: serde_json::Value = serde_json::from_str(json_text).unwrap();
+    assert_eq!(parsed["videoCodec"], "h264");
+    assert_eq!(parsed["width"], 1280);
+    assert_eq!(parsed["framesExtracted"], 3);
+    assert_eq!(inspected.images.len(), 3);
+    assert!(
+        inspected
+            .images
+            .iter()
+            .all(|img| img.mime_type == "image/jpeg")
+    );
+
+    let read_run = tools
+        .invoke_structured("code-read_file", r#"{"path":"clip.mp4"}"#)
+        .await
+        .unwrap();
+    assert!(matches!(read_run.output, ToolOutput::Text(ref s) if s.contains("Sampled 6 frame(s)")));
+    assert_eq!(read_run.images.len(), 6);
 }

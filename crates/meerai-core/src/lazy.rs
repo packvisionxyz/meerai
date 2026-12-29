@@ -302,6 +302,7 @@ impl Toolset for LazyToolset {
                 output: ToolOutput::from(observation.clone()),
                 observation,
                 file_changes: Vec::new(),
+                images: Vec::new(),
             });
         }
         self.inner.invoke_structured(fn_name, args).await

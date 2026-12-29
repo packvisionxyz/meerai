@@ -198,11 +198,20 @@ pub struct FileDiff {
     pub unified_diff: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ToolImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolRun {
     pub output: ToolOutput,
     pub observation: ToolObservation,
     pub file_changes: Vec<FileDiff>,
+    pub images: Vec<ToolImage>,
 }
 
 impl ToolRun {
@@ -211,7 +220,18 @@ impl ToolRun {
             observation: ToolObservation::from(output.clone()),
             output,
             file_changes: Vec::new(),
+            images: Vec::new(),
         }
+    }
+
+    pub fn with_image(mut self, image: ToolImage) -> Self {
+        self.images.push(image);
+        self
+    }
+
+    pub fn with_images(mut self, images: impl IntoIterator<Item = ToolImage>) -> Self {
+        self.images.extend(images);
+        self
     }
 }
 

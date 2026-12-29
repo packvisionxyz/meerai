@@ -17,6 +17,7 @@ const READ_ONLY_SUBAGENT_TYPES: &[&str] = &["explore", "plan", "research", "revi
 
 const READ_TOOLS: &[&str] = &[
     "code-read_file",
+    "code-inspect_video",
     "code-list_dir",
     "code-grep",
     "code-glob",

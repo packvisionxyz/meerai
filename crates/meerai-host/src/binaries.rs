@@ -14,7 +14,7 @@ use tokio::process::Command;
 pub const WORKSPACE_BIN_REL_DIR: &str = ".meerai/bin";
 pub const WORKSPACE_TMP_REL_DIR: &str = ".meerai/tmp";
 pub const HUB_BINARY_IDS: &[&str] = &["bun", "uv", "rg", "just"];
-pub const STUDIO_BINARY_IDS: &[&str] = &["bun", "uv", "ffmpeg", "rg", "just"];
+pub const STUDIO_BINARY_IDS: &[&str] = &["bun", "uv", "ffmpeg", "ffprobe", "sculta", "rg", "just"];
 
 #[cfg(feature = "update")]
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -146,6 +146,22 @@ pub fn curated_binary_specs() -> &'static [CuratedBinarySpec] {
             recommended_hosts: &[],
         },
         CuratedBinarySpec {
+            id: "ffprobe",
+            label: "FFprobe",
+            description: "Audio and video stream, codec, duration, and metadata inspector CLI.",
+            replaces: "system ffprobe",
+            executable: "ffprobe",
+            recommended_hosts: &[],
+        },
+        CuratedBinarySpec {
+            id: "sculta",
+            label: "Sculta",
+            description: "Pure-Rust headless B-rep 3D modeling and CAD CLI.",
+            replaces: "headless blender / CAD CLI",
+            executable: "sculta",
+            recommended_hosts: &[],
+        },
+        CuratedBinarySpec {
             id: "rg",
             label: "ripgrep",
             description: "Fast standalone recursive code and text search.",
@@ -263,6 +279,46 @@ fn download_targets_for(id: &str, platform: &str) -> &'static [DownloadTarget] {
             url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
             archive: ArchiveKind::Zip,
             entry_name: "ffmpeg.exe",
+        }],
+        ("ffprobe", "mac-arm64") => &[DownloadTarget {
+            url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip",
+            archive: ArchiveKind::Zip,
+            entry_name: "ffprobe",
+        }],
+        ("ffprobe", "mac-x64") => &[DownloadTarget {
+            url: "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip",
+            archive: ArchiveKind::Zip,
+            entry_name: "ffprobe",
+        }],
+        ("ffprobe", "linux-x64") => &[DownloadTarget {
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+            archive: ArchiveKind::TarXz,
+            entry_name: "ffprobe",
+        }],
+        ("ffprobe", "win-x64") => &[DownloadTarget {
+            url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+            archive: ArchiveKind::Zip,
+            entry_name: "ffprobe.exe",
+        }],
+        ("sculta", "mac-arm64") => &[DownloadTarget {
+            url: "https://github.com/wrong-nebula/sculta/releases/latest/download/sculta-macos-aarch64.tar.gz",
+            archive: ArchiveKind::TarGz,
+            entry_name: "sculta",
+        }],
+        ("sculta", "mac-x64") => &[DownloadTarget {
+            url: "https://github.com/wrong-nebula/sculta/releases/latest/download/sculta-macos-x86_64.tar.gz",
+            archive: ArchiveKind::TarGz,
+            entry_name: "sculta",
+        }],
+        ("sculta", "linux-x64") => &[DownloadTarget {
+            url: "https://github.com/wrong-nebula/sculta/releases/latest/download/sculta-linux-x86_64-musl.tar.gz",
+            archive: ArchiveKind::TarGz,
+            entry_name: "sculta",
+        }],
+        ("sculta", "win-x64") => &[DownloadTarget {
+            url: "https://github.com/wrong-nebula/sculta/releases/latest/download/sculta-windows-x86_64.zip",
+            archive: ArchiveKind::Zip,
+            entry_name: "sculta.exe",
         }],
         ("rg", "mac-arm64") => &[DownloadTarget {
             url: "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-aarch64-apple-darwin.tar.gz",
@@ -945,6 +1001,20 @@ mod tests {
         assert!(STUDIO_BINARY_IDS.contains(&"ffmpeg"));
         assert!(find_binary_spec_in("ffmpeg", HUB_BINARY_IDS).is_none());
         assert!(find_binary_spec_in("ffmpeg", STUDIO_BINARY_IDS).is_some());
+        assert!(!HUB_BINARY_IDS.contains(&"ffprobe"));
+        assert!(STUDIO_BINARY_IDS.contains(&"ffprobe"));
+        assert!(find_binary_spec_in("ffprobe", HUB_BINARY_IDS).is_none());
+        assert!(find_binary_spec_in("ffprobe", STUDIO_BINARY_IDS).is_some());
+        for platform in ["mac-arm64", "mac-x64", "linux-x64", "win-x64"] {
+            assert!(!download_targets_for("ffprobe", platform).is_empty());
+        }
+        assert!(!HUB_BINARY_IDS.contains(&"sculta"));
+        assert!(STUDIO_BINARY_IDS.contains(&"sculta"));
+        assert!(find_binary_spec_in("sculta", HUB_BINARY_IDS).is_none());
+        assert!(find_binary_spec_in("sculta", STUDIO_BINARY_IDS).is_some());
+        for platform in ["mac-arm64", "mac-x64", "linux-x64", "win-x64"] {
+            assert!(!download_targets_for("sculta", platform).is_empty());
+        }
         assert!(find_binary_spec_in("bun", HUB_BINARY_IDS).is_some());
         assert!(find_binary_spec_in("uv", HUB_BINARY_IDS).is_some());
         assert!(find_binary_spec_in("rg", HUB_BINARY_IDS).is_some());

@@ -39,6 +39,7 @@ pub(crate) const SUBAGENT_TURN_DEADLINE_MARGIN_SECS: u64 = 5;
 
 pub const READ_ONLY_SUBAGENT_TOOLS: &[&str] = &[
     "code-read_file",
+    "code-inspect_video",
     "code-list_dir",
     "code-grep",
     "code-glob",

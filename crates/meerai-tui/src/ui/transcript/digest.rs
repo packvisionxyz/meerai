@@ -44,7 +44,7 @@ impl TurnDigest {
         let active = matches!(status, ToolCallStatus::Proposed | ToolCallStatus::Running);
         match name {
             "code-shell" | "sac-run_script" => self.commands.record(active),
-            "code-read_file" => self.reads.record(active),
+            "code-read_file" | "code-inspect_video" => self.reads.record(active),
             "code-write_file" | "code-edit_file" => self.edits.record(active),
             "subagent-run" | "acp-run" => self.agents.record(active),
             _ => self.tools.record(active),
@@ -197,6 +197,7 @@ pub(super) fn digest_line(digest: &TurnDigest, expanded: bool) -> Option<Line<'s
 pub(super) fn activity_verbs(name: &str) -> (&'static str, &'static str) {
     match name {
         "code-read_file" => ("Reading", "Read"),
+        "code-inspect_video" => ("Inspecting", "Inspected"),
         "code-write_file" | "code-edit_file" => ("Editing", "Edited"),
         "code-shell" => ("Running", "Ran"),
         "sac-run_script" => ("Running script", "Ran script"),

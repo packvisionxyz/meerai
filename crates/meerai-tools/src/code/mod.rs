@@ -2,6 +2,7 @@ mod diff;
 mod edit_file;
 mod glob;
 mod grep;
+mod inspect_video;
 mod list_dir;
 pub(crate) mod paths;
 mod read_file;
@@ -19,8 +20,9 @@ use meerai_core::{
 
 use crate::world::{ExecutionWorld, HostWorld};
 
-pub const TOOL_NAMES: [&str; 7] = [
+pub const TOOL_NAMES: [&str; 8] = [
     "read_file",
+    "inspect_video",
     "write_file",
     "edit_file",
     "list_dir",
@@ -292,6 +294,7 @@ fn run_from_observation(observation: ToolObservation) -> ToolRun {
         output,
         observation,
         file_changes: Vec::new(),
+        images: Vec::new(),
     }
 }
 
@@ -307,13 +310,17 @@ pub(crate) fn refused_run(reason: String) -> ToolRun {
     run_from_observation(ToolObservation::refused(reason))
 }
 
-fn cached_definitions() -> &'static [(&'static str, ToolDefinition); 7] {
-    static DEFINITIONS: OnceLock<[(&'static str, ToolDefinition); 7]> = OnceLock::new();
+fn cached_definitions() -> &'static [(&'static str, ToolDefinition); 8] {
+    static DEFINITIONS: OnceLock<[(&'static str, ToolDefinition); 8]> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
         [
             (
                 "read_file",
                 read_file::definition(&runtime_name("read_file")),
+            ),
+            (
+                "inspect_video",
+                inspect_video::definition(&runtime_name("inspect_video")),
             ),
             (
                 "write_file",
@@ -351,7 +358,7 @@ impl Toolset for CodeTools {
 
     fn effect_of(&self, fn_name: &str) -> EffectClass {
         match bare_name(fn_name).unwrap_or(fn_name) {
-            "read_file" | "list_dir" | "grep" | "glob" => EffectClass::Read,
+            "read_file" | "inspect_video" | "list_dir" | "grep" | "glob" => EffectClass::Read,
             "write_file" | "edit_file" => EffectClass::Write,
             "shell" => EffectClass::Execute,
             _ => EffectClass::Read,
@@ -360,10 +367,12 @@ impl Toolset for CodeTools {
 
     fn permission_spec(&self, fn_name: &str) -> Option<ToolPermissionSpec> {
         match bare_name(fn_name)? {
-            "read_file" | "list_dir" | "grep" | "glob" => Some(ToolPermissionSpec {
-                action: PermissionAction::Read,
-                resource_arg: Some("path"),
-            }),
+            "read_file" | "inspect_video" | "list_dir" | "grep" | "glob" => {
+                Some(ToolPermissionSpec {
+                    action: PermissionAction::Read,
+                    resource_arg: Some("path"),
+                })
+            }
             "write_file" | "edit_file" => Some(ToolPermissionSpec {
                 action: PermissionAction::Edit,
                 resource_arg: Some("path"),
@@ -383,6 +392,10 @@ impl Toolset for CodeTools {
         }
         match tool {
             "read_file" => parse_args::<read_file::ReadFileArgs>(args)
+                .ok()
+                .map(|a| a.path)
+                .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
+            "inspect_video" => parse_args::<inspect_video::InspectVideoArgs>(args)
                 .ok()
                 .map(|a| a.path)
                 .or_else(|| alias_field(args, &["path", "file", "file_path", "filename"])),
@@ -415,7 +428,7 @@ impl Toolset for CodeTools {
     }
 
     fn should_spill_output(&self, fn_name: &str) -> bool {
-        bare_name(fn_name) != Some("read_file")
+        !matches!(bare_name(fn_name), Some("read_file" | "inspect_video"))
     }
 
     fn grant_path_root(&self, root: &std::path::Path) {
@@ -471,6 +484,7 @@ impl CodeTools {
 
         match tool {
             "read_file" => Ok(self.read_file(parse_args(args)?).await),
+            "inspect_video" => Ok(self.inspect_video(parse_args(args)?).await),
             "write_file" => Ok(self.write_file(parse_args(args)?).await),
             "edit_file" => Ok(self.edit_file(parse_args(args)?).await),
             "list_dir" => Ok(self.list_dir(parse_args(args)?).await),

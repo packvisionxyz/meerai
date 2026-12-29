@@ -1,10 +1,40 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
 import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/features/studio/viewports/studio_board_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
+
+class _FakeStudioBoardApiClient extends StudioApiClient {
+  _FakeStudioBoardApiClient(this._changeRequests)
+    : super(target: ServerTarget.local(port: 1));
+
+  final List<StudioChangeRequestInfo> _changeRequests;
+
+  @override
+  Future<List<StudioBoardColumnInfo>> listBoardColumns(
+    String projectId,
+  ) async => StudioBoardColumnInfo.defaultColumns;
+
+  @override
+  Future<List<StudioMilestoneInfo>> listMilestones(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioWorkerInfo>> listWorkers(String projectId) async =>
+      const [];
+
+  @override
+  Future<List<StudioChangeRequestInfo>> listChangeRequests(
+    String projectId, {
+    String? milestoneId,
+    String? status,
+  }) async => _changeRequests;
+}
 
 void main() {
   test('studioCategoriesForModules adapts rail dynamically per studio', () {
@@ -267,4 +297,137 @@ void main() {
     expect(find.byKey(const Key('studio-job-sjob_1')), findsOneWidget);
     expect(find.text('hero turnaround'), findsOneWidget);
   });
+
+  testWidgets(
+    'StudioBoardView expands and collapses ticket subtasks without overflow or deactivation errors',
+    (tester) async {
+      FocusManager.instance.highlightStrategy =
+          FocusHighlightStrategy.alwaysTraditional;
+      addTearDown(() {
+        FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.automatic;
+      });
+      final subtasks1 = [
+        for (var i = 1; i <= 4; i++)
+          StudioCrSubtaskInfo(
+            id: 'st_1_$i',
+            changeRequestId: 'cr_1',
+            projectId: 'stu_1',
+            roleId: 'dev',
+            title: 'Subtask $i',
+            status: 'pending',
+            sortOrder: i,
+          ),
+      ];
+      final subtasks2 = [
+        const StudioCrSubtaskInfo(
+          id: 'st_2_1',
+          changeRequestId: 'cr_2',
+          projectId: 'stu_1',
+          roleId: 'dev',
+          title: 'Running task',
+          status: 'running',
+          sortOrder: 1,
+        ),
+        for (var i = 2; i <= 4; i++)
+          StudioCrSubtaskInfo(
+            id: 'st_2_$i',
+            changeRequestId: 'cr_2',
+            projectId: 'stu_1',
+            roleId: 'dev',
+            title: 'Follow-up $i',
+            status: 'pending',
+            sortOrder: i,
+          ),
+      ];
+      final client = _FakeStudioBoardApiClient([
+        StudioChangeRequestInfo(
+          id: 'cr_1',
+          projectId: 'stu_1',
+          issueKey: 'STU-1',
+          title: 'Ticket one',
+          status: 'planned',
+          subtasks: subtasks1,
+        ),
+        StudioChangeRequestInfo(
+          id: 'cr_2',
+          projectId: 'stu_1',
+          issueKey: 'STU-2',
+          title: 'Ticket two',
+          status: 'in_progress',
+          subtasks: subtasks2,
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: SizedBox(
+              width: 1400,
+              height: 900,
+              child: StudioBoardView(client: client, projectId: 'stu_1'),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final expand1 = find.byKey(const Key('studio-cr-expand-cr_1'));
+      final expand2 = find.byKey(const Key('studio-cr-expand-cr_2'));
+      final subtask1Row = find.byKey(const Key('studio-subtask-row-st_1_1'));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+
+      await tester.tap(expand1, kind: PointerDeviceKind.mouse);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+      expect(subtask1Row, findsOneWidget);
+
+      await mouse.moveTo(tester.getCenter(subtask1Row));
+      await tester.pump();
+      await mouse.moveTo(tester.getCenter(expand1));
+      await tester.pump();
+
+      await tester.tap(
+        find.byKey(const Key('studio-card-add-subtask-btn-cr_1')),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(expand1, kind: PointerDeviceKind.mouse);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+      expect(subtask1Row, findsNothing);
+
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      await tester.pump(const Duration(milliseconds: 40));
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      await tester.tap(expand2, kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+
+      expect(expand1, findsOneWidget);
+      expect(expand2, findsOneWidget);
+    },
+  );
 }

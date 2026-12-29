@@ -2,16 +2,16 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use meerai_core::{
-    EffectClass, LazyToolset, ToolDefinition, ToolError, ToolOutput, Toolset, async_trait,
+    EffectClass, LazyToolset, ToolDefinition, ToolError, ToolOutput, ToolRun, Toolset, async_trait,
 };
 use meerai_store::{StudioAssetEdge, StudioEdgeRelation, StudioModule, StudioThreadKind};
 
 use crate::board_store::{
-    NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioChangeRequestPatch,
-    StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask, StudioCrSubtaskPatch,
-    StudioExecutionMode, StudioIssuePriority, StudioMilestonePatch, StudioMilestoneStatus,
-    StudioReviewSeverity, StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
-    StudioTicketOrigin,
+    NewStudioChangeRequest, NewStudioCrSubtask, StudioAnchorKind, StudioAuthorKind,
+    StudioChangeRequestPatch, StudioChangeRequestStatus, StudioCrReviewOutcome, StudioCrSubtask,
+    StudioCrSubtaskPatch, StudioExecutionMode, StudioIssuePriority, StudioMilestonePatch,
+    StudioMilestoneStatus, StudioReviewSeverity, StudioReviewStatus, StudioReviewVerdict,
+    StudioSubtaskKind, StudioSubtaskStatus, StudioTicketOrigin,
 };
 use meerai_studio_core::aec::{
     evaluate_boq, evaluate_calc_sheet, inspect_dxf, inspect_geojson, inspect_ifc, render_dxf_svg,
@@ -95,6 +95,11 @@ impl StudioToolset {
         self.modules.contains(&module)
     }
 
+    fn can_update_review_status(&self) -> bool {
+        self.engine
+            .role_can_update_review_status(&self.project_id, &self.role_id, self.read_only)
+    }
+
     fn read_project_utf8_file(&self, rel_path: &str) -> Result<String, String> {
         let project = self
             .engine
@@ -119,7 +124,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_list_binaries",
-                "List curated binaries (bun, uv, ffmpeg, rg, just) and install status. Installed ones are already on PATH — run by name without exporting PATH.",
+                "List curated binaries (bun, uv, ffmpeg, ffprobe, sculta, rg, just) and install status. Installed ones are already on PATH — run by name without exporting PATH.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             tool_def(
@@ -341,6 +346,7 @@ impl StudioToolset {
                         "brief": {"type": "string"},
                         "milestone_id": {"type": "string"},
                         "repo_alias": {"type": "string"},
+                        "source_review_id": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
                         "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
@@ -594,8 +600,14 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_list_reviews",
-                "List review pins in the active studio project.",
-                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                "List review pins in the active studio project, optionally filtered by status.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "status": {"type": "string", "enum": ["open", "changes_requested", "approved", "resolved"]}
+                    },
+                    "additionalProperties": false
+                }),
             ),
             tool_def(
                 "studio_create_review",
@@ -610,6 +622,19 @@ impl StudioToolset {
                         "anchor_json": {"type": "string"}
                     },
                     "required": ["asset_id", "title", "anchor_kind"]
+                }),
+            ),
+            tool_def(
+                "studio_comment_review",
+                "Add a role-attributed agent comment to an existing review pin (for example, to record fix notes or verification details).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "review_id": {"type": "string"},
+                        "body": {"type": "string"}
+                    },
+                    "required": ["review_id", "body"],
+                    "additionalProperties": false
                 }),
             ),
             tool_def(
@@ -653,6 +678,22 @@ impl StudioToolset {
                 "studio_list_snapshots",
                 "List captured 3D turntable and viewport snapshots.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            ),
+            tool_def(
+                "studio_inspect_video",
+                "Probe a project video with ffprobe and sample bounded JPEG frames for visual inspection.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Project-relative path to the video file."},
+                        "start_sec": {"type": "number", "description": "Start timestamp in seconds (>= 0). Defaults to 0."},
+                        "end_sec": {"type": "number", "description": "End timestamp in seconds (> start_sec). Defaults to duration."},
+                        "max_frames": {"type": "integer", "description": "Maximum number of frames to sample (1-8). Defaults to 6."},
+                        "max_width": {"type": "integer", "description": "Maximum frame width in pixels (256-1280). Defaults to 960."}
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }),
             ),
             tool_def(
                 "studio_browser_probe",
@@ -1063,6 +1104,23 @@ impl StudioToolset {
             ));
         }
 
+        if self.can_update_review_status() {
+            defs.push(tool_def(
+                "studio_update_review",
+                "Update a review pin status (open, changes_requested, approved, resolved) with an optional verification note. Restricted to reviewers, product-manager, and director.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "review_id": {"type": "string"},
+                        "status": {"type": "string", "enum": ["open", "changes_requested", "approved", "resolved"]},
+                        "note": {"type": "string"}
+                    },
+                    "required": ["review_id", "status"],
+                    "additionalProperties": false
+                }),
+            ));
+        }
+
         if self.read_only {
             defs.retain(|d| allowed_in_read_only(&d.name));
         }
@@ -1075,6 +1133,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         "studio_reindex"
         | "studio_link_project"
         | "studio_create_review"
+        | "studio_comment_review"
+        | "studio_update_review"
         | "studio_submit_cr_review"
         | "studio_checkpoint_create"
         | "studio_checkpoint_restore"
@@ -1111,12 +1171,29 @@ fn allowed_in_read_only(fn_name: &str) -> bool {
     tool_effect(fn_name) == EffectClass::Read
         || matches!(
             fn_name,
-            "studio_create_review" | "studio_submit_cr_review" | "studio_verify_change_request"
+            "studio_create_review"
+                | "studio_comment_review"
+                | "studio_update_review"
+                | "studio_submit_cr_review"
+                | "studio_verify_change_request"
         )
 }
 
 pub fn studio_lazy_toolset(engine: StudioEngine, project_id: impl Into<String>) -> LazyToolset {
     LazyToolset::new(Box::new(StudioToolset::new(engine, project_id)))
+}
+
+fn format_review_agent_comment(role_id: &str, body: &str) -> Result<String, String> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err("comment body must not be empty".to_string());
+    }
+    let prefix = format!("[{role_id}]");
+    if trimmed.starts_with(&prefix) {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{prefix} {trimmed}"))
+    }
 }
 
 fn validate_tool_role_id(raw: &str) -> Result<String, String> {
@@ -1171,10 +1248,20 @@ impl Toolset for StudioToolset {
     }
 
     async fn invoke(&self, fn_name: &str, args: &str) -> Result<ToolOutput, ToolError> {
+        Ok(self.invoke_structured(fn_name, args).await?.output)
+    }
+
+    async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
         if self.read_only && !allowed_in_read_only(fn_name) {
-            return Ok(ToolOutput::Fail(format!(
+            return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
                 "tool '{fn_name}' is not allowed in readonly studio profile"
-            )));
+            ))));
+        }
+        if fn_name == "studio_update_review" && !self.can_update_review_status() {
+            return Ok(ToolRun::from_output(ToolOutput::Fail(format!(
+                "role '{}' cannot change review pin status; use studio_comment_review to record your fix so a reviewer can verify and resolve it",
+                self.role_id
+            ))));
         }
         if !self.contain(fn_name) {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
@@ -1184,6 +1271,60 @@ impl Toolset for StudioToolset {
         } else {
             serde_json::from_str(args)?
         };
+        if fn_name == "studio_inspect_video" {
+            let rel = parsed
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if rel.is_empty() {
+                return Ok(ToolRun::from_output(ToolOutput::Fail(
+                    "path is required".to_string(),
+                )));
+            }
+            let root = match self.workspace_root.as_deref() {
+                Some(ws) => ws.to_path_buf(),
+                None => match self.engine.get_project(&self.project_id) {
+                    Ok(proj) => PathBuf::from(proj.root_path),
+                    Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+                },
+            };
+            let root_str = root.to_string_lossy();
+            let safe = match crate::indexer::resolve_safe_path(&root_str, rel) {
+                Ok(safe) => safe,
+                Err(err) => return Ok(ToolRun::from_output(ToolOutput::Fail(err.to_string()))),
+            };
+            let req = meerai_tools::video::VideoInspectRequest {
+                start_sec: parsed.get("start_sec").and_then(Value::as_f64),
+                end_sec: parsed.get("end_sec").and_then(Value::as_f64),
+                max_frames: parsed
+                    .get("max_frames")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as usize),
+                max_width: parsed
+                    .get("max_width")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok()),
+            };
+            let shell_env = self.engine.project_shell_env(&self.project_id);
+            let injected_path = shell_env.get("PATH").map(String::as_str);
+            return match meerai_tools::video::inspect_video_file(
+                &safe.path,
+                rel,
+                &root,
+                injected_path,
+                req,
+            )
+            .await
+            {
+                Ok(out) => {
+                    let text = serde_json::to_string_pretty(&out.report)
+                        .unwrap_or_else(|_| "{}".to_string());
+                    Ok(ToolRun::from_output(ToolOutput::Text(text)).with_images(out.images))
+                }
+                Err(err) => Ok(ToolRun::from_output(ToolOutput::Fail(err))),
+            };
+        }
         let result: Result<Value, String> = (async {
             match fn_name {
                 "studio_read_constitution" => self
@@ -1299,7 +1440,7 @@ impl Toolset for StudioToolset {
                                 "target": target,
                                 "escalated": false,
                                 "message": format!(
-                                    "'{target}' is not a curated one-click binary (bun, uv, ffmpeg, rg, just). Pass blocking: true or call studio_escalate if it blocks acceptance criteria."
+                                    "'{target}' is not a curated one-click binary (bun, uv, ffmpeg, ffprobe, sculta, rg, just). Pass blocking: true or call studio_escalate if it blocks acceptance criteria."
                                 ),
                             }))
                         }
@@ -1755,6 +1896,25 @@ impl Toolset for StudioToolset {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(String::from);
+                        let source_review_id = match parsed
+                            .get("source_review_id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(rid) => {
+                                if self
+                                    .engine
+                                    .get_review(&self.project_id, rid)
+                                    .map_err(|e| e.to_string())?
+                                    .is_none()
+                                {
+                                    return Err(format!("review '{rid}' not found"));
+                                }
+                                Some(rid.to_string())
+                            }
+                            None => None,
+                        };
                         let execution_mode = parsed
                             .get("execution_mode")
                             .and_then(Value::as_str)
@@ -1830,6 +1990,7 @@ impl Toolset for StudioToolset {
                                 project_id: self.project_id.clone(),
                                 milestone_id,
                                 repo_alias,
+                                source_review_id,
                                 title,
                                 brief,
                                 acceptance_criteria,
@@ -2589,11 +2750,91 @@ impl Toolset for StudioToolset {
                         .map(|link| json!({ "link": link }))
                         .map_err(|e| e.to_string())
                 }
-                "studio_list_reviews" => self
-                    .engine
-                    .list_reviews(&self.project_id, None)
-                    .map(|reviews| json!({ "reviews": reviews }))
-                    .map_err(|e| e.to_string()),
+                "studio_list_reviews" => {
+                    let status = match parsed
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(raw) => Some(StudioReviewStatus::parse(raw).map_err(|e| e.to_string())?),
+                        None => None,
+                    };
+                    self.engine
+                        .list_reviews(&self.project_id, status)
+                        .map(|reviews| json!({ "reviews": reviews }))
+                        .map_err(|e| e.to_string())
+                }
+                "studio_comment_review" => {
+                    let review_id = parsed
+                        .get("review_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let body = parsed
+                        .get("body")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if review_id.is_empty() {
+                        Err("review_id is required".to_string())
+                    } else {
+                        let tagged_body = format_review_agent_comment(&self.role_id, body)?;
+                        self.engine
+                            .add_review_comment(
+                                &self.project_id,
+                                review_id,
+                                StudioAuthorKind::Agent,
+                                &tagged_body,
+                            )
+                            .map(|comment| json!({ "comment": comment }))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_update_review" => {
+                    let review_id = parsed
+                        .get("review_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let raw_status = parsed
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if review_id.is_empty() {
+                        Err("review_id is required".to_string())
+                    } else {
+                        let status =
+                            StudioReviewStatus::parse(raw_status).map_err(|e| e.to_string())?;
+                        let updated = self
+                            .engine
+                            .update_review_status(&self.project_id, review_id, status)
+                            .map_err(|e| e.to_string())?;
+                        let added_comment = match parsed
+                            .get("note")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            Some(note) => {
+                                let tagged_note =
+                                    format_review_agent_comment(&self.role_id, note)?;
+                                Some(
+                                    self.engine
+                                        .add_review_comment(
+                                            &self.project_id,
+                                            review_id,
+                                            StudioAuthorKind::Agent,
+                                            &tagged_note,
+                                        )
+                                        .map_err(|e| e.to_string())?,
+                                )
+                            }
+                            None => None,
+                        };
+                        Ok(json!({ "review": updated, "comment": added_comment }))
+                    }
+                }
                 "studio_search_history" => {
                     let query = parsed
                         .get("query")
@@ -3520,8 +3761,8 @@ impl Toolset for StudioToolset {
         })
         .await;
         match result {
-            Ok(val) => Ok(ToolOutput::Text(val.to_string())),
-            Err(msg) => Ok(ToolOutput::Fail(msg)),
+            Ok(val) => Ok(ToolRun::from_output(ToolOutput::Text(val.to_string()))),
+            Err(msg) => Ok(ToolRun::from_output(ToolOutput::Fail(msg))),
         }
     }
 }
@@ -4657,8 +4898,14 @@ mod tests {
         assert!(ro.contain("studio_diff_change_request"));
         assert!(ro.contain("studio_submit_cr_review"));
         assert!(ro.contain("studio_list_snapshots"));
+        assert!(ro.contain("studio_inspect_video"));
         assert!(ro.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_apply_codegen"));
+        let traversal = ro
+            .invoke_structured("studio_inspect_video", r#"{"path":"../outside.mp4"}"#)
+            .await
+            .unwrap();
+        assert!(matches!(traversal.output, ToolOutput::Fail(_)));
         let rw = StudioToolset::new(engine.clone(), &proj.id);
         assert!(rw.contain("studio_verify_change_request"));
         assert!(!ro.contain("studio_capture_turntable"));
@@ -4987,5 +5234,111 @@ mod tests {
             eph_msg.contains("provide either url or static_dir"),
             "unexpected error: {eph_msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn review_pin_tools_enforce_role_scoping_and_comment_audit() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = test_engine();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "ReviewScope".to_string(),
+                root_path: dir.path().to_path_buf(),
+                template_id: "game".to_string(),
+                studio_kind: Some(StudioKind::Game),
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let pin = engine
+            .create_review(
+                &proj.id,
+                "asset-main",
+                None,
+                "Main scene unwired",
+                StudioReviewSeverity::Major,
+                StudioAnchorKind::Image2d,
+                "{}",
+            )
+            .unwrap();
+
+        let dev = StudioToolset::new(engine.clone(), &proj.id).with_role_id("dev");
+        assert!(dev.contain("studio_list_reviews"));
+        assert!(dev.contain("studio_comment_review"));
+        assert!(!dev.contain("studio_update_review"));
+
+        let denied = dev
+            .invoke(
+                "studio_update_review",
+                &json!({ "review_id": pin.id, "status": "resolved" }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(denied, ToolOutput::Fail(ref msg) if msg.contains("studio_comment_review"))
+        );
+
+        let open_list = dev
+            .invoke(
+                "studio_list_reviews",
+                &json!({ "status": "open" }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(open_list, ToolOutput::Text(ref s) if s.contains(&pin.id)));
+
+        let commented = dev
+            .invoke(
+                "studio_comment_review",
+                &json!({ "review_id": pin.id, "body": "Wired main.ts entry point." }).to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(commented, ToolOutput::Text(ref s) if s.contains("[dev] Wired main.ts entry point."))
+        );
+
+        let pm = StudioToolset::new(engine.clone(), &proj.id).with_role_id("product-manager");
+        assert!(pm.contain("studio_update_review"));
+        let resolved = pm
+            .invoke(
+                "studio_update_review",
+                &json!({
+                    "review_id": pin.id,
+                    "status": "resolved",
+                    "note": "Verified in built dist/."
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(resolved, ToolOutput::Text(ref s) if s.contains("\"resolved\"")));
+
+        let qa = StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true);
+        assert!(qa.contain("studio_update_review"));
+        let reopened = qa
+            .invoke(
+                "studio_update_review",
+                &json!({
+                    "review_id": pin.id,
+                    "status": "open",
+                    "note": "Regression spotted on mobile viewport."
+                })
+                .to_string(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reopened, ToolOutput::Text(ref s) if s.contains("\"open\"")));
+
+        let final_pin = engine.get_review(&proj.id, &pin.id).unwrap().unwrap();
+        assert_eq!(final_pin.status, StudioReviewStatus::Open);
+        let comments = engine.list_review_comments(&proj.id, &pin.id).unwrap();
+        assert_eq!(comments.len(), 3);
+        assert!(comments[0].body.starts_with("[dev] "));
+        assert!(comments[1].body.starts_with("[product-manager] "));
+        assert!(comments[2].body.starts_with("[critic-qa] "));
     }
 }

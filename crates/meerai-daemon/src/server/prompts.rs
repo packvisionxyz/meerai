@@ -5,7 +5,12 @@ use base64::Engine;
 const MAX_ATTACHMENT_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 fn image_mime_for(path: &std::path::Path) -> Option<&'static str> {
-    match path.extension().and_then(|ext| ext.to_str()) {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
         Some("png") => Some("image/png"),
         Some("jpg") | Some("jpeg") => Some("image/jpeg"),
         Some("gif") => Some("image/gif"),

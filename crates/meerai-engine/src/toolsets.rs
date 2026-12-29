@@ -102,12 +102,17 @@ pub fn build_workspace_toolsets_for_profile_with_network(
             Some(HubToolProfile::Support | HubToolProfile::Readonly)
         );
     let code = if effective_read_only {
-        code_tools
-            .clone()
-            .with_allowed_tools(["read_file", "list_dir", "grep", "glob"])
+        code_tools.clone().with_allowed_tools([
+            "read_file",
+            "inspect_video",
+            "list_dir",
+            "grep",
+            "glob",
+        ])
     } else if matches!(tool_profile, Some(HubToolProfile::Content)) {
         code_tools.clone().with_allowed_tools([
             "read_file",
+            "inspect_video",
             "list_dir",
             "grep",
             "glob",

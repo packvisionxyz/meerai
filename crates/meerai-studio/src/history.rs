@@ -1024,6 +1024,7 @@ mod tests {
             issue_key: issue_key.to_string(),
             milestone_id: None,
             repo_alias: None,
+            source_review_id: None,
             title: format!("Implement cache with {secret_token}"),
             brief: format!("Brief referencing {secret_token}"),
             acceptance_criteria: vec!["AC1 works".to_string()],

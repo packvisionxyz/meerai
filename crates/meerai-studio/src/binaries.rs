@@ -202,6 +202,16 @@ impl StudioEngine {
                 }
             ),
         ];
+        if matches!(
+            policy.mode,
+            meerai_core::network::NetworkAccessMode::Deny
+                | meerai_core::network::NetworkAccessMode::Allowlist
+        ) {
+            lines.push(
+                "- Loopback dev servers in `code-shell`: blocked by the OS sandbox under `deny`/`allowlist`; build static apps and inspect them via `studio_browser_probe(static_dir: \"dist\")`."
+                    .to_string(),
+            );
+        }
         if !missing.is_empty() {
             lines.push(format!(
                 "- Not installed: {}. Request with `studio_request_permission(kind: \"binary\", target: \"<id>\")`.",

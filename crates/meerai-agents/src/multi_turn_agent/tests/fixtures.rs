@@ -650,6 +650,7 @@ impl Toolset for DiffToolset {
                 kind: FileChangeKind::Modified,
                 unified_diff: "@@ -1 +1 @@\n-old\n+new".to_string(),
             }],
+            images: Vec::new(),
         })
     }
 }
@@ -748,6 +749,7 @@ impl Toolset for LeakDiffToolset {
                 kind: FileChangeKind::Modified,
                 unified_diff: format!("+token={LEAKED_TOKEN}"),
             }],
+            images: Vec::new(),
         })
     }
 }

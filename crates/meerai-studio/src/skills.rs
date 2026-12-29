@@ -54,6 +54,8 @@ const MODELING_3D_DETAIL: &str = include_str!("../skills/studio-3d-modeling/deta
 const MODELING_3D_TOPOLOGY: &str = include_str!("../skills/studio-3d-modeling/topology-and-pbr.md");
 const MODELING_3D_BLENDER: &str =
     include_str!("../skills/studio-3d-modeling/blender-bpy-bridge.md");
+const MODELING_3D_IMG2THREEJS: &str =
+    include_str!("../skills/studio-3d-modeling/img2threejs-workflow.md");
 
 const SPRITES_2D_SKILL: &str = include_str!("../skills/studio-2d-sprites/SKILL.md");
 const SPRITES_2D_KEYING: &str =
@@ -246,6 +248,7 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
             ("detail-and-props.md", MODELING_3D_DETAIL),
             ("topology-and-pbr.md", MODELING_3D_TOPOLOGY),
             ("blender-bpy-bridge.md", MODELING_3D_BLENDER),
+            ("img2threejs-workflow.md", MODELING_3D_IMG2THREEJS),
         ],
     },
     BuiltinStudioSkillSpec {
@@ -875,7 +878,7 @@ mod tests {
             for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                 assert!(
                     !skill.body.contains(banned),
-                    "{} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/rg/just)",
+                    "{} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/ffprobe/sculta/rg/just)",
                     skill.id
                 );
             }
@@ -913,7 +916,7 @@ mod tests {
                 for banned in ["npm ", "npx ", "pip ", "yarn ", "pnpm "] {
                     assert!(
                         !text.contains(banned),
-                        "{}/{name} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/rg/just)",
+                        "{}/{name} references '{banned}'; prefer Studio curated binaries (bun/uv/ffmpeg/ffprobe/sculta/rg/just)",
                         skill.id
                     );
                 }

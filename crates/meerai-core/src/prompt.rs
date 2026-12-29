@@ -225,8 +225,8 @@ pub const STUDIO_READONLY_CHARTER: &str = "\
 ## Read-Only Studio QA Charter
 - Read-only profile: no file writes, shell commands, or `studio_request_permission`.
 - Follow `AGENTS.md` (root & subtree) and `CONSTITUTION.md`.
-- Run `studio_verify_change_request` (configured gates); inspect diffs (`studio_diff_change_request`), code, shaders, 3D assets, snapshots, and apps (`studio_browser_probe` with `url` or `static_dir`, `actions`, `save_ephemeral: true`).
-- Emit review pins (`studio_create_review`) and verdicts (`studio_submit_cr_review`).
+- Run `studio_verify_change_request`, `studio_diff_change_request`, and `studio_browser_probe` (`url` or `static_dir`, `actions`, `save_ephemeral: true`); inspect code, shaders, 3D assets, and snapshots.
+- Manage review pins (`studio_{create,update,comment}_review`) and verdicts (`studio_submit_cr_review`).
 - Blocked by missing server, tool, MCP, or asset: call `studio_escalate` or verdict `escalate`.";
 
 pub const STUDIO_AGENTS_STYLE_RULES: &str = "\

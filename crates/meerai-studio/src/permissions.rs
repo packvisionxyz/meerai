@@ -123,7 +123,7 @@ impl StudioEngine {
                 let id = target.trim().to_ascii_lowercase();
                 if find_binary_spec(&id).is_none() {
                     return Err(StudioError::InvalidInput(format!(
-                        "unsupported binary '{target}'; choose one of bun, uv, ffmpeg, rg, just"
+                        "unsupported binary '{target}'; choose one of bun, uv, ffmpeg, ffprobe, sculta, rg, just"
                     )));
                 }
                 id

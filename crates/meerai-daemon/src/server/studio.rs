@@ -5312,6 +5312,7 @@ fn map_change_request_with_subtasks(
         issue_key: cr.issue_key,
         milestone_id: cr.milestone_id,
         repo_alias: cr.repo_alias,
+        source_review_id: cr.source_review_id,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,

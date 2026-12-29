@@ -459,6 +459,8 @@ pub struct StudioChangeRequest {
     pub milestone_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_review_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
@@ -517,6 +519,7 @@ pub struct NewStudioChangeRequest {
     pub project_id: String,
     pub milestone_id: Option<String>,
     pub repo_alias: Option<String>,
+    pub source_review_id: Option<String>,
     pub title: String,
     pub brief: String,
     pub acceptance_criteria: Vec<String>,
@@ -758,6 +761,8 @@ struct StoredChangeRequest {
     milestone_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repo_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_review_id: Option<String>,
     title: String,
     #[serde(default)]
     brief: String,
@@ -1094,6 +1099,7 @@ fn hydrate_cr(
         issue_key,
         milestone_id: cr.milestone_id,
         repo_alias: cr.repo_alias,
+        source_review_id: cr.source_review_id,
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
@@ -1639,6 +1645,7 @@ impl StudioEngine {
                 issue_key: issue_key.clone(),
                 milestone_id: input.milestone_id,
                 repo_alias,
+                source_review_id: input.source_review_id,
                 title: input.title,
                 brief: input.brief,
                 acceptance_criteria: input.acceptance_criteria,

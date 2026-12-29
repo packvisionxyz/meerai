@@ -26,7 +26,7 @@ Load [architecture-and-checks.md](architecture-and-checks.md) for state-ownershi
 ## Verification
 
 1. Run the project's typecheck, lint, unit tests, and production build (for example `just check && just test && just build`).
-2. Start the app locally and run `studio_browser_probe` on desktop (`1280x720`) and mobile (`390x844`, `mobile: true`), checking zero console errors, zero failed HTTP requests, and zero horizontal overflow.
+2. Build the app and run `studio_browser_probe(static_dir: "dist")` (or pass `url` if a loopback server is already running) on desktop (`1280x720`) and mobile (`390x844`, `mobile: true`), checking zero console errors, zero failed HTTP requests, and zero horizontal overflow.
 3. Verify loading, empty, error, and happy-path states plus keyboard navigation and contrast. Report measured results and any untested browsers or screen readers.
 
 ## References

@@ -958,13 +958,28 @@ impl StudioEngine {
         let is_readonly = policy
             .as_ref()
             .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
-        if is_readonly {
-            let browser_line = if self.browser_status().available {
-                "- Headless browser probe (`studio_browser_probe`): available (supports `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
+        let browser_line = if self.browser_status().available {
+            if is_readonly {
+                "- Headless browser probe (`studio_browser_probe`): available (supports `url` or `static_dir` such as `dist`, interactive `actions`, and `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
             } else {
-                "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium binary found)."
-            };
-            lines.push(browser_line.to_string());
+                "- Headless browser probe (`studio_browser_probe`): available (pass `static_dir: \"dist\"` to serve built static output on ephemeral loopback outside the shell sandbox, or `url` for an already-running loopback server; supports interactive `actions`, `save_snapshots: true`, and `save_ephemeral: true`)."
+            }
+        } else {
+            "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium binary found)."
+        };
+        lines.push(browser_line.to_string());
+        if self.role_can_update_review_status(project_id, role_id, is_readonly) {
+            lines.push(
+                "- Review pins: inspect with `studio_list_reviews`, file findings with `studio_create_review`, comment with `studio_comment_review`, and resolve/reopen verified pins with `studio_update_review`."
+                    .to_string(),
+            );
+        } else {
+            lines.push(
+                "- Review pins: inspect with `studio_list_reviews` and record fix notes with `studio_comment_review`; only reviewers, `product-manager`, or `director` resolve pins via `studio_update_review`."
+                    .to_string(),
+            );
+        }
+        if is_readonly {
             lines.push(
                 "- Blocked by missing tool, MCP, media provider, asset, or inaccessible URL? Call `studio_escalate` or submit `studio_submit_cr_review(verdict: \"escalate\")`."
                     .to_string(),
@@ -1513,11 +1528,11 @@ impl StudioEngine {
             .unwrap_or_default();
         let tail_rule = if is_review_subtask {
             format!(
-                "\n\nSubmit your verdict with studio_submit_cr_review (change_request_id \"{cr_id}\")."
+                "\n\nSubmit your verdict with studio_submit_cr_review (change_request_id \"{cr_id}\"); resolve verified open pins with studio_update_review."
             )
         } else if is_readonly {
             format!(
-                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request, probe apps via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`), record findings with studio_create_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
+                "\n\nRead-only QA mode: run studio_verify_change_request and studio_diff_change_request, probe apps via studio_browser_probe (using `url` or `static_dir`, interactive `actions`, and `save_ephemeral: true`), record findings with studio_create_review, resolve verified pins with studio_update_review, and escalate blockers via studio_escalate with change_request_id \"{cr_id}\" and subtask_id \"{subtask_id}\"."
             )
         } else {
             format!("\n\n{}", prompt::STUDIO_CR_WORKER_RULES)
@@ -5853,6 +5868,12 @@ mod tests {
         assert!(!qa_prompt_missing.contains("studio_request_permission("));
         assert!(qa_prompt_missing.contains("playwright (not configured in MCP Vault)"));
         assert!(qa_prompt_missing.contains("Headless browser probe (`studio_browser_probe`)"));
+        let pm_prompt = engine
+            .resolve_role_prompt(&proj.id, "product-manager")
+            .unwrap();
+        assert!(pm_prompt.contains("Headless browser probe (`studio_browser_probe`)"));
+        assert!(pm_prompt.contains("static_dir"));
+        assert!(pm_prompt.contains("studio_update_review"));
 
         fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
         fs::write(

@@ -4,41 +4,53 @@ Step-by-step deterministic cleanup commands for outputs returned by `studio_gene
 
 ## 1. Raster Padding Detection and Recenter
 
-Generative image models frequently insert invisible uniform margins around centered subjects.
+Generative image models frequently insert invisible uniform margins around centered subjects. Trim transparent or uniform corner-matched margins and recenter with `uv run --with pillow`:
 
 ```sh
-magick identify -format "%wx%h\n" .meerai/tmp/raw.png
-magick .meerai/tmp/raw.png -fuzz 0% -trim -format "%wx%h\n" info:
-```
-
-When trimmed dimensions are smaller than raw dimensions, trim and recenter to the target square/frame:
-
-```sh
-magick .meerai/tmp/raw.png -trim +repage \
-  -resize 1024x1024^ -gravity center -extent 1024x1024 \
-  assets/generated/icon_centered.png
+uv run --with pillow python -c "
+from PIL import Image, ImageChops, ImageOps
+img = Image.open('.meerai/tmp/raw.png').convert('RGBA')
+bg = Image.new('RGBA', img.size, img.getpixel((0, 0)))
+diff = ImageChops.difference(img, bg)
+bbox = diff.getbbox()
+print('raw:', img.size, 'bbox:', bbox)
+cropped = img.crop(bbox) if bbox else img
+out = ImageOps.pad(cropped, (1024, 1024), Image.Resampling.LANCZOS, color=(0, 0, 0, 0))
+out.save('assets/generated/icon_centered.png')
+"
 ```
 
 ## 2. Single-Asset Green-Screen Transparency
 
-Image generators do not emit true alpha channels. Prompt isolated assets on a solid flat `#00FF00` background with `"clean crisp edges, zero green spill, no drop shadow"`, then key and erode the fringe:
+Image generators do not emit true alpha channels. Prompt isolated assets on a solid flat `#00FF00` background with `"clean crisp edges, zero green spill, no drop shadow"`, then key, erode the fringe, trim, and confirm `RGBA` output:
 
 ```sh
-magick .meerai/tmp/raw.png \
-  -fuzz 25% -transparent "#00FF00" \
-  -channel alpha -morphology Erode Diamond:1 +channel \
-  -trim +repage PNG32:assets/generated/prop_cutout.png
-magick identify -format "%[colorspace] %[channels]\n" assets/generated/prop_cutout.png
+uv run --with pillow --with numpy python -c "
+import numpy as np
+from PIL import Image
+arr = np.array(Image.open('.meerai/tmp/raw.png').convert('RGBA'), dtype=np.int16)
+dist = np.linalg.norm(arr[..., :3] - np.array([0, 255, 0]), axis=-1)
+alpha = np.where(dist < 90, 0, 255).astype(np.uint8)
+# 1px alpha erosion to strip green fringe
+padded = np.pad(alpha, 1, constant_values=0)
+eroded = np.minimum.reduce([padded[1:-1,1:-1], padded[:-2,1:-1], padded[2:,1:-1], padded[1:-1,:-2], padded[1:-1,2:]])
+arr[..., 3] = eroded
+img = Image.fromarray(arr.astype(np.uint8), 'RGBA')
+bbox = img.getbbox()
+out = img.crop(bbox) if bbox else img
+out.save('assets/generated/prop_cutout.png')
+print('mode:', out.mode, 'size:', out.size)
+"
 ```
 
-Confirm output reports `srgba`. Calibrate fuzz and erosion only when needed:
+Confirm output reports `mode: RGBA`. Calibrate the RGB distance threshold and erosion passes only when needed:
 
-| Source Quality | `--fuzz` / `-fuzz` | Morphology Erode |
+| Source Quality | RGB Distance Threshold | Erosion Passes |
 | --- | --- | --- |
-| Clean studio flat color | `15%` | `Diamond:1` (or none) |
-| Default AI-generated raster | `25%` | `Diamond:1` |
-| Heavy green spill / JPEG fringe | `35%` | `Diamond:2` |
-| Last resort (inspect fine details) | `45%+` | `Diamond:3` |
+| Clean studio flat color | `60` | `1` (or none) |
+| Default AI-generated raster | `90` | `1` |
+| Heavy green spill / JPEG fringe | `130` | `2` |
+| Last resort (inspect fine details) | `165+` | `3` |
 
 For multi-frame character sprite sets, video-to-sprite extraction, border-ring drift repair, despill, or temporal alpha hysteresis, switch to `studio-2d-sprites`.
 
@@ -46,15 +58,21 @@ For multi-frame character sprite sets, video-to-sprite extraction, border-ring d
 
 1. Generate a `1024x1024` centered pure white silhouette on pure black (`#FFFFFF` on `#000000`, bold simple shapes, zero gradients, zero drop shadows).
 2. Inspect the raw PNG visually before tracing. If cluttered or thin, retry up to 2 times with simpler wording.
-3. Convert to monochrome PBM and trace with `potrace`:
+3. Trace to SVG with `uv run --with vtracer`:
    ```sh
-   magick .meerai/tmp/icon_raw.png -colorspace Gray -threshold 50% .meerai/tmp/icon.pbm
-   potrace -s .meerai/tmp/icon.pbm -o .meerai/tmp/icon_traced.svg
+   uv run --with vtracer python -c "
+   import vtracer
+   vtracer.convert_image_to_svg_py('.meerai/tmp/icon_raw.png', '.meerai/tmp/icon_traced.svg', colormode='binary')
+   "
    ```
-4. Optimize paths (`svgo` when installed, or a small `uv run` cleanup script). Replace hardcoded `fill="#000000"` values with `fill="currentColor"` and tighten `viewBox` to the real content bounds so icons theme cleanly in UI.
+4. Optimize paths with `bunx svgo .meerai/tmp/icon_traced.svg -o assets/generated/icon.svg` (or a small `uv run` cleanup script). Replace hardcoded `fill="#000000"` values with `fill="currentColor"` and tighten `viewBox` to the real content bounds so icons theme cleanly in UI.
 
 ## 4. Audio, SFX, and BGM Post-Processing
 
+- **Probe delivered audio first:** Inspect codec, sample rate, channels, and duration with `ffprobe`:
+  ```sh
+  ffprobe -v error -print_format json -show_format -show_streams assets/audio/ui_click.wav
+  ```
 - **Minimum-duration workaround:** When an SFX provider enforces a `0.5 s` minimum (for example crisp `0.2–0.3 s` UI clicks), generate `0.5 s` into `.meerai/tmp/` and trim cleanly with `ffmpeg -nostdin` and anti-click fades:
   ```sh
   ffmpeg -nostdin -y -i .meerai/tmp/click_raw.wav \

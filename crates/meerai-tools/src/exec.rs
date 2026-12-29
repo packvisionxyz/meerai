@@ -35,6 +35,7 @@ pub(crate) fn complete(output: Output, max_bytes: usize, failure_label: &str) ->
             output: ToolOutput::Text(text),
             observation,
             file_changes: Vec::new(),
+            images: Vec::new(),
         }
     } else {
         let status = exit_code
@@ -49,6 +50,7 @@ pub(crate) fn complete(output: Output, max_bytes: usize, failure_label: &str) ->
             output: ToolOutput::Fail(text),
             observation,
             file_changes: Vec::new(),
+            images: Vec::new(),
         }
     }
 }

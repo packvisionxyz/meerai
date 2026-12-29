@@ -2410,6 +2410,8 @@ pub struct StudioChangeRequestDto {
     pub milestone_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_review_id: Option<String>,
     pub title: String,
     pub brief: String,
     #[serde(default)]

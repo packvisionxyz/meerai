@@ -65,8 +65,12 @@ class _BoardCardShellState extends State<_BoardCardShell> {
         ? colors.border.withValues(alpha: 0.9)
         : widget.borderColor;
     return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onEnter: (_) {
+        if (mounted) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (mounted) setState(() => _hovered = false);
+      },
       child: TapSurface(
         borderRadius: AppRadii.radiusMd,
         color: widget.backgroundColor,
@@ -83,25 +87,26 @@ class _BoardCardShellState extends State<_BoardCardShell> {
           ),
           child: ClipRRect(
             borderRadius: AppRadii.radiusMd,
-            child: IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (widget.accentColor != null)
-                    Container(width: 2.5, color: widget.accentColor),
-                  Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        widget.accentColor != null ? 10 : 12,
-                        11,
-                        11,
-                        11,
-                      ),
-                      child: widget.builder(context, _hovered),
-                    ),
+            child: Stack(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    widget.accentColor != null ? 12.5 : 12,
+                    11,
+                    11,
+                    11,
                   ),
-                ],
-              ),
+                  child: widget.builder(context, _hovered),
+                ),
+                if (widget.accentColor != null)
+                  Positioned(
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: 2.5,
+                    child: ColoredBox(color: widget.accentColor!),
+                  ),
+              ],
             ),
           ),
         ),
@@ -146,8 +151,12 @@ class _KanbanColumnHeaderState extends State<_KanbanColumnHeader> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onEnter: (_) {
+        if (mounted) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (mounted) setState(() => _hovered = false);
+      },
       child: Padding(
         padding: const EdgeInsets.fromLTRB(4, 2, 2, 8),
         child: Row(
@@ -315,8 +324,12 @@ class _BoardSubtaskRowShellState extends State<_BoardSubtaskRowShell> {
               ? colors.hoverSurface
               : Colors.transparent);
     return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
+      onEnter: (_) {
+        if (mounted) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (mounted) setState(() => _hovered = false);
+      },
       child: TapSurface(
         key: widget.rowKey,
         borderRadius: AppRadii.radiusSm,
@@ -424,7 +437,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   bool _isTextInputFocused() {
     final focusContext = FocusManager.instance.primaryFocus?.context;
-    if (focusContext == null) return false;
+    if (focusContext == null || !focusContext.mounted) return false;
     if (focusContext.widget is EditableText) return true;
     return focusContext.findAncestorWidgetOfExactType<EditableText>() != null;
   }
@@ -2635,6 +2648,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                         setState(() {
                           if (isExpanded) {
                             _expandedCardIds.remove(cr.id);
+                            if (_addingSubtaskCrId == cr.id) {
+                              _addSubtaskCtrl.clear();
+                              _addingSubtaskCrId = null;
+                            }
+                            if (_editingSubtaskId != null &&
+                                cr.subtasks.any(
+                                  (s) => s.id == _editingSubtaskId,
+                                )) {
+                              _editingSubtaskId = null;
+                            }
                           } else {
                             _expandedCardIds.add(cr.id);
                           }
@@ -2730,6 +2753,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           ],
           if (showSubtaskArea)
             AnimatedSize(
+              key: ValueKey('studio-cr-subtasks-anim-${cr.id}'),
+              alignment: Alignment.topCenter,
               duration: const Duration(milliseconds: 160),
               curve: Curves.easeOut,
               child: isExpanded

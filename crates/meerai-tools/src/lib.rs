@@ -4,6 +4,7 @@ pub mod lsp;
 pub mod net_proxy;
 pub mod repo_map;
 pub mod search_as_code;
+pub mod video;
 pub mod web;
 pub mod workspace_search;
 pub mod world;

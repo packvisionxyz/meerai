@@ -71,6 +71,11 @@ const BUILTIN_TOOL_CATALOG: &[(&str, WorkspaceToolEffect, &str)] = &[
         "Read files in the workspace and allowed external directories.",
     ),
     (
+        "code-inspect_video",
+        WorkspaceToolEffect::Read,
+        "Probe a local video and sample bounded frames for visual inspection.",
+    ),
+    (
         "code-list_dir",
         WorkspaceToolEffect::Read,
         "List directory entries in the workspace and allowed external directories.",

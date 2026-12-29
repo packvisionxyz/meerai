@@ -45,7 +45,7 @@ pub(super) fn tool_target(name: &str, args: &str, script: &Option<(String, Strin
         })
     };
     let target = match name {
-        "code-read_file" | "code-write_file" | "code-edit_file" => {
+        "code-read_file" | "code-inspect_video" | "code-write_file" | "code-edit_file" => {
             field(&["path", "file", "file_path"])
         }
         "code-list_dir" => field(&["path", "dir"]),

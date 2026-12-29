@@ -1,14 +1,18 @@
 use std::fmt::Write as _;
+use std::path::Path;
 
-use meerai_core::ToolDefinition;
+use base64::Engine as _;
 use meerai_core::text::floor_char_boundary;
+use meerai_core::{ToolDefinition, ToolImage};
 
 use crate::code::{
     CodeTools, MAX_OUTPUT_BYTES, ToolRun, cap_tool_output, failure_run, success_run,
 };
+use crate::video::{VideoInspectRequest, inspect_video_file, is_video_path};
 
 const DEFAULT_LIMIT: usize = 2000;
 const MAX_LINE_BYTES: usize = 2_048;
+const MAX_READ_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ReadFileArgs {
@@ -28,8 +32,35 @@ pub(crate) struct ReadFileArgs {
 pub(crate) fn definition(name: &str) -> ToolDefinition {
     crate::code::definition_for::<ReadFileArgs>(
         name,
-        "Read a UTF-8 text file with line numbers, optionally limited to a line window.",
+        "Read a UTF-8 text file, view an image (.png, .jpg, .gif, .webp), or sample frames from a video.",
     )
+}
+
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn has_valid_image_header(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "image/png" => {
+            bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]
+        }
+        "image/jpeg" => bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF],
+        "image/gif" => bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
 }
 
 impl CodeTools {
@@ -39,14 +70,71 @@ impl CodeTools {
             Err(issue) => return issue.into_run(),
         };
 
-        match tokio::fs::metadata(&path).await {
+        let metadata = match tokio::fs::metadata(&path).await {
             Ok(metadata) if metadata.is_dir() => {
                 return failure_run(format!("path is a directory: {}", args.path));
             }
-            Ok(_) => {}
+            Ok(metadata) => metadata,
             Err(error) => {
                 return failure_run(format!("cannot inspect {}: {error}", args.path));
             }
+        };
+
+        if let Some(mime) = image_mime_for_path(&path) {
+            if metadata.len() > MAX_READ_IMAGE_BYTES {
+                return failure_run(format!(
+                    "image {} is {} bytes (limit {MAX_READ_IMAGE_BYTES} bytes)",
+                    args.path,
+                    metadata.len()
+                ));
+            }
+            let bytes = match tokio::fs::read(&path).await {
+                Ok(bytes) => bytes,
+                Err(error) => return failure_run(format!("cannot read {}: {error}", args.path)),
+            };
+            if !has_valid_image_header(mime, &bytes) {
+                return failure_run(format!(
+                    "invalid or corrupted {mime} image header: {}",
+                    args.path
+                ));
+            }
+            let data_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            return success_run(format!(
+                "Loaded image {} ({mime}, {} bytes) for visual inspection.",
+                args.path,
+                bytes.len()
+            ))
+            .with_image(ToolImage {
+                mime_type: mime.to_string(),
+                data_base64,
+                name,
+            });
+        }
+
+        if is_video_path(&path) {
+            let injected_env = self.resolve_injected_env();
+            let injected_path = injected_env.get("PATH").map(String::as_str);
+            return match inspect_video_file(
+                &path,
+                &args.path,
+                self.workspace_root(),
+                injected_path,
+                VideoInspectRequest::default(),
+            )
+            .await
+            {
+                Ok(out) => {
+                    let meta = serde_json::to_string_pretty(&out.report)
+                        .unwrap_or_else(|_| "{}".to_string());
+                    success_run(format!(
+                        "Sampled {} frame(s) from video {} for visual inspection.\n{meta}",
+                        out.report.frames_extracted, args.path
+                    ))
+                    .with_images(out.images)
+                }
+                Err(err) => failure_run(err),
+            };
         }
 
         let content = match tokio::fs::read_to_string(&path).await {

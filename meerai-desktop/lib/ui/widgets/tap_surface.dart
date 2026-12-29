@@ -73,11 +73,11 @@ class _TapSurfaceState extends State<TapSurface> {
       surface = MouseRegion(
         cursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
         onEnter: (_) {
-          if (!_hovered) setState(() => _hovered = true);
+          if (mounted && !_hovered) setState(() => _hovered = true);
           widget.onHoverChanged?.call(true);
         },
         onExit: (_) {
-          if (_hovered) setState(() => _hovered = false);
+          if (mounted && _hovered) setState(() => _hovered = false);
           widget.onHoverChanged?.call(false);
         },
         child: GestureDetector(
@@ -123,11 +123,11 @@ class _TapSurfaceState extends State<TapSurface> {
           : baseBg;
       surface = MouseRegion(
         onEnter: (_) {
-          if (!_hovered) setState(() => _hovered = true);
+          if (mounted && !_hovered) setState(() => _hovered = true);
           widget.onHoverChanged?.call(true);
         },
         onExit: (_) {
-          if (_hovered) setState(() => _hovered = false);
+          if (mounted && _hovered) setState(() => _hovered = false);
           widget.onHoverChanged?.call(false);
         },
         child: AnimatedContainer(
@@ -163,7 +163,9 @@ class _TapSurfaceState extends State<TapSurface> {
     if (enabled) {
       final detector = FocusableActionDetector(
         onShowFocusHighlight: (focused) {
-          if (_focused != focused) setState(() => _focused = focused);
+          if (mounted && _focused != focused) {
+            setState(() => _focused = focused);
+          }
           widget.onFocusChanged?.call(focused);
         },
         actions: <Type, Action<Intent>>{
@@ -174,14 +176,16 @@ class _TapSurfaceState extends State<TapSurface> {
             },
           ),
         },
-        child: useBleed || !_focused
+        child: useBleed
             ? surface
             : DecoratedBox(
                 position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  borderRadius: widget.focusRingRadius ?? radius,
-                  border: Border.all(color: colors.focusRing, width: 1.5),
-                ),
+                decoration: _focused
+                    ? BoxDecoration(
+                        borderRadius: widget.focusRingRadius ?? radius,
+                        border: Border.all(color: colors.focusRing, width: 1.5),
+                      )
+                    : const BoxDecoration(),
                 child: surface,
               ),
       );

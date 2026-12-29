@@ -21,7 +21,7 @@ Generate and post-process images, themeable SVG icons, SFX/BGM audio, TTS voiceo
 
 - Store raw API downloads and intermediate files under `.meerai/tmp/`. Copy only final verified assets into `assets/generated/` (or the matching `assets/models/`, `assets/sprites/`, `assets/audio/` folder), then remove temp intermediates.
 - Inspect every generated raster visually before accepting it. Cap regeneration retries at **2**; if prompts fail twice, change the approach or fall back to procedural code/geometry.
-- Use curated Studio binaries (`uv run`, `ffmpeg`, `magick`, `potrace`, `svgo` when available; request missing tools via `studio_request_permission`).
+- Use curated Studio binaries (`uv`, `bun`, `ffmpeg`, `ffprobe`; request missing curated binaries via `studio_request_permission`). Run raster/vector post-processing via `uv run --with pillow`, `uv run --with vtracer`, and `bunx svgo` rather than requesting non-curated host binaries (`magick`, `potrace`).
 
 Load [media-post-pipelines.md](media-post-pipelines.md) for padding trim, `#00FF00` transparency keying, raster-to-SVG tracing, SFX trimming, and 3-stage 3D mesh generation.
 
@@ -34,4 +34,4 @@ Load [media-post-pipelines.md](media-post-pipelines.md) for padding trim, `#00FF
 
 ## References
 
-- [media-post-pipelines.md](media-post-pipelines.md) — raster padding trim, `#00FF00` chroma keying, `potrace` themeable SVG icons, SFX minimum-duration trimming, and 3D Preview->Refine->Remesh rules.
+- [media-post-pipelines.md](media-post-pipelines.md) — Pillow padding trim and `#00FF00` chroma keying, `vtracer`/SVGO themeable SVG icons, `ffmpeg`/`ffprobe` SFX checks, and 3D Preview->Refine->Remesh rules.

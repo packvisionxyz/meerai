@@ -205,3 +205,104 @@ async fn stops_immediately_on_tool_output_stop() {
     );
     assert!(completed_turn);
 }
+
+struct WebpImageToolset;
+
+#[async_trait]
+impl Toolset for WebpImageToolset {
+    fn name(&self) -> String {
+        "img".to_string()
+    }
+
+    fn definition(&self) -> Vec<ToolDefinition> {
+        vec![ToolDefinition {
+            r#type: "function".to_string(),
+            name: "img-load".to_string(),
+            description: "Load a webp image.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        }]
+    }
+
+    fn contain(&self, fn_name: &str) -> bool {
+        fn_name == "img-load"
+    }
+
+    async fn invoke(&self, _fn_name: &str, _args: &str) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::Text("loaded".to_string()))
+    }
+
+    async fn invoke_structured(&self, _fn_name: &str, _args: &str) -> Result<ToolRun, ToolError> {
+        Ok(
+            ToolRun::from_output(ToolOutput::Text("loaded preview.webp".to_string())).with_image(
+                meerai_core::ToolImage {
+                    mime_type: "image/webp".to_string(),
+                    data_base64: "UklGRg4AAABXRUJQVlA4".to_string(),
+                    name: Some("preview.webp".to_string()),
+                },
+            ),
+        )
+    }
+}
+
+#[tokio::test]
+async fn tool_returned_webp_image_is_stored_and_projected() {
+    let calls = vec![ToolCall {
+        call_id: "c-webp".to_string(),
+        fn_name: "img-load".to_string(),
+        fn_arguments: serde_json::json!({ "path": "preview.webp" }),
+        thought_signatures: None,
+    }];
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        vec![ChatStreamEvent::End(tool_end(calls))],
+        vec![ChatStreamEvent::End(text_end("looks good"))],
+    ]));
+
+    let session = memory_session();
+    let policy = PolicyEngine::new(ApprovalMode::Auto);
+    let mut agent = MultiTurnAgent::with_streamer(
+        streamer.clone(),
+        "gpt-4o-mini",
+        vec![Box::new(WebpImageToolset)],
+        "",
+        MultiTurnAgentConfig::default(),
+    );
+    agent.set_harness(harness(&session, policy, HarnessConfig::default()));
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let out = agent
+        .prompt_streaming("Inspect preview.webp", &tx, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(out, "looks good");
+
+    let stored_webp = session.events().iter().any(|logged| {
+        matches!(
+            &logged.event,
+            SessionEvent::UserMessage {
+                source: InputSource::RuntimeContext,
+                content,
+            } if content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Image(img) if img.mime_type == ImageMime::Webp
+                    && img.name.as_deref() == Some("preview.webp")
+            ))
+        )
+    });
+    assert!(stored_webp);
+
+    let reqs = streamer.requests.lock().unwrap();
+    assert_eq!(reqs.len(), 2);
+    let projected_webp = reqs[1].messages.iter().any(|msg| {
+        msg.content.parts().iter().any(|part| {
+            matches!(
+                part,
+                genai::chat::ContentPart::Binary(bin) if bin.content_type == "image/webp"
+            )
+        })
+    });
+    assert!(projected_webp);
+}

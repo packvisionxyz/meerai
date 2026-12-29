@@ -2829,6 +2829,7 @@ dependencies = [
  "meerai-studio-core",
  "meerai-studio-physics",
  "meerai-studio-render",
+ "meerai-tools",
  "miniz_oxide",
  "reqwest",
  "serde",
