@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use meerai_common::secrets::SecretStore;
 use meerai_host::{SessionOpener, SessionRegistry};
@@ -255,8 +255,8 @@ struct StudioEngineInner {
     board_io_lock: Mutex<()>,
 }
 
-impl Drop for StudioEngineInner {
-    fn drop(&mut self) {
+impl StudioEngineInner {
+    fn stop_background_tasks(&self) {
         if let Ok(mut map) = self.watchers.lock() {
             for (_, handle) in map.drain() {
                 handle.abort();
@@ -280,12 +280,30 @@ impl Drop for StudioEngineInner {
     }
 }
 
+impl Drop for StudioEngineInner {
+    fn drop(&mut self) {
+        self.stop_background_tasks();
+    }
+}
+
+#[derive(Clone)]
+pub struct WeakStudioEngine(Weak<StudioEngineInner>);
+
+impl WeakStudioEngine {
+    pub fn upgrade(&self) -> Option<StudioEngine> {
+        self.0.upgrade().map(|inner| StudioEngine { inner })
+    }
+}
+
 #[derive(Clone)]
 pub struct StudioEngine {
     inner: Arc<StudioEngineInner>,
 }
 
 impl StudioEngine {
+    pub fn downgrade(&self) -> WeakStudioEngine {
+        WeakStudioEngine(Arc::downgrade(&self.inner))
+    }
     pub fn new(
         config: StudioEngineConfig,
         store: Store,
@@ -1137,7 +1155,9 @@ impl StudioEngine {
         Ok(updated)
     }
 
-    pub async fn shutdown_wait(&self) {}
+    pub async fn shutdown_wait(&self) {
+        self.inner.stop_background_tasks();
+    }
 }
 
 fn kind_to_id(kind: StudioKind) -> StudioKindId {

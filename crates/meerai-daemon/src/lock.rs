@@ -93,6 +93,9 @@ impl DaemonLock {
     }
 
     pub fn update_port(&mut self, port: u16) -> Result<(), DaemonLockError> {
+        if self.info.port == port {
+            return Ok(());
+        }
         self.info.port = port;
         let payload = serde_json::to_vec(&self.info)
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;

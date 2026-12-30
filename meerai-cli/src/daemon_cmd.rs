@@ -11,8 +11,9 @@ use meerai_common::server_config::{
 };
 use meerai_common::settings::{default_config_dir, default_data_dir};
 use meerai_daemon::{
-    BASIC_USERNAME, BearerToken, DEFAULT_SERVE_SECRET, DaemonRuntimeInfo, HubMountConfig,
-    ServeAuth, ServeConfig, ServeSecret, StudioMountConfig, read_lock_status, start_server,
+    BASIC_USERNAME, BearerToken, DEFAULT_SERVE_SECRET, DaemonLock, DaemonRuntimeInfo,
+    HubMountConfig, ServeAuth, ServeConfig, ServeSecret, StudioMountConfig, read_lock_status,
+    start_server_with_lock,
 };
 use meerai_engine::{
     HubBootConfig, SessionHost, StudioBootConfig, boot_hub_runtime, boot_studio_runtime,
@@ -115,6 +116,12 @@ pub(crate) async fn run_daemon_start(
     };
     let env = ServerEnvOverrides::from_process_env()?;
     let effective = resolve_effective_server_config(&daemon_cmd, base_config, &env)?;
+    let bind_addr = effective.effective_bind_addr();
+    let lock_dir = agent_paths.data_dir.clone().or_else(default_data_dir);
+    let daemon_lock = match lock_dir.as_deref() {
+        Some(dir) => Some(DaemonLock::acquire(dir, bind_addr.port())?),
+        None => None,
+    };
 
     let keychain_secret =
         if daemon_cmd.password.is_none() && env.secret.is_none() && !daemon_cmd.auth {
@@ -158,8 +165,14 @@ pub(crate) async fn run_daemon_start(
     .await?;
 
     let agent_vault_mode = Some(inspect_vault_mode(agent_paths));
-    let hub_vault_mode = Some(inspect_vault_mode(&hub.profile.paths));
-    let studio_vault_mode = Some(inspect_vault_mode(&studio.profile.paths));
+    let hub_vault_mode = Some(match hub.profile.store.as_ref() {
+        Some(store) => inspect_vault_mode_for_store(store),
+        None => inspect_vault_mode(&hub.profile.paths),
+    });
+    let studio_vault_mode = Some(match studio.profile.store.as_ref() {
+        Some(store) => inspect_vault_mode_for_store(store),
+        None => inspect_vault_mode(&studio.profile.paths),
+    });
     let runtime_info = Some(DaemonRuntimeInfo {
         config_dir: config_dir.as_ref().map(|p| p.display().to_string()),
         agent_data_dir: agent_paths
@@ -189,10 +202,7 @@ pub(crate) async fn run_daemon_start(
         agent_registry.register_opened(opened_agent);
     }
 
-    let bind_addr = effective.effective_bind_addr();
-    let lock_dir = agent_paths.data_dir.clone().or_else(default_data_dir);
-
-    let server = match start_server(
+    let server = match start_server_with_lock(
         ServeConfig {
             bind_addr,
             exposure: effective.exposure,
@@ -203,7 +213,7 @@ pub(crate) async fn run_daemon_start(
             auth_mode,
             cloudflare_access: effective.auth.cloudflare_access.clone(),
             cloudflare_certs_url_override: None,
-            lock_dir,
+            lock_dir: None,
             hub: Some(HubMountConfig {
                 engine: hub.engine.clone(),
                 opener: Arc::clone(&hub.profile.host) as Arc<dyn SessionOpener>,
@@ -224,6 +234,7 @@ pub(crate) async fn run_daemon_start(
         },
         agent_host,
         agent_registry.clone(),
+        daemon_lock,
     )
     .await
     {
@@ -279,6 +290,9 @@ pub(crate) async fn run_daemon_start(
     hub.engine.shutdown_wait().await;
     studio.registry.shutdown_all().await;
     studio.engine.shutdown_wait().await;
+    drop(hub);
+    drop(studio);
+    drop(agent_registry);
     server.shutdown().await?;
     Ok(())
 }
@@ -407,7 +421,11 @@ fn inspect_vault_mode(paths: &RuntimePaths) -> String {
     let Ok(store) = paths.open_store() else {
         return "unavailable".to_string();
     };
-    match VaultSecretStore::stored_mode(&store) {
+    inspect_vault_mode_for_store(&store)
+}
+
+fn inspect_vault_mode_for_store(store: &meerai_store::Store) -> String {
+    match VaultSecretStore::stored_mode(store) {
         Ok(VaultMode::Uninitialized) => "uninitialized".to_string(),
         Ok(VaultMode::Keychain) => "keychain".to_string(),
         Ok(VaultMode::Passphrase) => "passphrase".to_string(),

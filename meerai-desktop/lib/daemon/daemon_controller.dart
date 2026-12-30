@@ -577,13 +577,20 @@ class DaemonController extends ChangeNotifier {
       final deadline = DateTime.now().add(startupTimeout);
       while (DateTime.now().isBefore(deadline)) {
         if (exitedEarly) {
-          if (_status != DaemonStatus.error) {
-            _setError(
-              _extractFailureReason(
-                'meerai daemon exited with status $earlyExitCode',
-              ),
-            );
+          final reason = _extractFailureReason(
+            'meerai daemon exited with status $earlyExitCode',
+          );
+          _cleanupProcessHandles();
+          if (reason.contains('meerai daemon is already running')) {
+            while (DateTime.now().isBefore(deadline)) {
+              if (await _detectAndAttachExternal()) {
+                _notify();
+                return;
+              }
+              await Future<void>.delayed(healthPollInterval);
+            }
           }
+          _setError(reason);
           return;
         }
         final healthResult = await _probeHealth(_config.port);
@@ -657,6 +664,9 @@ class DaemonController extends ChangeNotifier {
 
   void _onManagedProcessExit(int code) {
     if (_disposed) return;
+    if (_transitionInProgress && _status == DaemonStatus.starting) {
+      return;
+    }
     _cleanupProcessHandles();
     if (_stoppingManaged) {
       _stoppingManaged = false;

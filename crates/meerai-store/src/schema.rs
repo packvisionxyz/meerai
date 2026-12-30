@@ -152,6 +152,9 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<()> {
     let migrate_result = (|| -> Result<()> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let pending = version(&tx)?;
+        if pending == VERSION {
+            return Ok(());
+        }
         let known = pending == 0 || MIGRATIONS.iter().any(|(target, _, _)| *target == pending);
         if pending > VERSION || !known {
             bail!("unsupported SQLite store schema version {pending} (expected {VERSION})");

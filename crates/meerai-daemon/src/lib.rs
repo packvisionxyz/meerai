@@ -15,5 +15,5 @@ pub use lock::{DaemonLock, DaemonLockError, DaemonLockInfo, DaemonLockStatus, re
 pub use server::HUB_SESSION_HEADER;
 pub use server::{
     DaemonRuntimeInfo, HubMountConfig, RunningServer, ServeConfig, StudioMountConfig, is_hub_path,
-    is_studio_path, start_server,
+    is_studio_path, start_server, start_server_with_lock,
 };

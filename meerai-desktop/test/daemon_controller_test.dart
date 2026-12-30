@@ -517,6 +517,60 @@ void main() {
       expect(await activeStore.readSecret(), isNull);
     },
   );
+
+  test(
+    'attaches cleanly when spawned daemon exits with already running',
+    () async {
+      final api = FakeDaemonApiClient();
+      final secrets = FakeSecretStore(initialSecret: 'existing-secret-123');
+      final locks = FakeDaemonLockReader();
+      final starter = FakeProcessStarter();
+      final handle = FakeDaemonProcessHandle(pid: 8889);
+      starter.nextHandle = handle;
+      starter.onStart = (h) {
+        Future<void>.microtask(() {
+          h.stderrController.add(
+            'Error: meerai daemon is already running (pid 4444, port 28860, lock /tmp/daemon.lock)',
+          );
+          h.exitCompleter.complete(1);
+        });
+        Future<void>.delayed(const Duration(milliseconds: 35), () {
+          locks.nextLock = const DaemonLockInfo(
+            pid: 4444,
+            port: 28860,
+            startedAtMs: 12345,
+          );
+          api.health = const HealthInfo(
+            status: 'ok',
+            exposure: 'local_only',
+            port: 28860,
+            hubEnabled: true,
+          );
+        });
+      };
+
+      final controller = DaemonController(
+        paths: paths,
+        apiClient: api,
+        secretStore: secrets,
+        lockReader: locks,
+        processStarter: starter,
+        binaryResolver: () async => '/usr/local/bin/meerai',
+        healthPollInterval: const Duration(milliseconds: 5),
+        startupTimeout: const Duration(seconds: 2),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      await controller.startServer();
+
+      expect(controller.status, DaemonStatus.running);
+      expect(controller.ownership, DaemonOwnership.external);
+      expect(controller.activePid, 4444);
+      expect(controller.lastError, isNull);
+      await handle.disposeControllers();
+    },
+  );
 }
 
 class _NoopIOSink implements IOSink {

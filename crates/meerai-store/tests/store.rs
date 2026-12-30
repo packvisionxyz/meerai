@@ -75,7 +75,7 @@ fn initializes_head_and_refuses_unknown_versions() -> Result<()> {
             ("user_version", 26),
             ("synchronous", 1),
             ("foreign_keys", 1),
-            ("busy_timeout", 5000),
+            ("busy_timeout", 15000),
             ("recursive_triggers", 1),
         ] {
             let value: i64 = conn.pragma_query_value(None, pragma, |row| row.get(0))?;

@@ -355,11 +355,21 @@ pub async fn start_server(
     opener: Arc<dyn SessionOpener>,
     registry: Arc<SessionRegistry>,
 ) -> anyhow::Result<RunningServer> {
+    start_server_with_lock(config, opener, registry, None).await
+}
+
+pub async fn start_server_with_lock(
+    config: ServeConfig,
+    opener: Arc<dyn SessionOpener>,
+    registry: Arc<SessionRegistry>,
+    preacquired_lock: Option<DaemonLock>,
+) -> anyhow::Result<RunningServer> {
     let cloudflare = validate_serve_config(&config)?;
 
-    let mut lock = match config.lock_dir.as_deref() {
-        Some(dir) => Some(DaemonLock::acquire(dir, config.bind_addr.port())?),
-        None => None,
+    let mut lock = match (preacquired_lock, config.lock_dir.as_deref()) {
+        (Some(existing), _) => Some(existing),
+        (None, Some(dir)) => Some(DaemonLock::acquire(dir, config.bind_addr.port())?),
+        (None, None) => None,
     };
 
     let listener = TcpListener::bind(config.bind_addr).await?;

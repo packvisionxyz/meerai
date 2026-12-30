@@ -69,31 +69,38 @@ pub async fn boot_studio_runtime(cfg: StudioBootConfig) -> Result<StudioRuntime>
     )
     .map_err(|err| anyhow::anyhow!("{err}"))?;
 
-    let factory_engine = engine.clone();
+    let weak_toolset_engine = engine.downgrade();
     let _ = studio_toolset_slot.set(Arc::new(
         move |project_id, role_id, read_only, workspace_root| {
+            let engine = weak_toolset_engine.upgrade()?;
             Some(Box::new(
-                meerai_studio::toolset::StudioToolset::new(factory_engine.clone(), project_id)
+                meerai_studio::toolset::StudioToolset::new(engine, project_id)
                     .with_role_id(role_id)
                     .with_read_only(read_only)
                     .with_workspace_root(workspace_root.to_path_buf()),
             ))
         },
     ));
-    let env_engine = engine.clone();
+    let weak_env_engine = engine.downgrade();
     let _ = studio_env_resolver_slot.set(Arc::new(move |project_id| {
-        let engine = env_engine.clone();
+        let weak_inner = weak_env_engine.clone();
         let pid = project_id.to_string();
         Some(meerai_tools::SharedEnvResolver::new(move || {
-            engine.project_shell_env(&pid)
+            weak_inner
+                .upgrade()
+                .map(|engine| engine.project_shell_env(&pid))
+                .unwrap_or_default()
         }))
     }));
-    let net_engine = engine.clone();
+    let weak_net_engine = engine.downgrade();
     let _ = studio_network_resolver_slot.set(Arc::new(move |project_id| {
-        let engine = net_engine.clone();
+        let weak_inner = weak_net_engine.clone();
         let pid = project_id.to_string();
         Some(meerai_tools::SharedNetworkPolicyResolver::new(move || {
-            engine.effective_project_network_policy(&pid)
+            weak_inner
+                .upgrade()
+                .map(|engine| engine.effective_project_network_policy(&pid))
+                .unwrap_or(meerai_core::network::NetworkPolicy::Deny)
         }))
     }));
 

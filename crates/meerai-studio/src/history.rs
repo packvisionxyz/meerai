@@ -782,7 +782,10 @@ impl StudioEngine {
         };
         let engine = self.clone();
         let join = handle.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(86_400));
+            let mut interval = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(60),
+                Duration::from_secs(86_400),
+            );
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
