@@ -132,7 +132,16 @@ impl StudioEngine {
         {
             return CompletionGate::Proceed;
         }
-        let no_changes = self.changed_files_for_gate(project_id, cr) == Some(0);
+        let impl_subtasks: Vec<&StudioCrSubtask> = subtasks
+            .iter()
+            .filter(|s| s.kind == StudioSubtaskKind::Implementation)
+            .collect();
+        let readonly_only_cr = !impl_subtasks.is_empty()
+            && impl_subtasks
+                .iter()
+                .all(|s| self.is_readonly_role(project_id, &s.role_id));
+        let no_changes =
+            !readonly_only_cr && self.changed_files_for_gate(project_id, cr) == Some(0);
         let unmet = if cr.acceptance_criteria.is_empty() {
             Vec::new()
         } else {
@@ -205,18 +214,34 @@ impl StudioEngine {
         worktree_path: Option<&str>,
     ) -> Result<(), crate::error::StudioError> {
         let policy = self.get_project_automation_policy(project_id)?;
-        let role = subtasks
+        let latest_outcome = subtasks
             .iter()
             .rev()
-            .filter(|s| s.kind != StudioSubtaskKind::Review)
-            .find(|s| {
-                self.build_worker_session_policy(project_id, &s.role_id)
-                    .is_ok_and(|p| p.tool_profile != StudioSessionToolProfile::Readonly)
-            })
-            .map(|s| s.role_id.clone())
-            .unwrap_or_else(|| {
-                self.resolve_fix_role(project_id, cr, subtasks, None, &policy.reviewer_role)
-            });
+            .find_map(|s| s.review_outcome.as_ref());
+        let role = if latest_outcome.is_some() {
+            self.resolve_fix_role(
+                project_id,
+                cr,
+                subtasks,
+                latest_outcome,
+                &policy.reviewer_role,
+            )
+        } else {
+            subtasks
+                .iter()
+                .rev()
+                .filter(|s| s.kind != StudioSubtaskKind::Review)
+                .find(|s| {
+                    s.role_id != "director"
+                        && self
+                            .build_worker_session_policy(project_id, &s.role_id)
+                            .is_ok_and(|p| p.tool_profile != StudioSessionToolProfile::Readonly)
+                })
+                .map(|s| s.role_id.clone())
+                .unwrap_or_else(|| {
+                    self.resolve_fix_role(project_id, cr, subtasks, None, &policy.reviewer_role)
+                })
+        };
         let resume_sid = subtasks
             .iter()
             .rev()
@@ -224,6 +249,22 @@ impl StudioEngine {
             .and_then(|s| s.job_id.as_deref())
             .and_then(|jid| self.extract_job_session_id(jid));
         let mut parts = vec![meerai_core::prompt::STUDIO_CR_COMPLETION_NUDGE.to_string()];
+        if let Some(outcome) = latest_outcome {
+            let mut review_block = format!("Summary: {}", outcome.summary);
+            if !outcome.feedback.is_empty() {
+                let items = outcome
+                    .feedback
+                    .iter()
+                    .map(|f| format!("- {f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                review_block.push_str(&format!("\nRequired fixes:\n{items}"));
+            }
+            parts.push(crate::workers::wrap_untrusted_data_source(
+                "review-feedback",
+                &review_block,
+            ));
+        }
         if no_changes {
             parts.push("No files changed yet.".to_string());
             if resume_sid.is_none() && !cr.brief.trim().is_empty() {

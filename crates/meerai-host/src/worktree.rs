@@ -176,6 +176,50 @@ fn prune_worktree_entry(repo: &Repository, wt_name: &str, temp_branch: &str) {
     }
 }
 
+fn ensure_worktree_parent_excluded(repo: &Repository, worktrees_parent: &Path) -> VcsResult<()> {
+    let Some(workdir) = repo.workdir() else {
+        return Ok(());
+    };
+    let canon_workdir = fs::canonicalize(workdir).unwrap_or_else(|_| workdir.to_path_buf());
+    let canon_parent =
+        fs::canonicalize(worktrees_parent).unwrap_or_else(|_| worktrees_parent.to_path_buf());
+    let Ok(rel) = canon_parent.strip_prefix(&canon_workdir) else {
+        return Ok(());
+    };
+    let rel_str = rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_matches('/')
+        .to_string();
+    if rel_str.is_empty() {
+        return Ok(());
+    }
+    let exclude_path = repo.commondir().join("info").join("exclude");
+    let lock = worktree_lock(&exclude_path);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(info_dir) = exclude_path.parent() {
+        fs::create_dir_all(info_dir).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    }
+    let existing = fs::read_to_string(&exclude_path).unwrap_or_default();
+    let rel_slash = format!("{rel_str}/");
+    let rel_rooted = format!("/{rel_str}");
+    let rel_rooted_slash = format!("/{rel_str}/");
+    let already_excluded = existing.lines().map(str::trim).any(|line| {
+        line == rel_str || line == rel_slash || line == rel_rooted || line == rel_rooted_slash
+    });
+    if already_excluded {
+        return Ok(());
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(&rel_slash);
+    updated.push('\n');
+    fs::write(&exclude_path, updated).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+    Ok(())
+}
+
 pub fn ensure_agent_worktree(
     data_dir: &Path,
     workspace: &Path,
@@ -200,14 +244,16 @@ pub fn ensure_agent_worktree(
     let lock = worktree_lock(&target);
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
+        ensure_worktree_parent_excluded(&repo, parent)?;
+    }
+
     if target.join(".git").exists() {
         return Ok(target);
     }
     if target.exists() {
         fs::remove_dir_all(&target).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
-    }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|err| WorkspaceVcsError::Internal(err.into()))?;
     }
 
     prune_worktree_entry(&repo, &wt_name, &temp_branch);
@@ -397,7 +443,25 @@ pub fn apply_worktree_to_workspace(
     actor: &str,
     remove_after: bool,
 ) -> VcsResult<WorktreeApplyReport> {
-    let target = worktree_path(data_dir, worktree_id);
+    apply_worktree_to_workspace_with_checkpoint_dir(
+        data_dir,
+        Some(data_dir),
+        workspace,
+        worktree_id,
+        actor,
+        remove_after,
+    )
+}
+
+pub fn apply_worktree_to_workspace_with_checkpoint_dir(
+    worktree_data_dir: &Path,
+    checkpoint_data_dir: Option<&Path>,
+    workspace: &Path,
+    worktree_id: &str,
+    actor: &str,
+    remove_after: bool,
+) -> VcsResult<WorktreeApplyReport> {
+    let target = worktree_path(worktree_data_dir, worktree_id);
     if !target.exists() {
         return Err(WorkspaceVcsError::NotFound(format!(
             "worktree '{worktree_id}' does not exist"
@@ -552,7 +616,7 @@ pub fn apply_worktree_to_workspace(
 
     let safety_checkpoint = checkpoints::create_checkpoint(
         &ws_canon,
-        Some(data_dir),
+        checkpoint_data_dir,
         CheckpointCreateRequest {
             label: format!("auto-pre-apply-worktree ({worktree_id})"),
             created_by: actor.to_string(),
@@ -638,7 +702,7 @@ pub fn apply_worktree_to_workspace(
 
     let applied_checkpoint = checkpoints::create_checkpoint(
         &ws_canon,
-        Some(data_dir),
+        checkpoint_data_dir,
         CheckpointCreateRequest {
             label: format!("applied worktree ({worktree_id})"),
             created_by: actor.to_string(),
@@ -654,7 +718,7 @@ pub fn apply_worktree_to_workspace(
     drop(_guard);
 
     if remove_after {
-        remove_agent_worktree(data_dir, &ws_canon, worktree_id);
+        remove_agent_worktree(worktree_data_dir, &ws_canon, worktree_id);
     }
 
     Ok(WorktreeApplyReport {

@@ -1240,9 +1240,38 @@ impl StudioEngine {
     }
 
     fn resolve_worktree_data_dir(&self, root: &Path) -> PathBuf {
-        self.data_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| root.join(".meerai").join("studio-data"))
+        root.join(".meerai")
+    }
+
+    fn resolve_existing_worktree_data_dir(
+        &self,
+        root: &Path,
+        existing_worktree_path: Option<&str>,
+        cr_id: &str,
+    ) -> PathBuf {
+        let project_dir = self.resolve_worktree_data_dir(root);
+        let Some(raw) = existing_worktree_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return project_dir;
+        };
+        let target = Path::new(raw);
+        let canon_target = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+        let mut candidates = vec![project_dir.clone()];
+        if let Some(studio_data_dir) = self.data_dir() {
+            candidates.push(studio_data_dir.to_path_buf());
+        }
+        candidates.push(root.join(".meerai").join("studio-data"));
+        for candidate in candidates {
+            let expected = meerai_host::worktree::worktree_path(&candidate, cr_id);
+            let canon_expected =
+                std::fs::canonicalize(&expected).unwrap_or_else(|_| expected.clone());
+            if target == expected || canon_target == canon_expected {
+                return candidate;
+            }
+        }
+        project_dir
     }
 
     pub fn list_milestones(&self, project_id: &str) -> Result<Vec<StudioMilestone>, StudioError> {
@@ -2863,12 +2892,105 @@ impl StudioEngine {
         self.list_change_requests(project_id, None, None)
     }
 
+    pub fn resolve_change_request_id(
+        &self,
+        project_id: &str,
+        id_or_key: &str,
+    ) -> Result<String, StudioError> {
+        let trimmed = id_or_key.trim();
+        if trimmed.is_empty() {
+            return Err(StudioError::InvalidInput(
+                "change_request_id is required".to_string(),
+            ));
+        }
+        let crs = self.list_change_requests(project_id, None, None)?;
+        crs.into_iter()
+            .find(|cr| cr.id == trimmed || cr.issue_key.eq_ignore_ascii_case(trimmed))
+            .map(|cr| cr.id)
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{trimmed}'")))
+    }
+
+    fn jobs_for_subtask(
+        jobs: &[meerai_store::StudioGenerationJob],
+        subtask: &StudioCrSubtask,
+    ) -> Vec<meerai_store::StudioGenerationJob> {
+        jobs.iter()
+            .filter(|job| {
+                subtask.job_id.as_deref() == Some(job.id.as_str())
+                    || serde_json::from_str::<serde_json::Value>(&job.params_json)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("subtaskId")
+                                .and_then(|s| s.as_str())
+                                .map(|id| id == subtask.id)
+                        })
+                        .unwrap_or(false)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn cleanup_job_sessions(
+        &self,
+        jobs: &[meerai_store::StudioGenerationJob],
+        thread_ids: &[String],
+    ) {
+        let mut session_ids = std::collections::BTreeSet::new();
+        for job in jobs {
+            if let Ok(params) = serde_json::from_str::<serde_json::Value>(&job.params_json)
+                && let Some(sid) = params
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                session_ids.insert(sid.to_string());
+            }
+        }
+        let mut unique_threads = std::collections::BTreeSet::new();
+        for tid in thread_ids {
+            let trimmed = tid.trim();
+            if !trimmed.is_empty() {
+                unique_threads.insert(trimmed.to_string());
+            }
+        }
+        for tid in &unique_threads {
+            if let Ok(Some(thread)) = self.store().studio().get_thread(tid)
+                && let Some(sid) = thread
+                    .session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                session_ids.insert(sid.to_string());
+            }
+            let _ = self.store().studio().delete_thread(tid);
+        }
+        for sid in session_ids {
+            let session_id = meerai_session::SessionId::from_raw(sid);
+            let _ = self.registry().cancel_turn(&session_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let registry = self.registry().clone();
+                let opener = self.opener().clone();
+                handle.spawn(async move {
+                    let _ = registry.close_and_wait_session(&session_id).await;
+                    let _ = opener.delete_session(&session_id).await;
+                });
+            }
+        }
+    }
+
     pub fn stop_change_request(
         &self,
         project_id: &str,
         cr_id: &str,
     ) -> Result<StudioChangeRequest, StudioError> {
         let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot stop an already applied change request".to_string(),
+            ));
+        }
         let jobs = self.list_cr_jobs(project_id, cr_id)?;
         for job in jobs {
             if matches!(
@@ -3038,11 +3160,26 @@ impl StudioEngine {
         ensure_no_open_requirement_blockers(&cr)?;
         let prior_verdict = cr.last_review_verdict;
         let prior_review_summary = cr.last_review_summary.clone();
+        let prior_attention_reason = cr.attention_reason;
+        let open_blocker_pins: Vec<String> = self
+            .list_reviews(project_id, Some(StudioReviewStatus::Open))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| {
+                r.asset_id == cr.id
+                    && r.severity == crate::board_store::StudioReviewSeverity::Blocker
+            })
+            .map(|r| format!("{} ({})", r.title, r.id))
+            .collect();
         let latest_review_st = subtasks
             .iter()
             .rev()
             .find(|s| s.kind == StudioSubtaskKind::Review)
             .cloned();
+        let latest_review_outcome = subtasks
+            .iter()
+            .rev()
+            .find_map(|s| s.review_outcome.as_ref());
         let resuming_from_review = cr.status == StudioChangeRequestStatus::InReview
             || matches!(
                 prior_verdict,
@@ -3160,38 +3297,232 @@ impl StudioEngine {
         }
         let continuation_suffix = anchor_parts.join("\n\n");
 
+        let completed_ids: std::collections::HashSet<&str> = subtasks
+            .iter()
+            .filter(|s| s.status == StudioSubtaskStatus::Completed)
+            .map(|s| s.id.as_str())
+            .collect();
+        let candidate_runnable: Vec<&StudioCrSubtask> = subtasks
+            .iter()
+            .filter(|s| {
+                s.kind != StudioSubtaskKind::Review
+                    && matches!(
+                        s.status,
+                        StudioSubtaskStatus::Failed
+                            | StudioSubtaskStatus::Cancelled
+                            | StudioSubtaskStatus::Pending
+                    )
+                    && s.depends_on
+                        .iter()
+                        .all(|dep| completed_ids.contains(dep.as_str()))
+            })
+            .collect();
+        let all_next_runnable_readonly = !candidate_runnable.is_empty()
+            && candidate_runnable
+                .iter()
+                .all(|s| self.is_readonly_role(project_id, &s.role_id));
+        let has_failed_non_rate_limit_readonly = candidate_runnable.iter().any(|s| {
+            s.status == StudioSubtaskStatus::Failed
+                && !s
+                    .handoff_note
+                    .as_deref()
+                    .is_some_and(crate::workers::is_rate_limit_error)
+        });
+        let has_escalation_note = candidate_runnable.iter().any(|s| {
+            s.handoff_note
+                .as_deref()
+                .is_some_and(|n| n.contains("Escalated by"))
+        });
+        let readonly_blocker_needs_setup = all_next_runnable_readonly
+            && (matches!(
+                prior_verdict,
+                Some(StudioReviewVerdict::Escalated | StudioReviewVerdict::ChangesRequested)
+            ) || prior_attention_reason == Some(StudioAttentionReason::NeedsOperator)
+                || !open_blocker_pins.is_empty()
+                || has_failed_non_rate_limit_readonly
+                || has_escalation_note);
+
         let mut reset_any = false;
-        for st in &subtasks {
-            if matches!(
-                st.status,
-                StudioSubtaskStatus::Cancelled | StudioSubtaskStatus::Failed
-            ) {
+        let mut attached_to_pending = false;
+        if readonly_blocker_needs_setup {
+            let mut blocker_parts = Vec::new();
+            if let Some(summary) = prior_review_summary
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                blocker_parts.push(summary.to_string());
+            }
+            for st in &candidate_runnable {
+                if let Some(note) =
+                    st.handoff_note.as_deref().map(str::trim).filter(|s| {
+                        !s.is_empty() && !crate::workers::is_continuation_handoff_note(s)
+                    })
+                    && !blocker_parts.iter().any(|existing| existing == note)
+                {
+                    blocker_parts.push(note.to_string());
+                }
+            }
+            if !open_blocker_pins.is_empty() {
+                blocker_parts.push(format!(
+                    "Open blocker review pins:\n- {}",
+                    open_blocker_pins.join("\n- ")
+                ));
+            }
+            let blocker_context = blocker_parts.join("\n\n");
+            let policy = self
+                .get_project_automation_policy(project_id)
+                .unwrap_or_default();
+            let setup_role = self.resolve_fix_role(
+                project_id,
+                &cr,
+                &subtasks,
+                latest_review_outcome,
+                &policy.reviewer_role,
+            );
+            let min_readonly_sort_order = candidate_runnable
+                .iter()
+                .map(|s| s.sort_order)
+                .min()
+                .unwrap_or(0);
+            let setup_st_id = new_prefixed_id("sst")?;
+            let mut prompt_parts = Vec::new();
+            if !cr.brief.trim().is_empty() {
+                prompt_parts.push(cr.brief.trim().to_string());
+            }
+            if !cr.acceptance_criteria.is_empty() {
+                let criteria = cr
+                    .acceptance_criteria
+                    .iter()
+                    .map(|c| format!("- {c}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                prompt_parts.push(format!("Acceptance Criteria:\n{criteria}"));
+            }
+            prompt_parts.push(
+                "A read-only QA subtask escalated a blocker and cannot run shell commands or edit files. Run workspace/worktree setup (install dependencies if missing, run the build so `dist/` exists, capture any required baseline renders, or fix blocking defects) so the waiting read-only QA subtask can verify the ticket."
+                    .to_string(),
+            );
+            if !blocker_context.is_empty() {
+                prompt_parts.push(crate::workers::wrap_untrusted_data_source(
+                    "review-feedback",
+                    &blocker_context,
+                ));
+            }
+            if !changed_files.is_empty() {
+                prompt_parts.push(format!(
+                    "Files already modified in workspace (do not redo completed work):\n- {}",
+                    changed_files.join("\n- ")
+                ));
+            }
+            if let Some(note) = guidance.map(str::trim).filter(|s| !s.is_empty()) {
+                prompt_parts.push(format!("Operator guidance:\n{note}"));
+            }
+            let _ = self.create_cr_subtask(
+                project_id,
+                NewStudioCrSubtask {
+                    id: setup_st_id.clone(),
+                    change_request_id: cr.id.clone(),
+                    project_id: project_id.to_string(),
+                    role_id: setup_role.clone(),
+                    title: crate::workers::ESCALATED_BLOCKER_SETUP_TITLE.to_string(),
+                    prompt_text: prompt_parts.join("\n\n"),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Pending,
+                    kind: StudioSubtaskKind::Fix,
+                    sort_order: Some(min_readonly_sort_order.saturating_sub(1)),
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )?;
+            let gated_ids: std::collections::HashSet<String> =
+                candidate_runnable.iter().map(|s| s.id.clone()).collect();
+            for st in &candidate_runnable {
+                let mut next_deps = st.depends_on.clone();
+                if !next_deps.contains(&setup_st_id) {
+                    next_deps.push(setup_st_id.clone());
+                }
                 let _ = self.update_cr_subtask(
                     project_id,
                     &st.id,
                     StudioCrSubtaskPatch {
+                        depends_on: Some(next_deps),
                         status: Some(StudioSubtaskStatus::Pending),
-                        handoff_note: Some(Some(continuation_suffix.clone())),
+                        job_id: Some(None),
+                        handoff_note: Some(None),
                         ..Default::default()
                     },
                 );
-                reset_any = true;
             }
-        }
-        let mut attached_to_pending = false;
-        if !reset_any {
             for st in &subtasks {
-                if st.status == StudioSubtaskStatus::Pending && st.kind != StudioSubtaskKind::Review
+                if !gated_ids.contains(&st.id)
+                    && matches!(
+                        st.status,
+                        StudioSubtaskStatus::Cancelled | StudioSubtaskStatus::Failed
+                    )
                 {
                     let _ = self.update_cr_subtask(
                         project_id,
                         &st.id,
                         StudioCrSubtaskPatch {
+                            status: Some(StudioSubtaskStatus::Pending),
                             handoff_note: Some(Some(continuation_suffix.clone())),
                             ..Default::default()
                         },
                     );
-                    attached_to_pending = true;
+                }
+            }
+            let waiting_labels: Vec<String> = candidate_runnable
+                .iter()
+                .map(|s| format!("{} ({})", s.title, s.role_id))
+                .collect();
+            self.append_cr_log(
+                project_id,
+                cr_id,
+                "decision",
+                "scheduler",
+                format!(
+                    "Inserted writable prerequisite '{}' ({setup_role}) before read-only subtask(s): {}",
+                    crate::workers::ESCALATED_BLOCKER_SETUP_TITLE,
+                    waiting_labels.join(", ")
+                ),
+            );
+            reset_any = true;
+        } else {
+            for st in &subtasks {
+                if matches!(
+                    st.status,
+                    StudioSubtaskStatus::Cancelled | StudioSubtaskStatus::Failed
+                ) {
+                    let _ = self.update_cr_subtask(
+                        project_id,
+                        &st.id,
+                        StudioCrSubtaskPatch {
+                            status: Some(StudioSubtaskStatus::Pending),
+                            handoff_note: Some(Some(continuation_suffix.clone())),
+                            ..Default::default()
+                        },
+                    );
+                    reset_any = true;
+                }
+            }
+            if !reset_any {
+                for st in &subtasks {
+                    if st.status == StudioSubtaskStatus::Pending
+                        && st.kind != StudioSubtaskKind::Review
+                    {
+                        let _ = self.update_cr_subtask(
+                            project_id,
+                            &st.id,
+                            StudioCrSubtaskPatch {
+                                handoff_note: Some(Some(continuation_suffix.clone())),
+                                ..Default::default()
+                            },
+                        );
+                        attached_to_pending = true;
+                    }
                 }
             }
         }
@@ -3205,20 +3536,21 @@ impl StudioEngine {
                     project_id,
                     &cr,
                     &subtasks,
-                    latest_review_st
-                        .as_ref()
-                        .and_then(|s| s.review_outcome.as_ref()),
+                    latest_review_outcome,
                     &policy.reviewer_role,
                 )
             } else {
                 cr.assignee
                     .clone()
-                    .unwrap_or_else(|| "director".to_string())
+                    .filter(|role| role != "director" && !self.is_readonly_role(project_id, role))
+                    .unwrap_or_else(|| {
+                        self.resolve_default_coder_role(project_id, &policy.reviewer_role)
+                    })
             };
             let title = if resuming_from_review {
                 if prior_verdict == Some(StudioReviewVerdict::Escalated) {
                     if cr.review_round == 0 {
-                        "Resolve Escalated Blocker".to_string()
+                        crate::workers::ESCALATED_BLOCKER_SETUP_TITLE.to_string()
                     } else {
                         "Resolve Escalated Review Feedback".to_string()
                     }
@@ -3516,6 +3848,258 @@ impl StudioEngine {
         Ok((updated_cr, updated_subtask))
     }
 
+    pub fn start_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        guidance: Option<&str>,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot start a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        if subtask.status != StudioSubtaskStatus::Pending {
+            return Err(StudioError::Conflict(format!(
+                "subtask '{}' is {} and must be pending to start",
+                subtask.id,
+                subtask.status.as_str()
+            )));
+        }
+        self.retry_cr_subtask_internal(project_id, cr_id, subtask_id, guidance, true, true)
+    }
+
+    pub fn stop_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+        pause: bool,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot stop a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .cloned()
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        if subtask.status != StudioSubtaskStatus::Running {
+            return Err(StudioError::Conflict("subtask is not running".to_string()));
+        }
+        let jobs = self.list_cr_jobs(project_id, cr_id)?;
+        for job in Self::jobs_for_subtask(&jobs, &subtask) {
+            if matches!(
+                job.status,
+                meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+            ) {
+                let _ = self.cancel_job(project_id, &job.id);
+            }
+        }
+        let updated_subtask = self
+            .update_cr_subtask(
+                project_id,
+                &subtask.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Cancelled),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
+        let remaining_running = self
+            .list_cr_subtasks(project_id, cr_id)?
+            .into_iter()
+            .any(|s| s.status == StudioSubtaskStatus::Running);
+        let should_pause_cr =
+            cr.status == StudioChangeRequestStatus::InProgress && !remaining_running;
+        let updated_cr = if should_pause_cr {
+            if cr.execution_mode != StudioExecutionMode::GitWorktree {
+                let _ = self.create_checkpoint_in_repo(
+                    project_id,
+                    cr.repo_alias.as_deref(),
+                    format!("Paused CR: {}", cr.title),
+                    Some(format!("Paused snapshot for change request {}", cr.id)),
+                    None,
+                    vec!["cr".to_string(), "paused".to_string(), cr.id.clone()],
+                );
+            }
+            self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    column_id: Some(None),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?
+        } else {
+            cr
+        };
+        let action_label = if pause { "Paused" } else { "Stopped" };
+        let event_kind = if pause {
+            "subtask_paused"
+        } else {
+            "subtask_stopped"
+        };
+        self.append_cr_log(
+            project_id,
+            cr_id,
+            "decision",
+            "operator",
+            format!(
+                "{action_label} subtask '{}' ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        let _ = self.store_append_cr_history(
+            project_id,
+            cr_id,
+            "operator",
+            event_kind,
+            format!(
+                "{action_label} subtask \"{}\" ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: cr_id.to_string(),
+            status: updated_cr.status.as_str().to_string(),
+        });
+        if should_pause_cr {
+            self.try_start_next_pending_review(project_id);
+            self.try_start_next_queued_cr(project_id);
+        }
+        Ok((updated_cr, updated_subtask))
+    }
+
+    pub fn reset_cr_subtask(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+    ) -> Result<(StudioChangeRequest, StudioCrSubtask), StudioError> {
+        let _ = self.get_project(project_id)?;
+        let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
+        if cr.status == StudioChangeRequestStatus::Applied {
+            return Err(StudioError::Conflict(
+                "cannot reset a subtask on an already applied change request".to_string(),
+            ));
+        }
+        let subtask = subtasks
+            .iter()
+            .find(|s| s.id == subtask_id)
+            .cloned()
+            .ok_or_else(|| {
+                StudioError::NotFound(format!("subtask '{subtask_id}' not found on CR '{cr_id}'"))
+            })?;
+        let jobs = self.list_cr_jobs(project_id, cr_id)?;
+        let st_jobs = Self::jobs_for_subtask(&jobs, &subtask);
+        let job_ids: Vec<String> = st_jobs.iter().map(|j| j.id.clone()).collect();
+        for job in &st_jobs {
+            if matches!(
+                job.status,
+                meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
+            ) {
+                let _ = self.cancel_job(project_id, &job.id);
+            }
+        }
+        let thread_ids: Vec<String> = subtask.thread_id.iter().cloned().collect();
+        self.clear_subtask_rate_limit_attempts(&subtask.id);
+        let _ = self
+            .store()
+            .studio()
+            .delete_subtask_logs(project_id, cr_id, &subtask.id);
+        let _ = self
+            .store()
+            .studio()
+            .delete_jobs_by_ids(project_id, &job_ids);
+        self.cleanup_job_sessions(&st_jobs, &thread_ids);
+        let updated_subtask = self
+            .update_cr_subtask(
+                project_id,
+                &subtask.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Pending),
+                    job_id: Some(None),
+                    thread_id: Some(None),
+                    output_paths: Some(Vec::new()),
+                    handoff_note: Some(None),
+                    review_outcome: Some(None),
+                    cost_usd: Some(0.0),
+                    completed_at_ms: Some(None),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("subtask '{subtask_id}'")))?;
+        let remaining_running = self
+            .list_cr_subtasks(project_id, cr_id)?
+            .into_iter()
+            .any(|s| s.status == StudioSubtaskStatus::Running);
+        let should_pause_cr =
+            cr.status == StudioChangeRequestStatus::InProgress && !remaining_running;
+        let updated_cr = if should_pause_cr {
+            self.store_update_change_request(
+                project_id,
+                cr_id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    column_id: Some(None),
+                    ..Default::default()
+                },
+            )?
+            .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?
+        } else {
+            cr
+        };
+        self.append_cr_log(
+            project_id,
+            cr_id,
+            "decision",
+            "operator",
+            format!(
+                "Reset subtask '{}' ({}) to pending",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        let _ = self.store_append_cr_history(
+            project_id,
+            cr_id,
+            "operator",
+            "subtask_reset",
+            format!(
+                "Reset subtask \"{}\" ({})",
+                updated_subtask.title, updated_subtask.role_id
+            ),
+        );
+        self.emit(StudioEvent::ChangeRequestUpdated {
+            project_id: project_id.to_string(),
+            change_request_id: cr_id.to_string(),
+            status: updated_cr.status.as_str().to_string(),
+        });
+        if should_pause_cr {
+            self.try_start_next_pending_review(project_id);
+            self.try_start_next_queued_cr(project_id);
+        }
+        Ok((updated_cr, updated_subtask))
+    }
+
     pub fn revert_change_request(
         &self,
         project_id: &str,
@@ -3525,7 +4109,17 @@ impl StudioEngine {
         let _ = self.get_project(project_id)?;
         let (cr, subtasks) = self.get_change_request_detail(project_id, cr_id)?;
         let jobs = self.list_cr_jobs(project_id, cr_id)?;
-        for job in jobs {
+        let job_ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
+        let mut thread_ids = Vec::new();
+        if let Some(tid) = cr.thread_id.as_deref() {
+            thread_ids.push(tid.to_string());
+        }
+        for st in &subtasks {
+            if let Some(tid) = st.thread_id.as_deref() {
+                thread_ids.push(tid.to_string());
+            }
+        }
+        for job in &jobs {
             if matches!(
                 job.status,
                 meerai_store::StudioJobStatus::Queued | meerai_store::StudioJobStatus::Running
@@ -3538,7 +4132,8 @@ impl StudioEngine {
             && cr.worktree_path.is_some()
             && cr.status != StudioChangeRequestStatus::Applied
         {
-            let data_dir = self.resolve_worktree_data_dir(&root);
+            let data_dir =
+                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
             meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
         } else if let Some(base_cp_id) = cr.base_checkpoint_id.as_deref() {
             let preserved: Vec<(PathBuf, Option<Vec<u8>>)> = if cr.repo_alias.is_none() {
@@ -3569,18 +4164,41 @@ impl StudioEngine {
                 }
             }
         }
+        let deleted_subtask_ids: std::collections::HashSet<String> = subtasks
+            .iter()
+            .filter(|st| matches!(st.kind, StudioSubtaskKind::Review | StudioSubtaskKind::Fix))
+            .map(|st| st.id.clone())
+            .collect();
         for st in subtasks {
-            if matches!(st.kind, StudioSubtaskKind::Review | StudioSubtaskKind::Fix) {
+            self.clear_subtask_rate_limit_attempts(&st.id);
+            if deleted_subtask_ids.contains(&st.id) {
                 let _ = self.delete_cr_subtask(project_id, &st.id);
                 continue;
             }
+            let depends_on = st
+                .depends_on
+                .iter()
+                .any(|dep| deleted_subtask_ids.contains(dep))
+                .then(|| {
+                    st.depends_on
+                        .iter()
+                        .filter(|dep| !deleted_subtask_ids.contains(*dep))
+                        .cloned()
+                        .collect()
+                });
             let _ = self.update_cr_subtask(
                 project_id,
                 &st.id,
                 StudioCrSubtaskPatch {
+                    depends_on,
                     status: Some(StudioSubtaskStatus::Pending),
                     job_id: Some(None),
+                    thread_id: Some(None),
+                    output_paths: Some(Vec::new()),
+                    handoff_note: Some(None),
                     review_outcome: Some(None),
+                    cost_usd: Some(0.0),
+                    completed_at_ms: Some(None),
                     ..Default::default()
                 },
             );
@@ -3592,16 +4210,34 @@ impl StudioEngine {
                 StudioChangeRequestPatch {
                     status: Some(StudioChangeRequestStatus::Planned),
                     column_id: Some(None),
+                    attention_reason: Some(None),
                     worktree_path: Some(None),
                     base_checkpoint_id: Some(None),
                     head_checkpoint_id: Some(None),
+                    thread_id: Some(None),
                     review_round: Some(0),
                     last_review_verdict: Some(None),
                     last_review_summary: Some(None),
+                    total_cost_usd: Some(0.0),
                     ..Default::default()
                 },
             )?
             .ok_or_else(|| StudioError::NotFound(format!("change request '{cr_id}'")))?;
+        let _ = self.store().studio().delete_cr_logs(project_id, cr_id);
+        let _ = self
+            .store()
+            .studio()
+            .delete_jobs_by_ids(project_id, &job_ids);
+        self.cleanup_job_sessions(&jobs, &thread_ids);
+        if let Ok(removed) = self.store_delete_reviews_for_asset(project_id, cr_id)
+            && removed > 0
+        {
+            self.emit(StudioEvent::ReviewUpdated {
+                project_id: project_id.to_string(),
+                review_id: cr_id.to_string(),
+                status: "deleted".to_string(),
+            });
+        }
         if cr.repo_alias.is_none() {
             let _ = self.reindex_project(project_id);
         }
@@ -3639,7 +4275,8 @@ impl StudioEngine {
         if cr.worktree_path.is_some()
             && let Ok(root) = self.cr_repo_root(project_id, &cr, true)
         {
-            let data_dir = self.resolve_worktree_data_dir(&root);
+            let data_dir =
+                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
             meerai_host::worktree::remove_agent_worktree(&data_dir, &root, &cr.id);
         }
         let deleted = self.store_delete_change_request(project_id, cr_id)?;
@@ -3846,71 +4483,77 @@ impl StudioEngine {
             .filter(|s| s.status == StudioSubtaskStatus::Completed)
             .map(|s| s.id.as_str())
             .collect();
+        let has_running = subtasks
+            .iter()
+            .any(|s| s.status == StudioSubtaskStatus::Running);
         let worktree_ref = updated.worktree_path.as_deref();
-        for st in &subtasks {
-            if st.status == StudioSubtaskStatus::Pending
-                && st
-                    .depends_on
-                    .iter()
-                    .all(|dep| completed_ids.contains(dep.as_str()))
-            {
-                let resume_sid = st
-                    .job_id
-                    .as_deref()
-                    .and_then(|jid| self.extract_job_session_id(jid));
-                let is_continuation = matches!(
-                    st.handoff_note.as_deref(),
-                    Some(note)
-                        if note.contains("Continuing previously paused/stopped work")
-                            || note.contains(
-                                "Returning Change Request from review to In Progress",
-                            )
-                );
-                let dispatch_prompt = if is_continuation {
-                    format!(
-                        "{}\n\n{}",
-                        st.prompt_text,
-                        st.handoff_note.as_deref().unwrap_or("")
-                    )
-                } else {
-                    st.prompt_text.clone()
-                };
-                let clear_handoff = is_continuation.then_some(None);
-                if let Ok(job) = self.dispatch_cr_subtask_job_with_resume(
-                    project_id,
-                    cr_id,
-                    &st.id,
-                    &st.role_id,
-                    &dispatch_prompt,
-                    worktree_ref,
-                    true,
-                    resume_sid.as_deref(),
-                ) {
-                    let _ = self.update_cr_subtask(
-                        project_id,
-                        &st.id,
-                        StudioCrSubtaskPatch {
-                            status: Some(StudioSubtaskStatus::Running),
-                            job_id: Some(Some(job.id.clone())),
-                            handoff_note: clear_handoff,
-                            actor: Some("scheduler".to_string()),
-                            ..Default::default()
-                        },
+        if !has_running {
+            for st in &subtasks {
+                if st.status == StudioSubtaskStatus::Pending
+                    && st
+                        .depends_on
+                        .iter()
+                        .all(|dep| completed_ids.contains(dep.as_str()))
+                {
+                    let resume_sid = st
+                        .job_id
+                        .as_deref()
+                        .and_then(|jid| self.extract_job_session_id(jid));
+                    let is_continuation = matches!(
+                        st.handoff_note.as_deref(),
+                        Some(note)
+                            if note.contains("Continuing previously paused/stopped work")
+                                || note.contains(
+                                    "Returning Change Request from review to In Progress",
+                                )
                     );
-                    if tokio::runtime::Handle::try_current().is_ok() {
-                        self.spawn_job_execution(project_id.to_string(), job.id);
+                    let dispatch_prompt = if is_continuation {
+                        format!(
+                            "{}\n\n{}",
+                            st.prompt_text,
+                            st.handoff_note.as_deref().unwrap_or("")
+                        )
+                    } else {
+                        st.prompt_text.clone()
+                    };
+                    let clear_handoff = is_continuation.then_some(None);
+                    if let Ok(job) = self.dispatch_cr_subtask_job_with_resume(
+                        project_id,
+                        cr_id,
+                        &st.id,
+                        &st.role_id,
+                        &dispatch_prompt,
+                        worktree_ref,
+                        true,
+                        resume_sid.as_deref(),
+                    ) {
+                        let _ = self.update_cr_subtask(
+                            project_id,
+                            &st.id,
+                            StudioCrSubtaskPatch {
+                                status: Some(StudioSubtaskStatus::Running),
+                                job_id: Some(Some(job.id.clone())),
+                                handoff_note: clear_handoff,
+                                actor: Some("scheduler".to_string()),
+                                ..Default::default()
+                            },
+                        );
+                        if tokio::runtime::Handle::try_current().is_ok() {
+                            self.spawn_job_execution(project_id.to_string(), job.id);
+                        }
+                    } else {
+                        let _ = self.update_cr_subtask(
+                            project_id,
+                            &st.id,
+                            StudioCrSubtaskPatch {
+                                status: Some(StudioSubtaskStatus::Running),
+                                handoff_note: clear_handoff,
+                                actor: Some("scheduler".to_string()),
+                                ..Default::default()
+                            },
+                        );
                     }
-                } else {
-                    let _ = self.update_cr_subtask(
-                        project_id,
-                        &st.id,
-                        StudioCrSubtaskPatch {
-                            status: Some(StudioSubtaskStatus::Running),
-                            handoff_note: clear_handoff,
-                            actor: Some("scheduler".to_string()),
-                            ..Default::default()
-                        },
-                    );
+                    break;
                 }
             }
         }
@@ -3944,7 +4587,8 @@ impl StudioEngine {
         let (cr, _) = self.get_change_request_detail(project_id, cr_id)?;
         let root = self.cr_repo_root(project_id, &cr, false)?;
         if cr.execution_mode == StudioExecutionMode::GitWorktree && cr.worktree_path.is_some() {
-            let data_dir = self.resolve_worktree_data_dir(&root);
+            let data_dir =
+                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
             let diff = meerai_host::worktree::diff_worktree(&data_dir, &cr.id, include_patch)?;
             return Ok(StudioCrDiff {
                 change_request_id: cr.id,
@@ -4589,16 +5233,18 @@ impl StudioEngine {
             == StudioExecutionMode::GitWorktree
             && cr.worktree_path.is_some()
         {
-            let data_dir = self.resolve_worktree_data_dir(&root);
-            let diff = meerai_host::worktree::diff_worktree(&data_dir, &cr.id, false)?;
+            let wt_data_dir =
+                self.resolve_existing_worktree_data_dir(&root, cr.worktree_path.as_deref(), &cr.id);
+            let diff = meerai_host::worktree::diff_worktree(&wt_data_dir, &cr.id, false)?;
             if diff.files_changed == 0 {
                 return Err(StudioError::Conflict(
                     "ticket has no file changes to commit; continue the ticket or cancel it"
                         .to_string(),
                 ));
             }
-            let report = meerai_host::worktree::apply_worktree_to_workspace(
-                &data_dir,
+            let report = meerai_host::worktree::apply_worktree_to_workspace_with_checkpoint_dir(
+                &wt_data_dir,
+                self.data_dir(),
                 &root,
                 &cr.id,
                 "studio:cr",
@@ -4962,7 +5608,7 @@ mod tests {
         let engine = StudioEngine::new(
             StudioEngineConfig {
                 config_dir: None,
-                data_dir: Some(data_dir),
+                data_dir: Some(data_dir.clone()),
             },
             store,
             Arc::new(DummyOpener),
@@ -4997,7 +5643,83 @@ mod tests {
             .execute_change_request(&proj.id, &cr.id, None)
             .unwrap();
         assert_eq!(exec.execution_mode, StudioExecutionMode::GitWorktree);
-        assert!(exec.worktree_path.is_some());
+        let wt_path = PathBuf::from(exec.worktree_path.as_ref().unwrap());
+        let expected_wt = proj_dir.join(".meerai").join("worktrees").join(&cr.id);
+        let canon_wt = fs::canonicalize(&wt_path).unwrap();
+        let canon_expected = fs::canonicalize(&expected_wt).unwrap();
+        let canon_data_dir = fs::canonicalize(&data_dir).unwrap();
+        assert_eq!(canon_wt, canon_expected);
+        assert!(!canon_wt.starts_with(&canon_data_dir));
+        let exclude_contents =
+            fs::read_to_string(proj_dir.join(".git").join("info").join("exclude")).unwrap();
+        assert!(
+            exclude_contents
+                .lines()
+                .any(|l| l.trim() == ".meerai/worktrees/"),
+            "expected .meerai/worktrees/ in .git/info/exclude, got: {exclude_contents}"
+        );
+        let status_out = Command::new("git")
+            .arg("-C")
+            .arg(&proj_dir)
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .output()
+            .unwrap();
+        assert!(status_out.status.success());
+        let status_text = String::from_utf8_lossy(&status_out.stdout);
+        assert!(
+            !status_text.lines().any(|l| l.contains(".meerai/worktrees")),
+            "in-repo worktrees must not appear in git status: {status_text}"
+        );
+
+        fs::write(wt_path.join("feature.txt"), "from auto worktree\n").unwrap();
+        let paused = engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(paused.execution_mode, StudioExecutionMode::GitWorktree);
+        assert_eq!(
+            engine
+                .diff_change_request(&proj.id, &cr.id, false)
+                .unwrap()
+                .files_changed,
+            1
+        );
+
+        let in_review = engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(in_review.execution_mode, StudioExecutionMode::GitWorktree);
+        assert_eq!(
+            engine
+                .diff_change_request(&proj.id, &cr.id, false)
+                .unwrap()
+                .files_changed,
+            1
+        );
+
+        let applied = engine.apply_change_request(&proj.id, &cr.id).unwrap();
+        assert_eq!(applied.status, StudioChangeRequestStatus::Applied);
+        assert_eq!(
+            fs::read_to_string(proj_dir.join("feature.txt")).unwrap(),
+            "from auto worktree\n"
+        );
+        assert!(applied.worktree_path.is_none());
+        assert!(!wt_path.exists());
     }
 
     #[test]
@@ -5076,7 +5798,14 @@ mod tests {
 
         let applied1 = engine.apply_change_request(&proj.id, &cr1.id).unwrap();
         assert_eq!(applied1.status, StudioChangeRequestStatus::Applied);
-        assert!(applied1.head_checkpoint_id.is_some());
+        let head_cp_id = applied1.head_checkpoint_id.as_deref().unwrap();
+        assert!(
+            engine
+                .list_checkpoints(&proj.id, 10)
+                .unwrap()
+                .iter()
+                .any(|cp| cp.id == head_cp_id)
+        );
         assert_eq!(
             fs::read_to_string(proj_dir.join("a.txt")).unwrap(),
             "from cr1\n"
@@ -5975,5 +6704,505 @@ mod tests {
         assert_eq!(comments.len(), 1);
         assert_eq!(comments[0].author_kind, StudioAuthorKind::Agent);
         assert!(comments[0].body.contains(&applied.issue_key));
+    }
+
+    #[test]
+    fn ticket_and_subtask_lifecycle_start_stop_resume_reset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("lifecycle-repo");
+        let data_dir = tmp.path().join("studio-data");
+        init_git_repo(&proj_dir);
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Lifecycle".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Test lifecycle",
+                "Exercise start, stop, resume, reset",
+                vec!["Done".to_string()],
+                Some(StudioExecutionMode::GitWorktree),
+            )
+            .unwrap();
+        assert_eq!(
+            engine
+                .resolve_change_request_id(&proj.id, &cr.issue_key)
+                .unwrap(),
+            cr.id
+        );
+        let (_, st) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Implement feature",
+                Some("gameplay-coder"),
+                Some("Build it"),
+                Some(StudioSubtaskStatus::Pending),
+            )
+            .unwrap();
+
+        let (started_cr, started_st) = engine
+            .start_cr_subtask(&proj.id, &cr.id, &st.id, None)
+            .unwrap();
+        assert_eq!(started_cr.status, StudioChangeRequestStatus::InProgress);
+        assert_eq!(started_st.status, StudioSubtaskStatus::Running);
+        assert!(started_st.job_id.is_some());
+        let first_job_id = started_st.job_id.clone().unwrap();
+        let wt_path = PathBuf::from(started_cr.worktree_path.clone().unwrap());
+        assert!(wt_path.is_dir());
+
+        let (paused_cr, stopped_st) = engine
+            .stop_cr_subtask(&proj.id, &cr.id, &st.id, true)
+            .unwrap();
+        assert_eq!(paused_cr.status, StudioChangeRequestStatus::Paused);
+        assert_eq!(stopped_st.status, StudioSubtaskStatus::Cancelled);
+        assert_eq!(stopped_st.job_id.as_deref(), Some(first_job_id.as_str()));
+
+        let (resumed_cr, resumed_st) = engine
+            .retry_cr_subtask(&proj.id, &cr.id, &st.id, Some("Keep going"), false)
+            .unwrap();
+        assert_eq!(resumed_cr.status, StudioChangeRequestStatus::InProgress);
+        assert_eq!(resumed_st.status, StudioSubtaskStatus::Running);
+
+        engine.append_cr_log_for_task(
+            &proj.id,
+            &cr.id,
+            "info",
+            "gameplay-coder",
+            "subtask log line",
+            resumed_st.job_id.clone(),
+            Some(st.id.clone()),
+        );
+        let (reset_cr, reset_st) = engine.reset_cr_subtask(&proj.id, &cr.id, &st.id).unwrap();
+        assert_eq!(reset_cr.status, StudioChangeRequestStatus::Paused);
+        assert_eq!(reset_st.status, StudioSubtaskStatus::Pending);
+        assert!(reset_st.job_id.is_none());
+        assert!(reset_st.handoff_note.is_none());
+        assert!(engine.list_cr_jobs(&proj.id, &cr.id).unwrap().is_empty());
+        assert!(
+            engine
+                .store()
+                .studio()
+                .list_cr_logs(&proj.id, &cr.id, 50, None)
+                .unwrap()
+                .entries
+                .iter()
+                .all(|e| e.subtask_id.as_deref() != Some(st.id.as_str()))
+        );
+
+        let (_, _) = engine
+            .start_cr_subtask(&proj.id, &cr.id, &st.id, None)
+            .unwrap();
+        let _review = engine
+            .create_review(
+                &proj.id,
+                &cr.id,
+                None,
+                "Review finding",
+                crate::board_store::StudioReviewSeverity::Major,
+                crate::board_store::StudioAnchorKind::DesignNode,
+                "{}",
+            )
+            .unwrap();
+        let _ = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "rev-sub".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "critic-qa".to_string(),
+                    title: "AI Review".to_string(),
+                    prompt_text: "Review".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Completed,
+                    kind: StudioSubtaskKind::Review,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: Some("notes".to_string()),
+                },
+            )
+            .unwrap();
+        let reverted = engine
+            .revert_change_request(&proj.id, &cr.id, true)
+            .unwrap();
+        assert_eq!(reverted.status, StudioChangeRequestStatus::Planned);
+        assert!(reverted.worktree_path.is_none());
+        assert!(reverted.base_checkpoint_id.is_none());
+        assert_eq!(reverted.review_round, 0);
+        assert!(!wt_path.exists());
+        assert!(engine.list_cr_jobs(&proj.id, &cr.id).unwrap().is_empty());
+        assert!(
+            engine
+                .list_reviews(&proj.id, None)
+                .unwrap()
+                .into_iter()
+                .all(|r| r.asset_id != cr.id)
+        );
+        let remaining_sts = engine.list_cr_subtasks(&proj.id, &cr.id).unwrap();
+        assert_eq!(remaining_sts.len(), 1);
+        assert_eq!(remaining_sts[0].id, st.id);
+        assert_eq!(remaining_sts[0].status, StudioSubtaskStatus::Pending);
+        assert!(remaining_sts[0].job_id.is_none());
+        assert!(remaining_sts[0].handoff_note.is_none());
+    }
+
+    #[test]
+    fn subtasks_within_ticket_run_sequentially_and_share_prior_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("seq-repo");
+        let data_dir = tmp.path().join("studio-data");
+        init_git_repo(&proj_dir);
+        fs::create_dir_all(&data_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "SeqDemo".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Sequential subtasks",
+                "Two independent subtasks share one worktree",
+                vec!["Both done".to_string()],
+                Some(StudioExecutionMode::GitWorktree),
+            )
+            .unwrap();
+        let (_, st1) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "First subtask",
+                Some("gameplay-coder"),
+                Some("Do part one"),
+                Some(StudioSubtaskStatus::Pending),
+            )
+            .unwrap();
+        let (_, st2) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Second subtask",
+                Some("ui-designer"),
+                Some("Do part two"),
+                Some(StudioSubtaskStatus::Pending),
+            )
+            .unwrap();
+
+        let exec = engine
+            .execute_change_request(&proj.id, &cr.id, None)
+            .unwrap();
+        let sts = engine.list_cr_subtasks(&proj.id, &cr.id).unwrap();
+        let s1 = sts.iter().find(|s| s.id == st1.id).unwrap();
+        let s2 = sts.iter().find(|s| s.id == st2.id).unwrap();
+        assert_eq!(s1.status, StudioSubtaskStatus::Running);
+        assert_eq!(s2.status, StudioSubtaskStatus::Pending);
+
+        let wt_path = PathBuf::from(exec.worktree_path.as_ref().unwrap());
+        fs::write(wt_path.join("shared.txt"), "from first subtask\n").unwrap();
+
+        engine.advance_cr_dag_after_subtask(
+            &proj.id,
+            &cr.id,
+            &st1.id,
+            StudioSubtaskStatus::Completed,
+            Some("Updated shared.txt".to_string()),
+            exec.worktree_path.as_deref(),
+        );
+        let sts_after = engine.list_cr_subtasks(&proj.id, &cr.id).unwrap();
+        let s1_after = sts_after.iter().find(|s| s.id == st1.id).unwrap();
+        let s2_after = sts_after.iter().find(|s| s.id == st2.id).unwrap();
+        assert_eq!(s1_after.status, StudioSubtaskStatus::Completed);
+        assert_eq!(s2_after.status, StudioSubtaskStatus::Running);
+        let job2 = engine
+            .store()
+            .studio()
+            .get_job(s2_after.job_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(
+            job2.prompt_text
+                .contains("Subtasks share one ticket worktree")
+        );
+        assert!(job2.prompt_text.contains("<dataSource:prior-subtasks>"));
+        assert!(job2.prompt_text.contains("First subtask"));
+        assert!(job2.prompt_text.contains("Updated shared.txt"));
+    }
+
+    #[test]
+    fn continuing_escalated_readonly_subtask_inserts_writable_prerequisite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("qa-esc-proj");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&proj_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        let store = Store::open(":memory:").unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            store,
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "QA Escalation".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request_with_meta(
+                &proj.id,
+                None,
+                "Verify DEF-13 build",
+                "Run QA verification against dist/",
+                vec!["All 6 usability criteria verified".to_string()],
+                Some(StudioExecutionMode::CheckpointDirect),
+                None,
+                Some(StudioIssuePriority::High),
+                Some("critic-qa".to_string()),
+                None,
+                None,
+            )
+            .unwrap();
+        let (_, qa_st) = engine
+            .add_cr_subtask(
+                &proj.id,
+                &cr.id,
+                "Critic QA pass",
+                Some("critic-qa"),
+                Some("Probe dist/ and verify criteria"),
+                Some(StudioSubtaskStatus::Pending),
+            )
+            .unwrap();
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &qa_st.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Failed),
+                    job_id: Some(Some("stale_job_1".to_string())),
+                    handoff_note: Some(Some(
+                        "Escalated by critic-qa (to Director & operator): dist/ absent and dependencies not installed"
+                            .to_string(),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let _ = engine
+            .create_review(
+                &proj.id,
+                &cr.id,
+                None,
+                "Blocker: dist/ missing",
+                crate::board_store::StudioReviewSeverity::Blocker,
+                crate::board_store::StudioAnchorKind::DesignNode,
+                "{}",
+            )
+            .unwrap();
+        engine
+            .store_update_change_request(
+                &proj.id,
+                &cr.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::Paused),
+                    attention_reason: Some(Some(StudioAttentionReason::NeedsOperator)),
+                    last_review_verdict: Some(Some(StudioReviewVerdict::Escalated)),
+                    last_review_summary: Some(Some(
+                        "Escalated by critic-qa (to Director & operator): dist/ absent".to_string(),
+                    )),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        assert_eq!(
+            engine.resolve_fix_role(
+                &proj.id,
+                &cr,
+                std::slice::from_ref(&qa_st),
+                None,
+                "critic-qa"
+            ),
+            "gameplay-coder"
+        );
+        assert_eq!(
+            engine.resolve_fix_role(
+                &proj.id,
+                &cr,
+                std::slice::from_ref(&qa_st),
+                None,
+                "other-role"
+            ),
+            "gameplay-coder"
+        );
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(engine.continue_change_request(
+            &proj.id,
+            &cr.id,
+            Some("Install deps and build dist/"),
+            StudioCrScheduleMode::Queue,
+        ))
+        .unwrap();
+        let (_, sts) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        let setup_st = sts
+            .iter()
+            .find(|s| s.kind == StudioSubtaskKind::Fix)
+            .expect("writable setup subtask inserted");
+        let qa_after = sts.iter().find(|s| s.id == qa_st.id).unwrap();
+        assert_eq!(setup_st.role_id, "gameplay-coder");
+        assert_eq!(
+            setup_st.title,
+            crate::workers::ESCALATED_BLOCKER_SETUP_TITLE
+        );
+        assert!(setup_st.sort_order < qa_after.sort_order);
+        assert_eq!(qa_after.status, StudioSubtaskStatus::Pending);
+        assert!(qa_after.depends_on.contains(&setup_st.id));
+        assert!(qa_after.job_id.is_none());
+        assert!(qa_after.handoff_note.is_none());
+
+        engine
+            .execute_change_request(&proj.id, &cr.id, None)
+            .unwrap();
+        let (_, sts_exec) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert_eq!(
+            sts_exec
+                .iter()
+                .find(|s| s.id == setup_st.id)
+                .unwrap()
+                .status,
+            StudioSubtaskStatus::Running
+        );
+        assert_eq!(
+            sts_exec.iter().find(|s| s.id == qa_st.id).unwrap().status,
+            StudioSubtaskStatus::Pending
+        );
+
+        engine
+            .revert_change_request(&proj.id, &cr.id, true)
+            .unwrap();
+        let (_, sts_reset) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        assert!(!sts_reset.iter().any(|s| s.kind == StudioSubtaskKind::Fix));
+        let qa_reset = sts_reset.iter().find(|s| s.id == qa_st.id).unwrap();
+        assert!(qa_reset.depends_on.is_empty());
+
+        engine
+            .update_cr_subtask(
+                &proj.id,
+                &qa_st.id,
+                StudioCrSubtaskPatch {
+                    status: Some(StudioSubtaskStatus::Running),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        use meerai_core::Toolset;
+        let ro_toolset = crate::toolset::StudioToolset::new(engine.clone(), &proj.id)
+            .with_role_id("critic-qa")
+            .with_read_only(true);
+        let review_res = rt
+            .block_on(
+                ro_toolset.invoke(
+                    "studio_submit_cr_review",
+                    &serde_json::json!({
+                        "change_request_id": cr.id,
+                        "verdict": "request_changes",
+                        "summary": "Build dist/ and add inspect hook",
+                        "feedback": ["Run bun install && bun run build"],
+                        "target_role": "gameplay-coder"
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+        assert!(matches!(review_res, meerai_core::ToolOutput::Text(_)));
+        let (cr_after_review, sts_after_review) =
+            engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        let qa_with_outcome = sts_after_review.iter().find(|s| s.id == qa_st.id).unwrap();
+        assert_eq!(
+            qa_with_outcome
+                .review_outcome
+                .as_ref()
+                .and_then(|o| o.target_role.as_deref()),
+            Some("gameplay-coder")
+        );
+        let gate = engine.evaluate_completion_gate(
+            &proj.id,
+            &cr_after_review,
+            &sts_after_review,
+            Some(qa_with_outcome),
+            Some("Delegated prep work to gameplay-coder"),
+            None,
+        );
+        assert!(matches!(gate, crate::completion::CompletionGate::Held));
+        let (_, sts_nudged) = engine.get_change_request_detail(&proj.id, &cr.id).unwrap();
+        let nudge_st = sts_nudged
+            .iter()
+            .find(|s| crate::completion::is_completion_nudge(s))
+            .expect("completion nudge created");
+        assert_eq!(nudge_st.role_id, "gameplay-coder");
+        assert!(
+            nudge_st
+                .prompt_text
+                .contains("Run bun install && bun run build")
+        );
+        assert!(
+            nudge_st
+                .prompt_text
+                .contains("<dataSource:review-feedback>")
+        );
     }
 }

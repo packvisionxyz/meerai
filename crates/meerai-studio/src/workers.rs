@@ -207,6 +207,34 @@ fn normalize_acp_path_against(base: &Path, raw: &Path) -> PathBuf {
     lexical
 }
 
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    let canon_a = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let canon_b = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    canon_a == canon_b
+}
+
+pub(crate) fn attach_worktree_parent_read_root(
+    policy: &mut StudioSessionPolicy,
+    session_root: &Path,
+    parent_repo_root: &Path,
+) {
+    if paths_refer_to_same_dir(session_root, parent_repo_root) {
+        return;
+    }
+    let canon_parent =
+        fs::canonicalize(parent_repo_root).unwrap_or_else(|_| parent_repo_root.to_path_buf());
+    if !policy
+        .extra_roots
+        .iter()
+        .any(|rule| paths_refer_to_same_dir(&rule.path, &canon_parent))
+    {
+        policy.extra_roots.push(meerai_policy::DirPermissionRule {
+            path: canon_parent,
+            level: meerai_policy::DirAccessLevel::Read,
+        });
+    }
+}
+
 pub(crate) fn acp_permission_paths_within_root(detail: &str, root: &Path) -> bool {
     let paths: Vec<&str> = detail
         .lines()
@@ -1526,6 +1554,49 @@ impl StudioEngine {
             .filter(|_| !prompt_text.contains("Resolved Requirements / Operator Inputs"))
             .map(|s| format!("\n\n{s}"))
             .unwrap_or_default();
+        let prior_subtasks_note = if !is_review_subtask
+            && !prompt_text.contains("<dataSource:prior-subtasks>")
+        {
+            let lines: Vec<String> = cr_detail
+                .as_ref()
+                .map(|(_, sts)| {
+                    sts.iter()
+                        .filter(|s| {
+                            s.id != subtask_id
+                                && s.status == crate::board_store::StudioSubtaskStatus::Completed
+                                && s.kind != crate::board_store::StudioSubtaskKind::Review
+                        })
+                        .map(|s| {
+                            let outputs = if s.output_paths.is_empty() {
+                                String::new()
+                            } else {
+                                let preview: Vec<&str> =
+                                    s.output_paths.iter().take(12).map(String::as_str).collect();
+                                format!(" [outputs: {}]", preview.join(", "))
+                            };
+                            let note = s
+                                .handoff_note
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|n| !n.is_empty())
+                                .map(|n| format!(": {}", extract_handoff_summary(n, 280)))
+                                .unwrap_or_default();
+                            format!("- {} ({}){}{}", s.title, s.role_id, outputs, note)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if lines.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n\nPrior completed subtasks in this shared worktree:\n{}",
+                    wrap_untrusted_data_source("prior-subtasks", &lines.join("\n"))
+                )
+            }
+        } else {
+            String::new()
+        };
         let tail_rule = if is_review_subtask {
             format!(
                 "\n\nSubmit your verdict with studio_submit_cr_review (change_request_id \"{cr_id}\"); resolve verified open pins with studio_update_review."
@@ -1538,7 +1609,7 @@ impl StudioEngine {
             format!("\n\n{}", prompt::STUDIO_CR_WORKER_RULES)
         };
         let enriched_prompt = format!(
-            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{resolved_req_note}{tail_rule}"
+            "[Change Request: {cr_id} | Subtask: {subtask_id}]\n\n{prompt_text}{scope_note}{resolved_req_note}{prior_subtasks_note}{tail_rule}"
         );
         let job = self.dispatch_worker(
             project_id,
@@ -1861,26 +1932,31 @@ impl StudioEngine {
                     .and_then(|cid| self.get_change_request_detail(project_id, cid).ok())
                     .and_then(|(cr, _)| cr.repo_alias)
             });
+        let base_repo_root = self
+            .resolve_project_root_for_repo(project_id, target_repo_alias.as_deref(), false)
+            .unwrap_or_else(|_| PathBuf::from(&project.root_path));
         let root = params
             .get("worktreePath")
             .and_then(|v| v.as_str())
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
-            .or_else(|| {
-                self.resolve_project_root_for_repo(project_id, target_repo_alias.as_deref(), false)
-                    .ok()
-            })
-            .unwrap_or_else(|| PathBuf::from(&project.root_path));
+            .unwrap_or_else(|| base_repo_root.clone());
         let mut policy = self.build_worker_session_policy_for_repo(
             project_id,
             &job.worker_role,
             target_repo_alias.as_deref(),
         )?;
+        attach_worktree_parent_read_root(&mut policy, &root, &base_repo_root);
         let subtask_meta = subtask_id_opt
             .as_deref()
             .and_then(|subtask_id| self.get_cr_subtask(project_id, subtask_id).ok().flatten())
-            .map(|st| (st.kind, crate::completion::is_completion_nudge(&st)));
+            .map(|st| {
+                (
+                    st.kind,
+                    crate::completion::is_completion_nudge(&st) || is_escalated_blocker_setup(&st),
+                )
+            });
         let subtask_kind = subtask_meta.map(|(kind, _)| kind);
         let is_review_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Review);
         let is_readonly_cr_subtask =
@@ -1956,7 +2032,8 @@ impl StudioEngine {
                                 ..
                             } if opened_preset == preset
                         );
-                        if preset_matches {
+                        let cwd_matches = paths_refer_to_same_dir(&session.cwd, &root);
+                        if preset_matches && cwd_matches {
                             resumed = true;
                             push_log(
                                 &mut job_logs,
@@ -1972,15 +2049,20 @@ impl StudioEngine {
                             }
                             Ok(session)
                         } else {
-                            let _ = session.cmd_tx.send(meerai_agents::AgentCommand::Quit);
-                            drop(session);
-                            push_log(
-                                &mut job_logs,
-                                "info",
+                            let reason = if !cwd_matches {
+                                format!(
+                                    "Prior session {sid} used working directory '{}'; starting fresh ACP session at '{}'",
+                                    session.cwd.display(),
+                                    root.display()
+                                )
+                            } else {
                                 format!(
                                     "Prior session {sid} does not match ACP preset '{preset}'; starting fresh ACP session"
-                                ),
-                            );
+                                )
+                            };
+                            let _ = session.cmd_tx.send(meerai_agents::AgentCommand::Quit);
+                            drop(session);
+                            push_log(&mut job_logs, "info", reason);
                             if let Some(cr_id) = cr_id_opt.as_deref() {
                                 self.emit(StudioEvent::ChangeRequestUpdated {
                                     project_id: project_id.to_string(),
@@ -2003,7 +2085,8 @@ impl StudioEngine {
                 .await
             {
                 Ok(session) => {
-                    if matches!(&session.backend, meerai_host::Backend::Native) {
+                    let cwd_matches = paths_refer_to_same_dir(&session.cwd, &root);
+                    if matches!(&session.backend, meerai_host::Backend::Native) && cwd_matches {
                         resumed = true;
                         push_log(
                             &mut job_logs,
@@ -2019,15 +2102,20 @@ impl StudioEngine {
                         }
                         Ok(session)
                     } else {
-                        let _ = session.cmd_tx.send(meerai_agents::AgentCommand::Quit);
-                        drop(session);
-                        push_log(
-                            &mut job_logs,
-                            "info",
+                        let reason = if !cwd_matches {
+                            format!(
+                                "Prior session {sid} used working directory '{}'; starting fresh native session at '{}'",
+                                session.cwd.display(),
+                                root.display()
+                            )
+                        } else {
                             format!(
                                 "Prior session {sid} used an external ACP agent; starting fresh native session"
-                            ),
-                        );
+                            )
+                        };
+                        let _ = session.cmd_tx.send(meerai_agents::AgentCommand::Quit);
+                        drop(session);
+                        push_log(&mut job_logs, "info", reason);
                         if let Some(cr_id) = cr_id_opt.as_deref() {
                             self.emit(StudioEvent::ChangeRequestUpdated {
                                 project_id: project_id.to_string(),
@@ -2831,6 +2919,13 @@ pub(crate) const MAX_RATE_LIMIT_RETRIES: u32 = 4;
 
 pub(crate) const FIX_NO_CHANGES_ERROR: &str = "Fix subtask finished with zero workspace file changes; paused to avoid repeating QA on an unchanged diff.";
 
+pub(crate) const ESCALATED_BLOCKER_SETUP_TITLE: &str = "Resolve Escalated Blocker";
+
+pub(crate) fn is_escalated_blocker_setup(subtask: &crate::board_store::StudioCrSubtask) -> bool {
+    subtask.kind == crate::board_store::StudioSubtaskKind::Fix
+        && subtask.title == ESCALATED_BLOCKER_SETUP_TITLE
+}
+
 pub(crate) fn failure_attention_reason(detail: &str) -> crate::board_store::StudioAttentionReason {
     use crate::board_store::StudioAttentionReason;
     if detail.to_ascii_lowercase().contains("budget exceeded") {
@@ -2842,6 +2937,15 @@ pub(crate) fn failure_attention_reason(detail: &str) -> crate::board_store::Stud
     } else {
         StudioAttentionReason::SubtaskFailed
     }
+}
+
+fn contains_role_token(lower: &str, role: &str) -> bool {
+    lower.match_indices(role).any(|(idx, _)| {
+        let before = lower[..idx].chars().next_back();
+        let after = lower[idx + role.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 
 fn contains_status_code(lower: &str, code: &str) -> bool {
@@ -3286,84 +3390,90 @@ impl StudioEngine {
             .filter(|s| s.status == StudioSubtaskStatus::Completed)
             .map(|s| s.id.as_str())
             .collect();
+        let any_running = subtasks
+            .iter()
+            .any(|s| s.status == StudioSubtaskStatus::Running);
         let mut dispatched_any = false;
         let mut dispatch_failed = false;
-        for st in &subtasks {
-            if st.status == StudioSubtaskStatus::Pending
-                && st
-                    .depends_on
-                    .iter()
-                    .all(|dep| completed_ids.contains(dep.as_str()))
-            {
-                match self.dispatch_cr_subtask_job(
-                    project_id,
-                    cr_id,
-                    &st.id,
-                    &st.role_id,
-                    &st.prompt_text,
-                    worktree_path,
-                    true,
-                ) {
-                    Ok(job) => {
-                        let _ = self.update_cr_subtask(
-                            project_id,
-                            &st.id,
-                            StudioCrSubtaskPatch {
-                                status: Some(StudioSubtaskStatus::Running),
-                                job_id: Some(Some(job.id.clone())),
-                                actor: Some("scheduler".to_string()),
-                                ..Default::default()
-                            },
-                        );
-                        self.append_cr_log(
-                            project_id,
-                            cr_id,
-                            "info",
-                            "scheduler",
-                            format!("Started next subtask '{}' ({})", st.title, st.role_id),
-                        );
-                        if tokio::runtime::Handle::try_current().is_ok() {
-                            self.spawn_job_execution(project_id.to_string(), job.id);
+        if !any_running {
+            for st in &subtasks {
+                if st.status == StudioSubtaskStatus::Pending
+                    && st
+                        .depends_on
+                        .iter()
+                        .all(|dep| completed_ids.contains(dep.as_str()))
+                {
+                    match self.dispatch_cr_subtask_job(
+                        project_id,
+                        cr_id,
+                        &st.id,
+                        &st.role_id,
+                        &st.prompt_text,
+                        worktree_path,
+                        true,
+                    ) {
+                        Ok(job) => {
+                            let _ = self.update_cr_subtask(
+                                project_id,
+                                &st.id,
+                                StudioCrSubtaskPatch {
+                                    status: Some(StudioSubtaskStatus::Running),
+                                    job_id: Some(Some(job.id.clone())),
+                                    actor: Some("scheduler".to_string()),
+                                    ..Default::default()
+                                },
+                            );
+                            self.append_cr_log(
+                                project_id,
+                                cr_id,
+                                "info",
+                                "scheduler",
+                                format!("Started next subtask '{}' ({})", st.title, st.role_id),
+                            );
+                            if tokio::runtime::Handle::try_current().is_ok() {
+                                self.spawn_job_execution(project_id.to_string(), job.id);
+                            }
+                            dispatched_any = true;
                         }
-                        dispatched_any = true;
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let _ = self.update_cr_subtask(
+                                project_id,
+                                &st.id,
+                                StudioCrSubtaskPatch {
+                                    status: Some(StudioSubtaskStatus::Failed),
+                                    handoff_note: Some(Some(msg.clone())),
+                                    completed_at_ms: Some(Some(now)),
+                                    actor: Some("scheduler".to_string()),
+                                    ..Default::default()
+                                },
+                            );
+                            self.append_cr_log_for_task(
+                                project_id,
+                                cr_id,
+                                "error",
+                                "scheduler",
+                                format!(
+                                    "Failed to start subtask '{}' ({}): {msg}",
+                                    st.title, st.role_id
+                                ),
+                                None,
+                                Some(st.id.clone()),
+                            );
+                            self.append_cr_log(
+                                project_id,
+                                cr_id,
+                                "error",
+                                "scheduler",
+                                format!(
+                                    "Failed to dispatch next subtask '{}' ({}): {msg}",
+                                    st.title, st.role_id
+                                ),
+                            );
+                            dispatch_failed = true;
+                        }
                     }
-                    Err(err) => {
-                        let msg = err.to_string();
-                        let _ = self.update_cr_subtask(
-                            project_id,
-                            &st.id,
-                            StudioCrSubtaskPatch {
-                                status: Some(StudioSubtaskStatus::Failed),
-                                handoff_note: Some(Some(msg.clone())),
-                                completed_at_ms: Some(Some(now)),
-                                actor: Some("scheduler".to_string()),
-                                ..Default::default()
-                            },
-                        );
-                        self.append_cr_log_for_task(
-                            project_id,
-                            cr_id,
-                            "error",
-                            "scheduler",
-                            format!(
-                                "Failed to start subtask '{}' ({}): {msg}",
-                                st.title, st.role_id
-                            ),
-                            None,
-                            Some(st.id.clone()),
-                        );
-                        self.append_cr_log(
-                            project_id,
-                            cr_id,
-                            "error",
-                            "scheduler",
-                            format!(
-                                "Failed to dispatch next subtask '{}' ({}): {msg}",
-                                st.title, st.role_id
-                            ),
-                        );
-                        dispatch_failed = true;
-                    }
+                    break;
                 }
             }
         }
@@ -4449,6 +4559,52 @@ impl StudioEngine {
         Some(sha256_hex(buf.as_bytes()))
     }
 
+    pub(crate) fn is_readonly_role(&self, project_id: &str, role_id: &str) -> bool {
+        self.build_worker_session_policy(project_id, role_id)
+            .ok()
+            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly)
+    }
+
+    pub(crate) fn resolve_default_coder_role(
+        &self,
+        project_id: &str,
+        reviewer_role: &str,
+    ) -> String {
+        const PREFERRED_CODER_ROLES: [&str; 10] = [
+            "gameplay-coder",
+            "dev",
+            "frontend-engineer",
+            "backend-engineer",
+            "design-coder",
+            "physics-engineer",
+            "devops-release",
+            "bim-coordinator",
+            "pcb-layout-engineer",
+            "rtl-architect",
+        ];
+        let workers = self.list_workers(project_id).unwrap_or_default();
+        for candidate in PREFERRED_CODER_ROLES {
+            if candidate == reviewer_role {
+                continue;
+            }
+            if workers
+                .iter()
+                .any(|w| w.role_id == candidate && w.tool_profile != StudioToolProfile::Readonly)
+            {
+                return candidate.to_string();
+            }
+        }
+        workers
+            .into_iter()
+            .find(|w| {
+                w.tool_profile == StudioToolProfile::Full
+                    && !matches!(w.role_id.as_str(), "director" | "product-manager")
+                    && w.role_id != reviewer_role
+            })
+            .map(|w| w.role_id)
+            .unwrap_or_else(|| "director".to_string())
+    }
+
     pub(crate) fn resolve_fix_role(
         &self,
         project_id: &str,
@@ -4457,29 +4613,41 @@ impl StudioEngine {
         outcome: Option<&crate::board_store::StudioCrReviewOutcome>,
         reviewer_role: &str,
     ) -> String {
+        let is_delegatable = |role: &str| {
+            !role.is_empty()
+                && role != reviewer_role
+                && role != "director"
+                && !self.is_readonly_role(project_id, role)
+        };
         if let Some(role) = outcome
             .and_then(|o| o.target_role.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != reviewer_role)
+            .filter(|s| is_delegatable(s))
             && self.resolve_worker_role(project_id, role).is_ok()
         {
             return role.to_string();
         }
+        let mut haystack = String::new();
         if let Some(o) = outcome {
-            let mut haystack = o.summary.to_ascii_lowercase();
+            haystack.push_str(&o.summary.to_ascii_lowercase());
             for item in &o.feedback {
                 haystack.push('\n');
                 haystack.push_str(&item.to_ascii_lowercase());
             }
+        } else if let Some(summary) = cr.last_review_summary.as_deref() {
+            haystack.push_str(&summary.to_ascii_lowercase());
+        }
+        if !haystack.is_empty() {
             let mut matched_roles: Vec<&str> = Vec::new();
             for st in subtasks {
-                if st.kind == crate::board_store::StudioSubtaskKind::Review {
+                if st.kind == crate::board_store::StudioSubtaskKind::Review
+                    || !is_delegatable(&st.role_id)
+                {
                     continue;
                 }
                 let id_lower = st.id.trim().to_ascii_lowercase();
                 if !id_lower.is_empty()
                     && haystack.contains(&id_lower)
-                    && st.role_id != reviewer_role
                     && !matched_roles.contains(&st.role_id.as_str())
                 {
                     matched_roles.push(st.role_id.as_str());
@@ -4488,14 +4656,30 @@ impl StudioEngine {
             if matched_roles.len() == 1 {
                 return matched_roles[0].to_string();
             }
+            let mentioned_roles: Vec<String> = self
+                .list_workers(project_id)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|w| {
+                    is_delegatable(&w.role_id)
+                        && contains_role_token(&haystack, &w.role_id.to_ascii_lowercase())
+                })
+                .map(|w| w.role_id)
+                .collect();
+            if mentioned_roles.len() == 1 {
+                return mentioned_roles[0].clone();
+            }
         }
         subtasks
             .iter()
             .rev()
-            .find(|s| s.kind != crate::board_store::StudioSubtaskKind::Review)
+            .find(|s| {
+                s.kind != crate::board_store::StudioSubtaskKind::Review
+                    && is_delegatable(&s.role_id)
+            })
             .map(|s| s.role_id.clone())
-            .or_else(|| cr.assignee.clone())
-            .unwrap_or_else(|| "director".to_string())
+            .or_else(|| cr.assignee.clone().filter(|role| is_delegatable(role)))
+            .unwrap_or_else(|| self.resolve_default_coder_role(project_id, reviewer_role))
     }
 
     pub(crate) async fn run_verify_commands(
@@ -6115,6 +6299,53 @@ mod tests {
             after_subtasks
                 .iter()
                 .any(|s| s.kind == StudioSubtaskKind::Review)
+        );
+    }
+
+    #[test]
+    fn worktree_parent_read_root_grants_read_without_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo_root = tmp.path().join("repo");
+        let worktree_root = repo_root.join(".meerai").join("worktrees").join("cr_1");
+        fs::create_dir_all(&worktree_root).unwrap();
+        let canon_repo = fs::canonicalize(&repo_root).unwrap();
+        let mut policy = StudioSessionPolicy {
+            project_id: "proj_1".to_string(),
+            role_id: "director".to_string(),
+            tool_profile: StudioSessionToolProfile::Full,
+            approval_mode: ApprovalMode::Auto,
+            mcp_servers: Vec::new(),
+            ask_mcp_servers: Vec::new(),
+            max_cost_usd: None,
+            allow_custom_workspace_tools: true,
+            read_only_drift: meerai_agents::ReadOnlyDriftPolicy::Enforce,
+            extra_roots: Vec::new(),
+        };
+
+        attach_worktree_parent_read_root(&mut policy, &repo_root, &repo_root);
+        assert!(policy.extra_roots.is_empty());
+
+        attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
+        attach_worktree_parent_read_root(&mut policy, &worktree_root, &repo_root);
+        assert_eq!(policy.extra_roots.len(), 1);
+        assert_eq!(policy.extra_roots[0].path, canon_repo);
+        assert_eq!(
+            policy.extra_roots[0].level,
+            meerai_policy::DirAccessLevel::Read
+        );
+
+        let engine = meerai_policy::PolicyEngine::new(ApprovalMode::Auto)
+            .with_workspace_root(fs::canonicalize(&worktree_root).unwrap())
+            .with_extra_roots(policy.extra_roots.clone());
+        assert!(
+            engine
+                .workspace_roots_for(meerai_core::PermissionAction::Read)
+                .contains(&canon_repo.as_path())
+        );
+        assert!(
+            !engine
+                .workspace_roots_for(meerai_core::PermissionAction::Edit)
+                .contains(&canon_repo.as_path())
         );
     }
 }

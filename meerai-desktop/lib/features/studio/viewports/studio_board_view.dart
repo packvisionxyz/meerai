@@ -1240,11 +1240,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         cr.status != 'applied';
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Revert Change Request?',
+      title: 'Reset Ticket?',
       message: usesWorktree
-          ? 'This cancels any running work for "${cr.title}", deletes its isolated Git worktree, and moves it back to Backlog.'
-          : 'This cancels any running work for "${cr.title}", restores the project to its pre-execution base checkpoint (saving a safety checkpoint first), and moves it back to Backlog.',
-      confirmLabel: 'Revert',
+          ? 'This cancels any running work for "${cr.title}", deletes its isolated Git worktree, removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.'
+          : 'This cancels any running work for "${cr.title}", restores the project to its pre-execution base checkpoint (saving a safety checkpoint first), removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.',
+      confirmLabel: 'Reset',
       confirmKey: const Key('studio-cr-revert-confirm-btn'),
       destructive: true,
     );
@@ -1259,6 +1259,98 @@ class _StudioBoardViewState extends State<StudioBoardView> {
       setState(
         () => _notice = 'Reverted "${updated.title}" to pre-execution baseline',
       );
+      await _load(silent: true);
+      return true;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      return false;
+    }
+  }
+
+  Future<bool> _startSubtask(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    String? prompt,
+  }) async {
+    final client = widget.client;
+    if (client == null) return false;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await client.startChangeRequestSubtask(
+        widget.projectId,
+        cr.id,
+        st.id,
+        prompt: prompt,
+      );
+      if (!mounted) return true;
+      _setNotice('Started "${st.title}" (${st.roleId})');
+      await _load(silent: true);
+      return true;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      return false;
+    }
+  }
+
+  Future<bool> _stopSubtask(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st, {
+    bool pause = true,
+  }) async {
+    final client = widget.client;
+    if (client == null) return false;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await client.stopChangeRequestSubtask(
+        widget.projectId,
+        cr.id,
+        st.id,
+        pause: pause,
+      );
+      if (!mounted) return true;
+      _setNotice(
+        pause
+            ? 'Paused "${st.title}" — session preserved for resume'
+            : 'Stopped "${st.title}"',
+      );
+      await _load(silent: true);
+      return true;
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+      return false;
+    }
+  }
+
+  Future<bool> _confirmAndResetSubtask(
+    StudioChangeRequestInfo cr,
+    StudioCrSubtaskInfo st,
+  ) async {
+    final client = widget.client;
+    if (client == null) return false;
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Reset Subtask?',
+      message:
+          'This cancels any running job for "${st.title}", clears its logs, jobs, handoff notes, and cost, and returns it to pending.',
+      confirmLabel: 'Reset',
+      confirmKey: const Key('studio-subtask-reset-confirm-btn'),
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return false;
+    setState(() {
+      _error = null;
+      _notice = null;
+    });
+    try {
+      await client.resetChangeRequestSubtask(widget.projectId, cr.id, st.id);
+      if (!mounted) return true;
+      _setNotice('Reset "${st.title}" to pending');
       await _load(silent: true);
       return true;
     } catch (err) {
@@ -1525,6 +1617,9 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         onContinue: _continueCr,
         onRevert: _confirmAndRevertCr,
         onRetrySubtask: _retrySubtask,
+        onStartSubtask: _startSubtask,
+        onStopSubtask: _stopSubtask,
+        onResetSubtask: _confirmAndResetSubtask,
         onRequestChanges: _requestChanges,
         onMoveToColumn: _onDropToColumn,
         refreshListenable: _detailRefreshNotifier,
@@ -1905,6 +2000,25 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                   ),
           ),
           if (!isEditing) ...[
+            if (interactive && st.status == 'running' && cr.status != 'applied')
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: TapSurface(
+                  key: Key('studio-cr-card-subtask-stop-${cr.id}-${st.id}'),
+                  borderRadius: AppRadii.radiusXs,
+                  tooltip: 'Pause subtask',
+                  semanticLabel: 'Pause subtask',
+                  onTap: () => unawaited(_stopSubtask(cr, st, pause: true)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.pause_outlined,
+                      size: 13,
+                      color: colors.toneTextColor(AppTone.warning),
+                    ),
+                  ),
+                ),
+              ),
             if (interactive &&
                 (st.status == 'failed' || st.status == 'cancelled'))
               Padding(
@@ -1927,6 +2041,38 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               ),
             if (interactive && hovered) ...[
               const SizedBox(width: 4),
+              if (st.status == 'pending' && cr.status != 'applied')
+                TapSurface(
+                  key: Key('studio-cr-card-subtask-start-${cr.id}-${st.id}'),
+                  tooltip: 'Start subtask',
+                  semanticLabel: 'Start subtask',
+                  borderRadius: AppRadii.radiusXs,
+                  onTap: () => unawaited(_startSubtask(cr, st)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.play_arrow,
+                      size: 13,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
+              if (st.status != 'pending' && cr.status != 'applied')
+                TapSurface(
+                  key: Key('studio-cr-card-subtask-reset-${cr.id}-${st.id}'),
+                  tooltip: 'Reset subtask',
+                  semanticLabel: 'Reset subtask',
+                  borderRadius: AppRadii.radiusXs,
+                  onTap: () => unawaited(_confirmAndResetSubtask(cr, st)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Icons.restart_alt,
+                      size: 13,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
               if (st.status != 'failed' && st.status != 'cancelled')
                 PopupMenu<String>(
                   key: Key('studio-subtask-status-${st.id}'),
@@ -2099,6 +2245,18 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         .where((s) => s.status == 'failed' || s.status == 'running')
         .firstOrNull;
 
+    final hasDirtySubtask = subtasks.any(
+      (s) => s.status != 'pending' || s.kind != 'implementation',
+    );
+    final canReset =
+        !isDone &&
+        (hasDiffSource ||
+            cr.status == 'in_progress' ||
+            cr.status == 'queued' ||
+            cr.status == 'paused' ||
+            cr.status == 'in_review' ||
+            cr.status == 'changes_requested' ||
+            hasDirtySubtask);
     final menuItems = <MenuItem<String>>[];
     if (interactive) {
       if (!isDone && !isRunning && !isInReview) {
@@ -2119,6 +2277,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             enabled: !isStarting,
           ),
         );
+        if (cr.status == 'queued') {
+          menuItems.add(
+            MenuItem(
+              value: 'stop',
+              label: 'Pause',
+              icon: Icons.pause_outlined,
+              itemKey: Key('studio-cr-pause-${cr.id}'),
+            ),
+          );
+        }
         if (hasDiffSource) {
           menuItems.add(
             MenuItem(
@@ -2129,12 +2297,12 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           );
         }
-        if (canContinue && hasDiffSource) {
+        if (canReset) {
           menuItems.add(
             MenuItem(
               value: 'revert',
-              label: 'Revert',
-              icon: Icons.undo,
+              label: 'Reset',
+              icon: Icons.restart_alt,
               destructive: true,
               itemKey: Key('studio-cr-revert-${cr.id}'),
             ),
@@ -2179,6 +2347,14 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             icon: Icons.rate_review_outlined,
             itemKey: Key('studio-cr-changes-${cr.id}'),
           ),
+          if (canReset)
+            MenuItem(
+              value: 'revert',
+              label: 'Reset',
+              icon: Icons.restart_alt,
+              destructive: true,
+              itemKey: Key('studio-cr-revert-${cr.id}'),
+            ),
         ]);
       } else if (isInReview) {
         final isWorktree = cr.executionMode == 'git_worktree';
@@ -2189,6 +2365,16 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         final needsFixes =
             cr.lastReviewVerdict == 'escalated' ||
             cr.lastReviewVerdict == 'changes_requested';
+        if (hasRunningReview) {
+          menuItems.add(
+            MenuItem(
+              value: 'stop',
+              label: 'Stop',
+              icon: Icons.pause_outlined,
+              itemKey: Key('studio-cr-stop-${cr.id}'),
+            ),
+          );
+        }
         if (needsFixes) {
           menuItems.add(
             MenuItem(
@@ -2235,24 +2421,25 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           MenuItem(
             value: 'revert',
-            label: 'Revert',
-            icon: Icons.undo,
+            label: 'Reset',
+            icon: Icons.restart_alt,
             destructive: true,
             itemKey: Key('studio-cr-revert-${cr.id}'),
           ),
         ]);
-      } else if (hasDiffSource) {
+      } else if (hasDiffSource || canReset) {
         menuItems.addAll([
-          MenuItem(
-            value: 'diff',
-            label: 'Inspect Diff',
-            icon: Icons.difference_outlined,
-            itemKey: Key('studio-cr-diff-${cr.id}'),
-          ),
+          if (hasDiffSource)
+            MenuItem(
+              value: 'diff',
+              label: 'Inspect Diff',
+              icon: Icons.difference_outlined,
+              itemKey: Key('studio-cr-diff-${cr.id}'),
+            ),
           MenuItem(
             value: 'revert',
-            label: 'Revert',
-            icon: Icons.undo,
+            label: 'Reset',
+            icon: Icons.restart_alt,
             destructive: true,
             itemKey: Key('studio-cr-revert-${cr.id}'),
           ),

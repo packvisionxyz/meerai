@@ -2426,6 +2426,96 @@ class StudioApiClient
     return StudioCrSubtaskInfo.fromJson(json);
   }
 
+  Future<StudioCrSubtaskInfo> startChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? prompt,
+  }) async {
+    final trimmed = prompt?.trim();
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/start',
+        body: {if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed},
+      ),
+      'startChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map<String, dynamic>) {
+      return StudioCrSubtaskInfo.fromJson(rawSubtask);
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> stopChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    bool pause = false,
+  }) async {
+    final action = pause ? 'pause' : 'stop';
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/$action',
+        body: const <String, dynamic>{},
+      ),
+      'stopChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map<String, dynamic>) {
+      return StudioCrSubtaskInfo.fromJson(rawSubtask);
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> resumeChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId, {
+    String? prompt,
+    bool freshSession = false,
+  }) async {
+    final trimmed = prompt?.trim();
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/resume',
+        body: {
+          if (trimmed != null && trimmed.isNotEmpty) 'prompt': trimmed,
+          'freshSession': freshSession,
+        },
+      ),
+      'resumeChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map<String, dynamic>) {
+      return StudioCrSubtaskInfo.fromJson(rawSubtask);
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
+  Future<StudioCrSubtaskInfo> resetChangeRequestSubtask(
+    String projectId,
+    String crId,
+    String subtaskId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/change-requests/${Uri.encodeComponent(crId)}/subtasks/${Uri.encodeComponent(subtaskId)}/reset',
+        body: const <String, dynamic>{},
+      ),
+      'resetChangeRequestSubtask',
+    );
+    final rawSubtask = json['subtask'];
+    if (rawSubtask is Map<String, dynamic>) {
+      return StudioCrSubtaskInfo.fromJson(rawSubtask);
+    }
+    return StudioCrSubtaskInfo.fromJson(json);
+  }
+
   Future<StudioChangeRequestInfo> executeChangeRequest(
     String projectId,
     String crId, {

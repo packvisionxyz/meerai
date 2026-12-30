@@ -62,6 +62,8 @@ fn scan_snapshot(root: &Path, ignore_set: &GlobSet, include_trust_files: bool) -
         if rel_str.starts_with(".git/")
             || rel_str == ".git"
             || rel_str.starts_with(".meerai/studio-data/")
+            || rel_str.starts_with(".meerai/checkpoints/")
+            || rel_str.starts_with(".meerai/worktrees/")
             || rel_str.starts_with(".meerai/bin/")
             || rel_str.starts_with(".meerai/tmp/")
             || rel_str == ".meerai/board-runtime.json"

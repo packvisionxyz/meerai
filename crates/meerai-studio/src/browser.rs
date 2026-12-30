@@ -2085,8 +2085,17 @@ impl StudioEngine {
                             "{STUDIO_RENDERS_DIR}/probe_{safe_cam}_{}.png",
                             &sha[..12]
                         );
-                        let full = Path::new(&project.root_path).join(&rel);
-                        write_file_atomic(&full, &png_bytes)?;
+                        let project_root = Path::new(&project.root_path);
+                        let base_full = base_root.join(&rel);
+                        write_file_atomic(&base_full, &png_bytes)?;
+                        let canon_base =
+                            fs::canonicalize(base_root).unwrap_or_else(|_| base_root.to_path_buf());
+                        let canon_project = fs::canonicalize(project_root)
+                            .unwrap_or_else(|_| project_root.to_path_buf());
+                        if canon_base != canon_project {
+                            let project_full = project_root.join(&rel);
+                            write_file_atomic(&project_full, &png_bytes)?;
+                        }
                         let sid = format!("ssnap_probe_{safe_cam}_{}", &sha[..12]);
                         let _ = self.store().studio().create_snapshot(NewStudioSnapshot {
                             id: sid.clone(),

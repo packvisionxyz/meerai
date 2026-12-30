@@ -7,6 +7,7 @@ Deliver complete, wired Change Requests that satisfy every acceptance criterion 
 - Complete the headline deliverable rather than stopping at isolated helper modules or unimported components.
 - Wire every new module into the live entrypoint (such as `src/main.ts`), event listeners, state updates, and renderer/HUD before reporting completion.
 - Keep diffs scoped to the active Change Request's `owned_paths`. Avoid modifying unrelated tickets' files or leaving temporary scripts under `.meerai/tmp/`.
+- Subtasks run sequentially inside the ticket's shared worktree. You may edit files touched by prior subtasks in this ticket when needed to integrate changes or fix failing tests.
 - Never run mutating git commands (`git commit`, `git push`, `git stash`, `git branch`, `git checkout`, `git reset`, `git rebase`). Studio manages commits and worktree merges.
 
 ## 2. Acceptance Criteria and Real Checks

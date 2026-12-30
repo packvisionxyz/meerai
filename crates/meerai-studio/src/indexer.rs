@@ -140,6 +140,11 @@ impl StudioEngine {
             let rel_str = rel.to_string_lossy().replace('\\', "/");
             if rel_str.starts_with(".git/")
                 || rel_str == ".git"
+                || rel_str.starts_with(".meerai/studio-data/")
+                || rel_str.starts_with(".meerai/checkpoints/")
+                || rel_str.starts_with(".meerai/worktrees/")
+                || rel_str.starts_with(".meerai/bin/")
+                || rel_str.starts_with(".meerai/tmp/")
                 || crate::history::is_history_rel_path(&rel_str)
                 || is_sensitive_rel_path(&rel_str)
                 || ignore_set.is_match(&rel_str)

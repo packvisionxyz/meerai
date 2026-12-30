@@ -318,6 +318,22 @@ impl StudioToolset {
                 }),
             ),
             tool_def(
+                "studio_control_change_request",
+                "Control lifecycle of any change request (ticket) by ID or issue key: start, stop, pause, resume, or reset (clears worktree/checkpoints, review/fix subtasks, review pins, logs, jobs, and resets original subtasks to pending).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "action": {"type": "string", "enum": ["start", "stop", "pause", "resume", "reset"]},
+                        "prompt": {"type": "string"},
+                        "schedule": {"type": "string", "enum": ["auto", "parallel", "queue"]},
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
+                        "force": {"type": "boolean"}
+                    },
+                    "required": ["change_request_id", "action"]
+                }),
+            ),
+            tool_def(
                 "studio_schedule_backlog",
                 "Schedule Backlog change requests in bulk. Set schedule to 'auto' (Director parallel/queue) or 'queue' (wait in To Do).",
                 json!({
@@ -398,6 +414,21 @@ impl StudioToolset {
                         "status": {"type": "string", "enum": ["pending", "running", "completed", "failed", "cancelled"]}
                     },
                     "required": ["change_request_id", "subtask_id"]
+                }),
+            ),
+            tool_def(
+                "studio_control_subtask",
+                "Control lifecycle of any subtask by change_request_id (ID or issue key) and subtask_id: start, stop, pause, resume, or reset (cancels running job, clears logs/jobs/notes/cost, returns subtask to pending).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "change_request_id": {"type": "string"},
+                        "subtask_id": {"type": "string"},
+                        "action": {"type": "string", "enum": ["start", "stop", "pause", "resume", "reset"]},
+                        "prompt": {"type": "string"},
+                        "fresh_session": {"type": "boolean"}
+                    },
+                    "required": ["change_request_id", "subtask_id", "action"]
                 }),
             ),
             tool_def(
@@ -1158,6 +1189,8 @@ fn tool_effect(fn_name: &str) -> EffectClass {
         | "studio_request_qa"
         | "studio_verify_change_request"
         | "studio_execute_change_request"
+        | "studio_control_change_request"
+        | "studio_control_subtask"
         | "studio_schedule_backlog" => EffectClass::Execute,
         "studio_generate_media" => EffectClass::External,
         _ => EffectClass::Read,
@@ -1827,6 +1860,158 @@ impl Toolset for StudioToolset {
                             .await
                             .map(|outcome| serde_json::to_value(outcome).unwrap_or(json!({})))
                             .map_err(|e| e.to_string())
+                    }
+                }
+                "studio_control_change_request" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let action = parsed
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let cr_id = self
+                        .engine
+                        .resolve_change_request_id(&self.project_id, raw_cr_id)
+                        .map_err(|e| e.to_string())?;
+                    let prompt = parsed
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let schedule = parsed
+                        .get("schedule")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(crate::change_requests::StudioCrScheduleMode::parse)
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    let exec_mode = parsed
+                        .get("execution_mode")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(StudioExecutionMode::parse)
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    let force = parsed
+                        .get("force")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    match action.as_str() {
+                        "start" => {
+                            let mode =
+                                schedule.unwrap_or(crate::change_requests::StudioCrScheduleMode::Auto);
+                            self.engine
+                                .schedule_change_request(
+                                    &self.project_id,
+                                    &cr_id,
+                                    exec_mode,
+                                    mode,
+                                    Some(&self.role_id),
+                                )
+                                .await
+                                .map(|outcome| json!({ "action": action, "changeRequest": outcome.change_request, "outcome": outcome }))
+                                .map_err(|e| e.to_string())
+                        }
+                        "stop" | "pause" => self
+                            .engine
+                            .stop_change_request(&self.project_id, &cr_id)
+                            .map(|cr| json!({ "action": action, "changeRequest": cr }))
+                            .map_err(|e| e.to_string()),
+                        "resume" => {
+                            let mode = schedule
+                                .unwrap_or(crate::change_requests::StudioCrScheduleMode::Parallel);
+                            self.engine
+                                .continue_change_request(&self.project_id, &cr_id, prompt, mode)
+                                .await
+                                .map(|outcome| json!({ "action": action, "changeRequest": outcome.change_request, "outcome": outcome }))
+                                .map_err(|e| e.to_string())
+                        }
+                        "reset" => self
+                            .engine
+                            .revert_change_request(&self.project_id, &cr_id, force)
+                            .map(|cr| json!({ "action": action, "changeRequest": cr }))
+                            .map_err(|e| e.to_string()),
+                        _ => Err(format!(
+                            "invalid action '{action}'; expected start, stop, pause, resume, or reset"
+                        )),
+                    }
+                }
+                "studio_control_subtask" => {
+                    let raw_cr_id = parsed
+                        .get("change_request_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let subtask_id = parsed
+                        .get("subtask_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    let action = parsed
+                        .get("action")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_lowercase();
+                    if subtask_id.is_empty() {
+                        Err("subtask_id is required".to_string())
+                    } else {
+                        let cr_id = self
+                            .engine
+                            .resolve_change_request_id(&self.project_id, raw_cr_id)
+                            .map_err(|e| e.to_string())?;
+                        let prompt = parsed
+                            .get("prompt")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let fresh_session = parsed
+                            .get("fresh_session")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let res = match action.as_str() {
+                            "start" => self
+                                .engine
+                                .start_cr_subtask(&self.project_id, &cr_id, subtask_id, prompt)
+                                .map_err(|e| e.to_string()),
+                            "stop" => self
+                                .engine
+                                .stop_cr_subtask(&self.project_id, &cr_id, subtask_id, false)
+                                .map_err(|e| e.to_string()),
+                            "pause" => self
+                                .engine
+                                .stop_cr_subtask(&self.project_id, &cr_id, subtask_id, true)
+                                .map_err(|e| e.to_string()),
+                            "resume" => self
+                                .engine
+                                .retry_cr_subtask(
+                                    &self.project_id,
+                                    &cr_id,
+                                    subtask_id,
+                                    prompt,
+                                    fresh_session,
+                                )
+                                .map_err(|e| e.to_string()),
+                            "reset" => self
+                                .engine
+                                .reset_cr_subtask(&self.project_id, &cr_id, subtask_id)
+                                .map_err(|e| e.to_string()),
+                            _ => Err(format!(
+                                "invalid action '{action}'; expected start, stop, pause, resume, or reset"
+                            )),
+                        };
+                        res.map(|(cr, subtask)| {
+                            json!({
+                                "action": action,
+                                "changeRequest": cr,
+                                "subtask": subtask,
+                            })
+                        })
                     }
                 }
                 "studio_schedule_backlog" => {
@@ -3021,10 +3206,20 @@ impl Toolset for StudioToolset {
                             target_role,
                             diff_hash: None,
                         };
-                        if let Some(review_st) = subtasks.iter().rev().find(|st| {
-                            st.kind == StudioSubtaskKind::Review
-                                && st.status == StudioSubtaskStatus::Running
-                        }) {
+                        let target_st = subtasks
+                            .iter()
+                            .rev()
+                            .find(|st| {
+                                st.kind == StudioSubtaskKind::Review
+                                    && st.status == StudioSubtaskStatus::Running
+                            })
+                            .or_else(|| {
+                                subtasks.iter().rev().find(|st| {
+                                    st.status == StudioSubtaskStatus::Running
+                                        && st.role_id == self.role_id
+                                })
+                            });
+                        if let Some(review_st) = target_st {
                             let _ = self.engine.update_cr_subtask(
                                 &self.project_id,
                                 &review_st.id,
@@ -4908,6 +5103,10 @@ mod tests {
         assert!(matches!(traversal.output, ToolOutput::Fail(_)));
         let rw = StudioToolset::new(engine.clone(), &proj.id);
         assert!(rw.contain("studio_verify_change_request"));
+        assert!(rw.contain("studio_control_change_request"));
+        assert!(rw.contain("studio_control_subtask"));
+        assert!(!ro.contain("studio_control_change_request"));
+        assert!(!ro.contain("studio_control_subtask"));
         assert!(!ro.contain("studio_capture_turntable"));
 
         let cr = engine

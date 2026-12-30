@@ -612,6 +612,7 @@ pub struct StudioCrSubtaskPatch {
     pub role_id: Option<String>,
     pub title: Option<String>,
     pub prompt_text: Option<String>,
+    pub depends_on: Option<Vec<String>>,
     pub status: Option<StudioSubtaskStatus>,
     pub kind: Option<StudioSubtaskKind>,
     pub review_outcome: Option<Option<StudioCrReviewOutcome>>,
@@ -1115,6 +1116,11 @@ fn hydrate_cr(
         history: cr.history,
         execution_mode: rt
             .and_then(|r| r.live_execution_mode)
+            .or_else(|| {
+                (cr.execution_mode == StudioExecutionMode::Auto
+                    && rt.and_then(|r| r.worktree_path.as_deref()).is_some())
+                .then_some(StudioExecutionMode::GitWorktree)
+            })
             .unwrap_or(cr.execution_mode),
         worktree_path: rt.and_then(|r| r.worktree_path.clone()),
         base_checkpoint_id: rt.and_then(|r| r.base_checkpoint_id.clone()),
@@ -1882,7 +1888,15 @@ impl StudioEngine {
                     if rt.live_status.take().is_some() {
                         runtime_changed = true;
                     }
-                    if rt.live_execution_mode.take().is_some() {
+                    if matches!(
+                        status,
+                        StudioChangeRequestStatus::Draft
+                            | StudioChangeRequestStatus::Planned
+                            | StudioChangeRequestStatus::Queued
+                            | StudioChangeRequestStatus::Applied
+                            | StudioChangeRequestStatus::Cancelled
+                    ) && rt.live_execution_mode.take().is_some()
+                    {
                         runtime_changed = true;
                     }
                     if cr.status != status {
@@ -1942,7 +1956,10 @@ impl StudioEngine {
                 portable_changed = true;
             }
             if let Some(execution_mode) = patch.execution_mode {
-                if is_entering_in_progress {
+                if is_entering_in_progress
+                    || (patch.status == Some(StudioChangeRequestStatus::InReview)
+                        && cr.execution_mode == StudioExecutionMode::Auto)
+                {
                     if rt.live_execution_mode != Some(execution_mode) {
                         rt.live_execution_mode = Some(execution_mode);
                         runtime_changed = true;
@@ -2216,6 +2233,12 @@ impl StudioEngine {
                         && st.prompt_text != prompt_text
                     {
                         st.prompt_text = prompt_text;
+                        portable_changed = true;
+                    }
+                    if let Some(depends_on) = patch.depends_on
+                        && st.depends_on != depends_on
+                    {
+                        st.depends_on = depends_on;
                         portable_changed = true;
                     }
                     if let Some(status) = patch.status {
@@ -2636,6 +2659,24 @@ impl StudioEngine {
                 .into_iter()
                 .map(|c| hydrate_comment(review_id, c))
                 .collect())
+        })
+    }
+
+    pub(crate) fn store_delete_reviews_for_asset(
+        &self,
+        project_id: &str,
+        asset_id: &str,
+    ) -> Result<usize, StudioError> {
+        let root = self.project_root_for_board(project_id)?;
+        self.with_board_lock(|| {
+            let mut reviews = load_reviews_file(&root)?;
+            let before = reviews.reviews.len();
+            reviews.reviews.retain(|r| r.asset_id != asset_id);
+            let removed = before.saturating_sub(reviews.reviews.len());
+            if removed > 0 {
+                save_reviews_file(&root, &mut reviews)?;
+            }
+            Ok(removed)
         })
     }
 }

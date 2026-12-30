@@ -894,8 +894,9 @@ impl SessionHost {
                 agent_rules.extend(tighten_only_rules(perms));
             }
         }
+        let mut studio_clamped_extra_roots: Vec<DirPermissionRule> = Vec::new();
         if let Some(studio) = &studio_policy {
-            let clamped_extra_roots: Vec<DirPermissionRule> = studio
+            studio_clamped_extra_roots = studio
                 .extra_roots
                 .iter()
                 .filter(|rule| rule.level != DirAccessLevel::None && rule.path != workspace_root)
@@ -912,8 +913,8 @@ impl SessionHost {
                     },
                 })
                 .collect();
-            if !clamped_extra_roots.is_empty() {
-                policy = policy.with_extra_roots(clamped_extra_roots);
+            if !studio_clamped_extra_roots.is_empty() {
+                policy = policy.with_extra_roots(studio_clamped_extra_roots.clone());
             }
             let has_wildcard_mcp = studio.mcp_servers.iter().any(|s| s == "*");
             if !has_wildcard_mcp {
@@ -1154,6 +1155,17 @@ impl SessionHost {
                     && !writable.contains(root)
                 {
                     writable.push(root.clone());
+                }
+            }
+            for rule in &studio_clamped_extra_roots {
+                if rule.level != DirAccessLevel::None && !readable.contains(&rule.path) {
+                    readable.push(rule.path.clone());
+                }
+                if !structurally_read_only
+                    && rule.level == DirAccessLevel::ReadWrite
+                    && !writable.contains(&rule.path)
+                {
+                    writable.push(rule.path.clone());
                 }
             }
             (readable, writable)

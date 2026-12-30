@@ -3254,6 +3254,104 @@ async fn dispatch_post(
                 };
             }
             if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/start")
+            {
+                let body: RetryStudioCrSubtaskRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.start_cr_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    body.prompt.as_deref(),
+                ) {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/stop")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount
+                    .engine
+                    .stop_cr_subtask(project_id, cr_id, subtask_id, false)
+                {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/pause")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount
+                    .engine
+                    .stop_cr_subtask(project_id, cr_id, subtask_id, true)
+                {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/resume")
+            {
+                let body: RetryStudioCrSubtaskRequest = match parse_optional_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.retry_cr_subtask(
+                    project_id,
+                    cr_id,
+                    subtask_id,
+                    body.prompt.as_deref(),
+                    body.fresh_session,
+                ) {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
+                extract_project_cr_subtask_suffix(path, "/reset")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.reset_cr_subtask(project_id, cr_id, subtask_id) {
+                    Ok((cr, subtask)) => json_response(
+                        StatusCode::OK,
+                        &RetryStudioCrSubtaskResponse {
+                            change_request: map_change_request_for_mount(mount, cr),
+                            subtask: map_cr_subtask(subtask),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some((project_id, cr_id, subtask_id)) =
                 extract_project_cr_subtask_suffix(path, "/retry")
             {
                 let body: RetryStudioCrSubtaskRequest = match parse_optional_json(req).await {
@@ -3444,6 +3542,7 @@ async fn dispatch_post(
             }
             if let Some((project_id, cr_id)) =
                 extract_project_pair(path, "/change-requests/", "/stop")
+                    .or_else(|| extract_project_pair(path, "/change-requests/", "/pause"))
             {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.stop_change_request(project_id, cr_id) {
@@ -3455,6 +3554,7 @@ async fn dispatch_post(
             }
             if let Some((project_id, cr_id)) =
                 extract_project_pair(path, "/change-requests/", "/continue")
+                    .or_else(|| extract_project_pair(path, "/change-requests/", "/resume"))
             {
                 let body: ContinueStudioCrRequest = match parse_optional_json(req).await {
                     Ok(v) => v,
@@ -3500,6 +3600,7 @@ async fn dispatch_post(
             }
             if let Some((project_id, cr_id)) =
                 extract_project_pair(path, "/change-requests/", "/revert")
+                    .or_else(|| extract_project_pair(path, "/change-requests/", "/reset"))
             {
                 let body: RevertStudioCrRequest = match parse_optional_json(req).await {
                     Ok(v) => v,

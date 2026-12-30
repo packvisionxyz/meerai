@@ -81,6 +81,7 @@ pub use workspace::{
 };
 pub use worktree::{
     WorkspaceWorktreeEligibility, WorktreeApplyReport, WorktreeDiff, WorktreeStatus,
-    apply_worktree_to_workspace, diff_worktree, ensure_agent_worktree, inspect_worktree,
-    is_worktree_dirty, probe_worktree_eligibility, remove_agent_worktree, worktree_path,
+    apply_worktree_to_workspace, apply_worktree_to_workspace_with_checkpoint_dir, diff_worktree,
+    ensure_agent_worktree, inspect_worktree, is_worktree_dirty, probe_worktree_eligibility,
+    remove_agent_worktree, worktree_path,
 };

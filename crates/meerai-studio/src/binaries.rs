@@ -10,8 +10,12 @@ use crate::error::StudioError;
 
 pub const STUDIO_PROJECT_BIN_REL_DIR: &str = host_bin::WORKSPACE_BIN_REL_DIR;
 pub const STUDIO_PROJECT_TMP_REL_DIR: &str = host_bin::WORKSPACE_TMP_REL_DIR;
-const STUDIO_GITIGNORE_ENTRIES: &[&str] =
-    &[".meerai/bin/", ".meerai/tmp/", ".meerai/board-runtime.json"];
+const STUDIO_GITIGNORE_ENTRIES: &[&str] = &[
+    ".meerai/bin/",
+    ".meerai/tmp/",
+    ".meerai/board-runtime.json",
+    ".meerai/worktrees/",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

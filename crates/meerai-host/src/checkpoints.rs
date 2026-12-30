@@ -58,6 +58,8 @@ const SHADOW_EXCLUDE_CONTENT: &str = "\
 .git/**
 .meerai/checkpoints
 .meerai/checkpoints/**
+.meerai/worktrees
+.meerai/worktrees/**
 .meerai/notifications.jsonc
 studio/renders/*
 !studio/renders/.gitkeep
@@ -1216,11 +1218,11 @@ pub(crate) fn ensure_safe_rel_path(rel: &str) -> VcsResult<()> {
     let is_protected_git = lower_first == ".git"
         || lower_first.starts_with(".git\\")
         || lower_first.starts_with(".git/");
-    let is_protected_checkpoints = lower_first == ".meerai"
-        && normalized
-            .get(1)
-            .is_some_and(|second| second.eq_ignore_ascii_case("checkpoints"));
-    if is_protected_git || is_protected_checkpoints {
+    let is_protected_meerai = lower_first == ".meerai"
+        && normalized.get(1).is_some_and(|second| {
+            second.eq_ignore_ascii_case("checkpoints") || second.eq_ignore_ascii_case("worktrees")
+        });
+    if is_protected_git || is_protected_meerai {
         return Err(WorkspaceVcsError::BadRequest(format!(
             "protected path '{rel}' cannot be overwritten by checkpoint restore"
         )));

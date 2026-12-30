@@ -1430,6 +1430,47 @@ impl StudioRepo<'_> {
         })
     }
 
+    pub fn delete_subtask_logs(
+        &self,
+        project_id: &str,
+        cr_id: &str,
+        subtask_id: &str,
+    ) -> Result<usize> {
+        self.store.immediate(|tx| {
+            let deleted = tx
+                .execute(
+                    "DELETE FROM studio_cr_log_entries WHERE project_id = ?1 AND cr_id = ?2 AND subtask_id = ?3",
+                    params![project_id, cr_id, subtask_id],
+                )
+                .context("delete studio_cr_log_entries for subtask")?;
+            Ok(deleted)
+        })
+    }
+
+    pub fn delete_jobs_by_ids(&self, project_id: &str, job_ids: &[String]) -> Result<usize> {
+        if job_ids.is_empty() {
+            return Ok(0);
+        }
+        let placeholders = (0..job_ids.len())
+            .map(|idx| format!("?{}", idx + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "DELETE FROM studio_generation_jobs WHERE project_id = ?1 AND id IN ({placeholders})"
+        );
+        self.store.immediate(|tx| {
+            let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(job_ids.len() + 1);
+            values.push(project_id.to_string().into());
+            for jid in job_ids {
+                values.push(jid.clone().into());
+            }
+            let deleted = tx
+                .execute(&sql, rusqlite::params_from_iter(values))
+                .context("delete studio_generation_jobs by ids")?;
+            Ok(deleted)
+        })
+    }
+
     pub fn prune_routine_cr_logs_batch(
         &self,
         project_id: &str,

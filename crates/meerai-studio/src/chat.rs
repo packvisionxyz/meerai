@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use meerai_agents::{AgentEvent, ItemDelta, QuestionAnswer};
 use meerai_core::{EffectClass, GrantScope};
@@ -545,7 +545,12 @@ impl StudioEngine {
             .clone()
             .unwrap_or_else(|| project.root_path.clone());
         let root = PathBuf::from(&root_str);
-        let policy = self.build_worker_session_policy(project_id, &role_id)?;
+        let mut policy = self.build_worker_session_policy(project_id, &role_id)?;
+        crate::workers::attach_worktree_parent_read_root(
+            &mut policy,
+            &root,
+            Path::new(&project.root_path),
+        );
         let (eff_provider, eff_model, eff_effort) =
             self.resolve_effective_worker_llm(project_id, &role_id)?;
 
@@ -872,7 +877,12 @@ impl StudioEngine {
                         .as_deref()
                         .unwrap_or(&project.root_path),
                 );
-                let policy = self.build_worker_session_policy(project_id, role_id)?;
+                let mut policy = self.build_worker_session_policy(project_id, role_id)?;
+                crate::workers::attach_worktree_parent_read_root(
+                    &mut policy,
+                    &root,
+                    Path::new(&project.root_path),
+                );
                 if let Ok(opened) = self.opener().open_studio_session(&sid, &root, policy).await {
                     if matches_desired_backend(&opened.backend) {
                         let summary = self.registry().register_opened(opened);
@@ -998,13 +1008,18 @@ impl StudioEngine {
         if let Some(sid_raw) = thread.session_id.as_deref() {
             let sid = SessionId::from_raw(sid_raw);
             if !self.registry().has_session(&sid)
-                && let Ok(policy) = self.build_worker_session_policy(project_id, &role_id)
+                && let Ok(mut policy) = self.build_worker_session_policy(project_id, &role_id)
             {
                 let root = PathBuf::from(
                     thread
                         .worktree_path
                         .as_deref()
                         .unwrap_or(&project.root_path),
+                );
+                crate::workers::attach_worktree_parent_read_root(
+                    &mut policy,
+                    &root,
+                    Path::new(&project.root_path),
                 );
                 if let Ok(opened) = self.opener().open_studio_session(&sid, &root, policy).await {
                     let _ = self.registry().register_opened(opened);
@@ -1875,7 +1890,14 @@ impl StudioEngine {
             self.set_chat_session(project_id, session_id.clone(), role_id.to_string());
             return Ok(session_id);
         }
-        let policy = self.build_worker_session_policy(project_id, role_id)?;
+        let mut policy = self.build_worker_session_policy(project_id, role_id)?;
+        if let Ok(proj) = self.get_project(project_id) {
+            crate::workers::attach_worktree_parent_read_root(
+                &mut policy,
+                &root,
+                Path::new(&proj.root_path),
+            );
+        }
         let opened = self
             .opener()
             .create_studio_session(&root, policy)

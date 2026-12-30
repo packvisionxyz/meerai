@@ -241,12 +241,13 @@ pub const STUDIO_CR_COMPLETION_NUDGE: &str = "Ticket work is incomplete. Finish 
                                               criterion: `AC<n>: done|partial|blocked - files`. \
                                               If blocked, call studio_escalate.";
 
-pub const STUDIO_CR_WORKER_RULES: &str = "No mutating git commands; Studio owns commits. Keep \
-                                         scratch files in `.meerai/tmp/` and delete them. Keep \
-                                         deliverables in `src/`, `assets/`, `studio/`, `docs/`. \
-                                         Run studio_verify_change_request (studio-load_tool) \
-                                         before handoff. End with one line per acceptance \
-                                         criterion: `AC<n>: done|partial|blocked - files`.";
+pub const STUDIO_CR_WORKER_RULES: &str = "Subtasks share one ticket worktree; edit prior files \
+                                         to integrate/fix tests. No mutating git commands; \
+                                         Studio owns commits. Delete `.meerai/tmp/` scratch \
+                                         files. Keep deliverables in `src/`, `assets/`, \
+                                         `studio/`, `docs/`. Install deps/build (`dist/`) & \
+                                         run studio_verify_change_request before handoff. End \
+                                         with `AC<n>: done|partial|blocked - files`.";
 
 pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "Studio Director ticket orchestrator. Decide which \
                                               candidate tickets start now vs stay queued in To Do, \
