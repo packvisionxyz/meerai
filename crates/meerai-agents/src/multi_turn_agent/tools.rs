@@ -20,6 +20,14 @@ const BATCH_CYCLE_WINDOW: usize = 12;
 const PAGINATED_READ_NOVEL_CHUNKS: usize = 4;
 const MAX_TOOL_IMAGES_PER_STEP: usize = 8;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FailureEntry {
+    tool: String,
+    args: String,
+    error: String,
+    epoch: u64,
+}
+
 #[derive(Default)]
 struct ToolFailureStreak {
     last: Option<(String, String)>,
@@ -33,11 +41,12 @@ struct ToolFailureStreak {
 #[derive(Default)]
 pub(super) struct FailureTracker {
     per_tool: HashMap<String, ToolFailureStreak>,
-    recent: VecDeque<(String, String, String)>,
+    recent: VecDeque<FailureEntry>,
     recent_identical_injected: HashSet<(String, String, String)>,
     recent_err_injected: HashSet<(String, String)>,
     identical_injected_this_step: HashSet<(String, String, String)>,
     err_injected_this_step: HashSet<(String, String)>,
+    workspace_epoch: u64,
     failing_steps: usize,
     failing_steps_injected: bool,
 }
@@ -91,6 +100,17 @@ impl FailureTracker {
         self.err_injected_this_step.clear();
     }
 
+    fn record_workspace_change(&mut self) {
+        self.workspace_epoch = self.workspace_epoch.saturating_add(1);
+        for entry in self.per_tool.values_mut() {
+            entry.last = None;
+            entry.consecutive = 0;
+            entry.injected = false;
+        }
+        self.recent_identical_injected.clear();
+        self.identical_injected_this_step.clear();
+    }
+
     fn record_failure(&mut self, name: &str, args: &str, failure: &str) -> BreakerSignal {
         let norm_args = crate::tool_args::canonical_json_args(args);
         let norm_err = normalized_failure(failure);
@@ -113,18 +133,24 @@ impl FailureTracker {
             entry.same_error_injected = false;
         }
 
-        let window_key = (name.to_string(), norm_args, norm_err.clone());
+        let recent_entry = FailureEntry {
+            tool: name.to_string(),
+            args: norm_args,
+            error: norm_err.clone(),
+            epoch: self.workspace_epoch,
+        };
         if self.recent.len() == FAILURE_WINDOW_LEN {
             self.recent.pop_front();
         }
-        self.recent.push_back(window_key.clone());
+        self.recent.push_back(recent_entry.clone());
 
-        let window_identical = self.recent.iter().filter(|k| *k == &window_key).count();
+        let window_identical = self.recent.iter().filter(|k| *k == &recent_entry).count();
         let window_same_err = self
             .recent
             .iter()
-            .filter(|(n, _, e)| n == name && e == &norm_err)
+            .filter(|k| k.tool == name && k.error == norm_err)
             .count();
+        let window_key = (recent_entry.tool, recent_entry.args, recent_entry.error);
 
         let streak_identical = entry.consecutive.max(window_identical);
         let streak_same_err = entry.same_error_count.max(window_same_err);
@@ -183,7 +209,7 @@ impl FailureTracker {
 
     fn record_success(&mut self, name: &str) {
         self.per_tool.remove(name);
-        self.recent.retain(|(tool_name, _, _)| tool_name != name);
+        self.recent.retain(|entry| entry.tool != name);
         self.recent_identical_injected
             .retain(|(tool_name, _, _)| tool_name != name);
         self.recent_err_injected
@@ -1570,6 +1596,9 @@ impl MultiTurnAgent {
                         .count();
                     self.file_changes_this_step =
                         self.file_changes_this_step.saturating_add(real_changes);
+                    if real_changes > 0 {
+                        self.failure_tracker.record_workspace_change();
+                    }
                     let status = if matches!(run.output, ToolOutput::Text(_)) {
                         ItemStatus::Succeeded
                     } else {
@@ -1696,6 +1725,11 @@ impl MultiTurnAgent {
                         if matches!(status, ItemStatus::Succeeded | ItemStatus::Stopped) {
                             step_any_success = true;
                             self.failure_tracker.record_success(&tool_call.fn_name);
+                            if tool_call.fn_name == WORKSPACE_CD_TOOL
+                                && matches!(status, ItemStatus::Succeeded)
+                            {
+                                self.failure_tracker.record_workspace_change();
+                            }
                         }
                     }
                 }
@@ -3587,7 +3621,7 @@ fn missing_module_hint(
     message: &str,
     workspace_root: Option<&Path>,
 ) -> Option<String> {
-    if fn_name != "code-shell" {
+    if !matches!(fn_name, "code-shell" | "sac-run_script") {
         return None;
     }
     let (spec, from_file) = parse_missing_module_error(message)?;
@@ -3628,6 +3662,13 @@ fn extract_missing_path(message: &str) -> Option<&str> {
         let cleaned = rest.lines().next().unwrap_or(rest).trim();
         return (!cleaned.is_empty()).then_some(cleaned);
     }
+    if let Some(rest) = message
+        .split_once("script file not found:")
+        .map(|(_, tail)| tail)
+    {
+        let cleaned = rest.lines().next().unwrap_or(rest).trim();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
     None
 }
 
@@ -3639,7 +3680,7 @@ fn common_tool_repair_hint(
     if let Some(hint) = missing_module_hint(fn_name, message, workspace_root) {
         return Some(hint);
     }
-    if fn_name == "code-shell" {
+    if matches!(fn_name, "code-shell" | "sac-run_script") {
         if let Some(rest) = message
             .split_once("ModuleNotFoundError: No module named ")
             .map(|(_, tail)| tail)
@@ -3652,21 +3693,28 @@ fn common_tool_repair_hint(
                 .unwrap_or("")
                 .trim();
             if !module.is_empty() {
+                if fn_name == "sac-run_script" {
+                    return Some(format!(
+                        "Python module '{module}' was not found under `sac-run_script` (`python3 -I -B` runs in isolated mode without user site-packages or the workspace directory on `sys.path`). Use the standard library, insert the local path into `sys.path`, or run with the project's python/venv via `code-shell`."
+                    ));
+                }
                 return Some(format!(
                     "Python module '{module}' is not installed in the active environment. Check which python/venv/uv environment has it before retrying."
                 ));
             }
         }
-        let lower = message.to_ascii_lowercase();
-        if lower.contains("command not found")
-            || lower.contains("not recognized as an internal or external command")
-        {
-            return Some(
-                "The requested executable was not found on PATH. Verify availability with `command -v <name>` (or use the project's bundled binary / runner) instead of retrying the same command."
-                    .to_string(),
-            );
+        if fn_name == "code-shell" {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("command not found")
+                || lower.contains("not recognized as an internal or external command")
+            {
+                return Some(
+                    "The requested executable was not found on PATH. Verify availability with `command -v <name>` (or use the project's bundled binary / runner) instead of retrying the same command."
+                        .to_string(),
+                );
+            }
+            return None;
         }
-        return None;
     }
     if let Some(path) = message
         .split_once("path is a directory:")
@@ -3820,5 +3868,53 @@ mod tests {
         let bad_re =
             common_tool_repair_hint("code-grep", "invalid pattern: unclosed group", None).unwrap();
         assert!(bad_re.contains("Escape regex metacharacters"));
+
+        let sac_py = common_tool_repair_hint(
+            "sac-run_script",
+            "script failed with exit code 1\nModuleNotFoundError: No module named 'yaml'",
+            None,
+        )
+        .unwrap();
+        assert!(sac_py.contains("python3 -I -B"));
+
+        let sac_missing = common_tool_repair_hint(
+            "sac-run_script",
+            "script file not found: src/rules/m13.ts",
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(sac_missing.contains("src/rules/m13-defense.ts"));
+    }
+
+    #[test]
+    fn workspace_change_resets_identical_failure_streak() {
+        let mut tracker = FailureTracker::default();
+        let args = r#"{"language":"python","path":"probe.py"}"#;
+        let err = "script failed with exit code 1\nAssertionError: line 12";
+
+        assert_eq!(
+            tracker.record_failure("sac-run_script", args, err),
+            BreakerSignal::None
+        );
+        assert_eq!(
+            tracker.record_failure("sac-run_script", args, err),
+            BreakerSignal::None
+        );
+        assert_eq!(
+            tracker.record_failure("sac-run_script", args, err),
+            BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical)
+        );
+
+        tracker.record_workspace_change();
+        tracker.begin_step();
+        assert_eq!(
+            tracker.record_failure("sac-run_script", args, err),
+            BreakerSignal::InjectDiagnostic(DiagnosticReason::SameToolError(4))
+        );
+        tracker.begin_step();
+        assert_eq!(
+            tracker.record_failure("sac-run_script", args, err),
+            BreakerSignal::FailTurn(BreakerKind::RepeatedSameToolError)
+        );
     }
 }

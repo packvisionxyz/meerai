@@ -850,14 +850,34 @@ impl StudioEngine {
                 modules.join(", ")
             ));
             if let Ok(manifest_doc) = self.read_manifest(project_id) {
-                lines.push(format!(
-                    "- Target runtime: {}",
-                    manifest_doc
-                        .manifest
-                        .target_runtime
-                        .as_deref()
-                        .unwrap_or("none")
-                ));
+                let runtime = manifest_doc
+                    .manifest
+                    .target_runtime
+                    .as_deref()
+                    .unwrap_or("none");
+                lines.push(format!("- Target runtime: {runtime}"));
+                let reqs = meerai_studio_core::kernel::starter_requirements(runtime);
+                if !reqs.is_empty() {
+                    let toolchains = self.probe_host_toolchains();
+                    let missing: Vec<String> = reqs
+                        .into_iter()
+                        .filter(|r| {
+                            !toolchains
+                                .iter()
+                                .any(|tc| tc.id == r.toolchain_id && tc.installed)
+                        })
+                        .map(|r| {
+                            let src = r.install_source.as_str();
+                            format!("{} ({src}): {}", r.label, r.install_hint)
+                        })
+                        .collect();
+                    if !missing.is_empty() {
+                        lines.push(format!(
+                            "- Missing starter toolchains: {}",
+                            missing.join("; ")
+                        ));
+                    }
+                }
             }
             if let Ok(net) = self.get_project_network_policy(project_id) {
                 lines.push(format!("- Network policy: {}", net.mode.as_str()));

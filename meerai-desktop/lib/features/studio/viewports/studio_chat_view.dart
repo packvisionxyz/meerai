@@ -1573,7 +1573,10 @@ class _StudioChatViewState extends State<StudioChatView> {
           prompt: 'Inspect project shaders and 3D assets with studio_validate_shader and studio_inspect_3d, then summarize risks.',
         ),
       ],
-      _ => studioStarterPromptsForKind(widget.project.studioKind),
+      _ => studioStarterPromptsForKind(
+        widget.project.studioKind,
+        targetRuntime: widget.project.targetRuntime,
+      ),
     };
   }
 

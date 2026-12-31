@@ -58,6 +58,7 @@ class WorkerJobsView extends StatefulWidget {
     this.onOpenConstitution,
     this.onOpenFolder,
     this.onNavigateTab,
+    this.onStartDirectorChat,
     this.onOpenStudioDefaults,
     this.onOpenProviders,
     this.onOpenMcpVault,
@@ -74,6 +75,7 @@ class WorkerJobsView extends StatefulWidget {
   final VoidCallback? onOpenConstitution;
   final VoidCallback? onOpenFolder;
   final ValueChanged<String>? onNavigateTab;
+  final ValueChanged<String>? onStartDirectorChat;
   final VoidCallback? onOpenStudioDefaults;
   final VoidCallback? onOpenProviders;
   final VoidCallback? onOpenMcpVault;
@@ -223,6 +225,13 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     }
   }
 
+  String get _effectiveRuntime =>
+      (widget.project.targetRuntime ?? widget.manifest?.targetRuntime ?? '')
+          .trim();
+
+  bool get _usesThreeJsBindings =>
+      _effectiveRuntime.isEmpty || _effectiveRuntime == 'ts_webgpu';
+
   Future<void> _runGameCodegen() async {
     final client = widget.client;
     if (client == null) return;
@@ -234,8 +243,9 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
       final count = await client.applyGameCodegen(widget.project.id);
       if (!mounted) return;
       setState(() {
-        _launchpadStatus =
-            'Generated $count idempotent Three.js TypeScript modules.';
+        _launchpadStatus = _usesThreeJsBindings
+            ? 'Generated $count idempotent Three.js TypeScript modules.'
+            : 'Generated $count runtime adapter manifest(s).';
       });
     } catch (err) {
       if (!mounted) return;
@@ -526,11 +536,14 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     final isGame =
         widget.project.studioKind == 'game' ||
         widget.project.modules.contains('game');
+    final gameSubtitle = switch (_effectiveRuntime) {
+      'rust_gpu' => 'Start in Studio Chat, build Rust wgpu 24 + WASM WebGL2, launch a playtest, or jump into 3D, sprites, rigs, and physics.',
+      'c_webgl' => 'Start in Studio Chat, build C99 + GLSL ES 3.00 / Emscripten WebGL2, launch a playtest, or jump into 3D, sprites, rigs, and physics.',
+      'none' => 'Start in Studio Chat, configure your custom runtime, launch a playtest, or jump into 3D, sprites, rigs, and physics.',
+      _ => 'Start in Studio Chat, generate Three.js WebGPU bindings, launch a playtest, or jump into 3D, sprites, rigs, and physics.',
+    };
     final (title, subtitle) = switch (widget.project.studioKind) {
-      'game' => (
-        'Game Studio Launchpad',
-        'Start in Studio Chat, generate Three.js WebGPU bindings, launch a playtest, or jump into 3D, sprites, rigs, and physics.',
-      ),
+      'game' => ('Game Studio Launchpad', gameSubtitle),
       'video' => (
         'Video & Motion Launchpad',
         'Start in Studio Chat, edit timelines, sync audio, animate motion graphics, and export OTIO/MP4.',
@@ -579,14 +592,15 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
                   label: const Text('Open Studio Chat'),
                 ),
               if (isGame) ...[
-                OutlinedButton.icon(
-                  key: const Key('studio-launchpad-codegen-btn'),
-                  onPressed: widget.client == null || _launchpadBusy
-                      ? null
-                      : () => unawaited(_runGameCodegen()),
-                  icon: const Icon(Icons.code_outlined, size: 15),
-                  label: const Text('Generate Three.js Bindings'),
-                ),
+                if (_usesThreeJsBindings)
+                  OutlinedButton.icon(
+                    key: const Key('studio-launchpad-codegen-btn'),
+                    onPressed: widget.client == null || _launchpadBusy
+                        ? null
+                        : () => unawaited(_runGameCodegen()),
+                    icon: const Icon(Icons.code_outlined, size: 15),
+                    label: const Text('Generate Three.js Bindings'),
+                  ),
                 OutlinedButton.icon(
                   key: const Key('studio-launchpad-playtest-btn'),
                   onPressed: widget.client == null || _launchpadBusy
@@ -664,60 +678,96 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
     );
   }
 
+  void _startDirectorChat() {
+    final handler = widget.onStartDirectorChat;
+    if (handler == null) return;
+    final prompt = _quickPromptCtrl.text.trim();
+    _quickPromptCtrl.clear();
+    handler(prompt);
+  }
+
   Widget _buildQuickOrchestrate(BuildContext context) {
     final roleOptions = _workers
         .map((w) => SelectOption(value: w.roleId, label: w.label))
         .toList(growable: false);
+    final useDirectorChat =
+        _quickRole == 'director' && widget.onStartDirectorChat != null;
 
     return AppCard(
       title: 'Quick Orchestrate',
-      subtitle: 'Run a background task on any specialist worker using its LLM and tools.',
+      subtitle: useDirectorChat
+          ? 'Start a new chat session with Director.'
+          : 'Run a task on any specialist worker using its LLM and tools.',
       padding: AppInsets.card,
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(
-            width: 170,
-            child: Select<String>(
-              dropdownKey: const Key('studio-quick-dispatch-worker'),
-              value: _quickRole,
-              options: roleOptions,
-              onChanged: (next) {
-                if (next != null) setState(() => _quickRole = next);
-              },
-            ),
-          ),
-          SizedBox(
-            width: 120,
-            child: Select<String>(
-              dropdownKey: const Key('studio-quick-dispatch-kind'),
-              value: _quickJobKind,
-              options: _kJobKindOptions,
-              onChanged: (next) {
-                if (next != null) setState(() => _quickJobKind = next);
-              },
-            ),
-          ),
-          SizedBox(
-            width: 280,
-            child: TextField(
-              key: const Key('studio-quick-dispatch-prompt'),
-              controller: _quickPromptCtrl,
-              decoration: const InputDecoration(
-                hintText: 'Describe the task to run…',
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(
+                width: 170,
+                child: Select<String>(
+                  dropdownKey: const Key('studio-quick-dispatch-worker'),
+                  value: _quickRole,
+                  options: roleOptions,
+                  onChanged: (next) {
+                    if (next != null) setState(() => _quickRole = next);
+                  },
+                ),
               ),
-              onSubmitted: (_) => unawaited(_runQuickDispatch()),
+              if (!useDirectorChat)
+                SizedBox(
+                  width: 120,
+                  child: Select<String>(
+                    dropdownKey: const Key('studio-quick-dispatch-kind'),
+                    value: _quickJobKind,
+                    options: _kJobKindOptions,
+                    onChanged: (next) {
+                      if (next != null) setState(() => _quickJobKind = next);
+                    },
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            key: const Key('studio-quick-dispatch-prompt'),
+            controller: _quickPromptCtrl,
+            minLines: 3,
+            maxLines: 6,
+            keyboardType: TextInputType.multiline,
+            textInputAction: TextInputAction.newline,
+            decoration: InputDecoration(
+              hintText: useDirectorChat
+                  ? 'Describe what you want Director to plan, set up, or build…'
+                  : 'Describe the task to run…',
+              alignLabelWithHint: true,
+              border: const OutlineInputBorder(),
             ),
           ),
-          FilledButton(
-            key: const Key('studio-quick-dispatch-btn'),
-            style: AppButtonStyles.fieldFilled(context),
-            onPressed: widget.client == null || _quickDispatchBusy
-                ? null
-                : () => unawaited(_runQuickDispatch()),
-            child: Text(_quickDispatchBusy ? 'Running…' : 'Run'),
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: useDirectorChat
+                ? FilledButton.icon(
+                    key: const Key('studio-quick-director-chat-btn'),
+                    onPressed: widget.client == null
+                        ? null
+                        : _startDirectorChat,
+                    icon: const Icon(Icons.chat_bubble_outline, size: 15),
+                    label: const Text('New Director Chat'),
+                  )
+                : FilledButton(
+                    key: const Key('studio-quick-dispatch-btn'),
+                    style: AppButtonStyles.fieldFilled(context),
+                    onPressed: widget.client == null || _quickDispatchBusy
+                        ? null
+                        : () => unawaited(_runQuickDispatch()),
+                    child: Text(_quickDispatchBusy ? 'Running…' : 'Run'),
+                  ),
           ),
         ],
       ),

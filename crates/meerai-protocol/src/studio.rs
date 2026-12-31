@@ -2,6 +2,17 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StudioStarterRequirementDto {
+    pub toolchain_id: String,
+    pub label: String,
+    pub tier: String,
+    pub install_source: String,
+    pub purpose: String,
+    pub install_hint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StudioStarterOptionDto {
     pub id: String,
     pub label: String,
@@ -9,6 +20,8 @@ pub struct StudioStarterOptionDto {
     pub summary: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub requirements: Vec<StudioStarterRequirementDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2933,6 +2946,13 @@ pub struct StudioEnvironmentPrereqDto {
     pub label: String,
     pub satisfied: bool,
     pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioHostToolchainsResponse {
+    #[serde(default)]
+    pub toolchains: Vec<StudioToolchainStatusDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

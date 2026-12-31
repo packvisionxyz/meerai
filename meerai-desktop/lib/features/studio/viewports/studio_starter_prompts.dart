@@ -2,25 +2,40 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../ui/widgets/starter_prompts.dart';
 
-List<StarterPrompt> studioStarterPromptsForKind(String studioKind) {
+List<StarterPrompt> studioStarterPromptsForKind(
+  String studioKind, {
+  String? targetRuntime,
+}) {
   return switch (studioKind) {
-    'game' => const [
-      StarterPrompt(
+    'game' => [
+      const StarterPrompt(
         icon: Icons.architecture_outlined,
         title: 'Design game architecture & constitution',
         prompt: 'Design the game architecture and update CONSTITUTION.md',
       ),
-      StarterPrompt(
-        icon: Icons.sports_esports_outlined,
-        title: 'Scaffold a playable Three.js prototype plan',
-        prompt: 'Scaffold a playable Three.js WebGPU prototype plan and list needed assets',
-      ),
-      StarterPrompt(
+      switch (targetRuntime) {
+        'rust_gpu' => const StarterPrompt(
+          icon: Icons.sports_esports_outlined,
+          title: 'Scaffold a playable Rust wgpu prototype plan',
+          prompt: 'Check required Rust/WASM toolchains, scaffold a playable wgpu 24 + WASM WebGL2 prototype plan, and list needed assets',
+        ),
+        'c_webgl' => const StarterPrompt(
+          icon: Icons.sports_esports_outlined,
+          title: 'Scaffold a playable C99 WebGL2 prototype plan',
+          prompt: 'Check required C99/Emscripten toolchains, scaffold a playable C99 + GLSL ES 3.00 WebGL2 prototype plan, and list needed assets',
+        ),
+        _ => const StarterPrompt(
+          icon: Icons.sports_esports_outlined,
+          title: 'Scaffold a playable Three.js prototype plan',
+          prompt: 'Scaffold a playable Three.js WebGPU prototype plan and list needed assets',
+        ),
+      },
+      const StarterPrompt(
         icon: Icons.palette_outlined,
         title: 'Plan hero sprite sheet & animations',
         prompt: 'Plan the hero character sprite sheet, animations, and state machine',
       ),
-      StarterPrompt(
+      const StarterPrompt(
         icon: Icons.checklist_outlined,
         title: 'Design 60 Hz physics colliders & controls',
         prompt: 'Design deterministic 60 Hz Rapier physics colliders and player controls',

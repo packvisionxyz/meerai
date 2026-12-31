@@ -106,6 +106,7 @@ class StudioStageActions {
     this.onOpenFile,
     this.onCreateStudioFile,
     this.onToggleWorkspaceLock,
+    this.onStartDirectorChat,
   });
 
   final VoidCallback onStartDaemon;
@@ -116,6 +117,7 @@ class StudioStageActions {
   final FileLinkCallback? onOpenFile;
   final VoidCallback? onCreateStudioFile;
   final VoidCallback? onToggleWorkspaceLock;
+  final ValueChanged<String>? onStartDirectorChat;
 }
 
 class StudioStage extends StatelessWidget {
@@ -196,6 +198,7 @@ class StudioStage extends StatelessWidget {
         onOpenConstitution: () => controller.selectTab('constitution'),
         onOpenFolder: () => actions.onOpenFolder(current.rootPath),
         onNavigateTab: controller.selectTab,
+        onStartDirectorChat: actions.onStartDirectorChat,
         onOpenStudioDefaults: navigation.onOpenStudioDefaults,
         onOpenProviders: navigation.onOpenProviders,
         onOpenMcpVault: navigation.onOpenStudioMcpVault,
@@ -428,6 +431,7 @@ class StudioStage extends StatelessWidget {
         client: controller.client,
         projectId: current.id,
         studioKind: current.studioKind,
+        targetRuntime: current.targetRuntime,
       ),
       _ => Column(
         crossAxisAlignment: CrossAxisAlignment.start,

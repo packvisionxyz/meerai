@@ -15,18 +15,58 @@ export '../ui/shared/git_author_fields.dart' show WorkspaceGitDefaults;
 
 typedef StudioGitDefaults = WorkspaceGitDefaults;
 
+class StudioStarterRequirementInfo {
+  const StudioStarterRequirementInfo({
+    required this.toolchainId,
+    required this.label,
+    required this.tier,
+    required this.installSource,
+    required this.purpose,
+    required this.installHint,
+  });
+
+  final String toolchainId;
+  final String label;
+  final String tier;
+  final String installSource;
+  final String purpose;
+  final String installHint;
+
+  bool get isCuratedBinary => installSource == 'curated_binary';
+
+  String get tierLabel => switch (tier) {
+    'core' => 'Required',
+    'web_build' => 'Web build',
+    'optional' => 'Optional',
+    _ => tier,
+  };
+
+  factory StudioStarterRequirementInfo.fromJson(Map<String, dynamic> json) {
+    return StudioStarterRequirementInfo(
+      toolchainId: json['toolchainId']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      tier: json['tier']?.toString() ?? 'core',
+      installSource: json['installSource']?.toString() ?? 'system',
+      purpose: json['purpose']?.toString() ?? '',
+      installHint: json['installHint']?.toString() ?? '',
+    );
+  }
+}
+
 class StudioStarterOptionInfo {
   const StudioStarterOptionInfo({
     required this.id,
     required this.label,
     required this.summary,
     this.tags = const [],
+    this.requirements = const [],
   });
 
   final String id;
   final String label;
   final String summary;
   final List<String> tags;
+  final List<StudioStarterRequirementInfo> requirements;
 
   bool matchesQuery(String rawQuery) {
     final q = rawQuery.trim().toLowerCase();
@@ -38,6 +78,7 @@ class StudioStarterOptionInfo {
   }
 
   factory StudioStarterOptionInfo.fromJson(Map<String, dynamic> json) {
+    final reqs = json['requirements'];
     return StudioStarterOptionInfo(
       id: json['id']?.toString() ?? 'none',
       label: json['label']?.toString() ?? 'None',
@@ -45,6 +86,16 @@ class StudioStarterOptionInfo {
       tags: (json['tags'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(growable: false),
+      requirements: reqs is List
+          ? reqs
+                .whereType<Map>()
+                .map(
+                  (e) => StudioStarterRequirementInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
     );
   }
 }
@@ -3875,6 +3926,23 @@ class StudioApiClient
       'stopLivePreview',
     );
     return StudioLivePreviewStatus.fromJson(json);
+  }
+
+  Future<List<StudioToolchainStatusInfo>> fetchHostToolchains() async {
+    final json = _expectMap(
+      await _request('GET', '/api/studio/toolchains'),
+      'fetchHostToolchains',
+    );
+    final list = json['toolchains'];
+    if (list is! List) return const [];
+    return list
+        .whereType<Map>()
+        .map(
+          (e) => StudioToolchainStatusInfo.fromJson(
+            Map<String, dynamic>.from(e),
+          ),
+        )
+        .toList(growable: false);
   }
 
   Future<StudioEnvironmentReportInfo> inspectEnvironment(

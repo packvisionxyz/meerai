@@ -19,19 +19,25 @@ class CodeWiringView extends StatefulWidget {
     required this.client,
     required this.projectId,
     this.studioKind = 'game',
+    this.targetRuntime,
   });
 
   final StudioApiClient? client;
   final String projectId;
   final String studioKind;
+  final String? targetRuntime;
 
   @override
   State<CodeWiringView> createState() => _CodeWiringViewState();
 }
 
 class _CodeWiringViewState extends State<CodeWiringView> {
-  final TextEditingController _commandCtrl = TextEditingController(
-    text: 'npm run dev',
+  late final TextEditingController _commandCtrl = TextEditingController(
+    text: switch (widget.targetRuntime) {
+      'rust_gpu' => 'just dev',
+      'c_webgl' => 'just web',
+      _ => 'npm run dev',
+    },
   );
   Timer? _logTimer;
   String? _activeRunId;
@@ -78,6 +84,11 @@ class _CodeWiringViewState extends State<CodeWiringView> {
     } catch (_) {}
   }
 
+  String get _effectiveRuntime => (widget.targetRuntime ?? '').trim();
+
+  bool get _usesThreeJsBindings =>
+      _effectiveRuntime.isEmpty || _effectiveRuntime == 'ts_webgpu';
+
   Future<void> _generate() async {
     final client = widget.client;
     if (client == null) return;
@@ -86,7 +97,9 @@ class _CodeWiringViewState extends State<CodeWiringView> {
       if (!mounted) return;
       setState(() {
         _moduleCount = count;
-        _status = 'Generated $count idempotent Three.js TypeScript modules.';
+        _status = _usesThreeJsBindings
+            ? 'Generated $count idempotent Three.js TypeScript modules.'
+            : 'Generated $count runtime adapter manifest(s).';
         _error = null;
       });
     } catch (err) {
@@ -169,7 +182,12 @@ class _CodeWiringViewState extends State<CodeWiringView> {
           children: [
             StatusBadge(
               label: switch (widget.studioKind) {
-                'game' => 'Three.js Tier-1 (9 Modules)',
+                'game' => switch (_effectiveRuntime) {
+                  'rust_gpu' => 'Rust wgpu 24 + WASM WebGL2',
+                  'c_webgl' => 'C99 + GLSL ES 3.00 (Emscripten)',
+                  'none' => 'Custom Game Runtime',
+                  _ => 'Three.js Tier-1 (9 Modules)',
+                },
                 'design' => 'Design Tokens & Component Exports',
                 'video' => 'Timeline & Media Exports',
                 'audio' => 'Audio Stem & Master Exports',
@@ -181,7 +199,7 @@ class _CodeWiringViewState extends State<CodeWiringView> {
                 _ => 'Project Exports',
               },
             ),
-            if (widget.studioKind == 'game' ||
+            if ((widget.studioKind == 'game' && _usesThreeJsBindings) ||
                 widget.studioKind == 'spatial_3d')
               FilledButton(
                 key: const Key('studio-generate-bindings-btn'),

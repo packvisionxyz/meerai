@@ -23,6 +23,51 @@ impl StudioPackSource {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioRequirementTier {
+    Core,
+    WebBuild,
+    Optional,
+}
+
+impl StudioRequirementTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::WebBuild => "web_build",
+            Self::Optional => "optional",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioInstallSource {
+    CuratedBinary,
+    System,
+}
+
+impl StudioInstallSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CuratedBinary => "curated_binary",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioStarterRequirement {
+    pub toolchain_id: String,
+    pub label: String,
+    pub tier: StudioRequirementTier,
+    pub install_source: StudioInstallSource,
+    pub purpose: String,
+    pub install_hint: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioStarterOption {
@@ -32,6 +77,8 @@ pub struct StudioStarterOption {
     pub summary: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub requirements: Vec<StudioStarterRequirement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,12 +204,140 @@ pub struct RejectedStudioPack {
     pub reasons: Vec<String>,
 }
 
+fn req(
+    toolchain_id: &str,
+    label: &str,
+    tier: StudioRequirementTier,
+    install_source: StudioInstallSource,
+    purpose: &str,
+    install_hint: &str,
+) -> StudioStarterRequirement {
+    StudioStarterRequirement {
+        toolchain_id: toolchain_id.to_string(),
+        label: label.to_string(),
+        tier,
+        install_source,
+        purpose: purpose.to_string(),
+        install_hint: install_hint.to_string(),
+    }
+}
+
+pub fn starter_requirements(starter_id: &str) -> Vec<StudioStarterRequirement> {
+    let just = req(
+        "just",
+        "just",
+        StudioRequirementTier::Core,
+        StudioInstallSource::CuratedBinary,
+        "task runner for justfile recipes",
+        "Install via Studio curated binaries or https://github.com/casey/just.",
+    );
+    let bun = |purpose: &str| {
+        req(
+            "bun",
+            "Bun",
+            StudioRequirementTier::Core,
+            StudioInstallSource::CuratedBinary,
+            purpose,
+            "Install via Studio curated binaries or https://bun.sh.",
+        )
+    };
+    let rustc = req(
+        "rustc",
+        "Rust compiler (rustc)",
+        StudioRequirementTier::Core,
+        StudioInstallSource::System,
+        "compile Rust code",
+        "Install via rustup (https://rustup.rs).",
+    );
+    let cargo = req(
+        "cargo",
+        "Cargo",
+        StudioRequirementTier::Core,
+        StudioInstallSource::System,
+        "build, clippy, and test Rust crates",
+        "Install via rustup (https://rustup.rs).",
+    );
+    match starter_id {
+        "ts_webgpu" => vec![just, bun("install, dev server, build, test, and typecheck")],
+        "rust_gpu" => vec![
+            just,
+            rustc,
+            cargo,
+            req(
+                "rust_wasm32",
+                "Rust wasm32 target",
+                StudioRequirementTier::WebBuild,
+                StudioInstallSource::System,
+                "browser WASM build (just web)",
+                "Run: rustup target add wasm32-unknown-unknown",
+            ),
+            req(
+                "wasm_bindgen",
+                "wasm-bindgen CLI",
+                StudioRequirementTier::WebBuild,
+                StudioInstallSource::System,
+                "JS/WASM glue for dist/ (just web)",
+                "Run: cargo install wasm-bindgen-cli",
+            ),
+        ],
+        "c_webgl" => vec![
+            just,
+            req(
+                "cc",
+                "C99 compiler (cc)",
+                StudioRequirementTier::Core,
+                StudioInstallSource::System,
+                "unit tests, native build, and GLB tool",
+                "macOS: xcode-select --install; Linux: install clang or build-essential; Windows: install MinGW or LLVM.",
+            ),
+            req(
+                "emcc",
+                "Emscripten (emcc)",
+                StudioRequirementTier::WebBuild,
+                StudioInstallSource::System,
+                "WebGL2 browser build (just web)",
+                "Install Emscripten SDK (https://emscripten.org/docs/getting_started/downloads.html) or brew install emscripten.",
+            ),
+        ],
+        "ts_fullstack" => vec![
+            just,
+            bun("workspace install, dev, build, test, and typecheck"),
+        ],
+        "rust_api" => vec![just, rustc, cargo],
+        "go_api" => vec![
+            just,
+            req(
+                "go",
+                "Go",
+                StudioRequirementTier::Core,
+                StudioInstallSource::System,
+                "run, build, vet, and test Go code",
+                "Install Go (https://go.dev/dl/).",
+            ),
+        ],
+        "python_aec" | "python_eda" | "python_hdl" => vec![
+            just,
+            req(
+                "python3",
+                "Python 3",
+                StudioRequirementTier::Core,
+                StudioInstallSource::System,
+                "run stdlib generator and checks",
+                "Install Python 3 or uv (https://docs.astral.sh/uv/).",
+            ),
+        ],
+        "polyglot_monorepo" => vec![just],
+        _ => Vec::new(),
+    }
+}
+
 fn starter(id: &str, label: &str, summary: &str, tags: &[&str]) -> StudioStarterOption {
     StudioStarterOption {
         id: id.to_string(),
         label: label.to_string(),
         summary: summary.to_string(),
         tags: tags.iter().map(|t| (*t).to_string()).collect(),
+        requirements: starter_requirements(id),
     }
 }
 

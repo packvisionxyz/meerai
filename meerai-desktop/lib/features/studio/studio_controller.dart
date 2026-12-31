@@ -1043,6 +1043,18 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
   }
 
+  Future<List<StudioToolchainStatusInfo>> fetchHostToolchains() async {
+    final client = _client;
+    if (client == null) {
+      return const [];
+    }
+    try {
+      return await client.fetchHostToolchains();
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<StudioProjectInfo> createProject({
     required String name,
     required String rootPath,

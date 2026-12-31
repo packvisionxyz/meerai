@@ -273,12 +273,36 @@ const TOOLCHAIN_SPECS: &[ToolchainSpec] = &[
         install_hint: "Install sqlc (https://docs.sqlc.dev/en/latest/overview/install.html).",
     },
     ToolchainSpec {
+        id: "cc",
+        label: "C99 compiler (cc)",
+        executable: "cc",
+        version_args: &["--version"],
+        category: ToolchainCategory::Build,
+        install_hint: "macOS: xcode-select --install; Linux: install clang or build-essential; Windows: install MinGW or LLVM.",
+    },
+    ToolchainSpec {
+        id: "emcc",
+        label: "Emscripten (emcc)",
+        executable: "emcc",
+        version_args: &["--version"],
+        category: ToolchainCategory::Build,
+        install_hint: "Install Emscripten SDK (https://emscripten.org/docs/getting_started/downloads.html) or brew install emscripten.",
+    },
+    ToolchainSpec {
+        id: "wasm_bindgen",
+        label: "wasm-bindgen CLI",
+        executable: "wasm-bindgen",
+        version_args: &["--version"],
+        category: ToolchainCategory::Codegen,
+        install_hint: "Run: cargo install wasm-bindgen-cli",
+    },
+    ToolchainSpec {
         id: "just",
         label: "just",
         executable: "just",
         version_args: &["--version"],
         category: ToolchainCategory::Build,
-        install_hint: "Install via Studio curated binaries.",
+        install_hint: "Install via Studio curated binaries or https://github.com/casey/just.",
     },
     ToolchainSpec {
         id: "make",
@@ -338,7 +362,11 @@ fn find_executable(name: &str, path_env: &str) -> Option<PathBuf> {
     None
 }
 
-fn run_probe_command(executable: &Path, args: &[&str], path_env: &str) -> Result<String, String> {
+fn run_probe_command_raw(
+    executable: &Path,
+    args: &[&str],
+    path_env: &str,
+) -> Result<String, String> {
     let mut cmd = Command::new(executable);
     cmd.args(args)
         .env("PATH", path_env)
@@ -375,7 +403,7 @@ fn run_probe_command(executable: &Path, args: &[&str], path_env: &str) -> Result
         } else {
             stdout.trim()
         };
-        Ok(text.lines().next().unwrap_or("").trim().to_string())
+        Ok(text.to_string())
     } else {
         let msg = if stderr.trim().is_empty() {
             stdout.trim()
@@ -391,38 +419,86 @@ fn run_probe_command(executable: &Path, args: &[&str], path_env: &str) -> Result
     }
 }
 
-fn probe_toolchains(path_env: &str) -> Vec<ToolchainStatus> {
-    TOOLCHAIN_SPECS
-        .iter()
-        .map(|spec| {
-            let resolved = find_executable(spec.executable, path_env);
-            let (installed, version) = match resolved.as_deref() {
-                Some(bin) => match run_probe_command(bin, spec.version_args, path_env) {
-                    Ok(ver) => (
-                        true,
-                        if ver.is_empty() {
-                            None
-                        } else {
-                            Some(truncate_chars(&ver, 120))
-                        },
-                    ),
-                    Err(_) if spec.id == "docker_compose" => (false, None),
-                    Err(_) => (true, None),
-                },
-                None => (false, None),
-            };
-            ToolchainStatus {
-                id: spec.id.to_string(),
-                label: spec.label.to_string(),
-                executable: spec.executable.to_string(),
-                category: spec.category,
-                installed,
-                version,
-                resolved_path: resolved.map(|p| p.to_string_lossy().to_string()),
-                install_hint: spec.install_hint.to_string(),
+fn run_probe_command(executable: &Path, args: &[&str], path_env: &str) -> Result<String, String> {
+    run_probe_command_raw(executable, args, path_env)
+        .map(|text| text.lines().next().unwrap_or("").trim().to_string())
+}
+
+fn probe_rust_wasm32_target(path_env: &str) -> ToolchainStatus {
+    let resolved = find_executable("rustup", path_env);
+    let (installed, version) = match resolved.as_deref() {
+        Some(bin) => {
+            match run_probe_command_raw(bin, &["target", "list", "--installed"], path_env) {
+                Ok(out) => {
+                    let found = out
+                        .lines()
+                        .any(|line| line.trim() == "wasm32-unknown-unknown");
+                    if found {
+                        (true, Some("wasm32-unknown-unknown".to_string()))
+                    } else {
+                        (false, None)
+                    }
+                }
+                Err(_) => (false, None),
             }
-        })
-        .collect()
+        }
+        None => (false, None),
+    };
+    ToolchainStatus {
+        id: "rust_wasm32".to_string(),
+        label: "Rust wasm32 target".to_string(),
+        executable: "rustup".to_string(),
+        category: ToolchainCategory::Build,
+        installed,
+        version,
+        resolved_path: resolved.map(|p| p.to_string_lossy().to_string()),
+        install_hint: "Run: rustup target add wasm32-unknown-unknown".to_string(),
+    }
+}
+
+fn probe_toolchains(path_env: &str) -> Vec<ToolchainStatus> {
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = TOOLCHAIN_SPECS
+            .iter()
+            .map(|spec| {
+                scope.spawn(move || {
+                    let resolved = find_executable(spec.executable, path_env);
+                    let (installed, version) = match resolved.as_deref() {
+                        Some(bin) => match run_probe_command(bin, spec.version_args, path_env) {
+                            Ok(ver) => (
+                                true,
+                                if ver.is_empty() {
+                                    None
+                                } else {
+                                    Some(truncate_chars(&ver, 120))
+                                },
+                            ),
+                            Err(_) if spec.id == "docker_compose" => (false, None),
+                            Err(_) => (true, None),
+                        },
+                        None => (false, None),
+                    };
+                    ToolchainStatus {
+                        id: spec.id.to_string(),
+                        label: spec.label.to_string(),
+                        executable: spec.executable.to_string(),
+                        category: spec.category,
+                        installed,
+                        version,
+                        resolved_path: resolved.map(|p| p.to_string_lossy().to_string()),
+                        install_hint: spec.install_hint.to_string(),
+                    }
+                })
+            })
+            .collect();
+        let wasm_handle = scope.spawn(move || probe_rust_wasm32_target(path_env));
+        let mut out: Vec<ToolchainStatus> =
+            handles.into_iter().filter_map(|h| h.join().ok()).collect();
+        if let Ok(wasm) = wasm_handle.join() {
+            out.push(wasm);
+        }
+        out
+    })
 }
 
 fn probe_docker_daemon(path_env: &str) -> DockerDaemonStatus {
@@ -829,6 +905,25 @@ fn resolve_safe_service_cwd(
 }
 
 impl StudioEngine {
+    pub fn probe_host_toolchains(&self) -> Vec<ToolchainStatus> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(data_dir) = self.data_dir() {
+            let cache_dir = crate::binaries::studio_cache_bin_dir(data_dir);
+            if cache_dir.is_dir() {
+                dirs.push(cache_dir);
+            }
+        }
+        if let Ok(existing) = std::env::var("PATH") {
+            dirs.extend(std::env::split_paths(&existing));
+        }
+        let path_env = std::env::join_paths(dirs)
+            .ok()
+            .map(|p| p.to_string_lossy().to_string())
+            .or_else(|| std::env::var("PATH").ok())
+            .unwrap_or_default();
+        probe_toolchains(&path_env)
+    }
+
     pub fn inspect_environment(
         &self,
         project_id: &str,

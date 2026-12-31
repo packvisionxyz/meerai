@@ -135,6 +135,18 @@ async fn dispatch_get(
                 },
             )
         }
+        "/api/studio/toolchains" => {
+            let toolchains = mount
+                .engine
+                .probe_host_toolchains()
+                .into_iter()
+                .map(map_toolchain_status)
+                .collect();
+            json_response(
+                StatusCode::OK,
+                &meerai_protocol::studio::StudioHostToolchainsResponse { toolchains },
+            )
+        }
         "/api/studio/projects" => match mount.engine.list_projects() {
             Ok(projects) => json_response(
                 StatusCode::OK,
@@ -1120,16 +1132,7 @@ async fn dispatch_get(
                             toolchains: report
                                 .toolchains
                                 .into_iter()
-                                .map(|t| meerai_protocol::studio::StudioToolchainStatusDto {
-                                    id: t.id,
-                                    label: t.label,
-                                    executable: t.executable,
-                                    category: t.category.as_str().to_string(),
-                                    installed: t.installed,
-                                    version: t.version,
-                                    resolved_path: t.resolved_path,
-                                    install_hint: t.install_hint,
-                                })
+                                .map(map_toolchain_status)
                                 .collect(),
                             docker: meerai_protocol::studio::StudioDockerDaemonStatusDto {
                                 cli_installed: report.docker.cli_installed,
@@ -5781,6 +5784,21 @@ fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
     }
 }
 
+fn map_toolchain_status(
+    t: meerai_studio::ToolchainStatus,
+) -> meerai_protocol::studio::StudioToolchainStatusDto {
+    meerai_protocol::studio::StudioToolchainStatusDto {
+        id: t.id,
+        label: t.label,
+        executable: t.executable,
+        category: t.category.as_str().to_string(),
+        installed: t.installed,
+        version: t.version,
+        resolved_path: t.resolved_path,
+        install_hint: t.install_hint,
+    }
+}
+
 fn map_pack_to_dto(p: meerai_studio::StudioPackSpec) -> StudioTemplateDto {
     StudioTemplateDto {
         id: p.id,
@@ -5811,6 +5829,18 @@ fn map_pack_to_dto(p: meerai_studio::StudioPackSpec) -> StudioTemplateDto {
                 label: o.label,
                 summary: o.summary,
                 tags: o.tags,
+                requirements: o
+                    .requirements
+                    .into_iter()
+                    .map(|r| meerai_protocol::studio::StudioStarterRequirementDto {
+                        toolchain_id: r.toolchain_id,
+                        label: r.label,
+                        tier: r.tier.as_str().to_string(),
+                        install_source: r.install_source.as_str().to_string(),
+                        purpose: r.purpose,
+                        install_hint: r.install_hint,
+                    })
+                    .collect(),
             })
             .collect(),
         starter_prompts: p

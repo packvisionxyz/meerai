@@ -1256,7 +1256,7 @@ impl StudioEngine {
         };
         lines.push(browser_line.to_string());
         lines.push(
-            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
+            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `rust_wasm32`, `wasm_bindgen`, `cc`, `emcc`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`, `just`, `make`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. For missing template prerequisites during setup, request curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")` and give the operator the exact install command/URL from the toolchain `install_hint` for system tools (`cc`, `emcc`, `rustc`/`cargo`, `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli`, `go`, `python3`). Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
                 .to_string(),
         );
         if self.role_can_update_review_status(project_id, role_id, is_readonly) {

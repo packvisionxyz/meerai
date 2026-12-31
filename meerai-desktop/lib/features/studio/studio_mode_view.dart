@@ -377,6 +377,61 @@ class _StudioModeViewState extends State<StudioModeView> {
     );
   }
 
+  Future<void> _startDirectorChatWithPrompt(String prompt) async {
+    final project = _controller.activeProject;
+    final client = _controller.client;
+    if (project == null || client == null) return;
+    final trimmed = prompt.trim();
+    final title = trimmed.isEmpty
+        ? 'Director chat'
+        : (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed);
+    try {
+      final created = await client.createThread(
+        project.id,
+        kind: 'director',
+        roleId: 'director',
+        title: title,
+      );
+      if (!mounted || _controller.activeProject?.id != project.id) return;
+      setState(() {
+        _projectThreads = [created, ..._projectThreads];
+        _activeThreadByScope['chat'] = created.id;
+      });
+      _controller.selectTab('chat');
+      if (trimmed.isNotEmpty) {
+        unawaited(
+          _sendInitialDirectorPrompt(client, project.id, created.id, trimmed),
+        );
+      }
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to start Director chat: $err')),
+      );
+    }
+  }
+
+  Future<void> _sendInitialDirectorPrompt(
+    StudioApiClient client,
+    String projectId,
+    String threadId,
+    String prompt,
+  ) async {
+    try {
+      await client.sendThreadPrompt(
+        projectId,
+        threadId,
+        prompt: prompt,
+        roleId: 'director',
+      );
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to send Director prompt: $err')),
+      );
+    }
+  }
+
   Future<void> _createSidebarSession(String scope) async {
     final project = _controller.activeProject;
     final client = _controller.client;
@@ -1006,6 +1061,7 @@ class _StudioModeViewState extends State<StudioModeView> {
         initialGitUserName: gitDefaults.userName,
         initialGitUserEmail: gitDefaults.userEmail,
         bannerMessage: bannerMessage,
+        onRefreshToolchains: _controller.fetchHostToolchains,
       ),
     );
     if (result == null || !mounted) return;
@@ -1158,6 +1214,8 @@ class _StudioModeViewState extends State<StudioModeView> {
                 _createStudioFileFromTemplate(studioNewFileTemplates.first),
               ),
               onToggleWorkspaceLock: () => unawaited(_toggleWorkspaceLock()),
+              onStartDirectorChat: (prompt) =>
+                  unawaited(_startDirectorChatWithPrompt(prompt)),
             ),
           ),
           rightOpen: widget.chrome.studioRightRailOpen && project != null,

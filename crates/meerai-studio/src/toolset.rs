@@ -129,7 +129,7 @@ impl StudioToolset {
             ),
             tool_def(
                 "studio_inspect_environment",
-                "Read-only scan of host toolchains (rustc, cargo, flutter, dart, node, pnpm, bun, go, python3, uv, docker, docker compose, terraform, buf, sqlc, just, make), Docker daemon status (docker info), detected runnable services, and missing prerequisites (never executes scripts or reads .env values).",
+                "Read-only scan of host toolchains (rustc, cargo, rust_wasm32, wasm_bindgen, cc, emcc, flutter, dart, node, pnpm, bun, go, python3, uv, docker, docker compose, terraform, buf, sqlc, just, make), Docker daemon status (docker info), detected runnable services, and missing prerequisites (never executes scripts or reads .env values).",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             tool_def(

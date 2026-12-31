@@ -583,11 +583,37 @@ fn current_year() -> i64 {
     year
 }
 
+fn render_starter_prerequisites(starter_id: &str) -> String {
+    let reqs = meerai_studio_core::kernel::starter_requirements(starter_id);
+    if reqs.is_empty() {
+        return "- None required upfront. Discover stack requirements with Director or project manifests.".to_string();
+    }
+    reqs.into_iter()
+        .map(|r| {
+            let scope = match r.tier {
+                meerai_studio_core::kernel::StudioRequirementTier::Core => "required",
+                meerai_studio_core::kernel::StudioRequirementTier::WebBuild => "web build",
+                meerai_studio_core::kernel::StudioRequirementTier::Optional => "optional",
+            };
+            let source = match r.install_source {
+                meerai_studio_core::kernel::StudioInstallSource::CuratedBinary => "curated binary",
+                meerai_studio_core::kernel::StudioInstallSource::System => "system install",
+            };
+            format!(
+                "- **{}** ({scope}, {source}): {} — {}",
+                r.label, r.purpose, r.install_hint
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) fn render_project_readme(
     manifest: &StudioManifest,
     starter: Option<&StarterTemplateSpec>,
 ) -> String {
     let runtime = manifest.target_runtime.as_deref().unwrap_or("none");
+    let starter_id = starter.map(|s| s.id).unwrap_or(runtime);
     let modules = if manifest.modules.is_empty() {
         "none".to_string()
     } else {
@@ -598,10 +624,13 @@ pub(crate) fn render_project_readme(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let prerequisites = render_starter_prerequisites(starter_id);
     let commands = starter_commands(starter, runtime);
     format!(
         "# {project_name}\n\n\
 Studio Kind: `{studio_kind}` · Runtime: `{runtime}` · Modules: `{modules}`\n\n\
+## Prerequisites\n\n\
+{prerequisites}\n\n\
 ## Getting Started\n\n\
 {commands}\n\n\
 ## Project Docs\n\n\
@@ -664,6 +693,8 @@ pub(crate) fn render_workspace_agents_md(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let starter_id = starter.map(|s| s.id).unwrap_or(runtime);
+    let prerequisites = render_starter_prerequisites(starter_id);
     let commands = starter_commands(starter, runtime);
     let prefix = if manifest.issue_key_prefix.trim().is_empty() {
         "PRO"
@@ -702,6 +733,9 @@ Repository instructions for every agent operating in this workspace (both standa
 - `studio/reviews.json` — Git-tracked review pins and comments.\n\
 - `studio/renders/baseline/` — Committed visual baseline renders (other files under `studio/renders/` are transient and gitignored).\n\
 - `docs/` — Project specs, structure, and worker guides.\n\n\
+## Prerequisites & Setup\n\n\
+{prerequisites}\n\n\
+For Studio Director setup: call `studio_inspect_environment` to verify host toolchains first. Request missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: \"binary\")`, and give the operator exact install instructions for missing system tools.\n\n\
 ## Common Commands\n\n\
 {commands}\n\n\
 ## Git & Hygiene\n\n\
@@ -892,5 +926,23 @@ mod tests {
             fs::read_to_string(dir.path().join("LICENSE.md")).unwrap(),
             "Custom License\n"
         );
+    }
+
+    #[test]
+    fn c_webgl_scaffold_includes_prerequisites_and_director_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = find_template("game").unwrap();
+        let mut manifest = default_manifest_for_template(&template, "Tiny GL", None);
+        manifest.target_runtime = Some("c_webgl".to_string());
+        ensure_scaffold_files(dir.path(), &template, &manifest, None).unwrap();
+
+        let readme = fs::read_to_string(dir.path().join("README.md")).unwrap();
+        let agents = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        for text in [&readme, &agents] {
+            assert!(text.contains("C99 compiler (cc)"));
+            assert!(text.contains("Emscripten (emcc)"));
+            assert!(text.contains("**just**"));
+        }
+        assert!(agents.contains("studio_inspect_environment"));
     }
 }

@@ -8,6 +8,7 @@ import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/shells.dart';
 import '../../ui/widgets/tap_surface.dart';
+import 'starter_requirements_panel.dart';
 import 'studio_controller.dart';
 
 class TemplateGalleryResult {
@@ -42,6 +43,8 @@ class TemplateGalleryDialog extends StatefulWidget {
     this.initialGitUserName,
     this.initialGitUserEmail,
     this.bannerMessage,
+    this.hostToolchains = const [],
+    this.onRefreshToolchains,
   });
 
   final List<StudioTemplateInfo> templates;
@@ -51,6 +54,8 @@ class TemplateGalleryDialog extends StatefulWidget {
   final String? initialGitUserName;
   final String? initialGitUserEmail;
   final String? bannerMessage;
+  final List<StudioToolchainStatusInfo> hostToolchains;
+  final Future<List<StudioToolchainStatusInfo>> Function()? onRefreshToolchains;
 
   @override
   State<TemplateGalleryDialog> createState() => _TemplateGalleryDialogState();
@@ -66,6 +71,8 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
   StudioTemplateInfo? _selected;
   Set<String> _modules = <String>{};
   String _targetRuntime = 'none';
+  List<StudioToolchainStatusInfo> _hostToolchains = const [];
+  bool _loadingToolchains = false;
   String? _validationError;
 
   static const _starterOptions = <StudioStarterOptionInfo>[
@@ -205,6 +212,31 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     final initialGitEmail = widget.initialGitUserEmail?.trim() ?? '';
     if (initialGitEmail.isNotEmpty) {
       _gitEmailController.text = initialGitEmail;
+    }
+    _hostToolchains = widget.hostToolchains;
+    if (_hostToolchains.isEmpty && widget.onRefreshToolchains != null) {
+      _loadingToolchains = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshToolchains();
+      });
+    }
+  }
+
+  Future<void> _refreshToolchains() async {
+    final fetcher = widget.onRefreshToolchains;
+    if (fetcher == null) return;
+    setState(() => _loadingToolchains = true);
+    try {
+      final toolchains = await fetcher();
+      if (!mounted) return;
+      setState(() {
+        _hostToolchains = toolchains;
+        _loadingToolchains = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingToolchains = false);
+      }
     }
   }
 
@@ -568,6 +600,17 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                                     muted: true,
                                   ),
                               ],
+                            ),
+                          ],
+                          if (selectedStarter.requirements.isNotEmpty) ...[
+                            const SizedBox(height: 8),
+                            StarterRequirementsPanel(
+                              requirements: selectedStarter.requirements,
+                              toolchains: _hostToolchains,
+                              loading: _loadingToolchains,
+                              onRefresh: widget.onRefreshToolchains == null
+                                  ? null
+                                  : _refreshToolchains,
                             ),
                           ],
                         ],

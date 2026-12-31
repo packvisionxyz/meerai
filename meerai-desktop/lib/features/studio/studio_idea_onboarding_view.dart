@@ -9,6 +9,7 @@ import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/git_author_fields.dart';
 import '../../ui/widgets/brand_mark.dart';
+import 'starter_requirements_panel.dart';
 
 class IdeaOnboardingView extends StatefulWidget {
   const IdeaOnboardingView({
@@ -39,6 +40,9 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
   String _starterTemplate = 'ts_webgpu';
   bool _kickoffInterview = true;
   bool _creating = false;
+  bool _loadingToolchains = false;
+  List<StudioTemplateInfo> _serverTemplates = const [];
+  List<StudioToolchainStatusInfo> _hostToolchains = const [];
   String? _error;
 
   static const _presets = [
@@ -180,12 +184,77 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     };
   }
 
+  List<StudioStarterOptionInfo> _effectiveStartersForPreset(String preset) {
+    for (final tpl in _serverTemplates) {
+      if (tpl.id == preset && tpl.starterOptions.isNotEmpty) {
+        return tpl.starterOptions;
+      }
+    }
+    return _startersForPreset(preset);
+  }
+
+  StudioStarterOptionInfo? get _selectedStarterOption {
+    final starters = _effectiveStartersForPreset(_preset);
+    for (final opt in starters) {
+      if (opt.id == _starterTemplate) return opt;
+    }
+    return starters.isEmpty ? null : starters.first;
+  }
+
   @override
   void initState() {
     super.initState();
     final home = Platform.environment['HOME'] ?? Directory.current.path;
     _pathCtrl.text = p.join(home, 'MeeraiStudio', 'new-studio-project');
     unawaited(_loadGitDefaults());
+    unawaited(_loadTemplatesAndToolchains());
+  }
+
+  Future<void> _loadTemplatesAndToolchains() async {
+    final client = widget.client;
+    if (client == null) return;
+    if (mounted) {
+      setState(() => _loadingToolchains = true);
+    }
+    try {
+      final results = await Future.wait<Object>([
+        client.fetchTemplates().catchError((_) => const <StudioTemplateInfo>[]),
+        client.fetchHostToolchains().catchError(
+          (_) => const <StudioToolchainStatusInfo>[],
+        ),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        final tpls = results[0] as List<StudioTemplateInfo>;
+        if (tpls.isNotEmpty) {
+          _serverTemplates = tpls;
+        }
+        _hostToolchains = results[1] as List<StudioToolchainStatusInfo>;
+        _loadingToolchains = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingToolchains = false);
+      }
+    }
+  }
+
+  Future<void> _refreshToolchains() async {
+    final client = widget.client;
+    if (client == null) return;
+    setState(() => _loadingToolchains = true);
+    try {
+      final toolchains = await client.fetchHostToolchains();
+      if (!mounted) return;
+      setState(() {
+        _hostToolchains = toolchains;
+        _loadingToolchains = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => _loadingToolchains = false);
+      }
+    }
   }
 
   Future<void> _loadGitDefaults() async {
@@ -388,19 +457,25 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     String starterTemplate,
     String pitch,
   ) {
+    const envCheck =
+        'First call `studio_inspect_environment` to verify required toolchains for the chosen template; request any missing curated binaries (`just`, `bun`, `uv`, etc.) via `studio_request_permission(kind: "binary")`, and give the operator exact install instructions for any missing system tools before building.';
     if (starterTemplate == 'none') {
-      return 'New project pitch: "$pitch"\n\nNo starter template was scaffolded. Inspect the workspace first, confirm or propose the best stack (Rust, Go, TypeScript, Python, etc.) for this pitch, update CONSTITUTION.md once aligned, and outline bootstrap plus the first Change Requests.';
+      return 'New project pitch: "$pitch"\n\nNo starter template was scaffolded. $envCheck Inspect the workspace, confirm or propose the best stack (Rust, Go, TypeScript, Python, etc.) for this pitch, update CONSTITUTION.md once aligned, and outline bootstrap plus the first Change Requests.';
     }
-    final planFocus = switch (preset) {
-      'game' => 'a concrete Three.js-native (Blender-optional) plan',
-      'dev' =>
-        'a concrete architecture, frontend/backend stack, and contract plan',
-      'video' => 'a concrete shot-list and timeline plan',
-      'audio' => 'a concrete stem and mix plan',
-      'design' => 'a concrete design system and token plan',
-      _ => 'a concrete architecture plan aligned with the enabled modules',
+    final planFocus = switch (starterTemplate) {
+      'rust_gpu' => 'a concrete Rust wgpu 24 + WASM WebGL2 plan',
+      'c_webgl' => 'a concrete C99 + GLSL ES 3.00 / Emscripten WebGL2 plan',
+      _ => switch (preset) {
+        'game' => 'a concrete Three.js-native (Blender-optional) plan',
+        'dev' =>
+          'a concrete architecture, frontend/backend stack, and contract plan',
+        'video' => 'a concrete shot-list and timeline plan',
+        'audio' => 'a concrete stem and mix plan',
+        'design' => 'a concrete design system and token plan',
+        _ => 'a concrete architecture plan aligned with the enabled modules',
+      },
     };
-    return 'New project pitch: "$pitch"\n\nReview the constitution and milestones, propose $planFocus, and outline the first Change Requests we should execute.';
+    return 'New project pitch: "$pitch"\n\n$envCheck\n\nReview the constitution and milestones, propose $planFocus, and outline the first Change Requests we should execute.';
   }
 
   Future<void> _sendKickoffPrompt(
@@ -509,7 +584,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                             onSelected: (_) => setState(() {
                               _preset = id;
                               _starterFilterCtrl.clear();
-                              _starterTemplate = _startersForPreset(id)
+                              _starterTemplate = _effectiveStartersForPreset(id)
                                   .first
                                   .id;
                             }),
@@ -526,7 +601,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    if (_startersForPreset(_preset).length > 2) ...[
+                    if (_effectiveStartersForPreset(_preset).length > 2) ...[
                       TextField(
                         key: const Key('studio-idea-starter-search'),
                         controller: _starterFilterCtrl,
@@ -546,7 +621,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        for (final opt in _startersForPreset(
+                        for (final opt in _effectiveStartersForPreset(
                           _preset,
                         ).where((o) => o.matchesQuery(_starterFilterCtrl.text)))
                           Tooltip(
@@ -563,6 +638,18 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                           ),
                       ],
                     ),
+                    if (_selectedStarterOption != null &&
+                        _selectedStarterOption!.requirements.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      StarterRequirementsPanel(
+                        requirements: _selectedStarterOption!.requirements,
+                        toolchains: _hostToolchains,
+                        loading: _loadingToolchains,
+                        onRefresh: widget.client == null
+                            ? null
+                            : () => unawaited(_refreshToolchains()),
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Text(
                       'Choose a starter template, or select None to configure your stack with Director.',
