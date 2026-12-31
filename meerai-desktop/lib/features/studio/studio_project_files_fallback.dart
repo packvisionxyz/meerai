@@ -103,25 +103,24 @@ class StudioProjectFilesView extends StatelessWidget {
               final listPane = Container(
                 decoration: BoxDecoration(
                   color: colors.card,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AppRadii.radiusMd,
                   border: Border.all(color: colors.hairline),
                 ),
                 child: StudioFileTreeSection(controller: controller),
               );
               final previewPane = Container(
-                padding: const EdgeInsets.all(12),
+                padding: AppInsets.card,
                 decoration: BoxDecoration(
                   color: colors.card,
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AppRadii.radiusMd,
                   border: Border.all(color: colors.hairline),
                 ),
                 child: controller.selectedFilePath == null
                     ? Center(
                         child: Text(
                           'Select a file to preview.',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            color: colors.mutedForeground,
+                          style: AppTypography.bodySecondary(
+                            colors.mutedForeground,
                           ),
                         ),
                       )

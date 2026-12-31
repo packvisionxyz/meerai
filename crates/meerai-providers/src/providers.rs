@@ -385,4 +385,96 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn fireworks_provider_routes_full_and_short_model_ids() {
+        let ok = r#"{"id":"1","object":"chat.completion","model":"accounts/fireworks/models/deepseek-v4p1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"#;
+        for (input, expected_model) in [
+            (
+                "fireworks::accounts/fireworks/models/deepseek-v4p1-flash",
+                "accounts/fireworks/models/deepseek-v4p1-flash",
+            ),
+            (
+                "fireworks::llama-v3p1-8b-instruct",
+                "accounts/fireworks/models/llama-v3p1-8b-instruct",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let header_text = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let content_length = header_text
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + content_length {
+                    let n = stream.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let path = header_text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let auth = header_text.lines().find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("authorization")
+                        .then(|| v.trim().to_string())
+                });
+                let body: serde_json::Value =
+                    serde_json::from_slice(&buf[header_end..header_end + content_length]).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    ok.len(),
+                    ok
+                );
+                stream.write_all(resp.as_bytes()).await.unwrap();
+                (path, auth, body)
+            });
+
+            let runtime = Arc::new(RwLock::new(RuntimeProviderState {
+                active_provider: "fireworks".to_string(),
+                plan_usage: false,
+                base_urls: std::collections::HashMap::from([(
+                    "fireworks".to_string(),
+                    format!("http://{addr}/inference/v1/"),
+                )]),
+                extensions: std::collections::HashMap::new(),
+                catalog: ProviderCatalog::new(),
+            }));
+            let secrets = Arc::new(MemorySecretStore::new());
+            secrets.set_key("fireworks", "fw_test_key").unwrap();
+
+            let client = build_genai_client_for(runtime, secrets, "fireworks".to_string()).unwrap();
+            let req = ChatRequest::new(vec![ChatMessage::user("hi")]);
+            let _ = client.exec_chat(input, req, None).await.unwrap();
+            let (path, auth, body) = server.await.unwrap();
+
+            assert_eq!(path, "/inference/v1/chat/completions", "for input {input}");
+            assert_eq!(auth.as_deref(), Some("Bearer fw_test_key"));
+            assert_eq!(
+                body.get("model").and_then(serde_json::Value::as_str),
+                Some(expected_model),
+                "for input {input}"
+            );
+        }
+    }
 }

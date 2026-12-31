@@ -6,6 +6,7 @@ import '../../api/protocol_models.dart';
 import '../../api/studio_api_client.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../theme/app_theme.dart';
+import 'app_spinner.dart';
 import 'chat_scroll.dart';
 import 'markdown_view.dart';
 import 'timeline_grouper.dart';
@@ -158,7 +159,7 @@ class ChatTranscriptView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (loading && source.entryCount == 0) {
-      return const Center(child: CircularProgressIndicator());
+      return const AppSpinner.centered();
     }
     final effectiveEmpty =
         isEmpty ??

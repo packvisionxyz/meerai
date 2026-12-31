@@ -588,6 +588,7 @@ class ShellChromeState extends ChangeNotifier {
         ? agentChrome.value.pendingRequestCount
         : activeCount;
   }
+
   List<AgentSessionSummary> get agentWaitingSessions =>
       agentChrome.value.waitingSessions;
 
@@ -618,7 +619,8 @@ class ShellChromeState extends ChangeNotifier {
   String? get studioActiveTabLabel => studioChrome.value.activeTabLabel;
   bool get studioIsRunning => studioChrome.value.isRunning;
   int get studioNeedsReviewCount => studioChrome.value.needsReviewCount;
-  StudioNeedsReviewInfo? get studioNeedsReview => studioChrome.value.needsReview;
+  StudioNeedsReviewInfo? get studioNeedsReview =>
+      studioChrome.value.needsReview;
 
   int get totalNotificationCount =>
       agentPendingRequestCount +

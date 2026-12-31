@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/field.dart';
 import '../widgets/page_body.dart';
 import '../widgets/segmented_control.dart';
@@ -12,6 +13,8 @@ import '../widgets/select.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
+import 'context_window_field.dart';
+import 'context_window_parser.dart';
 import 'provider_extension_editor.dart';
 import 'provider_model_controls.dart';
 
@@ -68,6 +71,8 @@ class ProfileDefaultModelPanel extends StatefulWidget {
     required this.fetchCatalog,
     required this.saveDefaultModel,
     this.saveProviderExtension,
+    this.probeProviderModels,
+    this.setModelContextWindow,
     this.onOpenProviders,
     this.providersButtonLabel = 'Configure Providers',
   });
@@ -90,6 +95,14 @@ class ProfileDefaultModelPanel extends StatefulWidget {
     ProviderExtension? extension,
   )?
   saveProviderExtension;
+  final Future<ProviderProbeResult> Function(String providerId)?
+  probeProviderModels;
+  final Future<ProvidersCatalog> Function(
+    String providerId,
+    String model,
+    int? contextWindowTokens,
+  )?
+  setModelContextWindow;
   final VoidCallback? onOpenProviders;
   final String providersButtonLabel;
 
@@ -101,6 +114,7 @@ class ProfileDefaultModelPanel extends StatefulWidget {
 class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
   final TextEditingController _customModelCtrl = TextEditingController();
   final TextEditingController _tempCtrl = TextEditingController();
+  final TextEditingController _ctxCtrl = TextEditingController();
   ProviderExtension? _extensionDraft;
   ProvidersCatalog? _catalog;
   String _provider = '';
@@ -110,8 +124,12 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
   bool _showCustomModel = false;
   bool _loading = false;
   bool _saving = false;
+  bool _probing = false;
   bool _dirty = false;
   String? _tempError;
+  String? _ctxError;
+  String? _probeMessage;
+  bool _probeIsError = false;
   String? _notice;
   String? _error;
 
@@ -135,7 +153,73 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
   void dispose() {
     _customModelCtrl.dispose();
     _tempCtrl.dispose();
+    _ctxCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncContextDraft(String? providerId, String? modelId) {
+    final modelItem = _findModel(providerId, modelId);
+    final ctx = modelItem?.contextWindowTokens;
+    _ctxCtrl.text = ctx == null ? '' : ctx.toString();
+    _ctxError = null;
+  }
+
+  void _onContextTextChanged(String raw) {
+    final parsed = parseContextWindowInput(raw);
+    setState(() {
+      _ctxError = parsed.isOk ? null : parsed.error;
+      _dirty = true;
+      _notice = null;
+    });
+  }
+
+  Future<void> _probeSelectedProvider() async {
+    final probe = widget.probeProviderModels;
+    final providerId = _provider.trim();
+    if (probe == null || providerId.isEmpty || _probing) return;
+    setState(() {
+      _probing = true;
+      _probeMessage = null;
+      _probeIsError = false;
+      _error = null;
+    });
+    try {
+      final res = await probe(providerId);
+      if (!mounted) return;
+      final currentModel = _effectiveDraftModel;
+      setState(() {
+        if (res.providers.providers.isNotEmpty) {
+          _catalog = res.providers;
+        }
+        if (res.reachable) {
+          final models = _modelsFor(_provider);
+          if (currentModel != null && models.any((m) => m.id == currentModel)) {
+            _model = currentModel;
+            _customModelCtrl.clear();
+            _showCustomModel = false;
+          } else if ((currentModel == null || currentModel.isEmpty) &&
+              models.isNotEmpty) {
+            _model = models.first.id;
+            _showCustomModel = false;
+          }
+          _syncContextDraft(_provider, _effectiveDraftModel);
+          _probeMessage =
+              'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'}.';
+          _probeIsError = false;
+        } else {
+          _probeMessage = res.error ?? 'Server unreachable.';
+          _probeIsError = true;
+        }
+        _probing = false;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _probeMessage = 'Probe failed: $err';
+        _probeIsError = true;
+        _probing = false;
+      });
+    }
   }
 
   void _applyCatalog(ProvidersCatalog catalog) {
@@ -172,7 +256,10 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
     _temperature = catalog.defaultTemperature;
     _tempCtrl.text = _temperature == null ? '' : _formatTemp(_temperature!);
     _tempError = null;
+    _probeMessage = null;
+    _probeIsError = false;
     _syncExtensionDraft(_provider);
+    _syncContextDraft(_provider, _effectiveDraftModel);
     _dirty = false;
   }
 
@@ -232,6 +319,9 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         _showCustomModel = true;
       }
       _syncExtensionDraft(providerId);
+      _syncContextDraft(providerId, modelId);
+      _probeMessage = null;
+      _probeIsError = false;
       _dirty = true;
       _notice = null;
     });
@@ -333,6 +423,14 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
       setState(() => _error = _tempError);
       return;
     }
+    final ctxParsed = parseContextWindowInput(_ctxCtrl.text);
+    if (!ctxParsed.isOk) {
+      setState(() {
+        _ctxError = ctxParsed.error;
+        _error = ctxParsed.error;
+      });
+      return;
+    }
     setState(() {
       _saving = true;
       _error = null;
@@ -347,6 +445,16 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         temperature: _temperature,
         clearTemperature: _temperature == null,
       );
+      if (widget.setModelContextWindow != null) {
+        final existingCtx = _findModel(provider, model)?.contextWindowTokens;
+        if (ctxParsed.value != existingCtx) {
+          updated = await widget.setModelContextWindow!(
+            provider,
+            model,
+            ctxParsed.value,
+          );
+        }
+      }
       final providerSummary = _providerById(provider);
       if (providerSupportsExtension(providerSummary) &&
           widget.saveProviderExtension != null) {
@@ -651,6 +759,13 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                 icon: Icons.thermostat_outlined,
                                 text: heroTempText,
                               ),
+                              if (currentModelItem?.contextWindowTokens != null)
+                                _summaryPill(
+                                  colors,
+                                  icon: Icons.data_usage_outlined,
+                                  text:
+                                      'Max context: ${formatContextWindowShort(currentModelItem!.contextWindowTokens!)}',
+                                ),
                             ],
                           ),
                         ],
@@ -677,11 +792,9 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                   Padding(
                     padding: AppInsets.card,
                     child: _loading && _catalog == null
-                        ? const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(16),
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
+                        ? const Padding(
+                            padding: EdgeInsets.all(16),
+                            child: AppSpinner.centered(size: 20),
                           )
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -778,14 +891,38 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                           _customModelCtrl.clear();
                                           _showCustomModel = nextModels.isEmpty;
                                           _syncExtensionDraft(nextProvider);
+                                          _syncContextDraft(
+                                            nextProvider,
+                                            _effectiveDraftModel,
+                                          );
+                                          _probeMessage = null;
+                                          _probeIsError = false;
                                           _dirty = true;
                                           _notice = null;
                                         });
                                       },
                                     ),
                                   );
+                                  final canProbe =
+                                      widget.probeProviderModels != null &&
+                                      providerSupportsProbe(
+                                        selectedProviderSummary,
+                                      );
                                   final modelField = Field(
                                     label: 'Model',
+                                    trailing: canProbe
+                                        ? ProbeModelsButton(
+                                            key: const Key(
+                                              'profile-default-probe-models',
+                                            ),
+                                            probing: _probing,
+                                            onPressed: _saving
+                                                ? null
+                                                : () => unawaited(
+                                                    _probeSelectedProvider(),
+                                                  ),
+                                          )
+                                        : null,
                                     child: ModelAutocompleteField(
                                       fieldKey: const Key(
                                         'profile-default-model',
@@ -812,6 +949,10 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                             _customModelCtrl.text = next;
                                             _showCustomModel = true;
                                           }
+                                          _syncContextDraft(
+                                            _provider,
+                                            _effectiveDraftModel,
+                                          );
                                           _dirty = true;
                                           _notice = null;
                                         });
@@ -840,6 +981,15 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                   );
                                 },
                               ),
+                              if (_probeMessage != null) ...[
+                                const SizedBox(height: AppSpacing.sm),
+                                AppBanner(
+                                  tone: _probeIsError
+                                      ? AppTone.warning
+                                      : AppTone.success,
+                                  message: _probeMessage!,
+                                ),
+                              ],
                               if (selectedProviderSummary != null &&
                                   !selectedProviderSummary.configured) ...[
                                 const SizedBox(height: AppSpacing.md),
@@ -915,10 +1065,44 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                           'Leave blank to use selected model',
                                     ),
                                     onChanged: (_) => setState(() {
+                                      _syncContextDraft(
+                                        _provider,
+                                        _effectiveDraftModel,
+                                      );
                                       _dirty = true;
                                       _notice = null;
                                     }),
                                   ),
+                                ),
+                              ],
+                              if (widget.setModelContextWindow != null &&
+                                  (_effectiveDraftModel?.isNotEmpty ==
+                                      true)) ...[
+                                const SizedBox(height: AppSpacing.lg),
+                                ContextWindowField(
+                                  fieldKey: const Key(
+                                    'profile-default-context-window',
+                                  ),
+                                  controller: _ctxCtrl,
+                                  enabled: !_saving,
+                                  label: 'Max context window',
+                                  hintText: 'Model or server default',
+                                  helperText: 'Supports K or M suffixes (e.g. 128K, 1M). Leave blank to use the model or server default.',
+                                  onChanged: _onContextTextChanged,
+                                  trailing: _ctxCtrl.text.trim().isNotEmpty
+                                      ? TextButton(
+                                          style: AppButtonStyles.fieldText(
+                                            context,
+                                          ),
+                                          onPressed: _saving
+                                              ? null
+                                              : () {
+                                                  _ctxCtrl.clear();
+                                                  _onContextTextChanged('');
+                                                },
+                                          child: const Text('Clear'),
+                                        )
+                                      : null,
                                 ),
                               ],
                             ],
@@ -1207,7 +1391,7 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
               ),
             FilledButton(
               key: const Key('profile-default-save'),
-              onPressed: _saving || _tempError != null
+              onPressed: _saving || _tempError != null || _ctxError != null
                   ? null
                   : () => unawaited(_save()),
               child: Text(_saving ? 'Saving…' : 'Save Defaults'),

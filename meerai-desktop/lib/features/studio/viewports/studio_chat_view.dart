@@ -139,6 +139,7 @@ class StudioChatView extends StatefulWidget {
     this.onThreadCreated,
     this.onThreadsChanged,
     this.needsReviewRevision = 0,
+    this.providersRevision = 0,
     this.onReviewStateChanged,
     this.manifest,
     this.bridge,
@@ -173,6 +174,7 @@ class StudioChatView extends StatefulWidget {
   final ValueChanged<StudioThreadInfo>? onThreadCreated;
   final VoidCallback? onThreadsChanged;
   final int needsReviewRevision;
+  final int providersRevision;
   final VoidCallback? onReviewStateChanged;
   final StudioManifestDoc? manifest;
   final MeeraiRustBridge? bridge;
@@ -445,6 +447,10 @@ class _StudioChatViewState extends State<StudioChatView> {
               s.status == 'waiting_question')) {
         unawaited(_refreshChatOnly());
       }
+    }
+    if (oldWidget.providersRevision != widget.providersRevision &&
+        widget.client != null) {
+      unawaited(_refreshProvidersCatalog());
     }
     final pending = widget.pendingContextPrompt;
     if (pending != null &&
@@ -2227,7 +2233,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                         ),
                         decoration: BoxDecoration(
                           color: colors.secondary,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AppRadii.radiusLg,
                           border: Border.all(color: colors.border),
                         ),
                         child: Row(
@@ -2276,7 +2282,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                       const SizedBox(width: 8),
                       TapSurface(
                         key: const Key('studio-chat-context-readd'),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: AppRadii.radiusLg,
                         tooltip:
                             'Attach $_availableContextLabel context to prompts',
                         onTap: () => setState(() => _contextDismissed = false),
@@ -2286,7 +2292,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: AppRadii.radiusLg,
                             border: Border.all(
                               color: colors.border.withValues(alpha: 0.7),
                             ),
@@ -2324,7 +2330,7 @@ class _StudioChatViewState extends State<StudioChatView> {
                         ),
                         decoration: BoxDecoration(
                           color: colors.secondary,
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AppRadii.radiusLg,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,

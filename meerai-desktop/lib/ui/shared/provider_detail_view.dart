@@ -116,12 +116,13 @@ Widget buildProviderDetailView(
             children: [
               if (selected.isCustom) ...[
                 if (adapter.probeProviderModels != null &&
-                    selected.adapter == 'openai' &&
-                    (selected.baseUrl?.isNotEmpty == true))
-                  OutlinedButton(
+                    providerSupportsProbe(selected))
+                  OutlinedButton.icon(
+                    key: const Key('provider-probe-models-button'),
                     style: AppButtonStyles.compactOutlined(context),
                     onPressed: busy ? null : () => onProbe(selected.id),
-                    child: const Text('Probe'),
+                    icon: const Icon(Icons.radar, size: 14),
+                    label: const Text('Probe'),
                   ),
                 OutlinedButton(
                   style: AppButtonStyles.compactOutlined(context),

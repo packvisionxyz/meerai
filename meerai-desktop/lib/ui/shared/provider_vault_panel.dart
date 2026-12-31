@@ -30,6 +30,7 @@ const List<(String id, String label)> customProviderAdapters = [
   ('deepseek', 'DeepSeek'),
   ('xai', 'xAI'),
   ('mistral', 'Mistral'),
+  ('fireworks', 'Fireworks'),
   ('moonshot', 'Moonshot'),
   ('zai', 'Z.AI'),
   ('qwen_cloud', 'Qwen Cloud'),

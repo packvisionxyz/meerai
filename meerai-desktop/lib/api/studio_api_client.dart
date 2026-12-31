@@ -6500,6 +6500,38 @@ class StudioBoardColumnInfo {
   }
 }
 
+class StudioContextSnapshot {
+  const StudioContextSnapshot({
+    this.contextWindowTokens = 0,
+    this.highWatermarkTokens = 0,
+    this.estimatedTotalTokens = 0,
+  });
+
+  final int contextWindowTokens;
+  final int highWatermarkTokens;
+  final int estimatedTotalTokens;
+
+  int get availableTokens => contextWindowTokens > estimatedTotalTokens
+      ? contextWindowTokens - estimatedTotalTokens
+      : 0;
+
+  double get usedRatio => contextWindowTokens <= 0
+      ? 0.0
+      : (estimatedTotalTokens / contextWindowTokens).clamp(0.0, 1.0);
+
+  bool get overHighWatermark =>
+      highWatermarkTokens > 0 && estimatedTotalTokens >= highWatermarkTokens;
+
+  factory StudioContextSnapshot.fromJson(Map<String, dynamic> json) {
+    return StudioContextSnapshot(
+      contextWindowTokens: (json['contextWindowTokens'] as num?)?.toInt() ?? 0,
+      highWatermarkTokens: (json['highWatermarkTokens'] as num?)?.toInt() ?? 0,
+      estimatedTotalTokens:
+          (json['estimatedTotalTokens'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioCrSubtaskInfo {
   const StudioCrSubtaskInfo({
     required this.id,
@@ -6519,6 +6551,7 @@ class StudioCrSubtaskInfo {
     this.costUsd = 0.0,
     this.createdAtMs = 0,
     this.completedAtMs,
+    this.context,
   });
 
   final String id;
@@ -6538,6 +6571,7 @@ class StudioCrSubtaskInfo {
   final double costUsd;
   final int createdAtMs;
   final int? completedAtMs;
+  final StudioContextSnapshot? context;
 
   StudioCrSubtaskInfo copyWith({
     String? id,
@@ -6557,6 +6591,7 @@ class StudioCrSubtaskInfo {
     double? costUsd,
     int? createdAtMs,
     int? completedAtMs,
+    StudioContextSnapshot? context,
   }) {
     return StudioCrSubtaskInfo(
       id: id ?? this.id,
@@ -6576,10 +6611,12 @@ class StudioCrSubtaskInfo {
       costUsd: costUsd ?? this.costUsd,
       createdAtMs: createdAtMs ?? this.createdAtMs,
       completedAtMs: completedAtMs ?? this.completedAtMs,
+      context: context ?? this.context,
     );
   }
 
   factory StudioCrSubtaskInfo.fromJson(Map<String, dynamic> json) {
+    final ctxJson = json['context'];
     return StudioCrSubtaskInfo(
       id: json['id']?.toString() ?? '',
       changeRequestId: json['changeRequestId']?.toString() ?? '',
@@ -6602,6 +6639,9 @@ class StudioCrSubtaskInfo {
       costUsd: (json['costUsd'] as num?)?.toDouble() ?? 0.0,
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       completedAtMs: (json['completedAtMs'] as num?)?.toInt(),
+      context: ctxJson is Map
+          ? StudioContextSnapshot.fromJson(Map<String, dynamic>.from(ctxJson))
+          : null,
     );
   }
 }

@@ -41,6 +41,7 @@ PROVIDERS = [
     ("zai-coding", "zai"),
     ("moonshot", "moonshotai"),
     ("mistral", "mistral"),
+    ("fireworks", "fireworks-ai"),
 ]
 
 # Usage data is not published as an open dataset. Keep one flagship per lab

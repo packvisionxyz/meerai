@@ -7,6 +7,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/search_field.dart';
 import '../widgets/select.dart';
 import '../widgets/shells.dart';
@@ -35,6 +36,47 @@ String providerStatusLabel(ProviderSummary provider) {
     return 'Not running';
   }
   return 'Not configured';
+}
+
+bool providerSupportsProbe(ProviderSummary? provider) {
+  if (provider == null) return false;
+  if (provider.id == 'llama-cpp' ||
+      provider.id == 'mlx' ||
+      provider.id == 'ollama') {
+    return true;
+  }
+  return provider.isCustom &&
+      (provider.adapter == 'openai' ||
+          provider.adapter == 'openai_resp' ||
+          provider.adapter == 'ollama') &&
+      (provider.baseUrl?.trim().isNotEmpty == true);
+}
+
+class ProbeModelsButton extends StatelessWidget {
+  const ProbeModelsButton({
+    super.key,
+    required this.probing,
+    required this.onPressed,
+    this.label = 'Probe',
+    this.probingLabel = 'Probing…',
+  });
+
+  final bool probing;
+  final VoidCallback? onPressed;
+  final String label;
+  final String probingLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      style: AppButtonStyles.fieldOutlined(context),
+      onPressed: probing ? null : onPressed,
+      icon: probing
+          ? const AppSpinner.button()
+          : const Icon(Icons.radar, size: 14),
+      label: Text(probing ? probingLabel : label),
+    );
+  }
 }
 
 class ProviderStatusDot extends StatelessWidget {
@@ -413,13 +455,12 @@ class ModelAutocompleteField extends StatefulWidget {
 }
 
 class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
-  final LayerLink _layerLink = LayerLink();
+  final OverlayPortalController _overlayController = OverlayPortalController();
   final Object _tapRegionGroup = Object();
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   final ScrollController _listScrollCtrl = ScrollController();
 
-  OverlayEntry? _overlayEntry;
   bool _isOpen = false;
   bool _isSearching = false;
   bool _hovered = false;
@@ -444,16 +485,11 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
     }
     if (!widget.enabled && _isOpen) {
       _closeOverlay(restoreText: true);
-    } else if (_isOpen) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        _overlayEntry?.markNeedsBuild();
-      });
     }
   }
 
   @override
   void dispose() {
-    _removeOverlay();
     _focusNode.removeListener(_onFocusChanged);
     _focusNode.dispose();
     _controller.dispose();
@@ -559,20 +595,20 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
       _highlightedIndex = initialIndex;
       _controller.clear();
     });
-    _overlayEntry = OverlayEntry(builder: _buildOverlay);
-    Overlay.of(context, rootOverlay: true).insert(_overlayEntry!);
+    _overlayController.show();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollHighlightedIntoView();
     });
   }
 
-  void _removeOverlay() {
-    _overlayEntry?.remove();
-    _overlayEntry = null;
+  void _hideOverlay() {
+    if (_overlayController.isShowing) {
+      _overlayController.hide();
+    }
   }
 
   void _closeOverlay({bool restoreText = true}) {
-    _removeOverlay();
+    _hideOverlay();
     if (!mounted) return;
     setState(() {
       _isOpen = false;
@@ -585,7 +621,7 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
   }
 
   void _commitValue(String nextValue) {
-    _removeOverlay();
+    _hideOverlay();
     if (mounted) {
       setState(() {
         _isOpen = false;
@@ -646,7 +682,6 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
       setState(() {
         _highlightedIndex = (_highlightedIndex + 1) % total;
       });
-      _overlayEntry?.markNeedsBuild();
       _scrollHighlightedIntoView();
       return KeyEventResult.handled;
     }
@@ -654,7 +689,6 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
       setState(() {
         _highlightedIndex = (_highlightedIndex - 1 + total) % total;
       });
-      _overlayEntry?.markNeedsBuild();
       _scrollHighlightedIntoView();
       return KeyEventResult.handled;
     }
@@ -671,7 +705,6 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
           _query = targetId;
           _highlightedIndex = 0;
         });
-        _overlayEntry?.markNeedsBuild();
         return KeyEventResult.handled;
       }
     }
@@ -758,19 +791,82 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
     );
   }
 
-  Widget _buildOverlay(BuildContext overlayContext) {
-    final renderBox = context.findRenderObject() as RenderBox?;
-    if (renderBox == null || !renderBox.attached || !renderBox.hasSize) {
-      return const SizedBox.shrink();
+  double _measureTextWidth(String text, TextStyle style) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+    )..layout();
+    return painter.width;
+  }
+
+  double _measureMetaWidth(ModelItem model) {
+    var width = 22.0 + 6.0;
+    if (model.loadState != null && model.loadState!.isNotEmpty) {
+      width +=
+          _measureTextWidth(
+            model.loadState!,
+            AppTypography.monoStyle(12.0),
+          ) +
+          6.0;
     }
+    if (model.supportsReasoning) width += 18.0;
+    if (model.supportsVision) width += 20.0;
+    if (model.supportsTools) width += 19.0;
+    if (model.contextWindowTokens != null) width += 52.0;
+    if (model.id == widget.value) width += 20.0;
+    return width;
+  }
+
+  double _measureDropdownWidth(
+    List<ModelItem> filtered,
+    bool hasEmpty,
+    String? custom,
+    double fontSize,
+    double minWidth,
+  ) {
+    final labelStyle = AppTypography.monoStyle(
+      fontSize,
+    ).copyWith(fontWeight: FontWeight.w700);
+    var widest = minWidth;
+    if (hasEmpty && widget.emptyOptionLabel != null) {
+      final w =
+          _measureTextWidth(
+            widget.emptyOptionLabel!,
+            TextStyle(fontSize: fontSize),
+          ) +
+          48.0;
+      if (w > widest) widest = w;
+    }
+    for (final model in filtered) {
+      final w =
+          _measureTextWidth(model.displayName, labelStyle) +
+          _measureMetaWidth(model) +
+          8.0;
+      if (w > widest) widest = w;
+    }
+    if (custom != null) {
+      final w =
+          _measureTextWidth('Use custom model "$custom"', labelStyle) + 48.0;
+      if (w > widest) widest = w;
+    }
+    return widest;
+  }
+
+  Widget _buildOverlay(
+    BuildContext overlayContext,
+    OverlayChildLayoutInfo info,
+  ) {
     final colors = AppColors.of(context);
-    final overlayBox =
-        Overlay.of(context, rootOverlay: true).context.findRenderObject()
-            as RenderBox?;
-    final size = renderBox.size;
-    final topLeft = renderBox.localToGlobal(Offset.zero, ancestor: overlayBox);
-    final overlayHeight = overlayBox?.size.height ?? 800.0;
+    final size = info.childSize;
+    final topLeft = MatrixUtils.transformPoint(
+      info.childPaintTransform,
+      Offset.zero,
+    );
+    final overlayWidth = info.overlaySize.width;
+    final overlayHeight = info.overlaySize.height;
     const maxDropdownHeight = 300.0;
+    const maxDropdownWidth = 720.0;
     final spaceBelow = overlayHeight - (topLeft.dy + size.height) - 12;
     final spaceAbove = topLeft.dy - 12;
     final openAbove = spaceBelow < 180 && spaceAbove > spaceBelow;
@@ -785,105 +881,120 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
     final rowHeight = widget.dense ? 32.0 : 38.0;
     final fontSize = widget.dense ? 12.5 : 13.0;
     final emptyCount = hasEmpty ? 1 : 0;
+    final availableWidth = (overlayWidth - 24).clamp(160.0, maxDropdownWidth);
+    final preferredWidth = _measureDropdownWidth(
+      filtered,
+      hasEmpty,
+      custom,
+      fontSize,
+      size.width,
+    );
+    final dropdownWidth = preferredWidth.clamp(
+      size.width.clamp(0.0, availableWidth),
+      availableWidth,
+    );
+    final maxLeft = (overlayWidth - 12 - dropdownWidth).clamp(
+      12.0,
+      double.infinity,
+    );
+    final left = topLeft.dx.clamp(12.0, maxLeft);
 
     return Positioned(
-      left: 0,
-      top: 0,
-      child: CompositedTransformFollower(
-        link: _layerLink,
-        showWhenUnlinked: false,
-        targetAnchor: openAbove ? Alignment.topLeft : Alignment.bottomLeft,
-        followerAnchor: openAbove ? Alignment.bottomLeft : Alignment.topLeft,
-        offset: Offset(0, openAbove ? -4 : 4),
-        child: TapRegion(
-          groupId: _tapRegionGroup,
-          onTapOutside: (_) {
-            if (_isOpen) {
-              _closeOverlay(restoreText: true);
-              _focusNode.unfocus();
-            }
-          },
-          child: ExcludeFocus(
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                width: size.width,
-                constraints: BoxConstraints(maxHeight: dropdownMaxHeight),
-                decoration: BoxDecoration(
-                  color: colors.popover,
-                  borderRadius: AppRadii.radiusLg,
-                  border: Border.all(color: colors.modalEdge),
-                  boxShadow: [
-                    BoxShadow(
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
-                      color: colors.ambientShadow,
-                    ),
-                  ],
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: total == 0
-                    ? Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 14,
-                        ),
-                        child: Text(
-                          widget.models.isEmpty
-                              ? 'No models available.'
-                              : 'No matching models.',
-                          style: AppTypography.caption(colors.mutedForeground),
-                        ),
-                      )
-                    : ListView.builder(
-                        controller: _listScrollCtrl,
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        shrinkWrap: true,
-                        itemCount: total,
-                        itemExtent: rowHeight,
-                        itemBuilder: (ctx, index) {
-                          final highlighted = index == _highlightedIndex;
-                          if (hasEmpty && index == 0) {
-                            final selected = widget.value.isEmpty;
-                            return TapSurface(
-                              borderRadius: BorderRadius.zero,
-                              selected: highlighted || selected,
-                              selectedColor: highlighted
-                                  ? colors.sidebarAccent
-                                  : colors.hoverSurface,
-                              onTap: () => _commitValue(''),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        widget.emptyOptionLabel!,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: fontSize,
-                                          color: colors.mutedForeground,
-                                        ),
+      left: left,
+      top: openAbove ? null : topLeft.dy + size.height + 4,
+      bottom: openAbove ? overlayHeight - topLeft.dy + 4 : null,
+      child: TapRegion(
+        groupId: _tapRegionGroup,
+        onTapOutside: (_) {
+          if (_isOpen) {
+            _closeOverlay(restoreText: true);
+            _focusNode.unfocus();
+          }
+        },
+        child: ExcludeFocus(
+          child: Material(
+            color: Colors.transparent,
+            child: Container(
+              width: dropdownWidth,
+              constraints: BoxConstraints(maxHeight: dropdownMaxHeight),
+              decoration: BoxDecoration(
+                color: colors.popover,
+                borderRadius: AppRadii.radiusLg,
+                border: Border.all(color: colors.modalEdge),
+                boxShadow: [
+                  BoxShadow(
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
+                    color: colors.ambientShadow,
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: total == 0
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 14,
+                      ),
+                      child: Text(
+                        widget.models.isEmpty
+                            ? 'No models available.'
+                            : 'No matching models.',
+                        style: AppTypography.caption(colors.mutedForeground),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _listScrollCtrl,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      shrinkWrap: true,
+                      itemCount: total,
+                      itemExtent: rowHeight,
+                      itemBuilder: (ctx, index) {
+                        final highlighted = index == _highlightedIndex;
+                        if (hasEmpty && index == 0) {
+                          final selected = widget.value.isEmpty;
+                          return TapSurface(
+                            borderRadius: BorderRadius.zero,
+                            selected: highlighted || selected,
+                            selectedColor: highlighted
+                                ? colors.sidebarAccent
+                                : colors.hoverSurface,
+                            onTap: () => _commitValue(''),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      widget.emptyOptionLabel!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: fontSize,
+                                        color: colors.mutedForeground,
                                       ),
                                     ),
-                                    if (selected)
-                                      Icon(
-                                        Icons.check,
-                                        size: 14,
-                                        color: colors.foreground,
-                                      ),
-                                  ],
-                                ),
+                                  ),
+                                  if (selected)
+                                    Icon(
+                                      Icons.check,
+                                      size: 14,
+                                      color: colors.foreground,
+                                    ),
+                                ],
                               ),
-                            );
-                          }
-                          if (index < emptyCount + filtered.length) {
-                            final model = filtered[index - emptyCount];
-                            final selected = model.id == widget.value;
-                            return TapSurface(
+                            ),
+                          );
+                        }
+                        if (index < emptyCount + filtered.length) {
+                          final model = filtered[index - emptyCount];
+                          final selected = model.id == widget.value;
+                          return Tooltip(
+                            message: model.id,
+                            waitDuration: const Duration(milliseconds: 350),
+                            child: TapSurface(
                               borderRadius: BorderRadius.zero,
                               selected: highlighted || selected,
                               selectedColor: highlighted
@@ -916,44 +1027,44 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
                                   ],
                                 ),
                               ),
-                            );
-                          }
-                          final customId = custom!;
-                          return TapSurface(
-                            borderRadius: BorderRadius.zero,
-                            selected: highlighted,
-                            selectedColor: colors.sidebarAccent,
-                            onTap: () => _commitValue(customId),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 11,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.add_circle_outline,
-                                    size: 14,
-                                    color: colors.activeAccent,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: Text(
-                                      'Use custom model "$customId"',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: AppTypography.monoStyle(
-                                        fontSize,
-                                        color: colors.foreground,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
                             ),
                           );
-                        },
-                      ),
-              ),
+                        }
+                        final customId = custom!;
+                        return TapSurface(
+                          borderRadius: BorderRadius.zero,
+                          selected: highlighted,
+                          selectedColor: colors.sidebarAccent,
+                          onTap: () => _commitValue(customId),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 11,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.add_circle_outline,
+                                  size: 14,
+                                  color: colors.activeAccent,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Use custom model "$customId"',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTypography.monoStyle(
+                                      fontSize,
+                                      color: colors.foreground,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
             ),
           ),
         ),
@@ -977,8 +1088,10 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
               : (widget.hint ?? 'Search models…'))
         : (widget.emptyOptionLabel ?? widget.hint ?? 'Search models…');
 
-    return CompositedTransformTarget(
-      link: _layerLink,
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: _overlayController,
+      overlayLocation: OverlayChildLocation.rootOverlay,
+      overlayChildBuilder: _buildOverlay,
       child: TapRegion(
         groupId: _tapRegionGroup,
         child: MouseRegion(
@@ -1092,7 +1205,6 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
                                 _query = text;
                                 _highlightedIndex = 0;
                               });
-                              _overlayEntry?.markNeedsBuild();
                             },
                           ),
                         ),
@@ -1113,7 +1225,6 @@ class _ModelAutocompleteFieldState extends State<ModelAutocompleteField> {
                           _query = '';
                           _highlightedIndex = 0;
                         });
-                        _overlayEntry?.markNeedsBuild();
                       },
                       icon: Icon(
                         Icons.close,

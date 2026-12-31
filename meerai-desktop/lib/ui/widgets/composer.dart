@@ -753,9 +753,7 @@ class _ComposerState extends State<Composer> {
                   cursorWidth: 1.25,
                   cursorOpacityAnimates: true,
                   cursorRadius: const Radius.circular(0.75),
-                  cursorColor: colors.brightness == Brightness.dark
-                      ? Colors.white
-                      : colors.foreground,
+                  cursorColor: colors.foregroundStrong,
                   keyboardType: TextInputType.multiline,
                   textInputAction: TextInputAction.newline,
                   style: TextStyle(

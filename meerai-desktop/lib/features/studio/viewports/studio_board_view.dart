@@ -3339,15 +3339,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                 else
                   TextButton.icon(
                     key: Key('studio-board-add-card-${col.id}'),
-                    style: TextButton.styleFrom(
+                    style: AppButtonStyles.compactText(context).copyWith(
                       alignment: Alignment.centerLeft,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 7,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
                     ),
                     onPressed: () {
                       _quickAddCtrl.clear();
@@ -3357,10 +3350,7 @@ class _StudioBoardViewState extends State<StudioBoardView> {
                       });
                     },
                     icon: const Icon(Icons.add, size: 15),
-                    label: const Text(
-                      'Add a task',
-                      style: TextStyle(fontSize: 13.5),
-                    ),
+                    label: const Text('Add a task'),
                   ),
               ],
             ],

@@ -137,3 +137,57 @@ async fn repeated_failures_trigger_breaker_and_end_turn() {
 
     let _ = cmd_tx.send(AgentCommand::Quit);
 }
+
+#[tokio::test]
+async fn same_step_identical_failures_inject_warning_before_failing_next_step() {
+    let batch = vec![ChatStreamEvent::End(tool_end(vec![
+        tool_call("c1", "fail"),
+        tool_call("c2", "fail"),
+        tool_call("c3", "fail"),
+        tool_call("c4", "fail"),
+    ]))];
+    let streamer = Arc::new(FakeStreamer::new(vec![
+        batch,
+        vec![ChatStreamEvent::End(text_end("stopped after warning"))],
+    ]));
+
+    let session = memory_session();
+    let agent = harness_agent(
+        streamer.clone(),
+        vec![Box::new(EchoToolset)],
+        "",
+        &session,
+        auto_mode(),
+        HarnessConfig::default(),
+    );
+
+    let (cmd_tx, mut rx) = spawn_worker(agent);
+    cmd_tx
+        .send(AgentCommand::SubmitPrompt("go".to_string()))
+        .unwrap();
+
+    let mut completion = None;
+    while let Some(event) = rx.recv().await {
+        if let AgentEvent::TurnCompleted { reason, .. } = event {
+            completion = Some(reason);
+            break;
+        }
+    }
+    assert_eq!(completion, Some(TurnEndReason::Completed));
+
+    let events = session_events(&session);
+    let breakers: Vec<&SessionEvent> = events
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::CircuitBreaker { .. }))
+        .collect();
+    assert_eq!(breakers.len(), 1);
+    assert!(matches!(
+        breakers[0],
+        SessionEvent::CircuitBreaker {
+            kind: BreakerKind::RepeatedToolFailure,
+            action: BreakerAction::DiagnosticInjected,
+        }
+    ));
+
+    let _ = cmd_tx.send(AgentCommand::Quit);
+}

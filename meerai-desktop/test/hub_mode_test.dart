@@ -803,10 +803,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
 
       expect(find.text('Update auth handling'), findsOneWidget);
+      expect(find.byKey(const Key('hub-helpers-bar-toggle')), findsOneWidget);
+      expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
+      expect(find.byKey(const Key('inbox-card-req-1')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('hub-helpers-bar-toggle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 150));
+
       expect(find.textContaining('Implementer'), findsAtLeastNWidgets(1));
       expect(find.byKey(const Key('worker-card-worker-1')), findsOneWidget);
       expect(find.byKey(const Key('worker-card-old-worker')), findsNothing);
-      expect(find.byKey(const Key('inbox-card-req-1')), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('worker-card-toggle-worker-1')));
       await tester.pump();
@@ -820,7 +827,8 @@ void main() {
 
       expect(fakeHub.decisions, [('worker-sess-1', 'req-1', 'accept')]);
       expect(find.byKey(const Key('inbox-card-req-1')), findsNothing);
-      expect(find.text('Stopped'), findsOneWidget);
+      expect(find.byKey(const Key('worker-card-worker-1')), findsNothing);
+      expect(find.text('Stopped'), findsNothing);
 
       await tester.tap(find.byKey(const Key('delete-thread-sec-sess-1')));
       await tester.pump();

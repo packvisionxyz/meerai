@@ -4,6 +4,7 @@ import '../../api/protocol_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/widgets/app_icons.dart';
+import '../../ui/widgets/app_spinner.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/form_dialog.dart';
 import '../../ui/widgets/markdown_view.dart';
@@ -293,13 +294,7 @@ class _InlineWorkerCardState extends State<InlineWorkerCard> {
               padding: const EdgeInsets.all(AppSpacing.md),
               color: colors.muted.withValues(alpha: 0.4),
               child: isLoading
-                  ? const Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
+                  ? const AppSpinner.centered(size: 18)
                   : transcript == null || transcript.entries.isEmpty
                   ? Text(
                       run?.prompt ?? 'No activity details yet.',

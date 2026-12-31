@@ -17,6 +17,7 @@ import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/rail_chrome.dart';
 import '../../ui/widgets/rail_session_summary.dart';
+import '../../ui/widgets/resizable_pane.dart';
 import '../../ui/widgets/search_field.dart';
 import '../../ui/widgets/segmented_control.dart';
 import '../../ui/widgets/tap_surface.dart';
@@ -132,6 +133,7 @@ class StudioLeftRail extends StatefulWidget {
     required this.onConfirmRemoveProject,
     required this.onCreateSession,
     required this.onSelectSession,
+    this.onSelectNav,
     required this.onDeleteSession,
     this.onCompactSession,
     required this.onOpenProjectSettings,
@@ -159,6 +161,7 @@ class StudioLeftRail extends StatefulWidget {
   final ValueChanged<StudioProjectInfo> onConfirmRemoveProject;
   final ValueChanged<String> onCreateSession;
   final void Function(String scope, String threadId) onSelectSession;
+  final ValueChanged<String>? onSelectNav;
   final void Function(String scope, StudioThreadInfo thread) onDeleteSession;
   final void Function(String scope, StudioThreadInfo thread)? onCompactSession;
   final VoidCallback onOpenProjectSettings;
@@ -174,7 +177,38 @@ class StudioLeftRail extends StatefulWidget {
 }
 
 class _StudioLeftRailState extends State<StudioLeftRail> {
+  static const String _navHeightKey = 'studio.rail.navHeight';
+  static const double _defaultNavHeight = 220;
+  static const double _minNavHeight = 84;
+  static const double _minExplorerHeight = 140;
+
   final Set<String> _expandedScopes = {};
+  double? _navHeight;
+  bool _loadedNavHeight = false;
+  bool _hoverNavSplit = false;
+  bool _draggingNavSplit = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_loadedNavHeight) {
+      _loadedNavHeight = true;
+      _navHeight =
+          PaneSizeScope.maybeOf(context)?.read(
+            _navHeightKey,
+            _defaultNavHeight,
+          ) ??
+          _defaultNavHeight;
+    }
+  }
+
+  void _applyNavHeight(double next, double maxHeight) {
+    final clamped = next.clamp(_minNavHeight, maxHeight);
+    PaneSizeScope.maybeOf(context)?.write(_navHeightKey, clamped);
+    if (_navHeight != clamped) {
+      setState(() => _navHeight = clamped);
+    }
+  }
 
   bool _isThreadSelected(String scope, StudioThreadInfo thread) {
     return widget.controller.activeTab == scope &&
@@ -542,254 +576,364 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                   ],
                 ),
               ),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 220),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final nav in const [
-                        (
-                          scope: 'chat',
-                          title: 'Chat',
-                          tooltip: 'Talk to Director, Product Manager, Critic QA, or specialist workers',
-                          icon: Icons.chat_bubble_outline,
-                          key: Key('studio-nav-threads'),
-                        ),
-                        (
-                          scope: 'board',
-                          title: 'Board',
-                          tooltip: 'Scope milestones and Change Requests with Product Manager',
-                          icon: Icons.view_kanban_outlined,
-                          key: Key('studio-nav-board'),
-                        ),
-                        (
-                          scope: 'changes',
-                          title: 'Git Changes',
-                          tooltip:
-                              'Review uncommitted Git diffs and stage files',
-                          icon: Icons.difference_outlined,
-                          key: Key('studio-nav-changes'),
-                        ),
-                      ])
-                        ...() {
-                          final scopedThreads = widget.threadsForScope(
-                            nav.scope,
-                          );
-                          final visibleThreads = scopedThreads
-                              .take(kRailVisibleLimit)
-                              .toList(growable: false);
-                          final overflowThreads = scopedThreads
-                              .skip(kRailVisibleLimit)
-                              .toList(growable: false);
-                          final scopeKey = '${current.id}:${nav.scope}';
-                          final expanded = _expandedScopes.contains(scopeKey);
-                          final hasVisibleSelectedChild =
-                              (expanded ? scopedThreads : visibleThreads).any(
-                                (thread) =>
-                                    _isThreadSelected(nav.scope, thread),
-                              );
-                          final hasActiveHidden = overflowThreads.any(
-                            (thread) =>
-                                _isThreadSelected(nav.scope, thread) ||
-                                thread.status == 'running' ||
-                                thread.status == 'waiting_approval' ||
-                                thread.status == 'waiting_question',
-                          );
-                          return [
-                            Tooltip(
-                              message: nav.tooltip,
-                              child: RailRow(
-                                key: nav.key,
-                                title: nav.title,
-                                icon: nav.icon,
-                                selected:
-                                    controller.activeTab == nav.scope &&
-                                    !hasVisibleSelectedChild,
-                                revealTrailingOnHover: true,
-                                onTap: () => controller.selectTab(nav.scope),
-                                trailing: TapSurface(
-                                  key: Key('studio-new-session-${nav.scope}'),
-                                  borderRadius: AppRadii.radiusSm,
-                                  tooltip: 'New ${nav.title} session',
-                                  onTap: controller.client == null
-                                      ? null
-                                      : () => widget.onCreateSession(nav.scope),
-                                  child: SizedBox(
-                                    width: 22,
-                                    height: 22,
-                                    child: Icon(
-                                      Icons.add,
-                                      size: 14,
-                                      color: colors.mutedForeground,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            for (final thread in visibleThreads)
-                              _buildSessionRow(context, nav.scope, thread),
-                            if (overflowThreads.isNotEmpty)
-                              CollapsibleOverflow(
-                                toggleKey: Key('studio-show-more-${nav.scope}'),
-                                expanded: expanded,
-                                hiddenCount: overflowThreads.length,
-                                hasActiveHidden: hasActiveHidden,
-                                onToggle: () => setState(() {
-                                  if (expanded) {
-                                    _expandedScopes.remove(scopeKey);
-                                  } else {
-                                    _expandedScopes.add(scopeKey);
-                                  }
-                                }),
-                                children: [
-                                  for (final thread in overflowThreads)
-                                    _buildSessionRow(
-                                      context,
-                                      nav.scope,
-                                      thread,
-                                    ),
-                                ],
-                              ),
-                          ];
-                        }(),
-                      Tooltip(
-                        message: 'Constitution, team roles, models, MCPs, budgets, and modules',
-                        child: RailRow(
-                          key: const Key('studio-project-settings-btn'),
-                          title: 'Project Settings',
-                          icon: Icons.tune_outlined,
-                          selected: false,
-                          onTap: widget.onOpenProjectSettings,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: SegmentedControl<int>(
-                  expand: true,
-                  value: widget.explorerTab.clamp(0, 1),
-                  onChanged: widget.onExplorerTabChanged,
-                  options: const [
-                    SegmentOption(
-                      value: 0,
-                      label: 'Files',
-                      optionKey: Key('studio-explorer-tab-files'),
-                    ),
-                    SegmentOption(
-                      value: 1,
-                      label: 'Assets',
-                      optionKey: Key('studio-explorer-tab-assets'),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
               Expanded(
-                child: widget.explorerTab == 1
-                    ? _AssetTreeSection(
-                        controller: controller,
-                        searchController: widget.assetSearchController,
-                      )
-                    : () {
-                        final boundRepos = controller.projectRepos
-                            .where(
-                              (r) =>
-                                  r.bound &&
-                                  r.existsOnDisk &&
-                                  r.rootPath != null &&
-                                  r.accessMode != 'none',
-                            )
-                            .toList(growable: false);
-                        final selectedRepo = controller.activeFilesRepo;
-                        final effectiveRoot =
-                            selectedRepo?.rootPath ?? current.rootPath;
-                        final tree =
-                            (effectiveRoot.trim().isNotEmpty &&
-                                Directory(effectiveRoot).existsSync())
-                            ? WorkspaceFilesPanel(
-                                key: ValueKey(
-                                  'studio-rail-files-${current.id}-${selectedRepo?.alias ?? 'primary'}',
-                                ),
-                                workspaceRoot: effectiveRoot,
-                                displayMode: WorkspaceFilesDisplayMode.treeOnly,
-                                enableAssetBundles: selectedRepo == null,
-                                gitChanges: selectedRepo == null
-                                    ? widget.gitChanges
-                                    : const [],
-                                selectedFilePath:
-                                    selectedRepo == null &&
-                                        controller.activeTab == 'files'
-                                    ? controller.activeFilePath
-                                    : null,
-                                onFileSelected: (relPath) {
-                                  if (selectedRepo == null) {
-                                    unawaited(
-                                      controller.openFilePreview(relPath),
-                                    );
-                                  } else {
-                                    unawaited(
-                                      _showRepoFilePreview(
-                                        context,
-                                        controller,
-                                        selectedRepo,
-                                        relPath,
-                                      ),
-                                    );
-                                  }
-                                },
-                                onOpenInDiff: selectedRepo == null
-                                    ? (_) => controller.selectTab('changes')
-                                    : null,
-                                ideLauncher: widget.ideLauncher,
-                                fileOps: widget.fileOps,
-                              )
-                            : StudioFileTreeSection(controller: controller);
-                        if (boundRepos.isEmpty) return tree;
-                        return Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-                              child: Row(
-                                children: [
-                                  ChoiceChip(
-                                    label: const Text('primary'),
-                                    selected: selectedRepo == null,
-                                    onSelected: (_) =>
-                                        controller.selectFilesRepo(null),
-                                    visualDensity: VisualDensity.compact,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final maxNavHeight =
+                        (constraints.maxHeight - _minExplorerHeight).clamp(
+                          _minNavHeight,
+                          constraints.maxHeight,
+                        );
+                    final currentNavHeight = (_navHeight ?? _defaultNavHeight)
+                        .clamp(_minNavHeight, maxNavHeight);
+                    final splitActive = _hoverNavSplit || _draggingNavSplit;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: currentNavHeight,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final nav in const [
+                                  (
+                                    scope: 'chat',
+                                    title: 'Chat',
+                                    tooltip: 'Talk to Director, Product Manager, Critic QA, or specialist workers',
+                                    icon: Icons.chat_bubble_outline,
+                                    key: Key('studio-nav-threads'),
                                   ),
-                                  for (final repo in boundRepos) ...[
-                                    const SizedBox(width: 6),
-                                    ChoiceChip(
-                                      avatar: repo.isReadOnly
-                                          ? const Icon(
-                                              Icons.lock_outline,
-                                              size: 13,
-                                            )
-                                          : null,
-                                      label: Text(repo.alias),
-                                      selected:
-                                          selectedRepo?.alias == repo.alias,
-                                      onSelected: (_) => controller
-                                          .selectFilesRepo(repo.alias),
-                                      visualDensity: VisualDensity.compact,
+                                  (
+                                    scope: 'board',
+                                    title: 'Board',
+                                    tooltip: 'Open the project board without opening a chat',
+                                    icon: Icons.view_kanban_outlined,
+                                    key: Key('studio-nav-board'),
+                                  ),
+                                  (
+                                    scope: 'changes',
+                                    title: 'Git Changes',
+                                    tooltip: 'Review uncommitted Git diffs and stage files',
+                                    icon: Icons.difference_outlined,
+                                    key: Key('studio-nav-changes'),
+                                  ),
+                                ])
+                                  ...() {
+                                    final scopedThreads = widget
+                                        .threadsForScope(nav.scope);
+                                    final visibleThreads = scopedThreads
+                                        .take(kRailVisibleLimit)
+                                        .toList(growable: false);
+                                    final overflowThreads = scopedThreads
+                                        .skip(kRailVisibleLimit)
+                                        .toList(growable: false);
+                                    final scopeKey =
+                                        '${current.id}:${nav.scope}';
+                                    final expanded = _expandedScopes.contains(
+                                      scopeKey,
+                                    );
+                                    final hasVisibleSelectedChild =
+                                        (expanded
+                                                ? scopedThreads
+                                                : visibleThreads)
+                                            .any(
+                                              (thread) => _isThreadSelected(
+                                                nav.scope,
+                                                thread,
+                                              ),
+                                            );
+                                    final hasActiveHidden = overflowThreads.any(
+                                      (thread) =>
+                                          _isThreadSelected(
+                                            nav.scope,
+                                            thread,
+                                          ) ||
+                                          thread.status == 'running' ||
+                                          thread.status == 'waiting_approval' ||
+                                          thread.status == 'waiting_question',
+                                    );
+                                    return [
+                                      Tooltip(
+                                        message: nav.tooltip,
+                                        child: RailRow(
+                                          key: nav.key,
+                                          title: nav.title,
+                                          icon: nav.icon,
+                                          selected:
+                                              controller.activeTab ==
+                                                  nav.scope &&
+                                              !hasVisibleSelectedChild,
+                                          revealTrailingOnHover: true,
+                                          onTap: () {
+                                            if (widget.onSelectNav != null) {
+                                              widget.onSelectNav!(nav.scope);
+                                            } else {
+                                              controller.selectTab(nav.scope);
+                                            }
+                                          },
+                                          trailing: TapSurface(
+                                            key: Key(
+                                              'studio-new-session-${nav.scope}',
+                                            ),
+                                            borderRadius: AppRadii.radiusSm,
+                                            tooltip: 'New ${nav.title} session',
+                                            onTap: controller.client == null
+                                                ? null
+                                                : () => widget.onCreateSession(
+                                                    nav.scope,
+                                                  ),
+                                            child: SizedBox(
+                                              width: 22,
+                                              height: 22,
+                                              child: Icon(
+                                                Icons.add,
+                                                size: 14,
+                                                color: colors.mutedForeground,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      for (final thread in visibleThreads)
+                                        _buildSessionRow(
+                                          context,
+                                          nav.scope,
+                                          thread,
+                                        ),
+                                      if (overflowThreads.isNotEmpty)
+                                        CollapsibleOverflow(
+                                          toggleKey: Key(
+                                            'studio-show-more-${nav.scope}',
+                                          ),
+                                          expanded: expanded,
+                                          hiddenCount: overflowThreads.length,
+                                          hasActiveHidden: hasActiveHidden,
+                                          onToggle: () => setState(() {
+                                            if (expanded) {
+                                              _expandedScopes.remove(scopeKey);
+                                            } else {
+                                              _expandedScopes.add(scopeKey);
+                                            }
+                                          }),
+                                          children: [
+                                            for (final thread
+                                                in overflowThreads)
+                                              _buildSessionRow(
+                                                context,
+                                                nav.scope,
+                                                thread,
+                                              ),
+                                          ],
+                                        ),
+                                    ];
+                                  }(),
+                                Tooltip(
+                                  message: 'Constitution, team roles, models, MCPs, budgets, and modules',
+                                  child: RailRow(
+                                    key: const Key(
+                                      'studio-project-settings-btn',
                                     ),
-                                  ],
-                                ],
+                                    title: 'Project Settings',
+                                    icon: Icons.tune_outlined,
+                                    selected: false,
+                                    onTap: widget.onOpenProjectSettings,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.resizeRow,
+                          onEnter: (_) => setState(() => _hoverNavSplit = true),
+                          onExit: (_) => setState(() => _hoverNavSplit = false),
+                          child: GestureDetector(
+                            key: const Key('studio-rail-nav-resize-handle'),
+                            behavior: HitTestBehavior.opaque,
+                            onDoubleTap: () => _applyNavHeight(
+                              _defaultNavHeight,
+                              maxNavHeight,
+                            ),
+                            onVerticalDragStart: (_) =>
+                                setState(() => _draggingNavSplit = true),
+                            onVerticalDragUpdate: (details) => _applyNavHeight(
+                              currentNavHeight + details.delta.dy,
+                              maxNavHeight,
+                            ),
+                            onVerticalDragEnd: (_) =>
+                                setState(() => _draggingNavSplit = false),
+                            onVerticalDragCancel: () =>
+                                setState(() => _draggingNavSplit = false),
+                            child: SizedBox(
+                              height: 10,
+                              child: Center(
+                                child: Container(
+                                  height: splitActive ? 2 : 1,
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: splitActive
+                                        ? colors.focusRing
+                                        : colors.hairline,
+                                    borderRadius: AppRadii.radiusFull,
+                                  ),
+                                ),
                               ),
                             ),
-                            Expanded(child: tree),
-                          ],
-                        );
-                      }(),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          child: SegmentedControl<int>(
+                            expand: true,
+                            value: widget.explorerTab.clamp(0, 1),
+                            onChanged: widget.onExplorerTabChanged,
+                            options: const [
+                              SegmentOption(
+                                value: 0,
+                                label: 'Files',
+                                optionKey: Key('studio-explorer-tab-files'),
+                              ),
+                              SegmentOption(
+                                value: 1,
+                                label: 'Assets',
+                                optionKey: Key('studio-explorer-tab-assets'),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Expanded(
+                          child: widget.explorerTab == 1
+                              ? _AssetTreeSection(
+                                  controller: controller,
+                                  searchController:
+                                      widget.assetSearchController,
+                                )
+                              : () {
+                                  final boundRepos = controller.projectRepos
+                                      .where(
+                                        (r) =>
+                                            r.bound &&
+                                            r.existsOnDisk &&
+                                            r.rootPath != null &&
+                                            r.accessMode != 'none',
+                                      )
+                                      .toList(growable: false);
+                                  final selectedRepo =
+                                      controller.activeFilesRepo;
+                                  final effectiveRoot =
+                                      selectedRepo?.rootPath ??
+                                      current.rootPath;
+                                  final tree =
+                                      (effectiveRoot.trim().isNotEmpty &&
+                                          Directory(effectiveRoot).existsSync())
+                                      ? WorkspaceFilesPanel(
+                                          key: ValueKey(
+                                            'studio-rail-files-${current.id}-${selectedRepo?.alias ?? 'primary'}',
+                                          ),
+                                          workspaceRoot: effectiveRoot,
+                                          displayMode: WorkspaceFilesDisplayMode
+                                              .treeOnly,
+                                          enableAssetBundles:
+                                              selectedRepo == null,
+                                          gitChanges: selectedRepo == null
+                                              ? widget.gitChanges
+                                              : const [],
+                                          selectedFilePath:
+                                              selectedRepo == null &&
+                                                  controller.activeTab ==
+                                                      'files'
+                                              ? controller.activeFilePath
+                                              : null,
+                                          onFileSelected: (relPath) {
+                                            if (selectedRepo == null) {
+                                              unawaited(
+                                                controller.openFilePreview(
+                                                  relPath,
+                                                ),
+                                              );
+                                            } else {
+                                              unawaited(
+                                                _showRepoFilePreview(
+                                                  context,
+                                                  controller,
+                                                  selectedRepo,
+                                                  relPath,
+                                                ),
+                                              );
+                                            }
+                                          },
+                                          onOpenInDiff: selectedRepo == null
+                                              ? (_) => controller.selectTab(
+                                                  'changes',
+                                                )
+                                              : null,
+                                          ideLauncher: widget.ideLauncher,
+                                          fileOps: widget.fileOps,
+                                        )
+                                      : StudioFileTreeSection(
+                                          controller: controller,
+                                        );
+                                  if (boundRepos.isEmpty) return tree;
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      SingleChildScrollView(
+                                        scrollDirection: Axis.horizontal,
+                                        padding: const EdgeInsets.fromLTRB(
+                                          10,
+                                          0,
+                                          10,
+                                          6,
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            ChoiceChip(
+                                              label: const Text('primary'),
+                                              selected: selectedRepo == null,
+                                              onSelected: (_) => controller
+                                                  .selectFilesRepo(null),
+                                              visualDensity:
+                                                  VisualDensity.compact,
+                                            ),
+                                            for (final repo in boundRepos) ...[
+                                              const SizedBox(width: 6),
+                                              ChoiceChip(
+                                                avatar: repo.isReadOnly
+                                                    ? const Icon(
+                                                        Icons.lock_outline,
+                                                        size: 13,
+                                                      )
+                                                    : null,
+                                                label: Text(repo.alias),
+                                                selected:
+                                                    selectedRepo?.alias ==
+                                                    repo.alias,
+                                                onSelected: (_) =>
+                                                    controller.selectFilesRepo(
+                                                      repo.alias,
+                                                    ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                      Expanded(child: tree),
+                                    ],
+                                  );
+                                }(),
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ),
             ] else
               const Spacer(),

@@ -1152,22 +1152,46 @@ impl StudioEngine {
             ));
         }
         let policy = self.build_worker_session_policy(project_id, role_id).ok();
+        let is_readonly = policy
+            .as_ref()
+            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
         let mcp_servers = policy
             .as_ref()
             .map(|p| p.mcp_servers.as_slice())
             .unwrap_or(&[]);
+        let has_wildcard_mcp = mcp_servers.iter().any(|s| s == "*");
+        let mcp_states = self.configured_mcp_server_states(project_id);
+        let mut has_allowlisted_configured = false;
         if mcp_servers.is_empty() {
             lines.push(format!(
                 "- Allowlisted MCP servers for `{role_id}`: none allowlisted."
             ));
         } else {
-            let mcp_states = self.configured_mcp_server_states(project_id);
             let annotated: Vec<String> = mcp_servers
                 .iter()
-                .map(|name| match mcp_states.get(name) {
-                    Some(true) => format!("{name} (configured)"),
-                    Some(false) => format!("{name} (disabled in MCP Vault)"),
-                    None => format!("{name} (not configured in MCP Vault)"),
+                .map(|name| {
+                    if name == "*" {
+                        if mcp_states
+                            .values()
+                            .any(|state| *state == crate::mcp::StudioMcpServerState::Configured)
+                        {
+                            has_allowlisted_configured = true;
+                        }
+                        return "* (all trusted)".to_string();
+                    }
+                    match mcp_states.get(name) {
+                        Some(crate::mcp::StudioMcpServerState::Configured) => {
+                            has_allowlisted_configured = true;
+                            format!("{name} (configured)")
+                        }
+                        Some(crate::mcp::StudioMcpServerState::Untrusted) => {
+                            format!("{name} (untrusted)")
+                        }
+                        Some(crate::mcp::StudioMcpServerState::Disabled) => {
+                            format!("{name} (disabled in MCP Vault)")
+                        }
+                        None => format!("{name} (not configured in MCP Vault)"),
+                    }
                 })
                 .collect();
             lines.push(format!(
@@ -1175,38 +1199,81 @@ impl StudioEngine {
                 annotated.join(", ")
             ));
         }
-        let is_readonly = policy
-            .as_ref()
-            .is_some_and(|p| p.tool_profile == StudioSessionToolProfile::Readonly);
+        let untrusted_servers: Vec<&str> = mcp_states
+            .iter()
+            .filter_map(|(name, state)| {
+                (*state == crate::mcp::StudioMcpServerState::Untrusted).then_some(name.as_str())
+            })
+            .collect();
+        let not_allowlisted_configured: Vec<&str> = if has_wildcard_mcp {
+            Vec::new()
+        } else {
+            mcp_states
+                .iter()
+                .filter_map(|(name, state)| {
+                    (*state == crate::mcp::StudioMcpServerState::Configured
+                        && !mcp_servers.iter().any(|allowed| allowed == name))
+                    .then_some(name.as_str())
+                })
+                .collect()
+        };
+        if has_allowlisted_configured {
+            lines.push(
+                "- MCP tools: use `mcp_search` (view/edit/test scripts ok; do not execute via shell)."
+                    .to_string(),
+            );
+        }
+        if !untrusted_servers.is_empty() {
+            let action = if is_readonly {
+                "`studio_escalate` or verdict `escalate`"
+            } else {
+                "`studio_request_permission(kind: \"mcp\", target: \"<server>\")`"
+            };
+            lines.push(format!(
+                "- Untrusted project MCP servers in `.meerai/mcp.json`: {}. Request trust via {action}; do not execute via shell.",
+                untrusted_servers.join(", ")
+            ));
+        }
+        if !not_allowlisted_configured.is_empty() {
+            let action = if is_readonly {
+                "`studio_escalate`"
+            } else {
+                "`studio_request_permission(kind: \"mcp\", target: \"<server>\")`"
+            };
+            lines.push(format!(
+                "- Configured MCP servers not allowlisted for `{role_id}`: {}. Request access via {action}; do not execute via shell.",
+                not_allowlisted_configured.join(", ")
+            ));
+        }
         let browser_line = if self.browser_status().available {
             if is_readonly {
-                "- Headless browser probe (`studio_browser_probe`): available (supports `url` or `static_dir` such as `dist`, interactive `actions`, and `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
+                "- Headless browser probe (`studio_browser_probe`): available (`url` or `static_dir`, `actions`, `save_ephemeral: true` to `.meerai/tmp/qa_probe/`)."
             } else {
-                "- Headless browser probe (`studio_browser_probe`): available (pass `static_dir: \"dist\"` to serve built static output on ephemeral loopback outside the shell sandbox, or `url` for an already-running loopback server; supports interactive `actions`, `save_snapshots: true`, and `save_ephemeral: true`)."
+                "- Headless browser probe (`studio_browser_probe`): available (`static_dir: \"dist\"` or loopback `url`, `actions`, `save_snapshots`/`save_ephemeral`)."
             }
         } else {
-            "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium binary found)."
+            "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium)."
         };
         lines.push(browser_line.to_string());
         if self.role_can_update_review_status(project_id, role_id, is_readonly) {
             lines.push(
-                "- Review pins: inspect with `studio_list_reviews`, file findings with `studio_create_review`, comment with `studio_comment_review`, and resolve/reopen verified pins with `studio_update_review`."
+                "- Review pins: `studio_list_reviews`, `studio_create_review`, `studio_comment_review`, `studio_update_review`."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Review pins: inspect with `studio_list_reviews` and record fix notes with `studio_comment_review`; only reviewers, `product-manager`, or `director` resolve pins via `studio_update_review`."
+                "- Review pins: `studio_list_reviews`, `studio_comment_review` (only reviewers, `product-manager`, or `director` call `studio_update_review`)."
                     .to_string(),
             );
         }
         if is_readonly {
             lines.push(
-                "- Blocked by missing tool, MCP, media provider, asset, or inaccessible URL? Call `studio_escalate` or submit `studio_submit_cr_review(verdict: \"escalate\")`."
+                "- Blockers (missing tool, MCP, provider, asset, or URL): `studio_escalate` or `studio_submit_cr_review(verdict: \"escalate\")`."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Missing network, binary, or MCP, or blocked/inaccessible URL? Call `studio_request_permission` (for `network`, pass a host, wildcard, or full URL; auto-escalates active CR when blocking). If an allowed URL is unreachable/unavailable and blocks the task, or for other blockers, call `studio_escalate`."
+                "- Blockers: missing network/binary/MCP -> `studio_request_permission` (`network` takes host/wildcard/URL); unreachable allowed URL or other blocker -> `studio_escalate`."
                     .to_string(),
             );
         }
@@ -3142,6 +3209,40 @@ impl StudioEngine {
                             change_request_id: cr_id.to_string(),
                             status: "log".to_string(),
                         });
+                    }
+                }
+                AgentEvent::ItemCompleted {
+                    item:
+                        meerai_agents::SessionItem::ToolCall {
+                            name,
+                            status: meerai_agents::ItemStatus::Failed,
+                            output: Some(output),
+                            ..
+                        },
+                } => {
+                    let collapsed = output.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let trimmed = if collapsed.chars().count() > 240 {
+                        let end = collapsed
+                            .char_indices()
+                            .nth(237)
+                            .map_or(collapsed.len(), |(idx, _)| idx);
+                        format!("{}...", &collapsed[..end])
+                    } else {
+                        collapsed
+                    };
+                    if !trimmed.is_empty() {
+                        push_log(
+                            job_logs,
+                            "warning",
+                            format!("Tool failed ({name}): {trimmed}"),
+                        );
+                        if let Some(cr_id) = cr_id_opt {
+                            self.emit(StudioEvent::ChangeRequestUpdated {
+                                project_id: project_id.to_string(),
+                                change_request_id: cr_id.to_string(),
+                                status: "log".to_string(),
+                            });
+                        }
                     }
                 }
                 AgentEvent::ItemCompleted {
@@ -6453,11 +6554,40 @@ mod tests {
         fs::create_dir_all(proj_dir.join(".meerai")).unwrap();
         fs::write(
             proj_dir.join(".meerai/mcp.json"),
-            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"npx","args":["@playwright/mcp"],"enabled":true}}}"#,
+            r#"{"mcpServers":{"playwright":{"type":"stdio","command":"npx","args":["@playwright/mcp"],"enabled":true},"defence-assets":{"type":"stdio","command":"bun","args":["tools/mcp/assets/server.ts"],"enabled":true}}}"#,
         )
         .unwrap();
+        let qa_prompt_untrusted = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
+        assert!(qa_prompt_untrusted.contains("playwright (untrusted)"));
+        assert!(
+            qa_prompt_untrusted.contains("Untrusted project MCP servers in `.meerai/mcp.json`")
+        );
+        assert!(!qa_prompt_untrusted.contains("studio_request_permission("));
+        let pm_prompt_untrusted = engine
+            .resolve_role_prompt(&proj.id, "product-manager")
+            .unwrap();
+        assert!(pm_prompt_untrusted.contains("studio_request_permission(kind: \"mcp\""));
+
+        let (_, hash_opt, _, _) = meerai_mcp::load_workspace_only_config(&proj_dir);
+        let mut settings = meerai_common::settings::load_user_settings(engine.store()).unwrap();
+        settings
+            .mcp
+            .get_or_insert_with(Default::default)
+            .trust_project(&proj_dir, &hash_opt.unwrap());
+        meerai_common::settings::save_user_settings(engine.store(), &settings).unwrap();
+
         let qa_prompt_configured = engine.resolve_role_prompt(&proj.id, "critic-qa").unwrap();
         assert!(qa_prompt_configured.contains("playwright (configured)"));
+        assert!(qa_prompt_configured.contains("mcp_search"));
+        assert!(
+            qa_prompt_configured
+                .contains("Configured MCP servers not allowlisted for `critic-qa`: defence-assets")
+        );
+        let pm_prompt_configured = engine
+            .resolve_role_prompt(&proj.id, "product-manager")
+            .unwrap();
+        assert!(pm_prompt_configured.contains("Configured MCP servers not allowlisted for `product-manager`: defence-assets, playwright"));
+        assert!(pm_prompt_configured.contains("studio_request_permission(kind: \"mcp\""));
 
         let cr = engine
             .create_change_request(

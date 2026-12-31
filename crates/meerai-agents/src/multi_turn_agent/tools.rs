@@ -36,6 +36,8 @@ pub(super) struct FailureTracker {
     recent: VecDeque<(String, String, String)>,
     recent_identical_injected: HashSet<(String, String, String)>,
     recent_err_injected: HashSet<(String, String)>,
+    identical_injected_this_step: HashSet<(String, String, String)>,
+    err_injected_this_step: HashSet<(String, String)>,
     failing_steps: usize,
     failing_steps_injected: bool,
 }
@@ -84,6 +86,11 @@ fn normalized_failure(failure: &str) -> String {
 }
 
 impl FailureTracker {
+    fn begin_step(&mut self) {
+        self.identical_injected_this_step.clear();
+        self.err_injected_this_step.clear();
+    }
+
     fn record_failure(&mut self, name: &str, args: &str, failure: &str) -> BreakerSignal {
         let norm_args = crate::tool_args::canonical_json_args(args);
         let norm_err = normalized_failure(failure);
@@ -126,6 +133,11 @@ impl FailureTracker {
         let err_key = (name.to_string(), norm_err);
         let err_injected = entry.same_error_injected || self.recent_err_injected.contains(&err_key);
 
+        if self.identical_injected_this_step.contains(&window_key)
+            || self.err_injected_this_step.contains(&err_key)
+        {
+            return BreakerSignal::None;
+        }
         if identical_injected && streak_identical > 3 {
             return BreakerSignal::FailTurn(BreakerKind::RepeatedToolFailure);
         }
@@ -133,14 +145,16 @@ impl FailureTracker {
             return BreakerSignal::FailTurn(BreakerKind::RepeatedSameToolError);
         }
 
-        if !identical_injected && streak_identical == 3 {
+        if !identical_injected && streak_identical >= 3 {
             entry.injected = true;
-            self.recent_identical_injected.insert(window_key);
+            self.recent_identical_injected.insert(window_key.clone());
+            self.identical_injected_this_step.insert(window_key);
             return BreakerSignal::InjectDiagnostic(DiagnosticReason::Identical);
         }
-        if !err_injected && streak_same_err == 4 {
+        if !err_injected && streak_same_err >= 4 {
             entry.same_error_injected = true;
-            self.recent_err_injected.insert(err_key);
+            self.recent_err_injected.insert(err_key.clone());
+            self.err_injected_this_step.insert(err_key);
             return BreakerSignal::InjectDiagnostic(DiagnosticReason::SameToolError(
                 streak_same_err,
             ));
@@ -173,6 +187,10 @@ impl FailureTracker {
         self.recent_identical_injected
             .retain(|(tool_name, _, _)| tool_name != name);
         self.recent_err_injected
+            .retain(|(tool_name, _)| tool_name != name);
+        self.identical_injected_this_step
+            .retain(|(tool_name, _, _)| tool_name != name);
+        self.err_injected_this_step
             .retain(|(tool_name, _)| tool_name != name);
     }
 }
@@ -1295,6 +1313,7 @@ impl MultiTurnAgent {
         let mut step_any_failure = false;
         let mut step_any_success = false;
         let mut step_last_failure: Option<(String, String)> = None;
+        self.failure_tracker.begin_step();
 
         for plan in plans.iter_mut() {
             let call_id = CallId::from_raw(plan.tool_call.call_id.clone());
@@ -1456,7 +1475,8 @@ impl MultiTurnAgent {
                 batch_notes.push(report.reason().unwrap_or("blocked by hook").to_string());
             }
 
-            let repair_hint = argument_repair_hint(&self.tools, &tool_call.fn_name, &observation);
+            let repair_hint =
+                argument_repair_hint(&self.tools, &tool_call.fn_name, &args_str, &observation);
             self.log_event(
                 event_tx,
                 SessionEvent::ToolResult {
@@ -3348,9 +3368,39 @@ fn coerce_tool_args(tools: &[Box<dyn Toolset>], fn_name: &str, args: &str) -> St
     }
 }
 
+fn args_contain_xml_markup(args: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(args) else {
+        return false;
+    };
+    let Some(map) = value.as_object() else {
+        return false;
+    };
+    for (key, val) in map {
+        let Some(text) = val.as_str() else {
+            continue;
+        };
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("</parameter")
+            || lower.contains("</invoke")
+            || lower.contains("</function")
+        {
+            return true;
+        }
+        if matches!(
+            key.as_str(),
+            "path" | "file" | "file_path" | "dir" | "directory" | "root"
+        ) && text.trim_start().starts_with('>')
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn argument_repair_hint(
     tools: &[Box<dyn Toolset>],
     fn_name: &str,
+    args: &str,
     observation: &ToolObservation,
 ) -> Option<String> {
     if observation.status != ObservationStatus::Error {
@@ -3361,6 +3411,12 @@ fn argument_repair_hint(
     } else {
         observation.stderr.as_str()
     };
+    if args_contain_xml_markup(args) {
+        let error = &message[..floor_char_boundary(message, 2_048)];
+        return Some(format!(
+            "Tool '{fn_name}' received stray XML markup in its arguments (for example a leading '>' or closing '</parameter>' tag). Retry with clean JSON values and plain relative paths.\nError: {error}"
+        ));
+    }
     let looks_like_arguments = message.contains("arguments for tool failed to parse")
         || message.contains("invalid type")
         || message.contains("missing field")

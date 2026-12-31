@@ -37,6 +37,13 @@ pub struct UpdateStudioMcpConfigInput {
     pub env: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StudioMcpServerState {
+    Configured,
+    Untrusted,
+    Disabled,
+}
+
 impl StudioEngine {
     fn resolve_mcp_target(
         &self,
@@ -60,17 +67,44 @@ impl StudioEngine {
         Ok((Some(root), Some(cfg)))
     }
 
-    pub(crate) fn configured_mcp_server_states(&self, project_id: &str) -> BTreeMap<String, bool> {
+    pub(crate) fn configured_mcp_server_states(
+        &self,
+        project_id: &str,
+    ) -> BTreeMap<String, StudioMcpServerState> {
         let mut states = BTreeMap::new();
         if let Some(cfg_dir) = self.config_dir() {
             for (name, (enabled, _)) in read_mcp_json_servers(&cfg_dir.join("mcp.json")) {
-                states.insert(name, enabled);
+                states.insert(
+                    name,
+                    if enabled {
+                        StudioMcpServerState::Configured
+                    } else {
+                        StudioMcpServerState::Disabled
+                    },
+                );
             }
         }
         if let Ok(project) = self.get_project(project_id) {
-            let project_cfg = PathBuf::from(&project.root_path).join(WORKSPACE_MCP_CONFIG_FILE);
+            let root = PathBuf::from(&project.root_path);
+            let workspace_mcp_trusted = match meerai_mcp::load_workspace_only_config(&root) {
+                (_, Some(hash), _, sources) if !sources.is_empty() => {
+                    meerai_common::settings::load_user_settings(self.store())
+                        .ok()
+                        .and_then(|s| s.mcp.and_then(|m| m.trusted_hash(&root).map(str::to_owned)))
+                        .is_some_and(|saved| saved == hash)
+                }
+                _ => true,
+            };
+            let project_cfg = root.join(WORKSPACE_MCP_CONFIG_FILE);
             for (name, (enabled, _)) in read_mcp_json_servers(&project_cfg) {
-                states.insert(name, enabled);
+                let state = if !enabled {
+                    StudioMcpServerState::Disabled
+                } else if !workspace_mcp_trusted {
+                    StudioMcpServerState::Untrusted
+                } else {
+                    StudioMcpServerState::Configured
+                };
+                states.insert(name, state);
             }
         }
         states

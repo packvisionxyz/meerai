@@ -10,7 +10,8 @@ import '../widgets/shells.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
 import 'model_picker_views.dart';
-import 'provider_model_controls.dart' show filterAndRankModels;
+import 'provider_model_controls.dart'
+    show filterAndRankModels, providerSupportsProbe;
 
 Future<void> showModelPickerDialog(
   BuildContext context, {
@@ -350,11 +351,7 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
     }
     for (final p in _catalog.providers) {
       if (p.id == providerId) {
-        return p.isCustom &&
-            (p.adapter == 'openai' ||
-                p.adapter == 'openai_resp' ||
-                p.adapter == 'ollama') &&
-            (p.baseUrl?.isNotEmpty == true);
+        return providerSupportsProbe(p);
       }
     }
     return false;

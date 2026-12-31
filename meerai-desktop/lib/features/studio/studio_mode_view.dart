@@ -643,6 +643,7 @@ class _StudioModeViewState extends State<StudioModeView> {
         }
       },
       needsReviewRevision: _controller.needsReviewRevision,
+      providersRevision: _controller.providersRevision.value,
       onReviewStateChanged: _controller.bumpNeedsReviewRevision,
       manifest: _controller.activeManifest,
       bridge: widget.bridge,
@@ -754,6 +755,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       onOpenProviders: widget.onOpenProviders,
       onOpenMcpVault: widget.onOpenStudioMcpVault,
       pickDirectory: _pickDirectory,
+      providersRevision: _controller.providersRevision,
     );
   }
 
@@ -1078,6 +1080,12 @@ class _StudioModeViewState extends State<StudioModeView> {
                 unawaited(_confirmUnregister(item)),
             onCreateSession: (scope) => unawaited(_createSidebarSession(scope)),
             onSelectSession: _selectSidebarSession,
+            onSelectNav: (scope) {
+              _controller.selectTab(scope);
+              if (scope == 'board') {
+                widget.chrome.toggleStudioRightRail(open: false);
+              }
+            },
             onDeleteSession: (scope, thread) =>
                 unawaited(_deleteSidebarSession(scope, thread)),
             onCompactSession: (scope, thread) =>
@@ -1192,6 +1200,7 @@ class _StudioModeViewState extends State<StudioModeView> {
                   onOpenBoard: () => _controller.selectTab('board'),
                   ideLauncher: widget.ideLauncher,
                   refreshRevision: _controller.needsReviewRevision,
+                  providersRevision: _controller.providersRevision.value,
                   onNeedsReviewChanged: (nr) =>
                       widget.chrome.updateStudioRuntimeState(
                         needsReviewCount: nr.totalCount,

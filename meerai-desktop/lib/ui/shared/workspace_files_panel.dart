@@ -3206,12 +3206,7 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
     };
     final dirArrow = _sortDirection == FileSortDirection.ascending ? '↑' : '↓';
     final hasExpanded = _expandedDirs.isNotEmpty || _expandedBundles.isNotEmpty;
-    final compactIconStyle = IconButton.styleFrom(
-      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      minimumSize: const Size.square(26),
-      fixedSize: const Size.square(26),
-      padding: EdgeInsets.zero,
-    );
+    final compactIconStyle = AppButtonStyles.compactIcon(context);
 
     return Container(
       height: 38,

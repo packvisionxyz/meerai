@@ -46,9 +46,10 @@ use crate::mcp_auth::{
     canonical_path_buf,
 };
 use crate::toolsets::{
-    AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner, build_policy,
-    build_workspace_toolsets_for_profile_with_network, last_loop_state, matches_tool_pattern,
-    parse_allowed_tools, tighten_only_rules,
+    AllowlistToolset, CapabilityToolsToolset, DisabledToolsToolset, EngineAcpSpawner,
+    StudioMcpScriptAccess, StudioMcpScriptTarget, StudioMcpShellGuardToolset, build_policy,
+    build_workspace_toolsets_for_profile_with_network, extract_mcp_script_targets, last_loop_state,
+    matches_tool_pattern, parse_allowed_tools, tighten_only_rules,
 };
 
 #[cfg(feature = "host")]
@@ -1464,6 +1465,49 @@ impl SessionHost {
                 .as_ref()
                 .is_some_and(|caps| is_hub_worker || !caps.mcp_servers.is_empty());
         let mcp_auth_service = self.mcp_auth_service();
+        let studio_mcp_script_targets: Vec<StudioMcpScriptTarget> = if is_studio_session {
+            let workspace_untrusted = mcp_auth_service
+                .setup_report(&policy_project_root)
+                .project_untrusted;
+            let mut targets = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            let (ws_cfg, _, _, _) = meerai_mcp::load_workspace_only_config(&policy_project_root);
+            for cfg in &ws_cfg.servers {
+                let allowlisted = effective_caps
+                    .as_ref()
+                    .is_some_and(|caps| mcp_server_allowed(caps, &cfg.name));
+                let access = if workspace_untrusted {
+                    StudioMcpScriptAccess::Untrusted
+                } else if !allowlisted {
+                    StudioMcpScriptAccess::NotAllowlisted
+                } else {
+                    StudioMcpScriptAccess::Allowed
+                };
+                for target in extract_mcp_script_targets(&policy_project_root, cfg, access) {
+                    if seen.insert((target.server_name.clone(), target.entry_path.clone())) {
+                        targets.push(target);
+                    }
+                }
+            }
+            for cfg in mcp_registry.servers() {
+                let allowlisted = effective_caps
+                    .as_ref()
+                    .is_some_and(|caps| mcp_server_allowed(caps, &cfg.name));
+                let access = if !allowlisted {
+                    StudioMcpScriptAccess::NotAllowlisted
+                } else {
+                    StudioMcpScriptAccess::Allowed
+                };
+                for target in extract_mcp_script_targets(&policy_project_root, cfg, access) {
+                    if seen.insert((target.server_name.clone(), target.entry_path.clone())) {
+                        targets.push(target);
+                    }
+                }
+            }
+            targets
+        } else {
+            Vec::new()
+        };
         if has_configured_mcp && !is_hub_agent && !structurally_read_only {
             initial_tools.push(Box::new(meerai_core::LazyToolset::new(Box::new(
                 McpAuthToolset::new(mcp_auth_service.clone(), policy_project_root.clone()),
@@ -1665,7 +1709,23 @@ impl SessionHost {
                 })
                 .collect();
         }
+        if !studio_mcp_script_targets.is_empty() {
+            initial_tools = initial_tools
+                .into_iter()
+                .map(|inner| {
+                    if inner.contain("code-shell") {
+                        Box::new(StudioMcpShellGuardToolset {
+                            inner,
+                            targets: studio_mcp_script_targets.clone(),
+                        }) as Box<dyn Toolset>
+                    } else {
+                        inner
+                    }
+                })
+                .collect();
+        }
         let mcp_for_subagents = mcp_registry.clone();
+        let subagent_mcp_script_targets = studio_mcp_script_targets;
         let subagent_mcp_allowlist = filter_mcp_by_caps.then_some(allowed_mcp_servers);
         let subagent_tool_grants = effective_caps
             .as_ref()
@@ -1748,6 +1808,21 @@ impl SessionHost {
                             inner,
                             disabled: subagent_disabled.clone(),
                         }) as Box<dyn Toolset>
+                    })
+                    .collect();
+            }
+            if !subagent_mcp_script_targets.is_empty() {
+                tools = tools
+                    .into_iter()
+                    .map(|inner| {
+                        if inner.contain("code-shell") {
+                            Box::new(StudioMcpShellGuardToolset {
+                                inner,
+                                targets: subagent_mcp_script_targets.clone(),
+                            }) as Box<dyn Toolset>
+                        } else {
+                            inner
+                        }
                     })
                     .collect();
             }

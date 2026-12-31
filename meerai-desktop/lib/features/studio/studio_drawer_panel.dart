@@ -79,6 +79,7 @@ class StudioDrawerPanel extends StatefulWidget {
     this.onOpenBoard,
     this.ideLauncher,
     this.refreshRevision = 0,
+    this.providersRevision = 0,
     this.onNeedsReviewCountChanged,
     this.onNeedsReviewChanged,
     required this.onToggleModule,
@@ -110,6 +111,7 @@ class StudioDrawerPanel extends StatefulWidget {
   final VoidCallback? onOpenBoard;
   final IdeLauncher? ideLauncher;
   final int refreshRevision;
+  final int providersRevision;
   final ValueChanged<int>? onNeedsReviewCountChanged;
   final ValueChanged<StudioNeedsReviewInfo>? onNeedsReviewChanged;
   final ValueChanged<String> onToggleModule;
@@ -448,6 +450,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         onToggleModule: widget.onToggleModule,
         onSaveDefaults: widget.onSaveDefaults,
         onOpenProjectSettings: widget.onOpenProjectSettings,
+        providersRevision: widget.providersRevision,
       ),
       StudioDrawerTab.terminal => const SizedBox.shrink(),
     };

@@ -1951,7 +1951,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: colors.tintFill(colors.warning),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AppRadii.radiusMd,
                   border: Border.all(
                     color: colors.warning.withValues(alpha: 0.4),
                   ),
@@ -2077,7 +2077,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: colors.card,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: AppRadii.radiusMd,
         border: Border.all(color: colors.hairline),
       ),
       child: Column(
@@ -2298,7 +2298,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
                       ),
                       decoration: BoxDecoration(
                         color: colors.muted.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(5),
+                        borderRadius: AppRadii.radiusSm,
                         border: Border.all(color: colors.hairline),
                       ),
                       child: SelectableText(

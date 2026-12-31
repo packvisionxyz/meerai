@@ -95,9 +95,7 @@ class _TapSurfaceState extends State<TapSurface> {
                 top: 0,
                 bottom: 0,
                 child: IgnorePointer(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 120),
-                    curve: Curves.easeOut,
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: effectiveBg,
                       borderRadius: radius,
@@ -130,9 +128,7 @@ class _TapSurfaceState extends State<TapSurface> {
           if (mounted && _hovered) setState(() => _hovered = false);
           widget.onHoverChanged?.call(false);
         },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOut,
+        child: Container(
           decoration: BoxDecoration(color: effectiveBg, borderRadius: radius),
           foregroundDecoration: widget.foregroundHover
               ? BoxDecoration(
@@ -148,6 +144,9 @@ class _TapSurfaceState extends State<TapSurface> {
             child: InkWell(
               borderRadius: radius,
               canRequestFocus: false,
+              splashFactory: NoSplash.splashFactory,
+              splashColor: Colors.transparent,
+              highlightColor: Colors.transparent,
               hoverColor: Colors.transparent,
               onTap: widget.onTap,
               onDoubleTap: widget.onDoubleTap,

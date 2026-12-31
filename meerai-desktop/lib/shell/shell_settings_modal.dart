@@ -795,11 +795,13 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
           SettingsSection.agentDefaults => ProfileDefaultModelPanel(
             key: const ValueKey('agent-defaults-view'),
             title: 'Agent Default Model',
-            description: 'Choose the default provider, model, reasoning effort, and temperature for new Agent sessions.',
+            description: 'Choose the default provider, model, max context window, reasoning effort, and temperature for new Agent sessions.',
             daemonRunning: controller.isRunning,
             fetchCatalog: _agentClient.fetchProvidersCatalog,
             saveDefaultModel: _agentClient.setDefaultModel,
             saveProviderExtension: _agentClient.setProviderExtension,
+            probeProviderModels: _agentClient.probeProviderModels,
+            setModelContextWindow: _agentClient.setModelContextWindow,
             providersButtonLabel: 'Agent Providers',
             onOpenProviders: () =>
                 setState(() => _section = SettingsSection.agentProviders),
@@ -821,11 +823,13 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
           SettingsSection.hubDefaults => ProfileDefaultModelPanel(
             key: const ValueKey('hub-defaults-view'),
             title: 'Hub Default Model',
-            description: 'Choose the default provider, model, reasoning effort, and temperature for Hub workspaces that do not set an override.',
+            description: 'Choose the default provider, model, max context window, reasoning effort, and temperature for Hub workspaces that do not set an override.',
             daemonRunning: controller.isRunning,
             fetchCatalog: _hubClient.fetchProvidersCatalog,
             saveDefaultModel: _hubClient.setDefaultModel,
             saveProviderExtension: _hubClient.setProviderExtension,
+            probeProviderModels: _hubClient.probeProviderModels,
+            setModelContextWindow: _hubClient.setModelContextWindow,
             providersButtonLabel: 'Hub Providers',
             onOpenProviders: () =>
                 setState(() => _section = SettingsSection.hubProviders),
@@ -857,11 +861,13 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
           SettingsSection.studioDefaults => ProfileDefaultModelPanel(
             key: const ValueKey('studio-defaults-view'),
             title: 'Studio Default Model',
-            description: 'Choose the default provider, model, reasoning effort, and temperature for Studio projects and workers that do not set an override.',
+            description: 'Choose the default provider, model, max context window, reasoning effort, and temperature for Studio projects and workers that do not set an override.',
             daemonRunning: controller.isRunning,
             fetchCatalog: _studioClient.fetchProvidersCatalog,
             saveDefaultModel: _studioClient.setDefaultModel,
             saveProviderExtension: _studioClient.setProviderExtension,
+            probeProviderModels: _studioClient.probeProviderModels,
+            setModelContextWindow: _studioClient.setModelContextWindow,
             providersButtonLabel: 'Studio Providers',
             onOpenProviders: () =>
                 setState(() => _section = SettingsSection.studioProviders),
@@ -884,6 +890,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             key: const ValueKey('studio-mcp-vault-view'),
             client: _studioClient,
             daemonRunning: controller.isRunning,
+            subtitle: 'Global Studio MCP defaults and encrypted credentials. Override per project in Project Settings → MCPs & Tools.',
           ),
         },
       ),

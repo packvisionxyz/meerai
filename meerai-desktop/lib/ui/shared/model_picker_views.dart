@@ -7,6 +7,7 @@ import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/resizable_pane.dart';
 import '../widgets/search_field.dart';
@@ -243,13 +244,7 @@ Widget buildModelPickerContent(
                             style: AppButtonStyles.fieldOutlined(context),
                             onPressed: probing ? null : onProbe,
                             icon: probing
-                                ? const SizedBox(
-                                    width: 12,
-                                    height: 12,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 1.5,
-                                    ),
-                                  )
+                                ? const AppSpinner.button()
                                 : const Icon(Icons.radar, size: 14),
                             label: const Text('Probe'),
                           ),
@@ -338,7 +333,7 @@ Widget buildModelPickerContent(
               ),
             Expanded(
               child: loading
-                  ? const Center(child: CircularProgressIndicator())
+                  ? const AppSpinner.centered()
                   : filtered.isEmpty
                   ? _EmptyModelsState(
                       isLlama:

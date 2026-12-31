@@ -254,6 +254,72 @@ abstract final class AppButtonStyles {
     ).copyWith(overlayColor: _destructiveOverlay(colors));
   }
 
+  static ButtonStyle xsFilled(BuildContext context) => _filled(
+    AppColors.of(context),
+    height: AppControlSize.xs,
+    horizontalPadding: 6,
+    fontSize: 12.0,
+    iconSize: 13.0,
+  );
+
+  static ButtonStyle xsOutlined(BuildContext context) => _outlined(
+    AppColors.of(context),
+    height: AppControlSize.xs,
+    horizontalPadding: 6,
+    fontSize: 12.0,
+    iconSize: 13.0,
+  );
+
+  static ButtonStyle xsText(BuildContext context) => _text(
+    AppColors.of(context),
+    height: AppControlSize.xs,
+    horizontalPadding: 6,
+    fontSize: 12.0,
+    iconSize: 13.0,
+  );
+
+  static ButtonStyle xsDestructive(BuildContext context) => _destructive(
+    AppColors.of(context),
+    height: AppControlSize.xs,
+    horizontalPadding: 6,
+    fontSize: 12.0,
+    iconSize: 13.0,
+  );
+
+  static ButtonStyle compactIcon(BuildContext context, {double size = 26}) {
+    final colors = AppColors.of(context);
+    return ButtonStyle(
+      animationDuration: _hoverDuration,
+      splashFactory: NoSplash.splashFactory,
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      minimumSize: WidgetStatePropertyAll<Size>(Size.square(size)),
+      fixedSize: WidgetStatePropertyAll<Size>(Size.square(size)),
+      padding: const WidgetStatePropertyAll<EdgeInsetsGeometry>(
+        EdgeInsets.zero,
+      ),
+      shape: WidgetStatePropertyAll<OutlinedBorder>(
+        RoundedRectangleBorder(borderRadius: AppRadii.radiusSm),
+      ),
+      foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
+        if (states.contains(WidgetState.disabled)) {
+          return colors.mutedForeground.withValues(alpha: 0.45);
+        }
+        if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.pressed)) {
+          return colors.foreground;
+        }
+        return colors.mutedForeground;
+      }),
+      overlayColor: WidgetStateProperty.resolveWith<Color?>((states) {
+        if (states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.pressed)) {
+          return colors.hoverSurface;
+        }
+        return Colors.transparent;
+      }),
+    );
+  }
+
   static ButtonStyle compactFilled(BuildContext context) => _filled(
     AppColors.of(context),
     height: AppControlSize.compact,

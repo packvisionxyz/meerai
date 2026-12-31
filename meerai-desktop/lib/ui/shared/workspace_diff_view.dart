@@ -9,6 +9,7 @@ import '../../bridge/rust_bridge.dart';
 import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_icons.dart';
+import '../widgets/app_spinner.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/file_language_icon.dart';
@@ -760,13 +761,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
               ),
             Expanded(
               child: widget.loading && changes.isEmpty
-                  ? const Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
+                  ? const AppSpinner.centered(size: 18)
                   : filteredChanges.isEmpty
                   ? Center(
                       child: Text(

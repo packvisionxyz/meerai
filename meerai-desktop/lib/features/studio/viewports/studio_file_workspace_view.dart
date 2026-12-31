@@ -1268,7 +1268,7 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
                     padding: const EdgeInsets.only(right: 4, top: 4, bottom: 4),
                     child: TapSurface(
                       key: Key('studio-bundle-member-$member'),
-                      borderRadius: BorderRadius.circular(4),
+                      borderRadius: AppRadii.radiusXs,
                       selected: member == activeRelPath,
                       selectedColor: colors.sidebarAccent,
                       onTap: () => unawaited(
@@ -1318,10 +1318,10 @@ class _StudioFileWorkspaceViewState extends State<StudioFileWorkspaceView> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Container(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.all(AppSpacing.xl),
           decoration: BoxDecoration(
             color: colors.card,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: AppRadii.radiusLg,
             border: Border.all(color: colors.hairline),
           ),
           child: Column(
@@ -1845,7 +1845,7 @@ class _StudioFileTabChip extends StatelessWidget {
       padding: const EdgeInsets.only(right: 4, top: 4, bottom: 4),
       child: TapSurface(
         key: Key('studio-file-tab-${tab.relPath}'),
-        borderRadius: BorderRadius.circular(5),
+        borderRadius: AppRadii.radiusSm,
         selected: selected,
         selectedColor: colors.sidebarAccent,
         onTap: onTap,
@@ -1853,7 +1853,7 @@ class _StudioFileTabChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(5),
+            borderRadius: AppRadii.radiusSm,
             border: Border.all(
               color: selected ? colors.border : colors.hairline,
             ),

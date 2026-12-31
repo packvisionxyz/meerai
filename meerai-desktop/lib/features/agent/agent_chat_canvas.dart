@@ -149,10 +149,9 @@ class AgentChatCanvas extends StatelessWidget {
           IconButton(
             key: Key('rewind-turn-$turnId'),
             tooltip: 'Rewind to this turn',
+            style: AppButtonStyles.compactIcon(context, size: 24),
             onPressed: () => actions.onConfirmRewindTurn(turnId),
             icon: Icon(Icons.undo, size: 14, color: colors.mutedForeground),
-            constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-            padding: EdgeInsets.zero,
           ),
         ];
       },

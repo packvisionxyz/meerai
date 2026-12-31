@@ -202,6 +202,7 @@ class DaemonController extends ChangeNotifier {
     _status = nextStatus;
     _notify();
   }
+
   List<String> get logs => List.unmodifiable(_logs);
 
   int get activePort {

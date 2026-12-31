@@ -96,7 +96,9 @@ class NotificationsCenterDialog extends StatelessWidget {
               : ListView(
                   padding: const EdgeInsets.all(AppSpacing.md),
                   children: [
-                    if (agentCount > 0 || hubPending > 0 || studioPending > 0) ...[
+                    if (agentCount > 0 ||
+                        hubPending > 0 ||
+                        studioPending > 0) ...[
                       const ModalNavGroupLabel(label: 'NEEDS ACTION'),
                       if (agentCount > 0)
                         _NotificationRow(
@@ -150,8 +152,8 @@ class NotificationsCenterDialog extends StatelessWidget {
                           icon: switch (notif.state) {
                             'failed' => Icons.error_outline,
                             'parked' => Icons.info_outline,
-                            'cancelled' || 'interrupted' =>
-                              Icons.warning_amber_rounded,
+                            'cancelled' ||
+                            'interrupted' => Icons.warning_amber_rounded,
                             _ => Icons.check_circle_outline,
                           },
                           accentColor: switch (notif.state) {
@@ -273,9 +275,7 @@ class NotificationsCenterDialog extends StatelessWidget {
         final title = item.title.trim().isNotEmpty
             ? item.title.trim()
             : (item.isQuestion ? 'Question waiting' : 'Approval waiting');
-        return item.agentName.isNotEmpty
-            ? '${item.agentName} · $title'
-            : title;
+        return item.agentName.isNotEmpty ? '${item.agentName} · $title' : title;
       }
       if (perms.isNotEmpty) {
         final p = perms.first;

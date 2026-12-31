@@ -1024,15 +1024,8 @@ class StudioRunCard extends StatelessWidget {
                         const SizedBox(width: 4),
                         TextButton(
                           onPressed: () => _openDialog(context),
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(0, 24),
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: const Text(
-                            'Open',
-                            style: TextStyle(fontSize: 12.0),
-                          ),
+                          style: AppButtonStyles.xsText(context),
+                          child: const Text('Open'),
                         ),
                       ],
                     ),

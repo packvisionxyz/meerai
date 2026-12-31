@@ -384,6 +384,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   int boardRevision = 0;
   int crDetailRevision = 0;
   int needsReviewRevision = 0;
+  final ValueNotifier<int> providersRevision = ValueNotifier<int>(0);
 
   void bumpBoardRevision() {
     boardRevision++;
@@ -628,6 +629,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
               boardRevision++;
               crDetailRevision++;
               needsReviewRevision++;
+              providersRevision.value++;
               safeNotify();
             }
           },
@@ -683,6 +685,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       case 'project_updated':
         unawaited(_loadActiveManifest());
         unawaited(refreshProjectRepos());
+      case 'providers_updated':
+        providersRevision.value++;
+        safeNotify();
     }
   }
 
@@ -703,6 +708,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   void dispose() {
     unawaited(_sseSub?.cancel());
     _sseSub = null;
+    providersRevision.dispose();
     super.dispose();
   }
 

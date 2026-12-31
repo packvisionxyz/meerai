@@ -56,6 +56,8 @@ pub(crate) const MAX_PATCH_BYTES: usize = 24 * 1024;
 const SHADOW_EXCLUDE_CONTENT: &str = "\
 .git
 .git/**
+.meerai/artifacts
+.meerai/artifacts/**
 .meerai/checkpoints
 .meerai/checkpoints/**
 .meerai/worktrees

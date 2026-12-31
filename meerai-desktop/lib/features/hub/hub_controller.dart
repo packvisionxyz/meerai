@@ -348,24 +348,41 @@ class HubController extends ChangeNotifier {
   }
 
   List<HubAgent> get chatWorkers {
+    int priorityOf(HubAgent a) {
+      final runState = (latestRunForAgent(a.id)?.state ?? a.state)
+          .toLowerCase();
+      if (runState == 'parked' ||
+          runState == 'failed' ||
+          runState == 'interrupted') {
+        return 0;
+      }
+      if (latestRunForAgent(a.id)?.isActive == true ||
+          runState == 'running' ||
+          runState == 'queued' ||
+          runState == 'active') {
+        return 1;
+      }
+      if (a.isPaused || runState == 'paused') return 2;
+      return 3;
+    }
+
     final list = _agents
         .where((a) {
-          if (a.isOrchestrator) return false;
-          final isActive =
-              !a.isTerminated &&
-              (latestRunForAgent(a.id)?.isActive == true ||
-                  a.state == 'active');
-          return isActive || _sessionSeenWorkerIds.contains(a.id);
+          if (a.isOrchestrator || a.isTerminated) return false;
+          final run = latestRunForAgent(a.id);
+          final runState = (run?.state ?? a.state).toLowerCase();
+          if (runState == 'terminated' ||
+              runState == 'cancelled' ||
+              runState == 'done') {
+            return false;
+          }
+          return priorityOf(a) < 3;
         })
         .toList(growable: false);
     final sorted = [...list];
     sorted.sort((a, b) {
-      final aActive =
-          !a.isTerminated && (latestRunForAgent(a.id)?.isActive == true);
-      final bActive =
-          !b.isTerminated && (latestRunForAgent(b.id)?.isActive == true);
-      if (aActive != bActive) return aActive ? -1 : 1;
-      if (a.isTerminated != b.isTerminated) return a.isTerminated ? 1 : -1;
+      final pCmp = priorityOf(a).compareTo(priorityOf(b));
+      if (pCmp != 0) return pCmp;
       final aTime = latestRunForAgent(a.id)?.startedAtMs ?? 0;
       final bTime = latestRunForAgent(b.id)?.startedAtMs ?? 0;
       return bTime.compareTo(aTime);
@@ -736,7 +753,10 @@ class HubController extends ChangeNotifier {
       }
       _userStartedDraft = false;
       _sessionSeenWorkerIds.clear();
-      _ackNotificationsForSession(sessionId, agentId: desiredAgentId ?? targetAgentId);
+      _ackNotificationsForSession(
+        sessionId,
+        agentId: desiredAgentId ?? targetAgentId,
+      );
       _notify();
       if (desiredAgentId != null) {
         final wsEpoch = _workspaceEpoch;

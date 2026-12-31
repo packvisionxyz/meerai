@@ -999,13 +999,21 @@ async fn dispatch_get(
                             .collect();
                         let mut change_request =
                             map_change_request_with_subtasks(cr, subtasks.clone());
+                        change_request.subtasks = subtasks
+                            .iter()
+                            .cloned()
+                            .map(|st| map_cr_subtask_for_mount(mount, st))
+                            .collect();
                         change_request.review_queue_position =
                             mount.engine.review_queue_position(project_id, cr_id);
                         json_response(
                             StatusCode::OK,
                             &StudioChangeRequestDetailResponse {
                                 change_request,
-                                subtasks: subtasks.into_iter().map(map_cr_subtask).collect(),
+                                subtasks: subtasks
+                                    .into_iter()
+                                    .map(|st| map_cr_subtask_for_mount(mount, st))
+                                    .collect(),
                                 jobs,
                                 logs,
                                 has_more_logs: log_page.has_more,
@@ -5328,7 +5336,11 @@ fn map_change_request_for_mount(
         .engine
         .list_cr_subtasks(&cr.project_id, &cr.id)
         .unwrap_or_default();
-    let mut dto = map_change_request_with_subtasks(cr, subtasks);
+    let mut dto = map_change_request_with_subtasks(cr, subtasks.clone());
+    dto.subtasks = subtasks
+        .into_iter()
+        .map(|st| map_cr_subtask_for_mount(mount, st))
+        .collect();
     dto.review_queue_position = mount.engine.review_queue_position(&dto.project_id, &dto.id);
     dto
 }
@@ -5512,6 +5524,27 @@ fn map_change_request_with_subtasks(
     }
 }
 
+fn subtask_context_for_mount(
+    mount: &StudioMount,
+    st: &StudioCrSubtask,
+) -> Option<meerai_protocol::ContextBreakdownDto> {
+    let thread_id = st.thread_id.as_deref()?;
+    let thread = mount.engine.store().studio().get_thread(thread_id).ok()??;
+    let session_raw = thread.session_id.as_deref()?;
+    let session_id = meerai_session::SessionId::from_raw(session_raw);
+    mount
+        .registry
+        .context_for(&session_id)
+        .map(mapper::map_context_breakdown)
+}
+
+fn map_cr_subtask_for_mount(mount: &StudioMount, st: StudioCrSubtask) -> StudioCrSubtaskDto {
+    let context = subtask_context_for_mount(mount, &st);
+    let mut dto = map_cr_subtask(st);
+    dto.context = context;
+    dto
+}
+
 fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
     StudioCrSubtaskDto {
         id: st.id,
@@ -5531,6 +5564,7 @@ fn map_cr_subtask(st: StudioCrSubtask) -> StudioCrSubtaskDto {
         cost_usd: st.cost_usd,
         created_at_ms: st.created_at_ms,
         completed_at_ms: st.completed_at_ms,
+        context: None,
     }
 }
 

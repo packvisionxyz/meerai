@@ -27,6 +27,7 @@ dist/
 .env
 .env.*
 !.env.example
+.meerai/artifacts/
 .meerai/bin/
 .meerai/tmp/
 .meerai/checkpoints/

@@ -115,9 +115,8 @@ class AgentController extends ChangeNotifier {
       (_activeSession?.pendingApprovals.isNotEmpty ?? false) ||
       (_activeSession?.pendingQuestions.isNotEmpty ?? false);
 
-  List<AgentSessionSummary> get waitingSessions => sessions
-      .where((s) => hasPendingAttention(s.id))
-      .toList(growable: false);
+  List<AgentSessionSummary> get waitingSessions =>
+      sessions.where((s) => hasPendingAttention(s.id)).toList(growable: false);
 
   int get totalPendingRequestCount {
     var total = 0;

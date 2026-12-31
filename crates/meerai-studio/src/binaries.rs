@@ -11,6 +11,7 @@ use crate::error::StudioError;
 pub const STUDIO_PROJECT_BIN_REL_DIR: &str = host_bin::WORKSPACE_BIN_REL_DIR;
 pub const STUDIO_PROJECT_TMP_REL_DIR: &str = host_bin::WORKSPACE_TMP_REL_DIR;
 const STUDIO_GITIGNORE_ENTRIES: &[&str] = &[
+    ".meerai/artifacts/",
     ".meerai/bin/",
     ".meerai/tmp/",
     ".meerai/board-runtime.json",
@@ -193,12 +194,10 @@ impl StudioEngine {
         }
         let mut lines = vec![
             "## Project Runtime & Tools".to_string(),
+            format!("- Scratch: `{STUDIO_PROJECT_TMP_REL_DIR}/` (`TMPDIR`); never `/tmp`."),
+            format!("- Network: {network_line}."),
             format!(
-                "- Scratch files: `{STUDIO_PROJECT_TMP_REL_DIR}/` (`TMPDIR` points there); never `/tmp`."
-            ),
-            format!("- Network policy: {network_line}."),
-            format!(
-                "- On `PATH` (run by name; never `export PATH`): {}.",
+                "- `PATH` (run by name; no `export PATH`): {}.",
                 if available.is_empty() {
                     "none".to_string()
                 } else {
@@ -212,13 +211,13 @@ impl StudioEngine {
                 | meerai_core::network::NetworkAccessMode::Allowlist
         ) {
             lines.push(
-                "- Loopback dev servers in `code-shell`: blocked by the OS sandbox under `deny`/`allowlist`; build static apps and inspect them via `studio_browser_probe(static_dir: \"dist\")`."
+                "- Loopback servers in `code-shell`: sandbox-blocked; use `studio_browser_probe(static_dir: \"dist\")`."
                     .to_string(),
             );
         }
         if !missing.is_empty() {
             lines.push(format!(
-                "- Not installed: {}. Request with `studio_request_permission(kind: \"binary\", target: \"<id>\")`.",
+                "- Missing: {}. Call `studio_request_permission(kind: \"binary\", target: \"<id>\")`.",
                 missing.join(", ")
             ));
         }

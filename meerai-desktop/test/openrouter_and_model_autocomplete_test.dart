@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -311,6 +312,163 @@ void main() {
         field.controller?.text,
         'deepseek/deepseek-v4.1-flash-1214 · 1M',
       );
+    },
+  );
+
+  testWidgets(
+    'ProfileDefaultModelPanel probes custom OpenAI provider and saves max context window',
+    (tester) async {
+      var probedProvider = '';
+      String? savedCtxProvider;
+      String? savedCtxModel;
+      int? savedCtxTokens;
+
+      const customProvider = ProviderSummary(
+        id: 'openkodo',
+        displayName: 'OpenKodo',
+        adapter: 'openai',
+        baseUrl: 'https://api.example.com/v1/',
+        configured: true,
+        isCustom: true,
+      );
+      const initialCatalog = ProvidersCatalog(
+        defaultProvider: 'openkodo',
+        defaultModel: 'kimi-k3.2-flash',
+        providers: [customProvider],
+        models: [
+          ModelItem(id: 'kimi-k3.2-flash', provider: 'openkodo'),
+        ],
+      );
+      const probedCatalog = ProvidersCatalog(
+        defaultProvider: 'openkodo',
+        defaultModel: 'kimi-k3.2-flash',
+        providers: [customProvider],
+        models: [
+          ModelItem(
+            id: 'deepseek-v4.1-flash-1214',
+            provider: 'openkodo',
+            contextWindowTokens: 1000000,
+          ),
+          ModelItem(id: 'kimi-k3.2-flash', provider: 'openkodo'),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          ProfileDefaultModelPanel(
+            title: 'Agent Default Model',
+            description: 'Default provider and model.',
+            daemonRunning: true,
+            fetchCatalog: () async => initialCatalog,
+            saveDefaultModel: ({
+              required String provider,
+              required String model,
+              String? effort,
+              bool clearEffort = false,
+              double? temperature,
+              bool clearTemperature = false,
+            }) async => probedCatalog,
+            probeProviderModels: (providerId) async {
+              probedProvider = providerId;
+              return const ProviderProbeResult(
+                providerId: 'openkodo',
+                reachable: true,
+                models: [
+                  ProbedModel(id: 'deepseek-v4.1-flash-1214'),
+                  ProbedModel(id: 'kimi-k3.2-flash'),
+                ],
+                providers: probedCatalog,
+              );
+            },
+            setModelContextWindow: (providerId, model, tokens) async {
+              savedCtxProvider = providerId;
+              savedCtxModel = model;
+              savedCtxTokens = tokens;
+              return ProvidersCatalog(
+                defaultProvider: 'openkodo',
+                defaultModel: model,
+                providers: const [customProvider],
+                models: [
+                  ModelItem(
+                    id: model,
+                    provider: providerId,
+                    contextWindowTokens: tokens,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('profile-default-probe-models')));
+      await tester.pumpAndSettle();
+      expect(probedProvider, 'openkodo');
+      expect(find.text('Probed 2 models.'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('profile-default-context-window')),
+        '256K',
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('profile-default-save')));
+      await tester.pumpAndSettle();
+
+      expect(savedCtxProvider, 'openkodo');
+      expect(savedCtxModel, 'kimi-k3.2-flash');
+      expect(savedCtxTokens, 262144);
+    },
+  );
+
+  testWidgets(
+    'ModelAutocompleteField expands dropdown beyond narrow field within viewport',
+    (tester) async {
+      const longId = 'accounts/fireworks/models/deepseek-v4p1-flash-1214';
+      const models = [
+        ModelItem(
+          id: longId,
+          provider: 'fireworks',
+          contextWindowTokens: 1048576,
+          supportsReasoning: true,
+          supportsTools: true,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        _wrap(
+          Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox(
+                width: 280,
+                child: ModelAutocompleteField(
+                  fieldKey: const Key('narrow-long-model-autocomplete'),
+                  models: models,
+                  value: longId,
+                  onChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('narrow-long-model-autocomplete')));
+      await tester.pumpAndSettle();
+
+      final listRect = tester.getRect(find.byType(ListView));
+      expect(listRect.width, greaterThan(280));
+      expect(listRect.left, greaterThanOrEqualTo(12));
+      expect(listRect.right, lessThanOrEqualTo(900 - 12));
+
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      await gesture.moveTo(tester.getCenter(find.text(longId)));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull);
     },
   );
 }

@@ -139,7 +139,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
                   decoration: BoxDecoration(
                     color: colors.card,
                     border: Border.all(color: colors.hairline),
-                    borderRadius: BorderRadius.circular(5),
+                    borderRadius: AppRadii.radiusSm,
                   ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -159,7 +159,7 @@ class _AgentTraceViewState extends State<AgentTraceView> {
                           height: 8,
                           decoration: BoxDecoration(
                             color: colors.primary,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: AppRadii.radiusXs,
                           ),
                         ),
                       ),

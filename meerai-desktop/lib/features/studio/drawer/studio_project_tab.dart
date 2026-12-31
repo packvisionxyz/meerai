@@ -20,6 +20,7 @@ class StudioProjectDrawerTab extends StatefulWidget {
     required this.onToggleModule,
     required this.onSaveDefaults,
     this.onOpenProjectSettings,
+    this.providersRevision = 0,
   });
 
   final StudioApiClient? client;
@@ -29,6 +30,7 @@ class StudioProjectDrawerTab extends StatefulWidget {
   final Future<void> Function({String? provider, String? model, String? effort})
   onSaveDefaults;
   final VoidCallback? onOpenProjectSettings;
+  final int providersRevision;
 
   @override
   State<StudioProjectDrawerTab> createState() => _StudioProjectDrawerTabState();
@@ -36,6 +38,7 @@ class StudioProjectDrawerTab extends StatefulWidget {
 
 class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
   ProvidersCatalog? _catalog;
+  int _catalogFetchSeq = 0;
   String _provider = '';
   String _model = '';
   String _effort = '';
@@ -55,6 +58,10 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
   void didUpdateWidget(covariant StudioProjectDrawerTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     _syncFromManifest();
+    if (oldWidget.client != widget.client ||
+        oldWidget.providersRevision != widget.providersRevision) {
+      unawaited(_loadCatalog());
+    }
   }
 
   void _syncFromManifest() {
@@ -71,9 +78,10 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
   Future<void> _loadCatalog() async {
     final client = widget.client;
     if (client == null) return;
+    final seq = ++_catalogFetchSeq;
     try {
       final cat = await client.fetchProvidersCatalog();
-      if (!mounted) return;
+      if (!mounted || seq != _catalogFetchSeq) return;
       setState(() => _catalog = cat);
     } catch (_) {}
   }

@@ -385,6 +385,7 @@ pub fn canonical_provider_id(raw: &str) -> String {
         "deepseek" => "deepseek".to_string(),
         "xai" => "xai".to_string(),
         "mistral" | "mistralai" | "mistral-ai" => "mistral".to_string(),
+        "fireworks" | "fireworks-ai" | "fireworks_ai" => "fireworks".to_string(),
         "moonshot" | "moonshotai" | "moonshot-ai" | "kimi" => "moonshot".to_string(),
         "zai" | "z-ai" | "zai_coding" | "zai-coding" | "glm" => "zai-coding".to_string(),
         "aliyun" | "alibaba" | "alibaba-token-plan" | "dashscope" | "qwen" | "qwen-cloud"
@@ -414,6 +415,7 @@ pub const CUSTOM_PROVIDER_ADAPTERS: &[(&str, &str)] = &[
     ("deepseek", "DeepSeek"),
     ("xai", "xAI"),
     ("mistral", "Mistral"),
+    ("fireworks", "Fireworks"),
     ("moonshot", "Moonshot"),
     ("zai", "Z.AI"),
     ("qwen_cloud", "Qwen Cloud"),
@@ -439,6 +441,7 @@ pub fn parse_adapter(adapter: Option<&str>) -> String {
         "aliyun" => "aliyun",
         "ollama" => "ollama",
         "mistral" => "mistral",
+        "fireworks" | "fireworks-ai" | "fireworks_ai" => "fireworks",
         "cohere" => "cohere",
         "openai_resp" | "openai-responses" | "openai_responses" => "openai_resp",
         _ => "openai",
@@ -1598,6 +1601,7 @@ mod tests {
         assert!(ids.contains(&"zai-coding"));
         assert!(ids.contains(&"moonshot"));
         assert!(ids.contains(&"mistral"));
+        assert!(ids.contains(&"fireworks"));
         assert!(ids.contains(&"ollama"));
         assert!(ids.contains(&"llama-cpp"));
         assert!(!ids.contains(&"groq"));
@@ -1634,6 +1638,22 @@ mod tests {
 
         assert_eq!(catalog.provider("moonshot").unwrap().adapter, "moonshot");
         assert_eq!(catalog.provider("mistral").unwrap().adapter, "mistral");
+
+        let fireworks = catalog.provider("fireworks").unwrap();
+        assert_eq!(fireworks.adapter, "fireworks");
+        assert_eq!(
+            fireworks.default_base_url.as_deref(),
+            Some("https://api.fireworks.ai/inference/v1/")
+        );
+        assert_eq!(fireworks.env_vars, vec!["FIREWORKS_API_KEY".to_string()]);
+        assert_eq!(
+            catalog.format_genai_spec("fireworks", "accounts/fireworks/models/deepseek-v4p1-flash"),
+            "fireworks::accounts/fireworks/models/deepseek-v4p1-flash"
+        );
+        assert_eq!(
+            catalog.format_genai_spec("fireworks", "llama-v3p1-8b-instruct"),
+            "fireworks::llama-v3p1-8b-instruct"
+        );
 
         let openai = catalog.provider("openai").unwrap();
         assert_eq!(openai.adapter, "openai_resp");

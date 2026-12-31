@@ -90,6 +90,14 @@ providers:
       - MISTRAL_API_KEY
     requires_api_key: true
     default_model: mistral-large-latest
+  - id: fireworks
+    display_name: "Fireworks AI"
+    adapter: fireworks
+    base_url: "https://api.fireworks.ai/inference/v1/"
+    env_vars:
+      - FIREWORKS_API_KEY
+    requires_api_key: true
+    default_model: accounts/fireworks/models/deepseek-v4p1-flash
   - id: ollama
     display_name: "Ollama (Local)"
     adapter: ollama

@@ -822,7 +822,7 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
   String _summaryText(TimelineActivityDigestItem item) {
     final parts = <String>[];
     if (item.hasRunning) {
-      parts.add('Working\u2026');
+      parts.add('Working');
     } else if (item.thoughtCount > 0 &&
         item.commandCount == 0 &&
         item.exploredFileCount == 0 &&
@@ -894,9 +894,15 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
     final item = widget.item;
     final summary = _summaryText(item);
     final durationText = formatDigestDuration(item.durationMs);
+    final hasDiffStats = item.totalAdditions > 0 || item.totalDeletions > 0;
     final phases = _expanded
         ? buildDigestPhases(item.steps)
         : const <DigestActivityPhase>[];
+    final borderColor = item.failedCount > 0
+        ? colors.tintBorder(colors.destructive)
+        : item.hasRunning
+        ? colors.tintBorder(colors.info)
+        : colors.hairline;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -904,77 +910,110 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
         SelectionContainer.disabled(
           child: KeyedSubtree(
             key: const Key('activity-digest-toggle'),
-            child: TapSurface(
-              borderRadius: AppRadii.radiusSm,
-              bleedHorizontal: 8,
-              semanticLabel: summary,
-              onTap: () => setState(() => _expanded = !_expanded),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 36),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.max,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      if (item.hasRunning) ...[
-                        PulsingDot(color: colors.info, size: 6, pulse: true),
-                        const SizedBox(width: 7),
-                      ],
-                      Flexible(
-                        child: Text.rich(
-                          TextSpan(
-                            text: summary,
+            child: Container(
+              decoration: BoxDecoration(
+                color: _expanded
+                    ? colors.card
+                    : colors.muted.withValues(alpha: 0.45),
+                borderRadius: AppRadii.radiusMd,
+                border: Border.all(color: borderColor),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: TapSurface(
+                borderRadius: BorderRadius.zero,
+                semanticLabel: summary,
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 34),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.max,
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        if (item.hasRunning)
+                          PulsingDot(color: colors.info, size: 6.5, pulse: true)
+                        else if (item.failedCount > 0)
+                          Icon(
+                            Icons.warning_amber_rounded,
+                            size: 14,
+                            color: colors.destructiveText,
+                          )
+                        else
+                          Icon(
+                            Icons.layers_outlined,
+                            size: 13.5,
+                            color: colors.mutedForeground,
+                          ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            summary,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 13.5,
+                              fontSize: 13.0,
                               height: 1.2,
                               fontWeight: FontWeight.w500,
-                              color: colors.mutedForeground,
+                              color: item.hasRunning
+                                  ? colors.foreground
+                                  : colors.secondaryForeground,
                             ),
-                            children: [
-                              if (item.failedCount > 0)
-                                TextSpan(
-                                  text: ' (${item.failedCount} failed)',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    height: 1.2,
-                                    fontWeight: FontWeight.w400,
-                                    color: colors.destructiveText.withValues(
-                                      alpha: 0.72,
-                                    ),
-                                    fontFeatures: AppTypography.tabularFeatures,
-                                  ),
-                                ),
-                              if (durationText != null)
-                                TextSpan(
-                                  text: '  $durationText',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    height: 1.2,
-                                    fontWeight: FontWeight.w400,
-                                    color: colors.mutedForeground.withValues(
-                                      alpha: 0.68,
-                                    ),
-                                    fontFeatures: AppTypography.tabularFeatures,
-                                  ),
-                                ),
-                            ],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textHeightBehavior: const TextHeightBehavior(
-                            applyHeightToFirstAscent: false,
-                            applyHeightToLastDescent: false,
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 5),
-                      ChevronIcon.disclosure(
-                        expanded: _expanded,
-                        size: 14,
-                        color: colors.mutedForeground.withValues(alpha: 0.75),
-                      ),
-                    ],
+                        if (hasDiffStats) ...[
+                          const SizedBox(width: 8),
+                          if (item.totalAdditions > 0)
+                            Text(
+                              '+${item.totalAdditions}',
+                              style: AppTypography.monoStyle(
+                                12.0,
+                                height: 1.2,
+                                color: colors.successText,
+                              ),
+                            ),
+                          if (item.totalAdditions > 0 &&
+                              item.totalDeletions > 0)
+                            const SizedBox(width: 4),
+                          if (item.totalDeletions > 0)
+                            Text(
+                              '-${item.totalDeletions}',
+                              style: AppTypography.monoStyle(
+                                12.0,
+                                height: 1.2,
+                                color: colors.destructiveText,
+                              ),
+                            ),
+                        ],
+                        if (item.failedCount > 0) ...[
+                          const SizedBox(width: 8),
+                          StatusBadge(
+                            label: '${item.failedCount} failed',
+                            tone: AppTone.destructive,
+                          ),
+                        ],
+                        if (durationText != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            durationText,
+                            style: AppTypography.monoStyle(
+                              12.0,
+                              height: 1.2,
+                              color: colors.mutedForeground,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        ChevronIcon.disclosure(
+                          expanded: _expanded,
+                          size: 14,
+                          color: colors.mutedForeground.withValues(alpha: 0.78),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -983,11 +1022,11 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
         ),
         if (_expanded && phases.length <= 1)
           Container(
-            margin: const EdgeInsets.only(left: 1, top: 4, bottom: 4),
-            padding: const EdgeInsets.only(left: 14),
+            margin: const EdgeInsets.only(left: 10, top: 6, bottom: 4),
+            padding: const EdgeInsets.only(left: 12),
             decoration: BoxDecoration(
               border: Border(
-                left: BorderSide(color: colors.hairline, width: 1.5),
+                left: BorderSide(color: colors.border, width: 1.5),
               ),
             ),
             child: Column(
@@ -1008,16 +1047,23 @@ class _ActivityDigestRowState extends State<ActivityDigestRow> {
             ),
           ),
         if (_expanded && phases.length >= 2)
-          Padding(
-            padding: const EdgeInsets.only(top: 4, bottom: 4),
+          Container(
+            margin: const EdgeInsets.only(left: 10, top: 6, bottom: 4),
+            padding: const EdgeInsets.only(left: 12),
+            decoration: BoxDecoration(
+              border: Border(
+                left: BorderSide(color: colors.border, width: 1.5),
+              ),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (var i = 0; i < phases.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 6),
+                  if (i > 0) const SizedBox(height: 4),
                   _DigestPhaseGroup(
                     key: ValueKey('digest-phase-$i'),
                     phase: phases[i],
+                    defaultExpanded: phases.length <= 3,
                     onOpenFile: widget.onOpenFile,
                     stepBuilder: _buildDisplayStep,
                   ),
@@ -1035,11 +1081,13 @@ class _DigestPhaseGroup extends StatefulWidget {
     super.key,
     required this.phase,
     required this.stepBuilder,
+    this.defaultExpanded = false,
     this.onOpenFile,
   });
 
   final DigestActivityPhase phase;
   final Widget Function(DigestDisplayStep step) stepBuilder;
+  final bool defaultExpanded;
   final TimelineOpenFileCallback? onOpenFile;
 
   @override
@@ -1047,7 +1095,10 @@ class _DigestPhaseGroup extends StatefulWidget {
 }
 
 class _DigestPhaseGroupState extends State<_DigestPhaseGroup> {
-  late bool _expanded = widget.phase.hasRunning;
+  late bool _expanded =
+      widget.defaultExpanded ||
+      widget.phase.hasRunning ||
+      widget.phase.failedCount > 0;
 
   @override
   Widget build(BuildContext context) {

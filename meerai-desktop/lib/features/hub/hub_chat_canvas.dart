@@ -6,6 +6,7 @@ import '../../api/protocol_models.dart';
 import '../../bridge/rust_bridge.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/widgets/app_divider.dart';
+import '../../ui/widgets/app_icons.dart';
 import '../../ui/widgets/approval_mode_menu.dart';
 import '../../ui/widgets/brand_mark.dart';
 import '../../ui/widgets/chat_commands.dart';
@@ -16,6 +17,8 @@ import '../../ui/widgets/composer_model_indicator.dart';
 import '../../ui/widgets/empty_state.dart';
 import '../../ui/widgets/markdown_view.dart';
 import '../../ui/widgets/starter_prompts.dart';
+import '../../ui/widgets/copy_button.dart' show PulsingDot;
+import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
 import 'hub_controller.dart';
 import 'hub_drawer_panel.dart';
@@ -141,54 +144,13 @@ class HubChatCanvas extends StatelessWidget {
     );
   }
 
-  Widget _buildActiveWorkersStrip(
-    BuildContext context,
-    List<HubAgent> workers,
-  ) {
-    final colors = AppColors.of(context);
-    final activeCount = workers.where((w) => !w.isTerminated).length;
-    return Column(
-      key: const Key('hub-active-workers-strip'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const AppDivider(),
-        SelectionContainer.disabled(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(0, 10, 0, 4),
-            child: Row(
-              children: [
-                Text(
-                  activeCount > 0
-                      ? 'Helpers working ($activeCount)'
-                      : 'Recent helpers (${workers.length})',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: colors.mutedForeground,
-                  ),
-                ),
-                const Spacer(),
-                TextButton(
-                  style: AppButtonStyles.compactText(context),
-                  onPressed: () =>
-                      actions.onOpenWorkspaceSettings(HubWorkspaceSection.team),
-                  child: const Text('Manage team'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        for (var i = 0; i < workers.length; i++) ...[
-          if (i > 0) const AppDivider(),
-          InlineWorkerCard(
-            worker: workers[i],
-            run: hub.latestRunForAgent(workers[i].id),
-            controller: hub,
-            bridge: bridge,
-            flat: true,
-          ),
-        ],
-      ],
+  Widget _buildHelpersDock(List<HubAgent> workers) {
+    return _HubHelpersBar(
+      workers: workers,
+      hub: hub,
+      bridge: bridge,
+      onManageTeam: () =>
+          actions.onOpenWorkspaceSettings(HubWorkspaceSection.team),
     );
   }
 
@@ -201,7 +163,6 @@ class HubChatCanvas extends StatelessWidget {
         ? rawEvents
         : null;
     final entries = events?.entries ?? const <HubTranscriptEntry>[];
-    final workers = hub.chatWorkers;
     final inbox = hub.inboxItems;
     final permissions = hub.permissionRequests;
     final envs = hub.envRequests;
@@ -214,7 +175,6 @@ class HubChatCanvas extends StatelessWidget {
     final isEmpty =
         entries.isEmpty &&
         !isStreaming &&
-        workers.isEmpty &&
         inbox.isEmpty &&
         permissions.isEmpty &&
         envs.isEmpty;
@@ -313,12 +273,6 @@ class HubChatCanvas extends StatelessWidget {
             key: ValueKey('env-${req.id}'),
             padding: const EdgeInsets.only(bottom: AppSpacing.sm),
             child: InlineEnvCard(request: req, controller: hub),
-          ),
-        if (workers.isNotEmpty)
-          Padding(
-            key: const ValueKey('workers-strip'),
-            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-            child: _buildActiveWorkersStrip(context, workers),
           ),
       ],
     );
@@ -531,7 +485,170 @@ class HubChatCanvas extends StatelessWidget {
           ? _buildContextHeader(context, activeAgent, orch, chattingWithWorker)
           : null,
       transcript: _buildChatArea(context),
+      aboveComposer:
+          (hasWorkspace && !chattingWithWorker && hub.chatWorkers.isNotEmpty)
+          ? _buildHelpersDock(hub.chatWorkers)
+          : null,
       composer: _buildComposer(context),
+    );
+  }
+}
+
+class _HubHelpersBar extends StatefulWidget {
+  const _HubHelpersBar({
+    required this.workers,
+    required this.hub,
+    required this.onManageTeam,
+    this.bridge,
+  });
+
+  final List<HubAgent> workers;
+  final HubController hub;
+  final VoidCallback onManageTeam;
+  final MeeraiRustBridge? bridge;
+
+  @override
+  State<_HubHelpersBar> createState() => _HubHelpersBarState();
+}
+
+class _HubHelpersBarState extends State<_HubHelpersBar> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final workers = widget.workers;
+    var needsAttention = 0;
+    var working = 0;
+    for (final w in workers) {
+      final state = (widget.hub.latestRunForAgent(w.id)?.state ?? w.state)
+          .toLowerCase();
+      if (state == 'parked' || state == 'failed' || state == 'interrupted') {
+        needsAttention++;
+      } else if (state == 'running' || state == 'queued' || state == 'active') {
+        working++;
+      }
+    }
+
+    final summary = needsAttention > 0
+        ? (needsAttention == 1
+              ? '1 helper needs attention'
+              : '$needsAttention helpers need attention')
+        : working > 0
+        ? (working == 1 ? '1 helper working' : '$working helpers working')
+        : (workers.length == 1
+              ? '1 helper paused'
+              : '${workers.length} helpers paused');
+    final dotColor = needsAttention > 0
+        ? colors.warning
+        : working > 0
+        ? colors.info
+        : colors.mutedForeground;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Padding(
+          key: const Key('hub-active-workers-strip'),
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.lg,
+            0,
+            AppSpacing.lg,
+            AppSpacing.sm,
+          ),
+          child: Container(
+            decoration: BoxDecoration(
+              color: colors.card,
+              borderRadius: AppRadii.radiusLg,
+              border: Border.all(
+                color: needsAttention > 0
+                    ? colors.tintBorder(colors.warning)
+                    : colors.border,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SelectionContainer.disabled(
+                  child: TapSurface(
+                    key: const Key('hub-helpers-bar-toggle'),
+                    borderRadius: BorderRadius.zero,
+                    onTap: () => setState(() => _expanded = !_expanded),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.md,
+                        vertical: 7,
+                      ),
+                      child: Row(
+                        children: [
+                          PulsingDot(
+                            color: dotColor,
+                            size: 7,
+                            pulse: working > 0,
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              summary,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.0,
+                                fontWeight: FontWeight.w500,
+                                color: needsAttention > 0
+                                    ? colors.warningText
+                                    : colors.foreground,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            style: AppButtonStyles.xsText(context),
+                            onPressed: widget.onManageTeam,
+                            child: const Text('Manage team'),
+                          ),
+                          const SizedBox(width: 4),
+                          ChevronIcon.disclosure(
+                            expanded: _expanded,
+                            size: 14,
+                            color: colors.mutedForeground,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (_expanded)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.sm,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const AppDivider(),
+                          for (var i = 0; i < workers.length; i++) ...[
+                            if (i > 0) const AppDivider(),
+                            InlineWorkerCard(
+                              worker: workers[i],
+                              run: widget.hub.latestRunForAgent(workers[i].id),
+                              controller: widget.hub,
+                              bridge: widget.bridge,
+                              flat: true,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../api/protocol_models.dart';
@@ -21,6 +22,7 @@ import '../../ui/widgets/shells.dart';
 import '../../ui/widgets/status_badge.dart';
 import '../../ui/widgets/switch_row.dart';
 import 'studio_controller.dart';
+import 'studio_mcp_vault_panel.dart';
 import 'viewports/constitution_view.dart';
 import 'viewports/game_workbench_views.dart';
 import 'viewports/phase9_views.dart';
@@ -81,6 +83,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
     this.onOpenProviders,
     this.onOpenMcpVault,
     this.pickDirectory,
+    this.providersRevision,
   });
 
   final StudioApiClient? client;
@@ -99,6 +102,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
   final VoidCallback? onOpenProviders;
   final VoidCallback? onOpenMcpVault;
   final PickDirectoryCallback? pickDirectory;
+  final ValueListenable<int>? providersRevision;
 
   static Future<void> show(
     BuildContext context, {
@@ -114,6 +118,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
     VoidCallback? onOpenProviders,
     VoidCallback? onOpenMcpVault,
     PickDirectoryCallback? pickDirectory,
+    ValueListenable<int>? providersRevision,
   }) {
     return showDialog<void>(
       context: context,
@@ -129,6 +134,7 @@ class StudioProjectSettingsModal extends StatefulWidget {
         onOpenProviders: onOpenProviders,
         onOpenMcpVault: onOpenMcpVault,
         pickDirectory: pickDirectory,
+        providersRevision: providersRevision,
       ),
     );
   }
@@ -183,6 +189,7 @@ class _StudioProjectSettingsModalState
 
   late StudioSettingsSection _section = widget.initialSection;
   ProvidersCatalog? _catalog;
+  int _catalogFetchSeq = 0;
   final Map<String, TextEditingController> _tierCtrls = {
     'director': TextEditingController(),
     'builder': TextEditingController(),
@@ -212,6 +219,7 @@ class _StudioProjectSettingsModalState
   String _defaultEffort = '';
   bool _showSkills = false;
   bool _savingAll = false;
+  bool _probingModels = false;
   late Set<String> _modules;
   String _instructionsRole = 'director';
   List<StudioCustomToolInfo> _tools = const [];
@@ -236,11 +244,22 @@ class _StudioProjectSettingsModalState
         ? ''
         : '${widget.project.retentionDaysInfo}';
     _modules = widget.project.modules.toSet();
+    widget.providersRevision?.addListener(_onProvidersChanged);
     unawaited(_loadMetadata());
   }
 
   @override
+  void didUpdateWidget(covariant StudioProjectSettingsModal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.providersRevision != widget.providersRevision) {
+      oldWidget.providersRevision?.removeListener(_onProvidersChanged);
+      widget.providersRevision?.addListener(_onProvidersChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.providersRevision?.removeListener(_onProvidersChanged);
     for (final c in _tierCtrls.values) {
       c.dispose();
     }
@@ -297,13 +316,61 @@ class _StudioProjectSettingsModalState
     }
   }
 
+  void _onProvidersChanged() {
+    if (!mounted) return;
+    unawaited(_refreshCatalog());
+  }
+
+  Future<void> _probeDefaultProvider() async {
+    final client = widget.client;
+    final providerId = _defaultProvider.isNotEmpty
+        ? _defaultProvider
+        : (_catalog?.defaultProvider ?? '');
+    if (client == null || providerId.isEmpty || _probingModels) return;
+    setState(() {
+      _probingModels = true;
+      _error = null;
+      _status = null;
+    });
+    try {
+      final res = await client.probeProviderModels(providerId);
+      if (!mounted) return;
+      setState(() {
+        if (res.providers.providers.isNotEmpty) {
+          _catalog = res.providers;
+        }
+        if (res.reachable) {
+          _status =
+              'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'} from $providerId.';
+        } else {
+          _error = res.error ?? 'Server unreachable.';
+        }
+        _probingModels = false;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Probe failed: $err';
+        _probingModels = false;
+      });
+    }
+  }
+
+  Future<void> _refreshCatalog() async {
+    final client = widget.client;
+    if (client == null) return;
+    final seq = ++_catalogFetchSeq;
+    try {
+      final cat = await client.fetchProvidersCatalog();
+      if (!mounted || seq != _catalogFetchSeq) return;
+      setState(() => _catalog = cat);
+    } catch (_) {}
+  }
+
   Future<void> _loadMetadata() async {
     final client = widget.client;
     if (client == null) return;
-    try {
-      final cat = await client.fetchProvidersCatalog();
-      if (mounted) setState(() => _catalog = cat);
-    } catch (_) {}
+    await _refreshCatalog();
     try {
       final tools = await client.listCustomTools(widget.project.id);
       if (mounted) setState(() => _tools = tools);
@@ -385,154 +452,135 @@ class _StudioProjectSettingsModalState
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(
-            existing == null
-                ? 'Add Repository Directory'
-                : 'Bind Repository: ${existing.alias}',
+        builder: (ctx, setDialogState) => DialogShell(
+          title: existing == null
+              ? 'Add Repository Directory'
+              : 'Bind Repository: ${existing.alias}',
+          icon: Icons.folder_copy_outlined,
+          maxWidth: 520,
+          footer: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(existing == null ? 'Add Repository' : 'Save'),
+              ),
+            ],
           ),
-          content: SizedBox(
-            width: 480,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: pathCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Directory path (stored locally only)',
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: () async {
-                          final picked =
-                              await resolvePickDirectory(
-                                widget.pickDirectory,
-                              )(
-                                initialDirectory:
-                                    pathCtrl.text.trim().isNotEmpty
-                                    ? pathCtrl.text.trim()
-                                    : widget.project.rootPath,
-                              );
-                          if (picked != null && picked.trim().isNotEmpty) {
-                            setDialogState(() {
-                              pathCtrl.text = picked;
-                              if (existing == null &&
-                                  aliasCtrl.text.trim().isEmpty) {
-                                final suggested = _suggestRepoAlias(picked);
-                                aliasCtrl.text = suggested;
-                                if (prefixCtrl.text.trim().isEmpty) {
-                                  prefixCtrl.text = _suggestRepoPrefix(
-                                    suggested,
-                                  );
-                                }
-                              }
-                            });
+          child: SingleChildScrollView(
+            padding: AppInsets.dialogContent,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Field(
+                  label: 'Directory path (stored locally only)',
+                  trailing: OutlinedButton.icon(
+                    style: AppButtonStyles.fieldOutlined(ctx),
+                    onPressed: () async {
+                      final picked =
+                          await resolvePickDirectory(widget.pickDirectory)(
+                            initialDirectory: pathCtrl.text.trim().isNotEmpty
+                                ? pathCtrl.text.trim()
+                                : widget.project.rootPath,
+                          );
+                      if (picked != null && picked.trim().isNotEmpty) {
+                        setDialogState(() {
+                          pathCtrl.text = picked;
+                          if (existing == null &&
+                              aliasCtrl.text.trim().isEmpty) {
+                            final suggested = _suggestRepoAlias(picked);
+                            aliasCtrl.text = suggested;
+                            if (prefixCtrl.text.trim().isEmpty) {
+                              prefixCtrl.text = _suggestRepoPrefix(suggested);
+                            }
                           }
-                        },
-                        icon: const Icon(Icons.folder_open_outlined, size: 16),
-                        label: const Text('Browse'),
-                      ),
-                    ],
+                        });
+                      }
+                    },
+                    icon: const Icon(Icons.folder_open_outlined, size: 15),
+                    label: const Text('Browse'),
                   ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 2,
+                  child: TextField(controller: pathCtrl),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 2,
+                      child: Field(
+                        label: 'Alias (e.g. api, web, contracts)',
                         child: TextField(
                           controller: aliasCtrl,
                           enabled: existing == null,
-                          decoration: const InputDecoration(
-                            labelText: 'Alias (e.g. api, web, contracts)',
-                          ),
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Field(
+                        label: 'Ticket prefix',
                         child: TextField(
                           controller: prefixCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Ticket prefix',
-                            hintText: 'API',
-                          ),
+                          decoration: const InputDecoration(hintText: 'API'),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: accessMode,
-                    decoration: const InputDecoration(
-                      labelText: 'Access mode (operator-owned)',
                     ),
-                    items: const [
-                      DropdownMenuItem(
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Access mode (operator-owned)',
+                  child: Select<String>(
+                    value: accessMode,
+                    options: const [
+                      SelectOption(
                         value: 'read_only',
-                        child: Text('Read-only (reference / dependency)'),
+                        label: 'Read-only (reference / dependency)',
                       ),
-                      DropdownMenuItem(
+                      SelectOption(
                         value: 'read_write',
-                        child: Text('Read-write (isolated per ticket)'),
+                        label: 'Read-write (isolated per ticket)',
                       ),
-                      DropdownMenuItem(
+                      SelectOption(
                         value: 'none',
-                        child: Text('None (hidden from workers)'),
+                        label: 'None (hidden from workers)',
                       ),
                     ],
                     onChanged: (v) {
                       if (v != null) setDialogState(() => accessMode = v);
                     },
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: roleCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Role (optional, e.g. backend, frontend)',
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Role (optional, e.g. backend, frontend)',
+                  child: TextField(controller: roleCtrl),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Depends on aliases (comma-separated)',
+                  child: TextField(
                     controller: depsCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Depends on aliases (comma-separated)',
-                      hintText: 'contracts',
-                    ),
+                    decoration: const InputDecoration(hintText: 'contracts'),
                   ),
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    value: saveToManifest,
-                    onChanged: (v) =>
-                        setDialogState(() => saveToManifest = v ?? true),
-                    title: const Text(
-                      'Save logical alias to studio.jsonc',
-                    ),
-                    subtitle: const Text(
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                SwitchRow(
+                  title: 'Save logical alias to studio.jsonc',
+                  subtitle:
                       'Absolute directory path stays in local SQLite only.',
-                    ),
-                  ),
-                ],
-              ),
+                  value: saveToManifest,
+                  onChanged: (v) => setDialogState(() => saveToManifest = v),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: Text(existing == null ? 'Add Repository' : 'Save'),
-            ),
-          ],
         ),
       ),
     );
@@ -1520,7 +1568,9 @@ class _StudioProjectSettingsModalState
                 showJobs: false,
                 onOpenStudioDefaults: widget.onOpenStudioDefaults,
                 onOpenProviders: widget.onOpenProviders,
-                onOpenMcpVault: widget.onOpenMcpVault,
+                onOpenMcpVault: () => setState(
+                  () => _section = StudioSettingsSection.mcpTools,
+                ),
               ),
             ),
           ],
@@ -1650,8 +1700,37 @@ class _StudioProjectSettingsModalState
                                   }),
                                 ),
                               );
+                              final effectiveProviderId =
+                                  _defaultProvider.isNotEmpty
+                                  ? _defaultProvider
+                                  : (_catalog?.defaultProvider ?? '');
+                              ProviderSummary? selectedProviderSummary;
+                              for (final p
+                                  in _catalog?.providers ??
+                                      const <ProviderSummary>[]) {
+                                if (p.id == effectiveProviderId) {
+                                  selectedProviderSummary = p;
+                                  break;
+                                }
+                              }
+                              final canProbe =
+                                  widget.client != null &&
+                                  providerSupportsProbe(
+                                    selectedProviderSummary,
+                                  );
                               final modelField = Field(
                                 label: 'Model',
+                                trailing: canProbe
+                                    ? ProbeModelsButton(
+                                        key: const Key(
+                                          'studio-settings-probe-models',
+                                        ),
+                                        probing: _probingModels,
+                                        onPressed: () => unawaited(
+                                          _probeDefaultProvider(),
+                                        ),
+                                      )
+                                    : null,
                                 child: ModelAutocompleteField(
                                   fieldKey: const Key(
                                     'studio-settings-default-model',
@@ -1834,34 +1913,46 @@ class _StudioProjectSettingsModalState
       StudioSettingsSection.mcpTools => PageBody(
         maxWidth: AppLayout.settingsContentMaxWidth,
         children: [
-          SettingsPageHeader(
+          const SettingsPageHeader(
             title: 'MCPs & Tools',
-            subtitle: 'Manage workspace MCP servers and custom CLI tools.',
-            trailing: Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
-              children: [
-                if (widget.onOpenMcpVault != null)
-                  OutlinedButton.icon(
-                    onPressed: widget.onOpenMcpVault,
-                    icon: const Icon(Icons.extension_outlined, size: 15),
-                    label: const Text('Open MCP Vault'),
-                  ),
-                FilledButton.icon(
-                  key: const Key('studio-settings-add-tool-btn'),
-                  onPressed: widget.client == null
-                      ? null
-                      : () => unawaited(_addToolDialog()),
-                  icon: const Icon(Icons.add, size: 15),
-                  label: const Text('Add Custom Tool'),
-                ),
-              ],
-            ),
+            subtitle:
+                'Manage MCP servers and custom CLI tools for this project.',
           ),
           const SizedBox(height: AppSpacing.xl),
           banner,
+          if (widget.client != null)
+            StudioMcpVaultPanel(
+              key: ValueKey('project-mcp-vault-${widget.project.id}'),
+              client: widget.client!,
+              projectId: widget.project.id,
+              embedded: true,
+              showScopePicker: false,
+            )
+          else
+            SettingsGroup(
+              title: 'MCP Servers',
+              children: [
+                Padding(
+                  padding: AppInsets.card,
+                  child: Text(
+                    'Start the local daemon to manage MCP servers.',
+                    style: AppTypography.bodySecondary(colors.mutedForeground),
+                  ),
+                ),
+              ],
+            ),
+          const SizedBox(height: AppSpacing.xl),
           SettingsGroup(
             title: 'Workspace Tools (.meerai/tools/*.yml)',
+            trailing: FilledButton.icon(
+              key: const Key('studio-settings-add-tool-btn'),
+              style: AppButtonStyles.compactFilled(context),
+              onPressed: widget.client == null
+                  ? null
+                  : () => unawaited(_addToolDialog()),
+              icon: const Icon(Icons.add, size: 15),
+              label: const Text('Add Custom Tool'),
+            ),
             children: _tools.isEmpty
                 ? [
                     Padding(

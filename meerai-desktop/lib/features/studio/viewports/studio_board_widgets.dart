@@ -14,8 +14,11 @@ import '../../../ui/shared/network_policy_editor.dart'
         mergeNetworkAllowlistPatterns,
         showAddNetworkUrlDialog,
         suggestNetworkUrlPattern;
+import '../../../ui/shared/provider_model_controls.dart'
+    show formatContextWindowShort;
 import '../../../ui/shared/workspace_diff_view.dart';
 import '../../../ui/widgets/app_banner.dart';
+import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/search_field.dart';
@@ -463,8 +466,8 @@ class _CreateMilestoneDialogState extends State<CreateMilestoneDialog> {
               ),
             ),
             if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
+              const SizedBox(height: AppSpacing.sm),
+              AppBanner(tone: AppTone.destructive, message: _error!),
             ],
           ],
         ),
@@ -700,8 +703,8 @@ class _CreateCrDialogState extends State<CreateCrDialog> {
               style: TextStyle(fontSize: 12.5, color: colors.mutedForeground),
             ),
             if (_error != null) ...[
-              const SizedBox(height: 8),
-              Text(_error!, style: const TextStyle(color: Colors.red)),
+              const SizedBox(height: AppSpacing.sm),
+              AppBanner(tone: AppTone.destructive, message: _error!),
             ],
           ],
         ),
@@ -980,7 +983,7 @@ class _BackToInProgressDialogState extends State<BackToInProgressDialog> {
 
 enum _CrLogChannelKind { all, ticket, subtask, job }
 
-enum _CrLogLevelFilter { all, error, warn, info }
+enum _CrLogLevelFilter { all, important, error, warn, info }
 
 class _CrLogChannel {
   const _CrLogChannel({
@@ -1092,11 +1095,44 @@ bool _matchesLogLevelFilter(
   final lvl = entry.level.toLowerCase();
   return switch (filter) {
     _CrLogLevelFilter.all => true,
+    _CrLogLevelFilter.important =>
+      lvl == 'error' || lvl == 'warn' || lvl == 'warning' || lvl == 'decision',
     _CrLogLevelFilter.error => lvl == 'error',
     _CrLogLevelFilter.warn =>
       lvl == 'warn' || lvl == 'warning' || lvl == 'decision',
     _CrLogLevelFilter.info => lvl == 'info' || lvl == 'tool' || lvl == 'output',
   };
+}
+
+class _GroupedCrLogEntry {
+  const _GroupedCrLogEntry({required this.entry, this.repeatCount = 1});
+
+  final StudioCrLogEntryInfo entry;
+  final int repeatCount;
+}
+
+List<_GroupedCrLogEntry> _collapseRepeatedLogs(
+  List<StudioCrLogEntryInfo> entries,
+) {
+  if (entries.isEmpty) return const [];
+  final out = <_GroupedCrLogEntry>[];
+  for (final e in entries) {
+    final lvl = e.level.toLowerCase();
+    final collapsible = lvl == 'info' || lvl == 'tool' || lvl == 'output';
+    if (collapsible &&
+        out.isNotEmpty &&
+        out.last.entry.level == e.level &&
+        out.last.entry.source == e.source &&
+        out.last.entry.message == e.message) {
+      out[out.length - 1] = _GroupedCrLogEntry(
+        entry: e,
+        repeatCount: out.last.repeatCount + 1,
+      );
+    } else {
+      out.add(_GroupedCrLogEntry(entry: e));
+    }
+  }
+  return out;
 }
 
 _CrLogBuildResult _buildCrLogChannels(
@@ -1506,8 +1542,10 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
     final visible = _visibleEntries;
+    final groupedVisible = _collapseRepeatedLogs(visible);
     int countFor(_CrLogLevelFilter f) =>
         widget.entries.where((e) => _matchesLogLevelFilter(e, f)).length;
+    final importantCount = countFor(_CrLogLevelFilter.important);
     final errorCount = countFor(_CrLogLevelFilter.error);
     final warnCount = countFor(_CrLogLevelFilter.warn);
     final infoCount = countFor(_CrLogLevelFilter.info);
@@ -1539,7 +1577,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
           }
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
             borderRadius: AppRadii.radiusSm,
             border: Border.all(
@@ -1552,16 +1590,29 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
+              if (accent != null) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: accent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 13.0,
+                  fontSize: 12.5,
+                  height: 1.2,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                   color: selected
                       ? (accent != null
                             ? colors.toneTextColor(
-                                filter == _CrLogLevelFilter.error
+                                accent == colors.destructive
                                     ? AppTone.destructive
                                     : AppTone.warning,
                               )
@@ -1569,14 +1620,15 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                       : colors.mutedForeground,
                 ),
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Text(
                 '$count',
                 style: AppTypography.monoStyle(
                   12.0,
+                  height: 1.2,
                   color: selected
                       ? colors.foreground
-                      : colors.mutedForeground.withValues(alpha: 0.8),
+                      : colors.mutedForeground.withValues(alpha: 0.78),
                 ),
               ),
             ],
@@ -1585,13 +1637,16 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
       );
     }
 
+    final isFiltered =
+        _levelFilter != _CrLogLevelFilter.all || _query.trim().isNotEmpty;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
           decoration: BoxDecoration(
-            color: colors.background.withValues(alpha: 0.45),
+            color: colors.card,
             border: Border(bottom: BorderSide(color: colors.hairline)),
           ),
           child: Column(
@@ -1603,7 +1658,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                     child: SearchField(
                       fieldKey: const Key('studio-cr-log-search-input'),
                       controller: _searchCtrl,
-                      hintText: 'Filter logs…',
+                      hintText: 'Filter messages or sources…',
                       compact: true,
                       pill: false,
                       height: AppControlSize.compact,
@@ -1625,68 +1680,86 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                       },
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  if (widget.trailingMeta != null) widget.trailingMeta!,
+                  const SizedBox(width: AppSpacing.sm),
+                  if (widget.trailingMeta != null) ...[
+                    widget.trailingMeta!,
+                    const SizedBox(width: AppSpacing.xs),
+                  ],
                   if (visible.isNotEmpty) ...[
                     IconButton(
-                      tooltip: _copied ? 'Copied' : 'Copy visible logs',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 24,
-                        height: 24,
-                      ),
-                      padding: EdgeInsets.zero,
+                      tooltip: _copied ? 'Copied logs' : 'Copy visible logs',
+                      style: AppButtonStyles.compactIcon(context, size: 28),
                       icon: Icon(
                         _copied ? Icons.check : Icons.copy_outlined,
-                        size: 13.5,
+                        size: 14,
                         color: _copied
                             ? colors.success
                             : colors.mutedForeground,
                       ),
                       onPressed: _copyVisible,
                     ),
+                    const SizedBox(width: 2),
                     IconButton(
-                      tooltip: 'Scroll to latest',
-                      visualDensity: VisualDensity.compact,
-                      constraints: const BoxConstraints.tightFor(
-                        width: 24,
-                        height: 24,
-                      ),
-                      padding: EdgeInsets.zero,
-                      icon: Icon(
-                        Icons.vertical_align_bottom,
-                        size: 14,
-                        color: colors.mutedForeground,
-                      ),
+                      tooltip: 'Jump to latest',
+                      style: AppButtonStyles.compactIcon(context, size: 28),
+                      icon: const Icon(Icons.vertical_align_bottom, size: 15),
                       onPressed: _scrollToEnd,
                     ),
                   ],
                 ],
               ),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 2,
-                runSpacing: 2,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              const SizedBox(height: AppSpacing.sm),
+              Row(
                 children: [
-                  buildLevelPill(
-                    _CrLogLevelFilter.all,
-                    'All',
-                    widget.entries.length,
+                  Expanded(
+                    child: Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        buildLevelPill(
+                          _CrLogLevelFilter.all,
+                          'All',
+                          widget.entries.length,
+                        ),
+                        buildLevelPill(
+                          _CrLogLevelFilter.important,
+                          'Important',
+                          importantCount,
+                          accent: errorCount > 0
+                              ? colors.destructive
+                              : (warnCount > 0 ? colors.warning : null),
+                        ),
+                        buildLevelPill(
+                          _CrLogLevelFilter.error,
+                          'Errors',
+                          errorCount,
+                          accent: errorCount > 0 ? colors.destructive : null,
+                        ),
+                        buildLevelPill(
+                          _CrLogLevelFilter.warn,
+                          'Warnings',
+                          warnCount,
+                          accent: warnCount > 0 ? colors.warning : null,
+                        ),
+                        buildLevelPill(
+                          _CrLogLevelFilter.info,
+                          'Info',
+                          infoCount,
+                        ),
+                      ],
+                    ),
                   ),
-                  buildLevelPill(
-                    _CrLogLevelFilter.error,
-                    'Errors',
-                    errorCount,
-                    accent: errorCount > 0 ? colors.destructive : null,
-                  ),
-                  buildLevelPill(
-                    _CrLogLevelFilter.warn,
-                    'Warn',
-                    warnCount,
-                    accent: warnCount > 0 ? colors.warning : null,
-                  ),
-                  buildLevelPill(_CrLogLevelFilter.info, 'Info', infoCount),
+                  if (isFiltered && widget.entries.isNotEmpty) ...[
+                    const SizedBox(width: AppSpacing.sm),
+                    Text(
+                      '${visible.length} of ${widget.entries.length}',
+                      style: AppTypography.monoStyle(
+                        12.0,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ],
@@ -1723,10 +1796,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                         const Spacer(),
                         TextButton.icon(
                           key: const Key('studio-cr-logs-load-older'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
+                          style: AppButtonStyles.xsOutlined(context),
                           onPressed: widget.loadingOlderLogs
                               ? null
                               : () {
@@ -1741,7 +1811,6 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                           ),
                           label: Text(
                             widget.loadingOlderLogs ? 'Loading…' : 'Load older',
-                            style: const TextStyle(fontSize: 12.5),
                           ),
                         ),
                       ],
@@ -1779,9 +1848,10 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                for (final e in visible)
+                                for (final item in groupedVisible)
                                   Builder(
                                     builder: (context) {
+                                      final e = item.entry;
                                       final lvl = e.level.toLowerCase();
                                       final rowBg = lvl == 'error'
                                           ? colors
@@ -1896,6 +1966,33 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                                                 ),
                                               ),
                                             ),
+                                            if (item.repeatCount > 1) ...[
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 5,
+                                                      vertical: 1,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: colors.secondary,
+                                                  borderRadius:
+                                                      AppRadii.radiusXs,
+                                                  border: Border.all(
+                                                    color: colors.hairline,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '×${item.repeatCount}',
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        11.5,
+                                                        color: colors
+                                                            .mutedForeground,
+                                                      ),
+                                                ),
+                                              ),
+                                            ],
                                           ],
                                         ),
                                       );
@@ -5236,6 +5333,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
           required Key key,
           required _SubtaskModalTab tab,
           required String label,
+          required IconData icon,
           int? badgeCount,
           bool errorBadge = false,
         }) {
@@ -5256,10 +5354,18 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Icon(
+                    icon,
+                    size: 14,
+                    color: selected
+                        ? colors.foregroundStrong
+                        : colors.mutedForeground,
+                  ),
+                  const SizedBox(width: 6),
                   Text(
                     label,
                     style: TextStyle(
-                      fontSize: 13.5,
+                      fontSize: 13.0,
                       fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
                       color: selected
                           ? colors.foregroundStrong
@@ -5277,12 +5383,13 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                         color: errorBadge
                             ? colors.tintFill(colors.destructive)
                             : colors.secondary,
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: AppRadii.radiusXs,
                       ),
                       child: Text(
                         '$badgeCount',
                         style: AppTypography.monoStyle(
                           12.0,
+                          height: 1.2,
                           color: errorBadge
                               ? colors.toneTextColor(AppTone.destructive)
                               : colors.mutedForeground,
@@ -5397,6 +5504,93 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                       ],
                                     ),
                                   ),
+                                  if (st.context != null &&
+                                      st.context!.contextWindowTokens > 0)
+                                    Builder(
+                                      builder: (context) {
+                                        final ctx = st.context!;
+                                        final pct = (ctx.usedRatio * 100)
+                                            .round();
+                                        final tone = ctx.overHighWatermark
+                                            ? AppTone.destructive
+                                            : (ctx.usedRatio >= 0.6
+                                                  ? AppTone.warning
+                                                  : AppTone.success);
+                                        final accent = colors
+                                            .toneColors(tone)
+                                            .$1;
+                                        final usedShort =
+                                            formatContextWindowShort(
+                                              ctx.estimatedTotalTokens,
+                                            );
+                                        final maxShort =
+                                            formatContextWindowShort(
+                                              ctx.contextWindowTokens,
+                                            );
+                                        final availShort =
+                                            formatContextWindowShort(
+                                              ctx.availableTokens,
+                                            );
+                                        return Tooltip(
+                                          message:
+                                              'Context used: $usedShort of $maxShort ($pct%) · Available: $availShort'
+                                              '${ctx.highWatermarkTokens > 0 ? ' · Auto-compact at ${formatContextWindowShort(ctx.highWatermarkTokens)}' : ''}',
+                                          child: Container(
+                                            key: Key(
+                                              'studio-subtask-context-${st.id}',
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: colors.tintFill(accent),
+                                              borderRadius: AppRadii.radiusXs,
+                                              border: Border.all(
+                                                color: colors.tintBorder(
+                                                  accent,
+                                                ),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                SizedBox(
+                                                  width: 24,
+                                                  height: 4,
+                                                  child: ClipRRect(
+                                                    borderRadius:
+                                                        AppRadii.radiusFull,
+                                                    child: LinearProgressIndicator(
+                                                      value: ctx.usedRatio,
+                                                      backgroundColor:
+                                                          colors.secondary,
+                                                      valueColor:
+                                                          AlwaysStoppedAnimation<
+                                                            Color
+                                                          >(accent),
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Text(
+                                                  '$usedShort / $maxShort ($availShort free)',
+                                                  style:
+                                                      AppTypography.monoStyle(
+                                                        12.0,
+                                                        height: 1.2,
+                                                        color: colors
+                                                            .toneTextColor(
+                                                              tone,
+                                                            ),
+                                                      ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        );
+                                      },
+                                    ),
                                   if (st.costUsd > 0)
                                     StatusBadge(
                                       label:
@@ -5451,21 +5645,24 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                         tabButton(
                           key: const Key('studio-subtask-modal-tab-summary'),
                           tab: _SubtaskModalTab.notes,
-                          label: 'Notes',
+                          label: 'Summary',
+                          icon: Icons.article_outlined,
                         ),
                         if (hasPrompt) ...[
                           const SizedBox(width: 4),
                           tabButton(
                             key: const Key('studio-subtask-modal-tab-prompt'),
                             tab: _SubtaskModalTab.prompt,
-                            label: 'Prompt',
+                            label: 'Instructions',
+                            icon: Icons.description_outlined,
                           ),
                         ],
                         const SizedBox(width: 4),
                         tabButton(
                           key: const Key('studio-subtask-modal-tab-logs'),
                           tab: _SubtaskModalTab.logs,
-                          label: 'Logs',
+                          label: 'Run Log',
+                          icon: Icons.receipt_long_outlined,
                           badgeCount: subtaskLogs.length,
                           errorBadge: subtaskErrors > 0,
                         ),
@@ -5475,9 +5672,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                             widget.onStopSubtask != null) ...[
                           TextButton.icon(
                             key: Key('studio-subtask-modal-pause-${st.id}'),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
+                            style: AppButtonStyles.compactText(context),
                             onPressed: snap.busy
                                 ? null
                                 : () => unawaited(
@@ -5488,17 +5683,12 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     ),
                                   ),
                             icon: const Icon(Icons.pause_outlined, size: 14),
-                            label: const Text(
-                              'Pause',
-                              style: TextStyle(fontSize: 13.5),
-                            ),
+                            label: const Text('Pause'),
                           ),
                           const SizedBox(width: 4),
                           TextButton.icon(
                             key: Key('studio-subtask-modal-stop-${st.id}'),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
+                            style: AppButtonStyles.compactText(context),
                             onPressed: snap.busy
                                 ? null
                                 : () => unawaited(
@@ -5509,10 +5699,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     ),
                                   ),
                             icon: const Icon(Icons.stop_outlined, size: 14),
-                            label: const Text(
-                              'Stop',
-                              style: TextStyle(fontSize: 13.5),
-                            ),
+                            label: const Text('Stop'),
                           ),
                           const SizedBox(width: 4),
                         ],
@@ -5522,32 +5709,22 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                 st.handoffNote != null ||
                                 st.jobId != null ||
                                 st.outputPaths.isNotEmpty)) ...[
-                          TextButton.icon(
+                          OutlinedButton.icon(
                             key: Key('studio-subtask-modal-reset-${st.id}'),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              foregroundColor: colors.toneTextColor(
-                                AppTone.destructive,
-                              ),
-                            ),
+                            style: AppButtonStyles.compactDestructive(context),
                             onPressed: snap.busy
                                 ? null
                                 : () => unawaited(
                                     widget.onResetSubtask!(snap.cr, st),
                                   ),
                             icon: const Icon(Icons.restart_alt, size: 14),
-                            label: const Text(
-                              'Reset',
-                              style: TextStyle(fontSize: 13.5),
-                            ),
+                            label: const Text('Reset'),
                           ),
                           const SizedBox(width: 4),
                         ],
                         if (st.status != 'running')
                           TextButton.icon(
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
+                            style: AppButtonStyles.compactText(context),
                             onPressed: snap.busy
                                 ? null
                                 : () => unawaited(
@@ -5566,7 +5743,6 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                             ),
                             label: Text(
                               st.status == 'completed' ? 'Reopen' : 'Mark Done',
-                              style: const TextStyle(fontSize: 13.5),
                             ),
                           ),
                       ],
@@ -7235,79 +7411,76 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Add Requirement Blocker'),
-          content: SizedBox(
-            width: 440,
+        builder: (ctx, setDialogState) => DialogShell(
+          title: 'Add Requirement Blocker',
+          icon: Icons.block_outlined,
+          maxWidth: 480,
+          footer: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Block Ticket'),
+              ),
+            ],
+          ),
+          child: Padding(
+            padding: AppInsets.dialogContent,
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                DropdownButtonFormField<String>(
-                  initialValue: kind,
-                  decoration: const InputDecoration(labelText: 'Category'),
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'information',
-                      child: Text('Information / Spec'),
-                    ),
-                    DropdownMenuItem(value: 'mcp', child: Text('MCP Server')),
-                    DropdownMenuItem(
-                      value: 'tool',
-                      child: Text('Tool / Binary'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'asset',
-                      child: Text('Asset / Media'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'connection',
-                      child: Text('Connection / Network'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'media_provider',
-                      child: Text('Media Provider'),
-                    ),
-                    DropdownMenuItem(
-                      value: 'decision',
-                      child: Text('Decision'),
-                    ),
-                    DropdownMenuItem(value: 'other', child: Text('Other')),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => kind = v);
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: titleCtrl,
-                  decoration: const InputDecoration(labelText: 'Title'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: detailCtrl,
-                  maxLines: 2,
-                  decoration: const InputDecoration(labelText: 'Detail'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: actionCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Suggested action (optional)',
+                Field(
+                  label: 'Category',
+                  child: Select<String>(
+                    value: kind,
+                    options: const [
+                      SelectOption(
+                        value: 'information',
+                        label: 'Information / Spec',
+                      ),
+                      SelectOption(value: 'mcp', label: 'MCP Server'),
+                      SelectOption(value: 'tool', label: 'Tool / Binary'),
+                      SelectOption(value: 'asset', label: 'Asset / Media'),
+                      SelectOption(
+                        value: 'connection',
+                        label: 'Connection / Network',
+                      ),
+                      SelectOption(
+                        value: 'media_provider',
+                        label: 'Media Provider',
+                      ),
+                      SelectOption(value: 'decision', label: 'Decision'),
+                      SelectOption(value: 'other', label: 'Other'),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) setDialogState(() => kind = v);
+                    },
                   ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Title',
+                  child: TextField(controller: titleCtrl),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Detail',
+                  child: TextField(controller: detailCtrl, maxLines: 2),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Field(
+                  label: 'Suggested action (optional)',
+                  child: TextField(controller: actionCtrl),
                 ),
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Block Ticket'),
-            ),
-          ],
         ),
       ),
     );
