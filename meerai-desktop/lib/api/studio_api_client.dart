@@ -20,17 +20,31 @@ class StudioStarterOptionInfo {
     required this.id,
     required this.label,
     required this.summary,
+    this.tags = const [],
   });
 
   final String id;
   final String label;
   final String summary;
+  final List<String> tags;
+
+  bool matchesQuery(String rawQuery) {
+    final q = rawQuery.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    return id.toLowerCase().contains(q) ||
+        label.toLowerCase().contains(q) ||
+        summary.toLowerCase().contains(q) ||
+        tags.any((t) => t.toLowerCase().contains(q));
+  }
 
   factory StudioStarterOptionInfo.fromJson(Map<String, dynamic> json) {
     return StudioStarterOptionInfo(
       id: json['id']?.toString() ?? 'none',
       label: json['label']?.toString() ?? 'None',
       summary: json['summary']?.toString() ?? '',
+      tags: (json['tags'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(growable: false),
     );
   }
 }
@@ -3825,6 +3839,44 @@ class StudioApiClient
     return direct;
   }
 
+  Future<StudioLivePreviewStatus> getLivePreviewStatus(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview',
+      ),
+      'getLivePreviewStatus',
+    );
+    return StudioLivePreviewStatus.fromJson(json);
+  }
+
+  Future<StudioLivePreviewStatus> startLivePreview(
+    String projectId, {
+    String? dir,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview/start',
+        body: {if (dir != null && dir.isNotEmpty) 'dir': dir},
+      ),
+      'startLivePreview',
+    );
+    return StudioLivePreviewStatus.fromJson(json);
+  }
+
+  Future<StudioLivePreviewStatus> stopLivePreview(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/live-preview/stop',
+        body: const <String, dynamic>{},
+      ),
+      'stopLivePreview',
+    );
+    return StudioLivePreviewStatus.fromJson(json);
+  }
+
   Future<List<StudioProjectRepoInfo>> listProjectRepos(String projectId) async {
     final json = _expectMap(
       await _request(
@@ -5414,6 +5466,35 @@ class StudioWorkerInfo {
       maxCostUsd: (json['maxCostUsd'] as num?)?.toDouble(),
       spentUsd: (json['spentUsd'] as num?)?.toDouble() ?? 0.0,
       updatedAtMs: (json['updatedAtMs'] as num?)?.toInt(),
+    );
+  }
+}
+
+class StudioLivePreviewStatus {
+  const StudioLivePreviewStatus({
+    required this.running,
+    this.url,
+    this.dir,
+    this.availableDirs = const [],
+    this.startedAtMs,
+  });
+
+  final bool running;
+  final String? url;
+  final String? dir;
+  final List<String> availableDirs;
+  final int? startedAtMs;
+
+  factory StudioLivePreviewStatus.fromJson(Map<String, dynamic> json) {
+    final rawDirs = json['availableDirs'];
+    return StudioLivePreviewStatus(
+      running: json['running'] == true,
+      url: json['url']?.toString(),
+      dir: json['dir']?.toString(),
+      availableDirs: rawDirs is List
+          ? rawDirs.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      startedAtMs: (json['startedAtMs'] as num?)?.toInt(),
     );
   }
 }

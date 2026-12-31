@@ -254,6 +254,23 @@ pub struct StudioJobActivity {
     pub llm_retries: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioLivePreviewStatus {
+    pub running: bool,
+    pub url: Option<String>,
+    pub dir: Option<String>,
+    pub available_dirs: Vec<String>,
+    pub started_at_ms: Option<i64>,
+}
+
+pub(crate) struct ActivePreviewServer {
+    pub(crate) dir_rel: String,
+    pub(crate) port: u16,
+    pub(crate) started_at_ms: i64,
+    pub(crate) _server: crate::browser::LoopbackStaticServer,
+}
+
 pub(crate) struct ActivePlaytestProcess {
     pub(crate) project_id: String,
     pub(crate) child: Arc<Mutex<Option<std::process::Child>>>,
@@ -273,6 +290,7 @@ struct StudioEngineInner {
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     retention_task: Mutex<Option<tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
+    preview_servers: Mutex<HashMap<String, ActivePreviewServer>>,
     active_jobs: Mutex<HashSet<String>>,
     job_activities: Mutex<HashMap<String, StudioJobActivity>>,
     orchestrating_projects: Mutex<HashSet<String>>,
@@ -301,6 +319,9 @@ impl StudioEngineInner {
                     let _ = child.wait();
                 }
             }
+        }
+        if let Ok(mut servers) = self.preview_servers.lock() {
+            servers.clear();
         }
     }
 }
@@ -352,6 +373,7 @@ impl StudioEngine {
                 watchers: Mutex::new(HashMap::new()),
                 retention_task: Mutex::new(None),
                 playtest_procs: Mutex::new(HashMap::new()),
+                preview_servers: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
                 job_activities: Mutex::new(HashMap::new()),
                 orchestrating_projects: Mutex::new(HashSet::new()),
@@ -437,6 +459,107 @@ impl StudioEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(job_id);
+    }
+
+    pub fn get_live_preview_status(
+        &self,
+        project_id: &str,
+    ) -> Result<StudioLivePreviewStatus, StudioError> {
+        let project = self.get_project(project_id)?;
+        let available_dirs = crate::browser::available_preview_dirs(Path::new(&project.root_path));
+        let servers = self
+            .inner
+            .preview_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = servers.get(project_id) {
+            return Ok(StudioLivePreviewStatus {
+                running: true,
+                url: Some(format!("http://127.0.0.1:{}/", entry.port)),
+                dir: Some(entry.dir_rel.clone()),
+                available_dirs,
+                started_at_ms: Some(entry.started_at_ms),
+            });
+        }
+        Ok(StudioLivePreviewStatus {
+            running: false,
+            url: None,
+            dir: None,
+            available_dirs,
+            started_at_ms: None,
+        })
+    }
+
+    pub async fn start_live_preview(
+        &self,
+        project_id: &str,
+        requested_dir: Option<&str>,
+    ) -> Result<StudioLivePreviewStatus, StudioError> {
+        let project = self.get_project(project_id)?;
+        let root = Path::new(&project.root_path);
+        let (serve_root, dir_rel) = crate::browser::resolve_preview_dir(root, requested_dir)?;
+        let available_dirs = crate::browser::available_preview_dirs(root);
+        {
+            let servers = self
+                .inner
+                .preview_servers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = servers.get(project_id)
+                && existing.dir_rel == dir_rel
+            {
+                return Ok(StudioLivePreviewStatus {
+                    running: true,
+                    url: Some(format!("http://127.0.0.1:{}/", existing.port)),
+                    dir: Some(existing.dir_rel.clone()),
+                    available_dirs,
+                    started_at_ms: Some(existing.started_at_ms),
+                });
+            }
+        }
+        let server = crate::browser::LoopbackStaticServer::start(serve_root).await?;
+        let port = server.port;
+        let started_at_ms = meerai_core::env::now_millis() as i64;
+        self.inner
+            .preview_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                project_id.to_string(),
+                ActivePreviewServer {
+                    dir_rel: dir_rel.clone(),
+                    port,
+                    started_at_ms,
+                    _server: server,
+                },
+            );
+        Ok(StudioLivePreviewStatus {
+            running: true,
+            url: Some(format!("http://127.0.0.1:{port}/")),
+            dir: Some(dir_rel),
+            available_dirs,
+            started_at_ms: Some(started_at_ms),
+        })
+    }
+
+    pub fn stop_live_preview(
+        &self,
+        project_id: &str,
+    ) -> Result<StudioLivePreviewStatus, StudioError> {
+        let project = self.get_project(project_id)?;
+        self.inner
+            .preview_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(project_id);
+        let available_dirs = crate::browser::available_preview_dirs(Path::new(&project.root_path));
+        Ok(StudioLivePreviewStatus {
+            running: false,
+            url: None,
+            dir: None,
+            available_dirs,
+            started_at_ms: None,
+        })
     }
 
     pub(crate) fn try_mark_project_orchestrating(&self, project_id: &str) -> bool {
@@ -916,6 +1039,10 @@ impl StudioEngine {
             target_runtime: manifest.target_runtime,
             manifest_sha256,
         })?;
+        let _ = meerai_host::ensure_git_local_excludes(
+            Path::new(&project.root_path),
+            crate::scaffold::STUDIO_LOCAL_RUNTIME_IGNORES,
+        );
         let _ = self.reindex_project(&project.id);
         let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
             project_id: project.id.clone(),
@@ -943,6 +1070,10 @@ impl StudioEngine {
         }
         let root_str = canonical_root.to_string_lossy().to_string();
         if let Some(existing) = self.inner.store.studio().get_project_by_root(&root_str)? {
+            let _ = meerai_host::ensure_git_local_excludes(
+                &canonical_root,
+                crate::scaffold::STUDIO_LOCAL_RUNTIME_IGNORES,
+            );
             return Ok(OpenStudioProjectOutcome::AlreadyRegistered(existing));
         }
         let suggested_name = canonical_root
@@ -979,6 +1110,10 @@ impl StudioEngine {
             target_runtime: manifest.target_runtime,
             manifest_sha256,
         })?;
+        let _ = meerai_host::ensure_git_local_excludes(
+            Path::new(&project.root_path),
+            crate::scaffold::STUDIO_LOCAL_RUNTIME_IGNORES,
+        );
         let _ = self.reindex_project(&project.id);
         let _ = self.inner.events.send(StudioEvent::ProjectUpdated {
             project_id: project.id.clone(),

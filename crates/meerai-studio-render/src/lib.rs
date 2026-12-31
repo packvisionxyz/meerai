@@ -1,7 +1,9 @@
+pub mod glb_writer;
 pub mod gltf_mesh;
 pub mod raster;
 pub mod shader;
 
+pub use glb_writer::{PbrMaterialSpec, ProceduralMesh};
 pub use gltf_mesh::{
     GaussianSplatSummary, Mesh3dSummary, MeshGeometry, MeshTriangle, RenderError,
     extract_glb_geometry, extract_obj_geometry, inspect_gaussian_splat, inspect_glb, inspect_obj,

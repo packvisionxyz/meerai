@@ -4,7 +4,7 @@ Author clean, modular, budget-aware shaders and zero-asset procedural VFX target
 
 ## 1. Core Principles
 
-- **TSL-first for Three.js WebGPU:** Author reusable node graphs in `assets/vfx/*.tsl.ts` when targeting `ts_threejs`; keep standalone WGSL (`*.wgsl`) and GLSL ES 3.00 (`*.glsl`) helpers cleanly separated from runtime glue.
+- **TSL-first for Three.js WebGPU:** Author reusable node graphs in `assets/vfx/*.tsl.ts` when targeting `ts_webgpu`; keep standalone WGSL (`*.wgsl`) and GLSL ES 3.00 (`*.glsl`) helpers cleanly separated from runtime glue.
 - **Zero-asset procedural defaults:** Generate noise ramps, soft particles, ribbons, rings, and LUTs procedurally at runtime before reaching for external PNGs or heavy textures.
 - **Single-responsibility modules:** Split math helpers, noise/fBM, SDF primitives, color/tone mapping, and lighting into small composable functions instead of copying monolithic shader blocks across effects.
 - **Deterministic animation:** Drive shaders with bounded time uniforms, explicit seed constants, and smooth looping phases (`sin(t * TAU)`) so captures stay reproducible.

@@ -79,6 +79,41 @@ pub fn ensure_gitkeep_if_empty(dir: &Path) {
     }
 }
 
+pub fn ensure_git_local_excludes(root: &Path, patterns: &[&str]) -> VcsResult<usize> {
+    if patterns.is_empty() {
+        return Ok(0);
+    }
+    let Ok(repo) = Repository::discover(root) else {
+        return Ok(0);
+    };
+    let exclude_path = repo.commondir().join("info").join("exclude");
+    let existing = fs::read_to_string(&exclude_path).unwrap_or_default();
+    let existing_lines: std::collections::HashSet<&str> = existing.lines().map(str::trim).collect();
+    let missing: Vec<&str> = patterns
+        .iter()
+        .copied()
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !existing_lines.contains(p))
+        .collect();
+    if missing.is_empty() {
+        return Ok(0);
+    }
+    if let Some(parent) = exclude_path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    for pattern in &missing {
+        updated.push_str(pattern);
+        updated.push('\n');
+    }
+    write_file_atomic(&exclude_path, updated.as_bytes())
+        .with_context(|| format!("write {}", exclude_path.display()))?;
+    Ok(missing.len())
+}
+
 pub fn init_workspace_git_repo(
     root: &Path,
     gitignore_content: Option<&str>,
@@ -145,4 +180,36 @@ pub fn init_workspace_git_repo(
     repo.commit(Some("HEAD"), &sig, &sig, initial_commit_message, &tree, &[])
         .context("create initial workspace commit")?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_git_local_excludes_is_idempotent_and_preserves_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        Repository::init(dir.path()).unwrap();
+        let gitignore = dir.path().join(".gitignore");
+        fs::write(&gitignore, "target/\n").unwrap();
+
+        let added = ensure_git_local_excludes(
+            dir.path(),
+            &[".meerai/board-runtime.json", ".meerai/worktrees/"],
+        )
+        .unwrap();
+        assert_eq!(added, 2);
+
+        let added_again = ensure_git_local_excludes(
+            dir.path(),
+            &[".meerai/board-runtime.json", ".meerai/worktrees/"],
+        )
+        .unwrap();
+        assert_eq!(added_again, 0);
+
+        let exclude = fs::read_to_string(dir.path().join(".git/info/exclude")).unwrap();
+        assert!(exclude.contains(".meerai/board-runtime.json"));
+        assert!(exclude.contains(".meerai/worktrees/"));
+        assert_eq!(fs::read_to_string(&gitignore).unwrap(), "target/\n");
+    }
 }

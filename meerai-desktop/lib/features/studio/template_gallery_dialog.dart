@@ -60,27 +60,117 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
   final TextEditingController _pathController = TextEditingController();
   final TextEditingController _gitNameController = TextEditingController();
   final TextEditingController _gitEmailController = TextEditingController();
+  final TextEditingController _starterFilterController =
+      TextEditingController();
   StudioTemplateInfo? _selected;
   Set<String> _modules = <String>{};
   String _targetRuntime = 'none';
   String? _validationError;
 
-  static const _starterOptions = [
-    ('none', 'None (Director / existing code)'),
-    ('ts_threejs', 'TypeScript Three.js'),
-    ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
-    ('rust_api', 'Rust API'),
-    ('go_api', 'Go API'),
-    ('polyglot_monorepo', 'Polyglot Monorepo'),
-    ('python_aec', 'Python AEC (Open Standards)'),
-    ('python_eda', 'Python EDA (KiCad / SPICE)'),
-    ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
+  static const _starterOptions = <StudioStarterOptionInfo>[
+    StudioStarterOptionInfo(
+      id: 'none',
+      label: 'None (Director / existing code)',
+      summary:
+          'Scaffold only the Studio shell for existing repos or custom stacks.',
+      tags: ['empty', 'custom', 'existing'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'ts_webgpu',
+      label: 'TypeScript WebGPU',
+      summary:
+          'Vite + TypeScript + Three.js WebGPU starter with WebGL2 fallback.',
+      tags: [
+        'typescript',
+        'ts',
+        'threejs',
+        'webgpu',
+        'webgl2',
+        'vite',
+        'browser',
+      ],
+    ),
+    StudioStarterOptionInfo(
+      id: 'rust_gpu',
+      label: 'Rust GPU (Native + Web)',
+      summary:
+          'Engine-free wgpu 24 + winit 0.30 starter with procedural GLB tool.',
+      tags: [
+        'rust',
+        'wgpu',
+        'winit',
+        'glam',
+        'webgpu',
+        'webgl2',
+        'wasm',
+        'native',
+        'glb',
+      ],
+    ),
+    StudioStarterOptionInfo(
+      id: 'c_webgl',
+      label: 'C99 WebGL2 (Native + Web)',
+      summary: 'Engine-free C99 + GLSL ES 3.00 starter with Emscripten WebGL2 build.',
+      tags: [
+        'c',
+        'c99',
+        'emscripten',
+        'webgl2',
+        'gles3',
+        'wasm',
+        'native',
+        'glb',
+      ],
+    ),
+    StudioStarterOptionInfo(
+      id: 'ts_fullstack',
+      label: 'TypeScript Fullstack (Bun)',
+      summary: 'Bun workspace with shared types, API, and web app.',
+      tags: ['typescript', 'ts', 'bun', 'fullstack', 'api', 'web'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'rust_api',
+      label: 'Rust API',
+      summary: 'Cargo HTTP API starter with /health.',
+      tags: ['rust', 'cargo', 'http', 'api', 'backend'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'go_api',
+      label: 'Go API',
+      summary: 'Stdlib Go HTTP API starter with tests.',
+      tags: ['go', 'golang', 'http', 'api', 'backend'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'polyglot_monorepo',
+      label: 'Polyglot Monorepo',
+      summary: 'Neutral apps/services/packages/contracts skeleton with delegating root justfile.',
+      tags: ['monorepo', 'polyglot', 'multi-service'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'python_aec',
+      label: 'Python AEC (Open Standards)',
+      summary:
+          'Stdlib Python starter generating IFC, DXF, GeoJSON, calc, and BOQ.',
+      tags: ['python', 'aec', 'ifc', 'dxf', 'geojson', 'boq'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'python_eda',
+      label: 'Python EDA (KiCad / SPICE)',
+      summary: 'Stdlib Python starter generating KiCad schematic, PCB, Gerber, SPICE, and BOM.',
+      tags: ['python', 'eda', 'kicad', 'pcb', 'spice', 'gerber'],
+    ),
+    StudioStarterOptionInfo(
+      id: 'python_hdl',
+      label: 'Python HDL (SV / VCD / DEF)',
+      summary: 'Stdlib Python starter generating SystemVerilog, SDC, VCD, DEF, and timing checks.',
+      tags: ['python', 'hdl', 'systemverilog', 'rtl', 'vcd', 'asic', 'fpga'],
+    ),
   ];
 
-  List<(String, String)> get _effectiveStarterOptions {
+  List<StudioStarterOptionInfo> get _effectiveStarterOptions {
     final opts = _selected?.starterOptions;
     if (opts != null && opts.isNotEmpty) {
-      return opts.map((o) => (o.id, o.label)).toList(growable: false);
+      return opts;
     }
     return _starterOptions;
   }
@@ -142,17 +232,21 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     _pathController.dispose();
     _gitNameController.dispose();
     _gitEmailController.dispose();
+    _starterFilterController.dispose();
     super.dispose();
   }
 
   void _selectTemplate(StudioTemplateInfo template) {
     setState(() {
       _selected = template;
+      _starterFilterController.clear();
       _modules = template.modules.toSet();
       _targetRuntime = _isSetupMode
           ? 'none'
           : (template.targetRuntime != null &&
-                    _starterOptions.any((o) => o.$1 == template.targetRuntime)
+                    _effectiveStarterOptions.any(
+                      (o) => o.id == template.targetRuntime,
+                    )
                 ? template.targetRuntime!
                 : 'none');
       _validationError = null;
@@ -367,13 +461,41 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                             color: colors.mutedForeground,
                           ),
                         ),
-                        for (final (id, label) in _effectiveStarterOptions)
-                          ChoiceChip(
-                            key: Key('studio-template-starter-$id'),
-                            label: Text(label),
-                            selected: _targetRuntime == id,
-                            onSelected: (_) =>
-                                setState(() => _targetRuntime = id),
+                        if (_effectiveStarterOptions.length > 2)
+                          SizedBox(
+                            width: 220,
+                            child: TextField(
+                              key: const Key('studio-template-starter-search'),
+                              controller: _starterFilterController,
+                              onChanged: (_) => setState(() {}),
+                              decoration: InputDecoration(
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 6,
+                                ),
+                                prefixIcon: const Icon(Icons.search, size: 15),
+                                hintText: 'Filter by name or tag',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                              ),
+                            ),
+                          ),
+                        for (final opt in _effectiveStarterOptions.where(
+                          (o) => o.matchesQuery(_starterFilterController.text),
+                        ))
+                          Tooltip(
+                            message: opt.tags.isEmpty
+                                ? opt.summary
+                                : '${opt.summary}\nTags: ${opt.tags.join(', ')}',
+                            child: ChoiceChip(
+                              key: Key('studio-template-starter-${opt.id}'),
+                              label: Text(opt.label),
+                              selected: _targetRuntime == opt.id,
+                              onSelected: (_) =>
+                                  setState(() => _targetRuntime = opt.id),
+                            ),
                           ),
                       ],
                     ),

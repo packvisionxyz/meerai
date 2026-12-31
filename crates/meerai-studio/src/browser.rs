@@ -1339,13 +1339,81 @@ async fn handle_static_connection(mut stream: TcpStream, serve_root: PathBuf) {
     }
 }
 
-struct LoopbackStaticServer {
-    port: u16,
+pub(crate) const PREVIEW_DIR_CANDIDATES: [&str; 5] = ["dist", "build", "out", "public", "."];
+
+pub(crate) fn available_preview_dirs(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for rel in PREVIEW_DIR_CANDIDATES {
+        let dir = if rel == "." {
+            root.to_path_buf()
+        } else {
+            root.join(rel)
+        };
+        if dir.join("index.html").is_file() {
+            found.push(rel.to_string());
+        }
+    }
+    found
+}
+
+pub(crate) fn resolve_preview_dir(
+    root: &Path,
+    requested: Option<&str>,
+) -> Result<(PathBuf, String), StudioError> {
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|e| StudioError::InvalidInput(format!("invalid project root: {e}")))?;
+    let rel = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(explicit) => explicit.trim_end_matches('/').to_string(),
+        None => available_preview_dirs(&canonical_root)
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                StudioError::InvalidInput(
+                    "No built preview found (expected index.html in dist/, build/, out/, public/, or project root). Build the project first.".to_string(),
+                )
+            })?,
+    };
+    let candidate = if rel == "." {
+        canonical_root.clone()
+    } else {
+        if rel.contains('\\')
+            || Path::new(&rel).is_absolute()
+            || Path::new(&rel).components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(StudioError::InvalidInput(
+                "preview directory must be a relative path inside the project".to_string(),
+            ));
+        }
+        canonical_root.join(&rel)
+    };
+    let canonical_dir = fs::canonicalize(&candidate).map_err(|_| {
+        StudioError::InvalidInput(format!("preview directory '{rel}' does not exist"))
+    })?;
+    if !canonical_dir.starts_with(&canonical_root) {
+        return Err(StudioError::InvalidInput(
+            "preview directory must stay inside the project root".to_string(),
+        ));
+    }
+    if !canonical_dir.join("index.html").is_file() {
+        return Err(StudioError::InvalidInput(format!(
+            "preview directory '{rel}' does not contain index.html"
+        )));
+    }
+    Ok((canonical_dir, rel))
+}
+
+pub(crate) struct LoopbackStaticServer {
+    pub(crate) port: u16,
     task: Option<JoinHandle<()>>,
 }
 
 impl LoopbackStaticServer {
-    async fn start(serve_root: PathBuf) -> Result<Self, StudioError> {
+    pub(crate) async fn start(serve_root: PathBuf) -> Result<Self, StudioError> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| StudioError::Io(format!("failed to bind static probe server: {e}")))?;
@@ -2418,5 +2486,22 @@ mod tests {
         assert!(resp.starts_with("HTTP/1.1 403"), "unexpected: {resp}");
 
         server.shutdown();
+    }
+
+    #[test]
+    fn resolve_preview_dir_detects_dist_and_rejects_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        fs::create_dir_all(&dist).unwrap();
+        fs::write(dist.join("index.html"), "<h1>game</h1>").unwrap();
+        let empty = dir.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+
+        let (resolved, rel) = resolve_preview_dir(dir.path(), None).unwrap();
+        assert_eq!(rel, "dist");
+        assert_eq!(resolved, fs::canonicalize(&dist).unwrap());
+        assert_eq!(available_preview_dirs(dir.path()), vec!["dist".to_string()]);
+        assert!(resolve_preview_dir(dir.path(), Some("../outside")).is_err());
+        assert!(resolve_preview_dir(dir.path(), Some("empty")).is_err());
     }
 }

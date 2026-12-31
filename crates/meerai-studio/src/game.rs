@@ -268,7 +268,7 @@ impl StudioEngine {
         let project = self.get_project(project_id)?;
         let runtime = target_runtime
             .or(project.target_runtime.as_deref())
-            .unwrap_or("ts_threejs");
+            .unwrap_or("ts_webgpu");
         let assets = self
             .store()
             .studio()
@@ -281,11 +281,11 @@ impl StudioEngine {
                 sha256: a.content_sha256,
             })
             .collect::<Vec<_>>();
-        let mut files =
-            meerai_studio_core::game::generate_threejs_modules_from_assets(&project.name, &assets);
-        if runtime != "ts_threejs" {
-            files.push(generate_tier2_adapter_manifest(&project.name, runtime));
-        }
+        let files = if runtime == "ts_webgpu" {
+            meerai_studio_core::game::generate_threejs_modules_from_assets(&project.name, &assets)
+        } else {
+            vec![generate_tier2_adapter_manifest(&project.name, runtime)]
+        };
         Ok(files)
     }
 

@@ -3174,7 +3174,7 @@ mod tests {
                 name: "Starlight".to_string(),
                 studio_kind: StudioKind::Game,
                 modules: vec![StudioModule::Game, StudioModule::Video, StudioModule::Audio],
-                target_runtime: Some("ts_threejs".to_string()),
+                target_runtime: Some("ts_webgpu".to_string()),
                 manifest_sha256: Some("abc123".to_string()),
             })
             .unwrap();
@@ -3291,7 +3291,7 @@ mod tests {
             name: "Worker Test".to_string(),
             studio_kind: StudioKind::Game,
             modules: vec![StudioModule::Game],
-            target_runtime: Some("ts_threejs".to_string()),
+            target_runtime: Some("ts_webgpu".to_string()),
             manifest_sha256: None,
         })
         .unwrap();

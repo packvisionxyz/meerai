@@ -6534,7 +6534,7 @@ mod tests {
                 template_id: "game".to_string(),
                 studio_kind: None,
                 modules: Some(vec![StudioModule::Game]),
-                target_runtime: Some("ts_threejs".to_string()),
+                target_runtime: Some("ts_webgpu".to_string()),
                 scaffold: true,
             })
             .unwrap();
@@ -6594,7 +6594,7 @@ mod tests {
                 template_id: "game".to_string(),
                 studio_kind: None,
                 modules: Some(vec![StudioModule::Game]),
-                target_runtime: Some("ts_threejs".to_string()),
+                target_runtime: Some("ts_webgpu".to_string()),
                 scaffold: true,
             })
             .unwrap();

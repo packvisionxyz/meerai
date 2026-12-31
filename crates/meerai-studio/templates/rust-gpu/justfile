@@ -1,0 +1,22 @@
+default: check
+
+dev:
+    cargo run --bin {{package_name}}
+
+build:
+    cargo build --release --bin {{package_name}}
+
+mesh-gen:
+    cargo run --bin mesh_gen -- assets/models/hero.glb
+
+web:
+    cargo build --release --target wasm32-unknown-unknown --lib
+    mkdir -p dist/pkg
+    cp index.html dist/index.html
+    wasm-bindgen --target web --out-dir dist/pkg target/wasm32-unknown-unknown/release/{{crate_name}}.wasm
+
+check:
+    cargo clippy --all-targets
+
+test:
+    cargo test

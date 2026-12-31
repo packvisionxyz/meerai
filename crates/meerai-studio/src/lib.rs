@@ -93,7 +93,8 @@ pub use toolset::{StudioToolset, studio_lazy_toolset};
 pub use engine::{
     CreateStudioProjectInput, OpenStudioProjectOutcome, SaveStudioMediaProviderInput,
     StudioCrLogEntry, StudioCrLogPageView, StudioEngine, StudioEngineConfig, StudioEvent,
-    StudioJobActivity, StudioManifestDocument, StudioMediaProvider, WeakStudioEngine,
+    StudioJobActivity, StudioLivePreviewStatus, StudioManifestDocument, StudioMediaProvider,
+    WeakStudioEngine,
 };
 pub use error::StudioError;
 pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;

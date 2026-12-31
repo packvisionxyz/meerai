@@ -13,6 +13,7 @@ import '../../ui/pick_directory.dart';
 import '../../ui/shared/workspace_checkpoints_panel.dart';
 import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/markdown_view.dart';
+import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/status_badge.dart';
 import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
@@ -652,6 +653,13 @@ class StudioStage extends StatelessWidget {
         ),
       ),
       trailing: [
+        if (controller.client != null) ...[
+          _StudioLivePreviewButton(
+            client: controller.client!,
+            projectId: current.id,
+          ),
+          const SizedBox(width: 6),
+        ],
         TapSurface(
           key: const Key('studio-workspace-lock-toggle'),
           borderRadius: AppRadii.radiusSm,
@@ -745,6 +753,202 @@ class StudioStage extends StatelessWidget {
         header,
         ?topBanner,
         Expanded(child: stageViewport),
+      ],
+    );
+  }
+}
+
+class _StudioLivePreviewButton extends StatefulWidget {
+  const _StudioLivePreviewButton({
+    required this.client,
+    required this.projectId,
+  });
+
+  final StudioApiClient client;
+  final String projectId;
+
+  @override
+  State<_StudioLivePreviewButton> createState() =>
+      _StudioLivePreviewButtonState();
+}
+
+class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
+  StudioLivePreviewStatus? _status;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshStatus());
+  }
+
+  @override
+  void didUpdateWidget(covariant _StudioLivePreviewButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.projectId != widget.projectId ||
+        !identical(oldWidget.client, widget.client)) {
+      _status = null;
+      unawaited(_refreshStatus());
+    }
+  }
+
+  Future<void> _refreshStatus() async {
+    final targetId = widget.projectId;
+    try {
+      final status = await widget.client.getLivePreviewStatus(targetId);
+      if (!mounted || widget.projectId != targetId) return;
+      setState(() => _status = status);
+    } catch (_) {}
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? AppColors.of(context).destructive : null,
+      ),
+    );
+  }
+
+  Future<void> _openLive({String? dir}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final status = await launchStudioLivePreview(
+        widget.client,
+        widget.projectId,
+        dir: dir,
+      );
+      if (!mounted) return;
+      setState(() => _status = status);
+    } catch (err) {
+      _showMessage(err.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _stopLive() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final status = await widget.client.stopLivePreview(widget.projectId);
+      if (!mounted) return;
+      setState(() => _status = status);
+      _showMessage('Live preview stopped.');
+    } catch (err) {
+      _showMessage(err.toString(), isError: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final running = _status?.running == true;
+    final dirs = _status?.availableDirs ?? const <String>[];
+    final activeDir = _status?.dir;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        TapSurface(
+          key: const Key('studio-live-preview-button'),
+          borderRadius: AppRadii.radiusSm,
+          color: running ? colors.tintFill(colors.success) : Colors.transparent,
+          tooltip: running
+              ? 'Open live preview (${activeDir ?? 'dist'} · ${_status?.url ?? ''})'
+              : 'Serve built output (dist/) on loopback and open in browser',
+          onTap: _busy ? null : () => unawaited(_openLive()),
+          child: Container(
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              borderRadius: AppRadii.radiusSm,
+              border: Border.all(
+                color: running
+                    ? colors.success.withValues(alpha: 0.45)
+                    : colors.hairline,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  running ? Icons.open_in_new : Icons.play_arrow_rounded,
+                  size: 14,
+                  color: running ? colors.success : colors.foreground,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  _busy ? 'Starting…' : (running ? 'Preview live' : 'Preview'),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: running ? colors.success : colors.foreground,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: 2),
+        PopupMenu<String>(
+          key: const Key('studio-live-preview-menu'),
+          tooltip: 'Preview options',
+          onSelected: (choice) {
+            if (choice == 'assets') {
+              unawaited(
+                launchStudioPreview(
+                  widget.client,
+                  widget.projectId,
+                  sceneUrl: _status?.url,
+                ),
+              );
+            } else if (choice == 'stop') {
+              unawaited(_stopLive());
+            } else if (choice.startsWith('dir:')) {
+              unawaited(_openLive(dir: choice.substring(4)));
+            }
+          },
+          items: [
+            for (final dir in dirs)
+              MenuItem<String>(
+                value: 'dir:$dir',
+                label: 'Serve $dir/',
+                icon: activeDir == dir
+                    ? Icons.check
+                    : Icons.folder_open_outlined,
+              ),
+            MenuItem<String>(
+              value: 'assets',
+              label: 'Open asset preview',
+              icon: Icons.layers_outlined,
+              dividerBefore: dirs.isNotEmpty,
+            ),
+            if (running)
+              const MenuItem<String>(
+                value: 'stop',
+                label: 'Stop preview server',
+                icon: Icons.stop_outlined,
+                destructive: true,
+                dividerBefore: true,
+              ),
+          ],
+          child: SizedBox(
+            width: 22,
+            height: 26,
+            child: Icon(
+              Icons.arrow_drop_down,
+              size: 16,
+              color: colors.mutedForeground,
+            ),
+          ),
+        ),
       ],
     );
   }

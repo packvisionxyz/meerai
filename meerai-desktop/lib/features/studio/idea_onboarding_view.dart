@@ -34,8 +34,9 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
   final TextEditingController _pathCtrl = TextEditingController();
   final TextEditingController _gitNameCtrl = TextEditingController();
   final TextEditingController _gitEmailCtrl = TextEditingController();
+  final TextEditingController _starterFilterCtrl = TextEditingController();
   String _preset = 'game';
-  String _starterTemplate = 'ts_threejs';
+  String _starterTemplate = 'ts_webgpu';
   bool _kickoffInterview = true;
   bool _creating = false;
   String? _error;
@@ -55,43 +56,127 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     ('custom', 'Custom'),
   ];
 
-  static List<(String, String)> _startersForPreset(String preset) {
+  static List<StudioStarterOptionInfo> _startersForPreset(String preset) {
+    const none = StudioStarterOptionInfo(
+      id: 'none',
+      label: 'None (setup with Director)',
+      summary:
+          'Scaffold only the Studio shell for existing repos or custom stacks.',
+      tags: ['empty', 'custom', 'existing'],
+    );
+    const tsWebgpu = StudioStarterOptionInfo(
+      id: 'ts_webgpu',
+      label: 'TypeScript WebGPU',
+      summary:
+          'Vite + TypeScript + Three.js WebGPU starter with WebGL2 fallback.',
+      tags: [
+        'typescript',
+        'ts',
+        'threejs',
+        'webgpu',
+        'webgl2',
+        'vite',
+        'browser',
+      ],
+    );
+    const rustGpu = StudioStarterOptionInfo(
+      id: 'rust_gpu',
+      label: 'Rust GPU (Native + Web)',
+      summary:
+          'Engine-free wgpu 24 + winit 0.30 starter with procedural GLB tool.',
+      tags: [
+        'rust',
+        'wgpu',
+        'winit',
+        'glam',
+        'webgpu',
+        'webgl2',
+        'wasm',
+        'native',
+        'glb',
+      ],
+    );
+    const cWebgl = StudioStarterOptionInfo(
+      id: 'c_webgl',
+      label: 'C99 WebGL2 (Native + Web)',
+      summary: 'Engine-free C99 + GLSL ES 3.00 starter with Emscripten WebGL2 build.',
+      tags: [
+        'c',
+        'c99',
+        'emscripten',
+        'webgl2',
+        'gles3',
+        'wasm',
+        'native',
+        'glb',
+      ],
+    );
+    const fullstack = StudioStarterOptionInfo(
+      id: 'ts_fullstack',
+      label: 'TypeScript Fullstack (Bun)',
+      summary: 'Bun workspace with shared types, API, and web app.',
+      tags: ['typescript', 'ts', 'bun', 'fullstack', 'api', 'web'],
+    );
+    const rustApi = StudioStarterOptionInfo(
+      id: 'rust_api',
+      label: 'Rust API',
+      summary: 'Cargo HTTP API starter with /health.',
+      tags: ['rust', 'cargo', 'http', 'api', 'backend'],
+    );
+    const goApi = StudioStarterOptionInfo(
+      id: 'go_api',
+      label: 'Go API',
+      summary: 'Stdlib Go HTTP API starter with tests.',
+      tags: ['go', 'golang', 'http', 'api', 'backend'],
+    );
+    const pythonAec = StudioStarterOptionInfo(
+      id: 'python_aec',
+      label: 'Python AEC (Open Standards)',
+      summary:
+          'Stdlib Python starter generating IFC, DXF, GeoJSON, calc, and BOQ.',
+      tags: ['python', 'aec', 'ifc', 'dxf', 'geojson', 'boq'],
+    );
+    const pythonEda = StudioStarterOptionInfo(
+      id: 'python_eda',
+      label: 'Python EDA (KiCad / SPICE)',
+      summary: 'Stdlib Python starter generating KiCad schematic, PCB, Gerber, SPICE, and BOM.',
+      tags: ['python', 'eda', 'kicad', 'pcb', 'spice', 'gerber'],
+    );
+    const pythonHdl = StudioStarterOptionInfo(
+      id: 'python_hdl',
+      label: 'Python HDL (SV / VCD / DEF)',
+      summary: 'Stdlib Python starter generating SystemVerilog, SDC, VCD, DEF, and timing checks.',
+      tags: ['python', 'hdl', 'systemverilog', 'rtl', 'vcd', 'asic', 'fpga'],
+    );
+    const polyglot = StudioStarterOptionInfo(
+      id: 'polyglot_monorepo',
+      label: 'Polyglot Monorepo',
+      summary: 'Neutral apps/services/packages/contracts skeleton with delegating root justfile.',
+      tags: ['monorepo', 'polyglot', 'multi-service'],
+    );
     return switch (preset) {
-      'game' => const [
-        ('ts_threejs', 'TypeScript Three.js'),
-        ('none', 'None (setup with Director)'),
-      ],
-      'dev' => const [
-        ('none', 'None (setup with Director)'),
-        ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
-        ('rust_api', 'Rust API'),
-        ('go_api', 'Go API'),
-        ('polyglot_monorepo', 'Polyglot Monorepo'),
-      ],
+      'game' => const [tsWebgpu, rustGpu, cWebgl, none],
+      'dev' => const [none, fullstack, rustApi, goApi, polyglot],
       'architecture' || 'civil' || 'home_design' || 'interior_design' => const [
-        ('none', 'None (setup with Director)'),
-        ('python_aec', 'Python AEC (Open Standards)'),
+        none,
+        pythonAec,
       ],
-      'pcb_electronics' => const [
-        ('none', 'None (setup with Director)'),
-        ('python_eda', 'Python EDA (KiCad / SPICE)'),
-      ],
-      'ic_design' => const [
-        ('none', 'None (setup with Director)'),
-        ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
-      ],
+      'pcb_electronics' => const [none, pythonEda],
+      'ic_design' => const [none, pythonHdl],
       'custom' => const [
-        ('none', 'None (setup with Director)'),
-        ('ts_fullstack', 'TypeScript Fullstack (Bun)'),
-        ('rust_api', 'Rust API'),
-        ('go_api', 'Go API'),
-        ('polyglot_monorepo', 'Polyglot Monorepo'),
-        ('ts_threejs', 'TypeScript Three.js'),
-        ('python_aec', 'Python AEC (Open Standards)'),
-        ('python_eda', 'Python EDA (KiCad / SPICE)'),
-        ('python_hdl', 'Python HDL (SV / VCD / DEF)'),
+        none,
+        fullstack,
+        rustApi,
+        goApi,
+        polyglot,
+        tsWebgpu,
+        rustGpu,
+        cWebgl,
+        pythonAec,
+        pythonEda,
+        pythonHdl,
       ],
-      _ => const [('none', 'None (setup with Director)')],
+      _ => const [none],
     };
   }
 
@@ -129,6 +214,7 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
     _pathCtrl.dispose();
     _gitNameCtrl.dispose();
     _gitEmailCtrl.dispose();
+    _starterFilterCtrl.dispose();
     super.dispose();
   }
 
@@ -253,6 +339,12 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
   String _stackGuidanceForPreset(String preset, String starterTemplate) {
     if (starterTemplate == 'none') {
       return 'No starter template scaffolded; configure stack and setup with Director (or keep existing repo stack).';
+    }
+    if (starterTemplate == 'rust_gpu') {
+      return 'Primary pipeline: Engine-free Rust wgpu 24 + winit 0.30 + glam + bytemuck with procedural GLB generator and WASM WebGL2 dist/ probe hook.';
+    }
+    if (starterTemplate == 'c_webgl') {
+      return 'Primary pipeline: Engine-free C99 + GLSL ES 3.00 with Emscripten WebGL2 dist/ build, unit tests, and procedural GLB generator.';
     }
     if (starterTemplate == 'ts_fullstack') {
       return 'Primary pipeline: Bun workspace (packages/shared, apps/web, apps/api), design tokens, automated tests, and optional AI tooling.';
@@ -416,9 +508,10 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                             selected: _preset == id,
                             onSelected: (_) => setState(() {
                               _preset = id;
+                              _starterFilterCtrl.clear();
                               _starterTemplate = _startersForPreset(id)
                                   .first
-                                  .$1;
+                                  .id;
                             }),
                           ),
                       ],
@@ -433,17 +526,40 @@ class _IdeaOnboardingViewState extends State<IdeaOnboardingView> {
                       ),
                     ),
                     const SizedBox(height: 6),
+                    if (_startersForPreset(_preset).length > 2) ...[
+                      TextField(
+                        key: const Key('studio-idea-starter-search'),
+                        controller: _starterFilterCtrl,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          isDense: true,
+                          prefixIcon: const Icon(Icons.search, size: 16),
+                          hintText: 'Filter starters by name or tag (threejs, wgpu, webgl2...)',
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        for (final (id, label) in _startersForPreset(_preset))
-                          ChoiceChip(
-                            key: Key('studio-idea-starter-$id'),
-                            label: Text(label),
-                            selected: _starterTemplate == id,
-                            onSelected: (_) =>
-                                setState(() => _starterTemplate = id),
+                        for (final opt in _startersForPreset(
+                          _preset,
+                        ).where((o) => o.matchesQuery(_starterFilterCtrl.text)))
+                          Tooltip(
+                            message: opt.tags.isEmpty
+                                ? opt.summary
+                                : '${opt.summary}\nTags: ${opt.tags.join(', ')}',
+                            child: ChoiceChip(
+                              key: Key('studio-idea-starter-${opt.id}'),
+                              label: Text(opt.label),
+                              selected: _starterTemplate == opt.id,
+                              onSelected: (_) =>
+                                  setState(() => _starterTemplate = opt.id),
+                            ),
                           ),
                       ],
                     ),

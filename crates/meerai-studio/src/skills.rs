@@ -150,6 +150,12 @@ const CR_DELIVERY_SKILL: &str = include_str!("../skills/studio-cr-delivery/SKILL
 const CR_DELIVERY_CHECKLIST: &str =
     include_str!("../skills/studio-cr-delivery/delivery-checklist.md");
 
+const WGPU_SKILL: &str = include_str!("../skills/studio-wgpu/SKILL.md");
+const WGPU_REF: &str = include_str!("../skills/studio-wgpu/wgpu-and-wgsl.md");
+
+const C_GAME_SKILL: &str = include_str!("../skills/studio-c-game/SKILL.md");
+const C_GAME_REF: &str = include_str!("../skills/studio-c-game/c99-webgl-and-glb.md");
+
 struct BuiltinStudioSkillSpec {
     id: &'static str,
     description: &'static str,
@@ -410,6 +416,20 @@ const STUDIO_SKILL_SPECS: &[BuiltinStudioSkillSpec] = &[
         modules: &[StudioModuleId::Hdl],
         body: IC_RTL_SKILL,
         files: &[("rtl-verification-and-signoff.md", IC_RTL_SIGNOFF)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-wgpu",
+        description: "Engine-free Rust wgpu 24 + winit 0.30 games for desktop, WASM WebGL2, and procedural GLB.",
+        modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
+        body: WGPU_SKILL,
+        files: &[("wgpu-and-wgsl.md", WGPU_REF)],
+    },
+    BuiltinStudioSkillSpec {
+        id: "studio-c-game",
+        description: "Engine-free C99 + WebGL2/GLES3 games with Emscripten dist builds and procedural GLB tools.",
+        modules: &[StudioModuleId::Game, StudioModuleId::Spatial3d],
+        body: C_GAME_SKILL,
+        files: &[("c99-webgl-and-glb.md", C_GAME_REF)],
     },
     BuiltinStudioSkillSpec {
         id: "studio-qa-release",
@@ -817,7 +837,7 @@ mod tests {
     #[test]
     fn all_builtin_studio_skills_fit_budget_and_embed_supporting_files() {
         let skills = builtin_studio_skills();
-        assert_eq!(skills.len(), 28);
+        assert_eq!(skills.len(), 30);
         for skill in &skills {
             assert_eq!(skill.source, DefinitionSource::Builtin);
             assert!(skill.model_invocable);

@@ -428,7 +428,7 @@ mod tests {
             "project_name": "  Starlight  ",
             "studio_kind": "game",
             "modules": ["game", "video", "game", "audio",],
-            "target_runtime": "ts_threejs",
+            "target_runtime": "ts_webgpu",
             "default_provider": "openai",
             "default_model": "gpt-5",
             "default_effort": "high",

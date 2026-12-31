@@ -90,7 +90,7 @@ void main() {
           description: 'Game template',
           studioKind: 'game',
           modules: ['game', 'dev', 'audio', 'design', 'video'],
-          targetRuntime: 'ts_threejs',
+          targetRuntime: 'ts_webgpu',
           category: 'flagship',
           assetRoots: ['assets/models'],
         ),

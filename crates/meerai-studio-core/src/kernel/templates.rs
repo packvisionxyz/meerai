@@ -42,7 +42,7 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
                 StudioModuleId::Design,
                 StudioModuleId::Video,
             ],
-            target_runtime: Some("ts_threejs".to_string()),
+            target_runtime: Some("ts_webgpu".to_string()),
             category: StudioTemplateCategory::Flagship,
             asset_roots: vec![
                 "assets/concepts".to_string(),
@@ -172,7 +172,7 @@ pub fn built_in_templates() -> Vec<StudioTemplate> {
                 StudioModuleId::Design,
                 StudioModuleId::Video,
             ],
-            target_runtime: Some("ts_threejs".to_string()),
+            target_runtime: Some("ts_webgpu".to_string()),
             category: StudioTemplateCategory::Extended,
             asset_roots: vec![
                 "assets/models".to_string(),

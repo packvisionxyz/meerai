@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{project_name}}</title>
+  <style>
+    html, body, #app { margin: 0; height: 100%; overflow: hidden; background: #0e1014; }
+    canvas { width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module">
+    import init, {
+      studio_set_camera,
+      studio_set_quality,
+      studio_step,
+      studio_get_state_json,
+    } from './pkg/{{crate_name}}.js';
+
+    await init();
+    window.__MEERAI_STUDIO__ = {
+      setCamera: (preset) => studio_set_camera(String(preset || 'hero')),
+      setQuality: (tier) => studio_set_quality(String(tier || 'med')),
+      step: (dtSec) => studio_step(Number(dtSec || 0)),
+      getState: () => JSON.parse(studio_get_state_json()),
+    };
+  </script>
+</body>
+</html>

@@ -33,7 +33,8 @@ pub use diff::{
     tool_edit_diff, unstage_file, validate_safe_git_rel_path,
 };
 pub use git_init::{
-    WorkspaceGitAuthor, detect_default_git_author, ensure_gitkeep_if_empty, init_workspace_git_repo,
+    WorkspaceGitAuthor, detect_default_git_author, ensure_git_local_excludes,
+    ensure_gitkeep_if_empty, init_workspace_git_repo,
 };
 pub use handoff::{
     compact_session_and_extract_memory, extract_compaction_memory, persist_handoff_memory,

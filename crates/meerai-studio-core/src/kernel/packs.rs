@@ -30,6 +30,8 @@ pub struct StudioStarterOption {
     pub label: String,
     #[serde(default)]
     pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,11 +157,12 @@ pub struct RejectedStudioPack {
     pub reasons: Vec<String>,
 }
 
-fn starter(id: &str, label: &str, summary: &str) -> StudioStarterOption {
+fn starter(id: &str, label: &str, summary: &str, tags: &[&str]) -> StudioStarterOption {
     StudioStarterOption {
         id: id.to_string(),
         label: label.to_string(),
         summary: summary.to_string(),
+        tags: tags.iter().map(|t| (*t).to_string()).collect(),
     }
 }
 
@@ -272,52 +275,104 @@ fn default_starters_for(id: &str) -> Vec<StudioStarterOption> {
         "none",
         "None (setup with Director)",
         "Scaffold only the Studio shell for existing repos or custom stacks.",
+        &["empty", "custom", "existing"],
     );
-    let threejs = starter(
-        "ts_threejs",
-        "TypeScript Three.js",
-        "Vite + TypeScript + Three.js WebGPU starter with QA hooks.",
+    let ts_webgpu = starter(
+        "ts_webgpu",
+        "TypeScript WebGPU",
+        "Vite + TypeScript + Three.js WebGPU starter with WebGL2 fallback and QA hooks.",
+        &[
+            "typescript",
+            "ts",
+            "threejs",
+            "webgpu",
+            "webgl2",
+            "vite",
+            "browser",
+        ],
+    );
+    let rust_gpu = starter(
+        "rust_gpu",
+        "Rust GPU (Native + Web)",
+        "Engine-free wgpu 24 + winit 0.30 starter with procedural GLB generator and WASM probe hook.",
+        &[
+            "rust", "wgpu", "winit", "glam", "webgpu", "webgl2", "wasm", "native", "glb",
+        ],
+    );
+    let c_webgl = starter(
+        "c_webgl",
+        "C99 WebGL2 (Native + Web)",
+        "Engine-free C99 + GLSL ES 3.00 starter with Emscripten WebGL2 build and procedural GLB tool.",
+        &[
+            "c",
+            "c99",
+            "emscripten",
+            "webgl2",
+            "gles3",
+            "wasm",
+            "native",
+            "glb",
+        ],
     );
     let fullstack = starter(
         "ts_fullstack",
         "TypeScript Fullstack (Bun)",
         "Bun workspace with shared types, API, and web app.",
+        &["typescript", "ts", "bun", "fullstack", "api", "web"],
     );
     let rust_api = starter(
         "rust_api",
         "Rust API",
         "Cargo HTTP API starter with /health.",
+        &["rust", "cargo", "http", "api", "backend"],
     );
-    let go_api = starter("go_api", "Go API", "Stdlib Go HTTP API starter with tests.");
+    let go_api = starter(
+        "go_api",
+        "Go API",
+        "Stdlib Go HTTP API starter with tests.",
+        &["go", "golang", "http", "api", "backend"],
+    );
     let python_aec = starter(
         "python_aec",
         "Python AEC (Open Standards)",
         "Stdlib Python starter generating IFC, DXF, GeoJSON, calc, and BOQ.",
+        &["python", "aec", "ifc", "dxf", "geojson", "boq"],
     );
     let python_eda = starter(
         "python_eda",
         "Python EDA (KiCad / SPICE)",
         "Stdlib Python starter generating KiCad schematic, PCB, Gerber, SPICE, and BOM.",
+        &["python", "eda", "kicad", "pcb", "spice", "gerber"],
     );
     let python_hdl = starter(
         "python_hdl",
         "Python HDL (SV / VCD / DEF)",
         "Stdlib Python starter generating SystemVerilog, SDC, VCD, DEF, and timing checks.",
+        &[
+            "python",
+            "hdl",
+            "systemverilog",
+            "rtl",
+            "vcd",
+            "asic",
+            "fpga",
+        ],
     );
     let polyglot = starter(
         "polyglot_monorepo",
         "Polyglot Monorepo",
         "Neutral apps/services/packages/contracts skeleton with delegating root justfile.",
+        &["monorepo", "polyglot", "multi-service"],
     );
     match id {
-        "game" => vec![threejs, none],
+        "game" => vec![ts_webgpu, rust_gpu, c_webgl, none],
         "dev" => vec![none, fullstack, rust_api, go_api, polyglot],
         "architecture" | "civil" | "home_design" | "interior_design" => vec![none, python_aec],
         "pcb_electronics" => vec![none, python_eda],
         "ic_design" => vec![none, python_hdl],
         "custom" => vec![
-            none, fullstack, rust_api, go_api, polyglot, threejs, python_aec, python_eda,
-            python_hdl,
+            none, fullstack, rust_api, go_api, polyglot, ts_webgpu, rust_gpu, c_webgl, python_aec,
+            python_eda, python_hdl,
         ],
         _ => vec![none],
     }

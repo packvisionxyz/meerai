@@ -12,6 +12,20 @@ use meerai_studio_core::kernel::{
 
 use crate::error::StudioError;
 
+pub(crate) const STUDIO_LOCAL_RUNTIME_IGNORES: &[&str] = &[
+    ".meerai/artifacts/",
+    ".meerai/bin/",
+    ".meerai/tmp/",
+    ".meerai/board-runtime.json",
+    ".meerai/checkpoints/",
+    ".meerai/worktrees/",
+    ".meerai/notifications.jsonc",
+    "studio/renders/*",
+    "!studio/renders/.gitkeep",
+    "!studio/renders/baseline/",
+    "!studio/renders/baseline/**",
+];
+
 const STUDIO_BASE_GITIGNORE: &str = "\
 .DS_Store
 *.log
@@ -48,10 +62,9 @@ pub(crate) const PROJECT_STRUCTURE_DOC: &str = "# Project Structure (Agentic Stu
 - `docs/` — Project documentation and design notes.\n";
 
 pub(crate) const THREEJS_VITE_CONFIG_TS: &str =
-    include_str!("../templates/ts-threejs/vite.config.ts");
-pub(crate) const THREEJS_TSCONFIG_JSON: &str =
-    include_str!("../templates/ts-threejs/tsconfig.json");
-pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/ts-threejs/src/main.ts");
+    include_str!("../templates/ts-webgpu/vite.config.ts");
+pub(crate) const THREEJS_TSCONFIG_JSON: &str = include_str!("../templates/ts-webgpu/tsconfig.json");
+pub(crate) const THREEJS_MAIN_TS: &str = include_str!("../templates/ts-webgpu/src/main.ts");
 
 pub struct StarterTemplateSpec {
     pub id: &'static str,
@@ -63,23 +76,93 @@ pub struct StarterTemplateSpec {
 
 const STARTER_TEMPLATES: &[StarterTemplateSpec] = &[
     StarterTemplateSpec {
-        id: "ts_threejs",
-        label: "TypeScript Three.js",
-        summary: "Vite + TypeScript + Three.js WebGPU starter with QA hooks and justfile.",
+        id: "ts_webgpu",
+        label: "TypeScript WebGPU",
+        summary: "Vite + TypeScript + Three.js WebGPU starter with WebGL2 fallback, QA hooks, and justfile.",
         gitignore_extra: "node_modules/\ndist/\n",
         files: &[
             (
                 "package.json",
-                include_str!("../templates/ts-threejs/package.json"),
+                include_str!("../templates/ts-webgpu/package.json"),
             ),
             (
                 "index.html",
-                include_str!("../templates/ts-threejs/index.html"),
+                include_str!("../templates/ts-webgpu/index.html"),
             ),
             ("tsconfig.json", THREEJS_TSCONFIG_JSON),
             ("vite.config.ts", THREEJS_VITE_CONFIG_TS),
             ("src/main.ts", THREEJS_MAIN_TS),
-            ("justfile", include_str!("../templates/ts-threejs/justfile")),
+            ("justfile", include_str!("../templates/ts-webgpu/justfile")),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "rust_gpu",
+        label: "Rust GPU (Native + Web)",
+        summary: "Engine-free wgpu 24 + winit 0.30 starter with procedural GLB generator and WASM probe hook.",
+        gitignore_extra: "/target/\n/dist/\n",
+        files: &[
+            (
+                "Cargo.toml",
+                include_str!("../templates/rust-gpu/Cargo.toml"),
+            ),
+            (
+                "src/main.rs",
+                include_str!("../templates/rust-gpu/src/main.rs"),
+            ),
+            (
+                "src/shader.wgsl",
+                include_str!("../templates/rust-gpu/src/shader.wgsl"),
+            ),
+            (
+                "src/bin/mesh_gen.rs",
+                include_str!("../templates/rust-gpu/src/bin/mesh_gen.rs"),
+            ),
+            (
+                "index.html",
+                include_str!("../templates/rust-gpu/index.html"),
+            ),
+            ("justfile", include_str!("../templates/rust-gpu/justfile")),
+        ],
+    },
+    StarterTemplateSpec {
+        id: "c_webgl",
+        label: "C99 WebGL2 (Native + Web)",
+        summary: "Engine-free C99 + GLSL ES 3.00 starter with Emscripten WebGL2 build and procedural GLB tool.",
+        gitignore_extra: "/build/\n/dist/\n",
+        files: &[
+            (
+                "src/game.h",
+                include_str!("../templates/c-webgl/src/game.h"),
+            ),
+            (
+                "src/game.c",
+                include_str!("../templates/c-webgl/src/game.c"),
+            ),
+            (
+                "src/game_test.c",
+                include_str!("../templates/c-webgl/src/game_test.c"),
+            ),
+            (
+                "src/main.c",
+                include_str!("../templates/c-webgl/src/main.c"),
+            ),
+            (
+                "src/shaders/main.vert",
+                include_str!("../templates/c-webgl/src/shaders/main.vert"),
+            ),
+            (
+                "src/shaders/main.frag",
+                include_str!("../templates/c-webgl/src/shaders/main.frag"),
+            ),
+            (
+                "tools/mesh_gen.c",
+                include_str!("../templates/c-webgl/tools/mesh_gen.c"),
+            ),
+            (
+                "web/index.html",
+                include_str!("../templates/c-webgl/web/index.html"),
+            ),
+            ("justfile", include_str!("../templates/c-webgl/justfile")),
         ],
     },
     StarterTemplateSpec {
@@ -276,8 +359,10 @@ pub fn find_starter_template(id: &str) -> Option<&'static StarterTemplateSpec> {
 }
 
 fn render_starter_content(raw: &str, project_name: &str, package_name: &str) -> String {
+    let crate_name = package_name.replace('-', "_");
     raw.replace("{{project_name}}", project_name)
         .replace("{{package_name}}", package_name)
+        .replace("{{crate_name}}", &crate_name)
 }
 
 fn write_starter_template(
@@ -394,6 +479,17 @@ pub fn ensure_scaffold_files(
         let agents_md = render_workspace_agents_md(manifest, starter);
         write_file_atomic(&agents_md_path, agents_md.as_bytes())?;
     }
+    let readme_path = root.join("README.md");
+    if !readme_path.exists() {
+        let readme = render_project_readme(manifest, starter);
+        write_file_atomic(&readme_path, readme.as_bytes())?;
+    }
+    let license_md_path = root.join("LICENSE.md");
+    let license_plain_path = root.join("LICENSE");
+    if !license_md_path.exists() && !license_plain_path.exists() {
+        let license = render_project_license(manifest, git_author);
+        write_file_atomic(&license_md_path, license.as_bytes())?;
+    }
     if let Some(starter) = starter {
         write_starter_template(root, starter, &manifest.project_name)?;
     }
@@ -414,31 +510,30 @@ pub fn ensure_scaffold_files(
         "studio@meerai.local",
         "chore(studio): initial project scaffold",
     );
+    let _ = meerai_host::ensure_git_local_excludes(root, STUDIO_LOCAL_RUNTIME_IGNORES);
     read_manifest_sha256(root)
 }
 
-pub(crate) fn render_workspace_agents_md(
-    manifest: &StudioManifest,
-    starter: Option<&StarterTemplateSpec>,
-) -> String {
-    let runtime = manifest.target_runtime.as_deref().unwrap_or("none");
-    let modules = if manifest.modules.is_empty() {
-        "none".to_string()
-    } else {
-        manifest
-            .modules
-            .iter()
-            .map(|m| m.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let commands = match starter.map(|s| s.id).unwrap_or(runtime) {
-        "ts_threejs" | "threejs_webgpu" => {
+fn starter_commands(starter: Option<&StarterTemplateSpec>, runtime: &str) -> &'static str {
+    match starter.map(|s| s.id).unwrap_or(runtime) {
+        "ts_webgpu" => {
             "- Install: `bun install`\n\
              - Dev server: `bun run dev`\n\
              - Build: `bun run build`\n\
              - Typecheck: `bunx tsc --noEmit`\n\
              - Tests: `bun test`"
+        }
+        "rust_gpu" => {
+            "- Native run: `cargo run --bin <app>` (`just dev`)\n\
+             - Procedural GLB: `cargo run --bin mesh_gen -- assets/models/hero.glb` (`just mesh-gen`)\n\
+             - Browser WASM (`dist/`): `just web` (requires `wasm32-unknown-unknown` and `wasm-bindgen`)\n\
+             - Check / Test: `cargo clippy --all-targets` and `cargo test`"
+        }
+        "c_webgl" => {
+            "- Unit tests: `just test`\n\
+             - Procedural GLB: `just mesh-gen`\n\
+             - Browser WebGL2 (`dist/`): `just web` (requires `emcc`)\n\
+             - Check: `just check`"
         }
         "ts_fullstack" => {
             "- Install: `bun install`\n\
@@ -465,7 +560,111 @@ pub(crate) fn render_workspace_agents_md(
         _ => {
             "- Discover build, test, and lint commands from project manifests (`package.json`, `Cargo.toml`, `go.mod`, `pyproject.toml`, or `justfile`)."
         }
+    }
+}
+
+fn current_year() -> i64 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    year
+}
+
+pub(crate) fn render_project_readme(
+    manifest: &StudioManifest,
+    starter: Option<&StarterTemplateSpec>,
+) -> String {
+    let runtime = manifest.target_runtime.as_deref().unwrap_or("none");
+    let modules = if manifest.modules.is_empty() {
+        "none".to_string()
+    } else {
+        manifest
+            .modules
+            .iter()
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     };
+    let commands = starter_commands(starter, runtime);
+    format!(
+        "# {project_name}\n\n\
+Studio Kind: `{studio_kind}` · Runtime: `{runtime}` · Modules: `{modules}`\n\n\
+## Getting Started\n\n\
+{commands}\n\n\
+## Project Docs\n\n\
+- `AGENTS.md` — Agent instructions for standalone and Studio workflows.\n\
+- `CONSTITUTION.md` — Project invariants and quality rules.\n\
+- `studio.jsonc` — Studio manifest, asset roots, and budgets.\n\
+- `docs/PROJECT_STRUCTURE.md` — Repository layout overview.\n\
+- `docs/WORKERS_GUIDE.md` — Worker roles, models, and optional MCPs.\n\n\
+## License\n\n\
+See [LICENSE.md](LICENSE.md).\n",
+        project_name = manifest.project_name,
+        studio_kind = manifest.studio_kind.as_str(),
+    )
+}
+
+pub(crate) fn render_project_license(
+    manifest: &StudioManifest,
+    git_author: Option<&StudioGitAuthor>,
+) -> String {
+    let holder = git_author
+        .and_then(|a| a.name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} contributors", manifest.project_name));
+    let year = current_year();
+    format!(
+        "# MIT License\n\n\
+Copyright (c) {year} {holder}\n\n\
+Permission is hereby granted, free of charge, to any person obtaining a copy\n\
+of this software and associated documentation files (the \"Software\"), to deal\n\
+in the Software without restriction, including without limitation the rights\n\
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\n\
+copies of the Software, and to permit persons to whom the Software is\n\
+furnished to do so, subject to the following conditions:\n\n\
+The above copyright notice and this permission notice shall be included in all\n\
+copies or substantial portions of the Software.\n\n\
+THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\n\
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\n\
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\n\
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\n\
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\n\
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\n\
+SOFTWARE.\n"
+    )
+}
+
+pub(crate) fn render_workspace_agents_md(
+    manifest: &StudioManifest,
+    starter: Option<&StarterTemplateSpec>,
+) -> String {
+    let runtime = manifest.target_runtime.as_deref().unwrap_or("none");
+    let modules = if manifest.modules.is_empty() {
+        "none".to_string()
+    } else {
+        manifest
+            .modules
+            .iter()
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let commands = starter_commands(starter, runtime);
     let prefix = if manifest.issue_key_prefix.trim().is_empty() {
         "PRO"
     } else {
@@ -647,4 +846,51 @@ pub fn new_project_id() -> Result<String, StudioError> {
     getrandom::fill(&mut bytes).map_err(|err| StudioError::Internal(err.to_string()))?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("stu_{hex}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use meerai_studio_core::kernel::{default_manifest_for_template, find_template};
+
+    #[test]
+    fn ensure_scaffold_creates_and_commits_readme_and_license_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let template = find_template("game").unwrap();
+        let manifest = default_manifest_for_template(&template, "Sky Fort", None);
+        let author = StudioGitAuthor {
+            name: Some("Alice Dev".to_string()),
+            email: Some("alice@example.com".to_string()),
+        };
+
+        ensure_scaffold_files(dir.path(), &template, &manifest, Some(&author)).unwrap();
+
+        let readme = fs::read_to_string(dir.path().join("README.md")).unwrap();
+        let license = fs::read_to_string(dir.path().join("LICENSE.md")).unwrap();
+        assert!(readme.contains("# Sky Fort"));
+        assert!(readme.contains("LICENSE.md"));
+        assert!(license.contains("MIT License"));
+        assert!(license.contains("Alice Dev"));
+
+        let output = std::process::Command::new("git")
+            .args(["ls-files"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let tracked = String::from_utf8_lossy(&output.stdout);
+        assert!(tracked.lines().any(|line| line == "README.md"));
+        assert!(tracked.lines().any(|line| line == "LICENSE.md"));
+
+        fs::write(dir.path().join("README.md"), "# Custom\n").unwrap();
+        fs::write(dir.path().join("LICENSE.md"), "Custom License\n").unwrap();
+        ensure_scaffold_files(dir.path(), &template, &manifest, Some(&author)).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("README.md")).unwrap(),
+            "# Custom\n"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("LICENSE.md")).unwrap(),
+            "Custom License\n"
+        );
+    }
 }

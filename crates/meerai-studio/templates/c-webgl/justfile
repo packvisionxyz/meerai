@@ -1,0 +1,36 @@
+cc := env("CC", "cc")
+cflags := env("CFLAGS", "-std=c99 -O2 -Wall -Wextra -Werror")
+
+default: check
+
+test:
+    mkdir -p build
+    {{cc}} {{cflags}} -Isrc src/game.c src/game_test.c -lm -o build/game_test
+    ./build/game_test
+
+native:
+    mkdir -p build
+    {{cc}} {{cflags}} -Isrc src/game.c src/main.c -lm -o build/app
+    ./build/app
+
+mesh-gen:
+    mkdir -p build assets/models
+    {{cc}} {{cflags}} tools/mesh_gen.c -lm -o build/mesh_gen
+    ./build/mesh_gen assets/models/hero.glb
+
+web:
+    mkdir -p dist
+    cp web/index.html dist/index.html
+    emcc -std=c99 -O2 -Isrc src/game.c src/main.c -lm \
+        -sUSE_WEBGL2=1 -sFULL_ES3=1 \
+        -sEXPORTED_FUNCTIONS='["_main","_studio_set_camera","_studio_set_quality","_studio_step","_studio_get_state_json"]' \
+        -sEXPORTED_RUNTIME_METHODS='["ccall"]' \
+        -o dist/app.js
+
+check: test
+    mkdir -p build
+    {{cc}} {{cflags}} -Isrc -fsyntax-only src/main.c
+    {{cc}} {{cflags}} -fsyntax-only tools/mesh_gen.c
+
+clean:
+    rm -rf build dist

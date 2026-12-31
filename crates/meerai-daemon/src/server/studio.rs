@@ -1110,6 +1110,21 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/live-preview") {
+                return match mount.engine.get_live_preview_status(id) {
+                    Ok(status) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
+                            running: status.running,
+                            url: status.url,
+                            dir: status.dir,
+                            available_dirs: status.available_dirs,
+                            started_at_ms: status.started_at_ms,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/preview") {
                 return match mount.engine.get_project(id) {
                     Ok(_) => Response::builder()
@@ -2531,6 +2546,50 @@ async fn dispatch_post(
                 };
                 return match mount.engine.probe_browser_url(project_id, body).await {
                     Ok(report) => json_response(StatusCode::OK, &report),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/live-preview/start")
+            {
+                let body: meerai_protocol::studio::StartStudioLivePreviewRequest =
+                    match parse_optional_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                return match mount
+                    .engine
+                    .start_live_preview(project_id, body.dir.as_deref())
+                    .await
+                {
+                    Ok(status) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
+                            running: status.running,
+                            url: status.url,
+                            dir: status.dir,
+                            available_dirs: status.available_dirs,
+                            started_at_ms: status.started_at_ms,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/live-preview/stop")
+            {
+                super::drain_body(req.into_body()).await;
+                return match mount.engine.stop_live_preview(project_id) {
+                    Ok(status) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioLivePreviewStatusDto {
+                            running: status.running,
+                            url: status.url,
+                            dir: status.dir,
+                            available_dirs: status.available_dirs,
+                            started_at_ms: status.started_at_ms,
+                        },
+                    ),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -5607,6 +5666,7 @@ fn map_pack_to_dto(p: meerai_studio::StudioPackSpec) -> StudioTemplateDto {
                 id: o.id,
                 label: o.label,
                 summary: o.summary,
+                tags: o.tags,
             })
             .collect(),
         starter_prompts: p

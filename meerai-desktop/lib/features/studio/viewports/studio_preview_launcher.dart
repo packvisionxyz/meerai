@@ -17,3 +17,19 @@ Future<void> launchStudioPreview(
   );
   await launchUrl(uri, mode: LaunchMode.externalApplication);
 }
+
+Future<StudioLivePreviewStatus> launchStudioLivePreview(
+  StudioApiClient client,
+  String projectId, {
+  String? dir,
+}) async {
+  final status = await client.startLivePreview(projectId, dir: dir);
+  final rawUrl = status.url;
+  if (rawUrl != null && rawUrl.isNotEmpty) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+  return status;
+}
