@@ -509,7 +509,10 @@ impl StudioEngine {
         Ok(statuses)
     }
 
-    pub async fn trust_project_mcp(&self, project_id: &str) -> Result<String, StudioError> {
+    pub(crate) async fn trust_project_mcp_raw(
+        &self,
+        project_id: &str,
+    ) -> Result<String, StudioError> {
         let project = self.get_project(project_id)?;
         let hash = self
             .opener()
@@ -518,6 +521,19 @@ impl StudioEngine {
         self.emit(StudioEvent::ProjectUpdated {
             project_id: project.id,
         });
+        Ok(hash)
+    }
+
+    pub async fn trust_project_mcp(&self, project_id: &str) -> Result<String, StudioError> {
+        let project = self.get_project(project_id)?;
+        let hash = self.trust_project_mcp_raw(project_id).await?;
+        let mcp_path =
+            Path::new(&project.root_path).join(meerai_mcp::config::WORKSPACE_MCP_CONFIG_FILE);
+        let enabled_servers: Vec<String> = read_mcp_json_servers(&mcp_path)
+            .into_iter()
+            .filter_map(|(name, (enabled, _))| enabled.then_some(name))
+            .collect();
+        let _ = self.allowlist_enabled_project_mcps_for_all_workers(project_id, &enabled_servers);
         Ok(hash)
     }
 

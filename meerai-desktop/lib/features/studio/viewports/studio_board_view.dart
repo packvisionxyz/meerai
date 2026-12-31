@@ -1240,11 +1240,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
         cr.status != 'applied';
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Reset Ticket?',
+      title: 'Revert Ticket?',
       message: usesWorktree
           ? 'This cancels any running work for "${cr.title}", deletes its isolated Git worktree, removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.'
           : 'This cancels any running work for "${cr.title}", restores the project to its pre-execution base checkpoint (saving a safety checkpoint first), removes review/fix subtasks, clears review pins, logs, and jobs, resets original subtasks to pending, and moves it back to Backlog.',
-      confirmLabel: 'Reset',
+      confirmLabel: 'Revert Ticket',
       confirmKey: const Key('studio-cr-revert-confirm-btn'),
       destructive: true,
     );
@@ -1335,10 +1335,10 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     final confirmed = await showConfirmDialog(
       context,
-      title: 'Reset Subtask?',
+      title: 'Clear & Reset Subtask?',
       message:
           'This cancels any running job for "${st.title}", clears its logs, jobs, handoff notes, and cost, and returns it to pending.',
-      confirmLabel: 'Reset',
+      confirmLabel: 'Clear & Reset',
       confirmKey: const Key('studio-subtask-reset-confirm-btn'),
       destructive: true,
     );
@@ -2301,8 +2301,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           menuItems.add(
             MenuItem(
               value: 'revert',
-              label: 'Reset',
-              icon: Icons.restart_alt,
+              label: 'Revert Ticket',
+              icon: Icons.undo,
               destructive: true,
               itemKey: Key('studio-cr-revert-${cr.id}'),
             ),
@@ -2315,7 +2315,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               value: 'retry_failed',
               label: 'Retry Failed',
               icon: Icons.refresh,
-              destructive: true,
               itemKey: Key('studio-cr-retry-failed-${cr.id}'),
             ),
           );
@@ -2350,8 +2349,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
           if (canReset)
             MenuItem(
               value: 'revert',
-              label: 'Reset',
-              icon: Icons.restart_alt,
+              label: 'Revert Ticket',
+              icon: Icons.undo,
               destructive: true,
               itemKey: Key('studio-cr-revert-${cr.id}'),
             ),
@@ -2421,8 +2420,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           MenuItem(
             value: 'revert',
-            label: 'Reset',
-            icon: Icons.restart_alt,
+            label: 'Revert Ticket',
+            icon: Icons.undo,
             destructive: true,
             itemKey: Key('studio-cr-revert-${cr.id}'),
           ),
@@ -2438,8 +2437,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
             ),
           MenuItem(
             value: 'revert',
-            label: 'Reset',
-            icon: Icons.restart_alt,
+            label: 'Revert Ticket',
+            icon: Icons.undo,
             destructive: true,
             itemKey: Key('studio-cr-revert-${cr.id}'),
           ),

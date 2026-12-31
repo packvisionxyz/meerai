@@ -59,6 +59,72 @@ fn package_runner(root: &Path) -> &'static str {
     }
 }
 
+fn package_exec(root: &Path) -> &'static str {
+    if root.join("package-lock.json").is_file() {
+        "npx --no-install"
+    } else if root.join("pnpm-lock.yaml").is_file() {
+        "pnpm exec"
+    } else if root.join("yarn.lock").is_file() {
+        "yarn"
+    } else {
+        "bunx"
+    }
+}
+
+fn is_bun_project(root: &Path, manifest: &Value) -> bool {
+    root.join("bun.lock").is_file()
+        || root.join("bun.lockb").is_file()
+        || manifest
+            .get("devDependencies")
+            .and_then(Value::as_object)
+            .is_some_and(|deps| deps.contains_key("@types/bun") || deps.contains_key("bun-types"))
+}
+
+fn has_ts_test_file(dir: &Path, depth: usize, visited: &mut usize) -> bool {
+    if depth == 0 || *visited >= 500 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if *visited >= 500 {
+            return false;
+        }
+        *visited += 1;
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            let name = entry.file_name();
+            if matches!(
+                name.to_str(),
+                Some("node_modules" | "dist" | "build" | ".git" | ".meerai")
+            ) {
+                continue;
+            }
+            if has_ts_test_file(&path, depth - 1, visited) {
+                return true;
+            }
+        } else if ft.is_file() {
+            let name = entry.file_name();
+            let s = name.to_string_lossy();
+            if s.ends_with(".test.ts")
+                || s.ends_with(".test.tsx")
+                || s.ends_with(".spec.ts")
+                || s.ends_with(".spec.tsx")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn detect_package_scripts(root: &Path, out: &mut DetectedVerify) {
     let Ok(raw) = std::fs::read_to_string(root.join("package.json")) else {
         return;
@@ -66,18 +132,25 @@ fn detect_package_scripts(root: &Path, out: &mut DetectedVerify) {
     let Ok(manifest) = serde_json::from_str::<Value>(&raw) else {
         return;
     };
-    let Some(scripts) = manifest.get("scripts").and_then(Value::as_object) else {
-        return;
-    };
-    let script = |name: &str| scripts.get(name).and_then(Value::as_str);
+    let scripts = manifest.get("scripts").and_then(Value::as_object);
+    let script = |name: &str| scripts.and_then(|s| s.get(name)).and_then(Value::as_str);
+    let has_typecheck_script = script("typecheck").is_some();
+    let has_test_script = script("test").is_some();
     let mut chosen: Vec<&str> = ["typecheck", "test"]
         .into_iter()
         .filter(|name| script(name).is_some())
         .collect();
-    if chosen.is_empty() && script("build").is_some() {
+    let fallback_tsc = !has_typecheck_script
+        && root.join("tsconfig.json").is_file()
+        && root.join("node_modules/.bin/tsc").exists();
+    let mut visited = 0usize;
+    let fallback_bun_test = !has_test_script
+        && is_bun_project(root, &manifest)
+        && has_ts_test_file(&root.join("src"), 6, &mut visited);
+    if chosen.is_empty() && !fallback_tsc && !fallback_bun_test && script("build").is_some() {
         chosen.push("build");
     }
-    if chosen.is_empty() {
+    if chosen.is_empty() && !fallback_tsc && !fallback_bun_test {
         return;
     }
     if !root.join("node_modules").is_dir() {
@@ -104,6 +177,13 @@ fn detect_package_scripts(root: &Path, out: &mut DetectedVerify) {
             )),
             None => out.commands.push(command),
         }
+    }
+    if fallback_tsc {
+        out.commands
+            .push(format!("{} tsc --noEmit", package_exec(root)));
+    }
+    if fallback_bun_test {
+        out.commands.push("bun test".to_string());
     }
 }
 
@@ -139,5 +219,26 @@ mod tests {
         assert!(detected.skipped[0].contains("curl"));
         std::fs::remove_dir_all(root.join("node_modules")).unwrap();
         assert!(detect_verify_commands(root).commands.is_empty());
+    }
+
+    #[test]
+    fn falls_back_to_tsc_and_bun_test_when_scripts_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("node_modules/.bin")).unwrap();
+        std::fs::write(root.join("node_modules/.bin/tsc"), "").unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/rules.test.ts"), "").unwrap();
+        std::fs::write(root.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(
+            root.join("package.json"),
+            r#"{"scripts":{"build":"vite build"},"devDependencies":{"@types/bun":"^1.2.0"}}"#,
+        )
+        .unwrap();
+        let detected = detect_verify_commands(root);
+        assert_eq!(
+            detected.commands,
+            vec!["bunx tsc --noEmit".to_string(), "bun test".to_string()]
+        );
     }
 }

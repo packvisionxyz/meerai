@@ -10,6 +10,7 @@ mod completion;
 pub mod design;
 pub mod dev;
 pub mod engine;
+pub mod environment;
 pub mod error;
 pub mod game;
 pub mod git_changes;
@@ -69,6 +70,7 @@ pub use commit::{
     StudioCommitRule, StudioCommitType, format_semantic_commit, format_ticket_commit,
     validate_commit_message,
 };
+pub use completion::evaluate_change_request_acceptance_criteria;
 pub use design::ScreenLayoutOutput;
 pub use dev::{
     AiSdkPreview, ArenaModelOutput, ArenaModelTarget, ArenaRunInput, ArenaRunResult, EvalRunInput,
@@ -95,6 +97,11 @@ pub use engine::{
     StudioCrLogEntry, StudioCrLogPageView, StudioEngine, StudioEngineConfig, StudioEvent,
     StudioJobActivity, StudioLivePreviewStatus, StudioManifestDocument, StudioMediaProvider,
     WeakStudioEngine,
+};
+pub use environment::{
+    DetectedService, DockerDaemonStatus, EnvironmentPrereq, ServiceKind, StudioEnvironmentReport,
+    StudioServiceLaunchSpec, StudioServiceRunStatus, ToolchainCategory, ToolchainStatus,
+    classify_service_command,
 };
 pub use error::StudioError;
 pub use game::PLAYTEST_NON_SANDBOXED_DISCLOSURE;

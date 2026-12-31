@@ -17,8 +17,9 @@ import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/status_badge.dart';
 import '../../ui/widgets/tap_surface.dart';
 import '../../ui/widgets/workbench_header.dart';
-import 'idea_onboarding_view.dart';
+import 'studio_idea_onboarding_view.dart';
 import 'studio_controller.dart';
+import 'studio_environment_dialog.dart';
 import 'viewports/aec_workbench_view.dart';
 import 'viewports/agent_flow_view.dart';
 import 'viewports/domain_inspect_workbench_view.dart';
@@ -909,6 +910,14 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
                   sceneUrl: _status?.url,
                 ),
               );
+            } else if (choice == 'env') {
+              unawaited(
+                showStudioEnvironmentDialog(
+                  context: context,
+                  client: widget.client,
+                  projectId: widget.projectId,
+                ),
+              );
             } else if (choice == 'stop') {
               unawaited(_stopLive());
             } else if (choice.startsWith('dir:')) {
@@ -929,6 +938,11 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
               label: 'Open asset preview',
               icon: Icons.layers_outlined,
               dividerBefore: dirs.isNotEmpty,
+            ),
+            const MenuItem<String>(
+              value: 'env',
+              label: 'Environment & services…',
+              icon: Icons.developer_board_outlined,
             ),
             if (running)
               const MenuItem<String>(

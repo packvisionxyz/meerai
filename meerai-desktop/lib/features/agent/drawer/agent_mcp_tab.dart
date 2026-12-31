@@ -7,7 +7,7 @@ import '../../../ui/widgets/app_divider.dart';
 import '../../../ui/widgets/empty_state.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../agent_controller.dart';
-import '../agent_modals.dart';
+import '../agent_dialogs.dart';
 
 class AgentMcpTab extends StatelessWidget {
   const AgentMcpTab({super.key, required this.controller});

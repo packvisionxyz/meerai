@@ -3877,6 +3877,65 @@ class StudioApiClient
     return StudioLivePreviewStatus.fromJson(json);
   }
 
+  Future<StudioEnvironmentReportInfo> inspectEnvironment(
+    String projectId,
+  ) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/environment',
+      ),
+      'inspectEnvironment',
+    );
+    return StudioEnvironmentReportInfo.fromJson(json);
+  }
+
+  Future<StudioServiceRunsInfo> listServiceRuns(String projectId) async {
+    final json = _expectMap(
+      await _request(
+        'GET',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/services',
+      ),
+      'listServiceRuns',
+    );
+    return StudioServiceRunsInfo.fromJson(json);
+  }
+
+  Future<StudioServiceRunsInfo> startServiceStack(
+    String projectId, {
+    required List<StudioDetectedServiceInfo> services,
+    required bool operatorConfirmed,
+  }) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/projects/${Uri.encodeComponent(projectId)}/services/start',
+        body: {
+          'operatorConfirmed': operatorConfirmed,
+          'services': [
+            for (final s in services)
+              {
+                'id': s.id,
+                'label': s.label,
+                'command': s.command,
+                'cwdRel': s.cwdRel,
+              },
+          ],
+        },
+      ),
+      'startServiceStack',
+    );
+    return StudioServiceRunsInfo.fromJson(json);
+  }
+
+  Future<void> stopService(String projectId, String runId) async {
+    await _request(
+      'POST',
+      '/api/studio/projects/${Uri.encodeComponent(projectId)}/services/stop',
+      body: {'runId': runId},
+    );
+  }
+
   Future<List<StudioProjectRepoInfo>> listProjectRepos(String projectId) async {
     final json = _expectMap(
       await _request(
@@ -5499,6 +5558,256 @@ class StudioLivePreviewStatus {
   }
 }
 
+class StudioToolchainStatusInfo {
+  const StudioToolchainStatusInfo({
+    required this.id,
+    required this.label,
+    required this.executable,
+    required this.category,
+    required this.installed,
+    this.version,
+    this.resolvedPath,
+    required this.installHint,
+  });
+
+  final String id;
+  final String label;
+  final String executable;
+  final String category;
+  final bool installed;
+  final String? version;
+  final String? resolvedPath;
+  final String installHint;
+
+  factory StudioToolchainStatusInfo.fromJson(Map<String, dynamic> json) {
+    return StudioToolchainStatusInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      executable: json['executable']?.toString() ?? '',
+      category: json['category']?.toString() ?? '',
+      installed: json['installed'] == true,
+      version: json['version']?.toString(),
+      resolvedPath: json['resolvedPath']?.toString(),
+      installHint: json['installHint']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioDockerDaemonStatusInfo {
+  const StudioDockerDaemonStatusInfo({
+    required this.cliInstalled,
+    required this.daemonRunning,
+    this.serverVersion,
+    this.error,
+  });
+
+  final bool cliInstalled;
+  final bool daemonRunning;
+  final String? serverVersion;
+  final String? error;
+
+  factory StudioDockerDaemonStatusInfo.fromJson(Map<String, dynamic> json) {
+    return StudioDockerDaemonStatusInfo(
+      cliInstalled: json['cliInstalled'] == true,
+      daemonRunning: json['daemonRunning'] == true,
+      serverVersion: json['serverVersion']?.toString(),
+      error: json['error']?.toString(),
+    );
+  }
+}
+
+class StudioDetectedServiceInfo {
+  const StudioDetectedServiceInfo({
+    required this.id,
+    required this.label,
+    required this.kind,
+    required this.command,
+    required this.cwdRel,
+    this.requires = const [],
+    this.destructive = false,
+    this.blockedReason,
+  });
+
+  final String id;
+  final String label;
+  final String kind;
+  final String command;
+  final String cwdRel;
+  final List<String> requires;
+  final bool destructive;
+  final String? blockedReason;
+
+  factory StudioDetectedServiceInfo.fromJson(Map<String, dynamic> json) {
+    final req = json['requires'];
+    return StudioDetectedServiceInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      kind: json['kind']?.toString() ?? '',
+      command: json['command']?.toString() ?? '',
+      cwdRel: json['cwdRel']?.toString() ?? '.',
+      requires: req is List
+          ? req.map((e) => e.toString()).toList(growable: false)
+          : const [],
+      destructive: json['destructive'] == true,
+      blockedReason: json['blockedReason']?.toString(),
+    );
+  }
+}
+
+class StudioEnvironmentPrereqInfo {
+  const StudioEnvironmentPrereqInfo({
+    required this.label,
+    required this.satisfied,
+    required this.detail,
+  });
+
+  final String label;
+  final bool satisfied;
+  final String detail;
+
+  factory StudioEnvironmentPrereqInfo.fromJson(Map<String, dynamic> json) {
+    return StudioEnvironmentPrereqInfo(
+      label: json['label']?.toString() ?? '',
+      satisfied: json['satisfied'] == true,
+      detail: json['detail']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioEnvironmentReportInfo {
+  const StudioEnvironmentReportInfo({
+    required this.projectId,
+    required this.rootPath,
+    required this.toolchains,
+    required this.docker,
+    required this.services,
+    required this.prerequisites,
+    required this.disclosure,
+  });
+
+  final String projectId;
+  final String rootPath;
+  final List<StudioToolchainStatusInfo> toolchains;
+  final StudioDockerDaemonStatusInfo docker;
+  final List<StudioDetectedServiceInfo> services;
+  final List<StudioEnvironmentPrereqInfo> prerequisites;
+  final String disclosure;
+
+  factory StudioEnvironmentReportInfo.fromJson(Map<String, dynamic> json) {
+    final tc = json['toolchains'];
+    final svc = json['services'];
+    final pre = json['prerequisites'];
+    return StudioEnvironmentReportInfo(
+      projectId: json['projectId']?.toString() ?? '',
+      rootPath: json['rootPath']?.toString() ?? '',
+      toolchains: tc is List
+          ? tc
+                .whereType<Map>()
+                .map(
+                  (e) => StudioToolchainStatusInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
+      docker: StudioDockerDaemonStatusInfo.fromJson(
+        json['docker'] is Map
+            ? Map<String, dynamic>.from(json['docker'] as Map)
+            : const <String, dynamic>{},
+      ),
+      services: svc is List
+          ? svc
+                .whereType<Map>()
+                .map(
+                  (e) => StudioDetectedServiceInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
+      prerequisites: pre is List
+          ? pre
+                .whereType<Map>()
+                .map(
+                  (e) => StudioEnvironmentPrereqInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
+      disclosure: json['disclosure']?.toString() ?? '',
+    );
+  }
+}
+
+class StudioServiceRunStatusInfo {
+  const StudioServiceRunStatusInfo({
+    required this.id,
+    required this.label,
+    required this.runId,
+    required this.command,
+    required this.cwdRel,
+    required this.running,
+    this.exitCode,
+    required this.startedAtMs,
+    this.logs = const [],
+  });
+
+  final String id;
+  final String label;
+  final String runId;
+  final String command;
+  final String cwdRel;
+  final bool running;
+  final int? exitCode;
+  final int startedAtMs;
+  final List<String> logs;
+
+  factory StudioServiceRunStatusInfo.fromJson(Map<String, dynamic> json) {
+    final rawLogs = json['logs'];
+    return StudioServiceRunStatusInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? '',
+      runId: json['runId']?.toString() ?? '',
+      command: json['command']?.toString() ?? '',
+      cwdRel: json['cwdRel']?.toString() ?? '.',
+      running: json['running'] == true,
+      exitCode: (json['exitCode'] as num?)?.toInt(),
+      startedAtMs: (json['startedAtMs'] as num?)?.toInt() ?? 0,
+      logs: rawLogs is List
+          ? rawLogs.map((e) => e.toString()).toList(growable: false)
+          : const [],
+    );
+  }
+}
+
+class StudioServiceRunsInfo {
+  const StudioServiceRunsInfo({
+    required this.runs,
+    required this.disclosure,
+  });
+
+  final List<StudioServiceRunStatusInfo> runs;
+  final String disclosure;
+
+  factory StudioServiceRunsInfo.fromJson(Map<String, dynamic> json) {
+    final rawRuns = json['runs'];
+    return StudioServiceRunsInfo(
+      runs: rawRuns is List
+          ? rawRuns
+                .whereType<Map>()
+                .map(
+                  (e) => StudioServiceRunStatusInfo.fromJson(
+                    Map<String, dynamic>.from(e),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
+      disclosure: json['disclosure']?.toString() ?? '',
+    );
+  }
+}
+
 class StudioJobActivityInfo {
   const StudioJobActivityInfo({
     required this.phase,
@@ -6803,6 +7112,7 @@ class StudioChangeRequestInfo {
     required this.title,
     this.brief = '',
     this.acceptanceCriteria = const [],
+    this.acceptanceCriteriaDone = const [],
     this.dependsOn = const [],
     this.ownedPaths = const [],
     this.requirementBlockers = const [],
@@ -6838,7 +7148,17 @@ class StudioChangeRequestInfo {
   final String title;
   final String brief;
   final List<String> acceptanceCriteria;
+  final List<bool> acceptanceCriteriaDone;
   final List<String> dependsOn;
+
+  bool isAcceptanceCriterionDone(int index) {
+    if (status == 'applied' || lastReviewVerdict == 'approved') return true;
+    if (index >= 0 && index < acceptanceCriteriaDone.length) {
+      return acceptanceCriteriaDone[index];
+    }
+    return false;
+  }
+
   final List<String> ownedPaths;
   final List<StudioRequirementBlockerInfo> requirementBlockers;
   final int? reviewQueuePosition;
@@ -6893,6 +7213,7 @@ class StudioChangeRequestInfo {
     String? title,
     String? brief,
     List<String>? acceptanceCriteria,
+    List<bool>? acceptanceCriteriaDone,
     List<String>? dependsOn,
     List<String>? ownedPaths,
     List<StudioRequirementBlockerInfo>? requirementBlockers,
@@ -6932,6 +7253,8 @@ class StudioChangeRequestInfo {
       title: title ?? this.title,
       brief: brief ?? this.brief,
       acceptanceCriteria: acceptanceCriteria ?? this.acceptanceCriteria,
+      acceptanceCriteriaDone:
+          acceptanceCriteriaDone ?? this.acceptanceCriteriaDone,
       dependsOn: dependsOn ?? this.dependsOn,
       ownedPaths: ownedPaths ?? this.ownedPaths,
       requirementBlockers: requirementBlockers ?? this.requirementBlockers,
@@ -6981,6 +7304,10 @@ class StudioChangeRequestInfo {
       acceptanceCriteria:
           (json['acceptanceCriteria'] as List<dynamic>? ?? const [])
               .map((e) => e.toString())
+              .toList(growable: false),
+      acceptanceCriteriaDone:
+          (json['acceptanceCriteriaDone'] as List<dynamic>? ?? const [])
+              .map((e) => e == true)
               .toList(growable: false),
       dependsOn: (json['dependsOn'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/server_target.dart';
 import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/features/studio/studio_controller.dart';
-import 'package:meerai_desktop/features/studio/template_gallery_dialog.dart';
+import 'package:meerai_desktop/features/studio/studio_template_gallery_dialog.dart';
 import 'package:meerai_desktop/features/studio/viewports/studio_board_view.dart';
 import 'package:meerai_desktop/features/studio/viewports/worker_jobs_view.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';

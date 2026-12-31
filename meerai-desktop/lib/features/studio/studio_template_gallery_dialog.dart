@@ -5,6 +5,7 @@ import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/git_author_fields.dart';
+import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/shells.dart';
 import '../../ui/widgets/tap_surface.dart';
 import 'studio_controller.dart';
@@ -301,190 +302,222 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
     ];
     final isSetupMode =
         widget.bannerMessage != null && widget.bannerMessage!.isNotEmpty;
+    final filteredStarters = _effectiveStarterOptions
+        .where((o) => o.matchesQuery(_starterFilterController.text))
+        .toList(growable: false);
+    final selectedStarter = _effectiveStarterOptions
+        .where((o) => o.id == _targetRuntime)
+        .firstOrNull;
     return DialogShell(
       title: isSetupMode ? 'Setup Studio Project' : 'New Studio Project',
       icon: Icons.auto_awesome_mosaic_outlined,
-      maxWidth: 820,
-      maxHeight: 660,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
+      maxWidth: 860,
+      maxHeight: 720,
+      footer: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const Key('studio-template-create'),
+            onPressed: _submit,
+            child: Text(isSetupMode ? 'Setup Project' : 'Create Project'),
+          ),
+        ],
+      ),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+            if (_validationError != null) ...[
+              AppBanner(tone: AppTone.destructive, message: _validationError!),
+              const SizedBox(height: 12),
+            ],
+            if (isSetupMode) ...[
+              Container(
+                key: const Key('studio-template-banner'),
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: colors.tintFill(colors.warning),
+                  borderRadius: AppRadii.radiusMd,
+                  border: Border.all(
+                    color: colors.warning.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Row(
                   children: [
-                    if (isSetupMode) ...[
-                      Container(
-                        key: const Key('studio-template-banner'),
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: colors.tintFill(colors.warning),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: colors.warning.withValues(alpha: 0.4),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.info_outline,
-                              size: 15,
-                              color: colors.warning,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                widget.bannerMessage!,
-                                style: TextStyle(
-                                  fontSize: 13.0,
-                                  color: colors.foreground,
-                                ),
-                              ),
-                            ),
-                          ],
+                    Icon(Icons.info_outline, size: 15, color: colors.warning),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        widget.bannerMessage!,
+                        style: TextStyle(
+                          fontSize: 13.0,
+                          color: colors.foreground,
                         ),
                       ),
-                    ],
-                    for (final (cat, label) in groups) ...[
-                      if (widget.templates.any((t) => t.category == cat)) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 6, bottom: 8),
-                          child: Text(
-                            label.toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.7,
-                              color: colors.mutedForeground,
-                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            for (final (cat, label) in groups) ...[
+              if (widget.templates.any((t) => t.category == cat)) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 4, bottom: 8),
+                  child: Text(
+                    label.toUpperCase(),
+                    style: TextStyle(
+                      fontSize: 12.0,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.7,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final tpl in widget.templates.where(
+                      (t) => t.category == cat,
+                    ))
+                      _TemplateCard(
+                        template: tpl,
+                        selected: _selected?.id == tpl.id,
+                        onTap: () => _selectTemplate(tpl),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+              ],
+            ],
+            if (_selected != null && _selected!.description.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Text(
+                  _selected!.description,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: colors.mutedForeground,
+                  ),
+                ),
+              ),
+            ],
+            _FormSectionCard(
+              icon: Icons.folder_outlined,
+              title: 'Project Details',
+              subtitle: 'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code.',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: const Key('studio-template-name'),
+                          controller: _nameController,
+                          decoration: const InputDecoration(
+                            labelText: 'Project name',
+                            hintText: 'Starlight Launch',
                           ),
                         ),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final tpl in widget.templates.where(
-                              (t) => t.category == cat,
-                            ))
-                              _TemplateCard(
-                                template: tpl,
-                                selected: _selected?.id == tpl.id,
-                                onTap: () => _selectTemplate(tpl),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          key: const Key('studio-template-path'),
+                          controller: _pathController,
+                          decoration: const InputDecoration(
+                            labelText: 'Project directory',
+                            hintText: '/path/to/project',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton.icon(
+                        key: const Key('studio-template-browse'),
+                        style: AppButtonStyles.fieldOutlined(context),
+                        onPressed: _browseDirectory,
+                        icon: const Icon(Icons.folder_open_outlined, size: 15),
+                        label: const Text('Browse'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  GitAuthorFields(
+                    nameController: _gitNameController,
+                    emailController: _gitEmailController,
+                    nameKey: const Key('studio-template-git-name'),
+                    emailKey: const Key('studio-template-git-email'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            _FormSectionCard(
+              icon: Icons.code_outlined,
+              title: 'Starter Template',
+              badge: 'Pick one',
+              subtitle: 'Optional runnable code scaffold. Choose None to keep an existing repo or set up your stack with Director.',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_effectiveStarterOptions.length > 2) ...[
+                    TextField(
+                      key: const Key('studio-template-starter-search'),
+                      controller: _starterFilterController,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        prefixIcon: const Icon(Icons.search, size: 16),
+                        hintText: 'Filter starter templates by name or tag (threejs, wgpu, webgl2, rust…)',
+                        suffixIcon: _starterFilterController.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Clear filter',
+                                icon: const Icon(Icons.close, size: 15),
+                                onPressed: () => setState(
+                                  () => _starterFilterController.clear(),
+                                ),
                               ),
-                          ],
+                        border: OutlineInputBorder(
+                          borderRadius: AppRadii.radiusMd,
                         ),
-                        const SizedBox(height: 12),
-                      ],
-                    ],
-                    Divider(height: 1, color: colors.hairline),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            key: const Key('studio-template-name'),
-                            controller: _nameController,
-                            decoration: const InputDecoration(
-                              labelText: 'Project name',
-                              hintText: 'Starlight Launch',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          flex: 2,
-                          child: TextField(
-                            key: const Key('studio-template-path'),
-                            controller: _pathController,
-                            decoration: const InputDecoration(
-                              labelText: 'Project directory',
-                              hintText: '/path/to/project',
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton.icon(
-                          key: const Key('studio-template-browse'),
-                          onPressed: _browseDirectory,
-                          icon: const Icon(
-                            Icons.folder_open_outlined,
-                            size: 14,
-                          ),
-                          label: const Text('Browse…'),
-                        ),
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 8),
-                    GitAuthorFields(
-                      nameController: _gitNameController,
-                      emailController: _gitEmailController,
-                      nameKey: const Key('studio-template-git-name'),
-                      emailKey: const Key('studio-template-git-email'),
-                    ),
-                    if (_selected != null &&
-                        _selected!.description.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _selected!.description,
+                    const SizedBox(height: 10),
+                  ],
+                  if (filteredStarters.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Text(
+                        'No starter templates match "${_starterFilterController.text.trim()}".',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: colors.mutedForeground,
                         ),
                       ),
-                    ],
-                    const SizedBox(height: 4),
-                    Text(
-                      'Creates studio.jsonc, CONSTITUTION.md, studio/, and docs/ without overwriting existing code. Choose None to set up your stack with Director.',
-                      style: TextStyle(
-                        fontSize: 12.0,
-                        color: colors.mutedForeground,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
+                    )
+                  else
                     Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
-                        Text(
-                          'Starter:',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                        if (_effectiveStarterOptions.length > 2)
-                          SizedBox(
-                            width: 220,
-                            child: TextField(
-                              key: const Key('studio-template-starter-search'),
-                              controller: _starterFilterController,
-                              onChanged: (_) => setState(() {}),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 6,
-                                ),
-                                prefixIcon: const Icon(Icons.search, size: 15),
-                                hintText: 'Filter by name or tag',
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                              ),
-                            ),
-                          ),
-                        for (final opt in _effectiveStarterOptions.where(
-                          (o) => o.matchesQuery(_starterFilterController.text),
-                        ))
+                        for (final opt in filteredStarters)
                           Tooltip(
                             message: opt.tags.isEmpty
                                 ? opt.summary
@@ -499,72 +532,160 @@ class _TemplateGalleryDialogState extends State<TemplateGalleryDialog> {
                           ),
                       ],
                     ),
+                  if (selectedStarter != null &&
+                      selectedStarter.summary.isNotEmpty) ...[
                     const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          'Modules:',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: colors.mutedForeground,
-                          ),
-                        ),
-                        for (final moduleId in allStudioModules)
-                          Tooltip(
-                            message: studioModuleDescription(moduleId),
-                            child: FilterChip(
-                              key: Key('studio-template-module-$moduleId'),
-                              label: Text(studioModuleLabel(moduleId)),
-                              selected: _modules.contains(moduleId),
-                              onSelected: (selected) {
-                                setState(() {
-                                  if (selected) {
-                                    _modules.add(moduleId);
-                                  } else {
-                                    _modules.remove(moduleId);
-                                  }
-                                });
-                              },
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.background,
+                        borderRadius: AppRadii.radiusSm,
+                        border: Border.all(color: colors.hairline),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            selectedStarter.summary,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: colors.foreground,
                             ),
                           ),
-                      ],
-                    ),
-                    if (_validationError != null) ...[
-                      const SizedBox(height: 8),
-                      Text(
-                        _validationError!,
-                        style: TextStyle(
-                          fontSize: 13.0,
-                          color: colors.destructive,
-                        ),
+                          if (selectedStarter.tags.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: [
+                                for (final tag in selectedStarter.tags)
+                                  _ModulePill(
+                                    label: tag,
+                                    colors: colors,
+                                    muted: true,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ],
                       ),
-                    ],
+                    ),
                   ],
-                ),
+                ],
               ),
             ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                OutlinedButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton(
-                  key: const Key('studio-template-create'),
-                  onPressed: _submit,
-                  child: const Text('Create Project'),
-                ),
-              ],
+            const SizedBox(height: 14),
+            _FormSectionCard(
+              icon: Icons.extension_outlined,
+              title: 'Active Modules',
+              badge: '${_modules.length} selected',
+              subtitle: 'Choose which creative and engineering capabilities are enabled in this workspace (multi-select).',
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final moduleId in allStudioModules)
+                    Tooltip(
+                      message: studioModuleDescription(moduleId),
+                      child: FilterChip(
+                        key: Key('studio-template-module-$moduleId'),
+                        label: Text(studioModuleLabel(moduleId)),
+                        selected: _modules.contains(moduleId),
+                        onSelected: (selected) {
+                          setState(() {
+                            if (selected) {
+                              _modules.add(moduleId);
+                            } else {
+                              _modules.remove(moduleId);
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                ],
+              ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _FormSectionCard extends StatelessWidget {
+  const _FormSectionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.child,
+    this.badge,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? badge;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: colors.card,
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 15, color: colors.foregroundStrong),
+              const SizedBox(width: 7),
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: colors.foregroundStrong,
+                ),
+              ),
+              if (badge != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colors.muted,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    badge!,
+                    style: TextStyle(
+                      fontSize: 11.0,
+                      fontWeight: FontWeight.w500,
+                      color: colors.mutedForeground,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
+          ),
+          const SizedBox(height: 12),
+          child,
+        ],
       ),
     );
   }

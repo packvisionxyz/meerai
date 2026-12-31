@@ -314,6 +314,21 @@ impl StudioEngine {
         operator_confirmed: bool,
     ) -> Result<StudioPlaytestRun, StudioError> {
         let project = self.get_project(project_id)?;
+        self.spawn_playtest_in_dir(
+            project_id,
+            command_display,
+            Path::new(&project.root_path),
+            operator_confirmed,
+        )
+    }
+
+    pub(crate) fn spawn_playtest_in_dir(
+        &self,
+        project_id: &str,
+        command_display: &str,
+        cwd: &Path,
+        operator_confirmed: bool,
+    ) -> Result<StudioPlaytestRun, StudioError> {
         if !operator_confirmed {
             return Err(StudioError::ApprovalRequired(
                 PLAYTEST_NON_SANDBOXED_DISCLOSURE.to_string(),
@@ -349,7 +364,7 @@ impl StudioEngine {
             c.args(["-c", command]);
             c
         };
-        cmd.current_dir(&project.root_path)
+        cmd.current_dir(cwd)
             .envs(self.project_shell_env(project_id))
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());

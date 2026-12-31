@@ -1110,6 +1110,88 @@ async fn dispatch_get(
                     Err(err) => studio_err_response(err),
                 };
             }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/environment") {
+                return match mount.engine.inspect_environment(id) {
+                    Ok(report) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioEnvironmentReportDto {
+                            project_id: report.project_id,
+                            root_path: report.root_path,
+                            toolchains: report
+                                .toolchains
+                                .into_iter()
+                                .map(|t| meerai_protocol::studio::StudioToolchainStatusDto {
+                                    id: t.id,
+                                    label: t.label,
+                                    executable: t.executable,
+                                    category: t.category.as_str().to_string(),
+                                    installed: t.installed,
+                                    version: t.version,
+                                    resolved_path: t.resolved_path,
+                                    install_hint: t.install_hint,
+                                })
+                                .collect(),
+                            docker: meerai_protocol::studio::StudioDockerDaemonStatusDto {
+                                cli_installed: report.docker.cli_installed,
+                                daemon_running: report.docker.daemon_running,
+                                server_version: report.docker.server_version,
+                                error: report.docker.error,
+                            },
+                            services: report
+                                .services
+                                .into_iter()
+                                .map(|s| meerai_protocol::studio::StudioDetectedServiceDto {
+                                    id: s.id,
+                                    label: s.label,
+                                    kind: s.kind.as_str().to_string(),
+                                    command: s.command,
+                                    cwd_rel: s.cwd_rel,
+                                    requires: s.requires,
+                                    destructive: s.destructive,
+                                    blocked_reason: s.blocked_reason,
+                                })
+                                .collect(),
+                            prerequisites: report
+                                .prerequisites
+                                .into_iter()
+                                .map(|p| meerai_protocol::studio::StudioEnvironmentPrereqDto {
+                                    label: p.label,
+                                    satisfied: p.satisfied,
+                                    detail: p.detail,
+                                })
+                                .collect(),
+                            disclosure: report.disclosure,
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(id) = extract_segment(path, "/api/studio/projects/", "/services") {
+                return match mount.engine.list_service_runs(id) {
+                    Ok(runs) => json_response(
+                        StatusCode::OK,
+                        &meerai_protocol::studio::StudioServiceRunsResponse {
+                            runs: runs
+                                .into_iter()
+                                .map(|r| meerai_protocol::studio::StudioServiceRunStatusDto {
+                                    id: r.id,
+                                    label: r.label,
+                                    run_id: r.run_id,
+                                    command: r.command,
+                                    cwd_rel: r.cwd_rel,
+                                    running: r.running,
+                                    exit_code: r.exit_code,
+                                    started_at_ms: r.started_at_ms,
+                                    logs: r.logs,
+                                })
+                                .collect(),
+                            disclosure: meerai_studio::PLAYTEST_NON_SANDBOXED_DISCLOSURE
+                                .to_string(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
             if let Some(id) = extract_segment(path, "/api/studio/projects/", "/live-preview") {
                 return match mount.engine.get_live_preview_status(id) {
                     Ok(status) => json_response(
@@ -2546,6 +2628,65 @@ async fn dispatch_post(
                 };
                 return match mount.engine.probe_browser_url(project_id, body).await {
                     Ok(report) => json_response(StatusCode::OK, &report),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/services/start")
+            {
+                let body: meerai_protocol::studio::StartStudioServicesRequest =
+                    match parse_json(req).await {
+                        Ok(v) => v,
+                        Err(resp) => return resp,
+                    };
+                let specs: Vec<meerai_studio::StudioServiceLaunchSpec> = body
+                    .services
+                    .into_iter()
+                    .map(|s| meerai_studio::StudioServiceLaunchSpec {
+                        id: s.id,
+                        label: s.label,
+                        command: s.command,
+                        cwd_rel: s.cwd_rel,
+                    })
+                    .collect();
+                return match mount.engine.start_service_stack(
+                    project_id,
+                    &specs,
+                    body.operator_confirmed,
+                ) {
+                    Ok(runs) => json_response(
+                        StatusCode::CREATED,
+                        &meerai_protocol::studio::StudioServiceRunsResponse {
+                            runs: runs
+                                .into_iter()
+                                .map(|r| meerai_protocol::studio::StudioServiceRunStatusDto {
+                                    id: r.id,
+                                    label: r.label,
+                                    run_id: r.run_id,
+                                    command: r.command,
+                                    cwd_rel: r.cwd_rel,
+                                    running: r.running,
+                                    exit_code: r.exit_code,
+                                    started_at_ms: r.started_at_ms,
+                                    logs: r.logs,
+                                })
+                                .collect(),
+                            disclosure: meerai_studio::PLAYTEST_NON_SANDBOXED_DISCLOSURE
+                                .to_string(),
+                        },
+                    ),
+                    Err(err) => studio_err_response(err),
+                };
+            }
+            if let Some(project_id) =
+                extract_segment(path, "/api/studio/projects/", "/services/stop")
+            {
+                let body: StopPlaytestRequest = match parse_json(req).await {
+                    Ok(v) => v,
+                    Err(resp) => return resp,
+                };
+                return match mount.engine.stop_playtest_run(project_id, &body.run_id) {
+                    Ok(run) => json_response(StatusCode::OK, &map_playtest(run)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -5542,6 +5683,8 @@ fn map_change_request_with_subtasks(
     cr: StudioChangeRequest,
     subtasks: Vec<StudioCrSubtask>,
 ) -> StudioChangeRequestDto {
+    let acceptance_criteria_done =
+        meerai_studio::evaluate_change_request_acceptance_criteria(&cr, &subtasks);
     StudioChangeRequestDto {
         id: cr.id,
         project_id: cr.project_id,
@@ -5552,6 +5695,7 @@ fn map_change_request_with_subtasks(
         title: cr.title,
         brief: cr.brief,
         acceptance_criteria: cr.acceptance_criteria,
+        acceptance_criteria_done,
         depends_on: cr.depends_on,
         owned_paths: cr.owned_paths,
         requirement_blockers: cr

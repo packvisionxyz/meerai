@@ -24,10 +24,10 @@ import 'studio_controller.dart';
 import 'studio_drawer_panel.dart';
 import 'studio_history_search_dialog.dart';
 import 'studio_left_rail.dart';
-import 'studio_project_settings_modal.dart';
+import 'studio_project_settings_dialog.dart';
 import 'studio_stage.dart';
 import 'studio_thread_scope.dart';
-import 'template_gallery_dialog.dart';
+import 'studio_template_gallery_dialog.dart';
 import 'viewports/studio_chat_view.dart';
 
 export '../../api/client_factories.dart' show StudioClientFactory;

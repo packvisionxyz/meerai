@@ -1316,7 +1316,8 @@ class _CreateWorkspaceWizardDialogState
               padding: const EdgeInsets.all(AppSpacing.md + 2),
               decoration: BoxDecoration(
                 color: colors.card,
-                borderRadius: AppRadii.radiusLg,
+                borderRadius: AppRadii.radiusMd,
+                border: Border.all(color: colors.hairline),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,

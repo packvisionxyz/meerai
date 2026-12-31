@@ -248,9 +248,9 @@ impl StudioEngine {
                         }
                     }
                     if cfg_exists {
-                        let _ = self.trust_project_mcp(project_id).await?;
+                        let _ = self.trust_project_mcp_raw(project_id).await?;
                     } else {
-                        let _ = self.trust_project_mcp(project_id).await;
+                        let _ = self.trust_project_mcp_raw(project_id).await;
                     }
                     self.opener().invalidate_mcp(root).await;
                     let policy = self
@@ -314,7 +314,35 @@ impl StudioEngine {
         Ok(outcome)
     }
 
-    fn allowlist_mcp_for_role(
+    pub(crate) fn allowlist_enabled_project_mcps_for_all_workers(
+        &self,
+        project_id: &str,
+        servers: &[String],
+    ) -> Result<(), StudioError> {
+        if servers.is_empty() {
+            return Ok(());
+        }
+        let policy = self
+            .get_project_automation_policy(project_id)
+            .unwrap_or_default();
+        let mut role_ids: Vec<String> = self
+            .list_workers(project_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.role_id)
+            .collect();
+        if !policy.reviewer_role.trim().is_empty() && !role_ids.contains(&policy.reviewer_role) {
+            role_ids.push(policy.reviewer_role);
+        }
+        for role_id in role_ids {
+            for server in servers {
+                let _ = self.allowlist_mcp_for_role(project_id, &role_id, server)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn allowlist_mcp_for_role(
         &self,
         project_id: &str,
         role_id: &str,

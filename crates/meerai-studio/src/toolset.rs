@@ -128,6 +128,16 @@ impl StudioToolset {
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             tool_def(
+                "studio_inspect_environment",
+                "Read-only scan of host toolchains (rustc, cargo, flutter, dart, node, pnpm, bun, go, python3, uv, docker, docker compose, terraform, buf, sqlc, just, make), Docker daemon status (docker info), detected runnable services, and missing prerequisites (never executes scripts or reads .env values).",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            ),
+            tool_def(
+                "studio_list_services",
+                "List active and recent operator-started preview/dev service runs and tail logs for this project.",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            ),
+            tool_def(
                 "studio_request_permission",
                 "Request a network host/URL, binary, MCP server, or project hooks trust; auto-escalates an active Change Request when blocking.",
                 json!({
@@ -1391,6 +1401,16 @@ impl Toolset for StudioToolset {
                     .list_project_binaries(&self.project_id)
                     .map(|binaries| json!({ "binaries": binaries }))
                     .map_err(|e| e.to_string()),
+                "studio_inspect_environment" => self
+                    .engine
+                    .inspect_environment(&self.project_id)
+                    .map_err(|e| e.to_string())
+                    .and_then(|report| serde_json::to_value(report).map_err(|e| e.to_string())),
+                "studio_list_services" => self
+                    .engine
+                    .list_service_runs(&self.project_id)
+                    .map_err(|e| e.to_string())
+                    .and_then(|runs| serde_json::to_value(runs).map_err(|e| e.to_string())),
                 "studio_request_permission" => {
                     let kind_raw = parsed
                         .get("kind")

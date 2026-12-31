@@ -999,7 +999,7 @@ class _CreateCheckpointDialogState extends State<_CreateCheckpointDialog> {
         ],
       ),
       actions: [
-        OutlinedButton(
+        TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),

@@ -2472,6 +2472,8 @@ pub struct StudioChangeRequestDto {
     #[serde(default)]
     pub acceptance_criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acceptance_criteria_done: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owned_paths: Vec<String>,
@@ -2881,6 +2883,112 @@ pub struct StudioPlaytestLogsResponse {
     pub run_id: String,
     #[serde(default)]
     pub lines: Vec<String>,
+    pub disclosure: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioToolchainStatusDto {
+    pub id: String,
+    pub label: String,
+    pub executable: String,
+    pub category: String,
+    pub installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_path: Option<String>,
+    pub install_hint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioDockerDaemonStatusDto {
+    pub cli_installed: bool,
+    pub daemon_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioDetectedServiceDto {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub command: String,
+    pub cwd_rel: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    pub destructive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEnvironmentPrereqDto {
+    pub label: String,
+    pub satisfied: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioEnvironmentReportDto {
+    pub project_id: String,
+    pub root_path: String,
+    #[serde(default)]
+    pub toolchains: Vec<StudioToolchainStatusDto>,
+    pub docker: StudioDockerDaemonStatusDto,
+    #[serde(default)]
+    pub services: Vec<StudioDetectedServiceDto>,
+    #[serde(default)]
+    pub prerequisites: Vec<StudioEnvironmentPrereqDto>,
+    pub disclosure: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioServiceLaunchSpecDto {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_rel: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartStudioServicesRequest {
+    pub operator_confirmed: bool,
+    #[serde(default)]
+    pub services: Vec<StudioServiceLaunchSpecDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioServiceRunStatusDto {
+    pub id: String,
+    pub label: String,
+    pub run_id: String,
+    pub command: String,
+    pub cwd_rel: String,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub logs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioServiceRunsResponse {
+    #[serde(default)]
+    pub runs: Vec<StudioServiceRunStatusDto>,
     pub disclosure: String,
 }
 

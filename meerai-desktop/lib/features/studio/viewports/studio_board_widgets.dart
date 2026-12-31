@@ -2551,14 +2551,10 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                                                     const EdgeInsets.symmetric(
                                                       horizontal: 7,
                                                     ),
-                                                foregroundColor: colors
-                                                    .toneTextColor(
-                                                      AppTone.destructive,
-                                                    ),
+                                                foregroundColor:
+                                                    colors.foreground,
                                                 side: BorderSide(
-                                                  color: colors.tintBorder(
-                                                    colors.destructive,
-                                                  ),
+                                                  color: colors.hairline,
                                                 ),
                                               ),
                                               onPressed: snap.busy
@@ -5076,65 +5072,96 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
               const SizedBox(height: 14),
             ],
             if (parsed.acceptanceCriteria.isNotEmpty) ...[
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: colors.surfaceElevated,
-                  borderRadius: AppRadii.radiusMd,
-                  border: Border.all(color: colors.hairline),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.checklist,
-                          size: 14,
-                          color: colors.mutedForeground,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Acceptance Criteria (${parsed.acceptanceCriteria.length})',
-                          style: TextStyle(
-                            fontSize: 13.0,
-                            fontWeight: FontWeight.w600,
-                            color: colors.foregroundStrong,
+              () {
+                final cr = widget.detailListenable.value.cr;
+                final doneFlags = <bool>[
+                  for (var i = 0; i < parsed.acceptanceCriteria.length; i++)
+                    () {
+                      final itemText = parsed.acceptanceCriteria[i].trim();
+                      final matchIdx = cr.acceptanceCriteria.indexWhere(
+                        (c) => c.trim() == itemText,
+                      );
+                      if (matchIdx >= 0) {
+                        return cr.isAcceptanceCriterionDone(matchIdx);
+                      }
+                      if (parsed.acceptanceCriteria.length ==
+                          cr.acceptanceCriteria.length) {
+                        return cr.isAcceptanceCriterionDone(i);
+                      }
+                      return cr.status == 'applied' ||
+                          cr.lastReviewVerdict == 'approved';
+                    }(),
+                ];
+                final doneCount = doneFlags.where((d) => d).length;
+                return Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceElevated,
+                    borderRadius: AppRadii.radiusMd,
+                    border: Border.all(color: colors.hairline),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.checklist,
+                            size: 14,
+                            color: colors.mutedForeground,
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    for (final item in parsed.acceptanceCriteria)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 3, right: 8),
-                              child: Icon(
-                                Icons.check_box_outline_blank,
-                                size: 14,
-                                color: colors.mutedForeground,
-                              ),
+                          const SizedBox(width: 6),
+                          Text(
+                            doneCount > 0
+                                ? 'Acceptance Criteria ($doneCount/${parsed.acceptanceCriteria.length})'
+                                : 'Acceptance Criteria (${parsed.acceptanceCriteria.length})',
+                            style: TextStyle(
+                              fontSize: 13.0,
+                              fontWeight: FontWeight.w600,
+                              color: colors.foregroundStrong,
                             ),
-                            Expanded(
-                              child: MarkdownView(
-                                source: item,
-                                textStyle: TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.48,
-                                  color: colors.foreground,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      for (var i = 0; i < parsed.acceptanceCriteria.length; i++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                  top: 3,
+                                  right: 8,
+                                ),
+                                child: Icon(
+                                  doneFlags[i]
+                                      ? Icons.check_box
+                                      : Icons.check_box_outline_blank,
+                                  size: 14,
+                                  color: doneFlags[i]
+                                      ? colors.success
+                                      : colors.mutedForeground,
                                 ),
                               ),
-                            ),
-                          ],
+                              Expanded(
+                                child: MarkdownView(
+                                  source: parsed.acceptanceCriteria[i],
+                                  textStyle: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.48,
+                                    color: colors.foreground,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                  ],
-                ),
-              ),
+                    ],
+                  ),
+                );
+              }(),
               const SizedBox(height: 14),
             ],
             if (parsed.ownedPaths.isNotEmpty) ...[
@@ -5829,7 +5856,7 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                     widget.onResetSubtask!(snap.cr, st),
                                   ),
                             icon: const Icon(Icons.restart_alt, size: 14),
-                            label: const Text('Reset'),
+                            label: const Text('Clear & Reset'),
                           ),
                           const SizedBox(width: 4),
                         ],
@@ -9822,11 +9849,19 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           ),
           const SizedBox(height: 20),
           if (cr.acceptanceCriteria.isNotEmpty) ...[
-            _sectionHeader(
-              colors,
-              Icons.checklist,
-              'Acceptance Criteria (${cr.acceptanceCriteria.length})',
-            ),
+            () {
+              final doneCount = List.generate(
+                cr.acceptanceCriteria.length,
+                cr.isAcceptanceCriterionDone,
+              ).where((d) => d).length;
+              return _sectionHeader(
+                colors,
+                Icons.checklist,
+                doneCount > 0
+                    ? 'Acceptance Criteria ($doneCount/${cr.acceptanceCriteria.length})'
+                    : 'Acceptance Criteria (${cr.acceptanceCriteria.length})',
+              );
+            }(),
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -9838,7 +9873,7 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final item in cr.acceptanceCriteria)
+                  for (var i = 0; i < cr.acceptanceCriteria.length; i++)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
@@ -9847,14 +9882,18 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                           Padding(
                             padding: const EdgeInsets.only(top: 3, right: 10),
                             child: Icon(
-                              Icons.check_box_outline_blank,
+                              cr.isAcceptanceCriterionDone(i)
+                                  ? Icons.check_box
+                                  : Icons.check_box_outline_blank,
                               size: 14,
-                              color: colors.mutedForeground,
+                              color: cr.isAcceptanceCriterionDone(i)
+                                  ? colors.success
+                                  : colors.mutedForeground,
                             ),
                           ),
                           Expanded(
                             child: _InlineFormattedText(
-                              text: item,
+                              text: cr.acceptanceCriteria[i],
                               style: TextStyle(
                                 fontSize: 13.5,
                                 height: 1.5,
@@ -10875,12 +10914,8 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                         style: OutlinedButton.styleFrom(
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          foregroundColor: colors.toneTextColor(
-                            AppTone.destructive,
-                          ),
-                          side: BorderSide(
-                            color: colors.tintBorder(colors.destructive),
-                          ),
+                          foregroundColor: colors.foreground,
+                          side: BorderSide(color: colors.hairline),
                         ),
                         onPressed: _busy
                             ? null

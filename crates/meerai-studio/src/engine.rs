@@ -277,6 +277,16 @@ pub(crate) struct ActivePlaytestProcess {
     pub(crate) logs: Arc<Mutex<Vec<String>>>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct TrackedServiceRun {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) run_id: String,
+    pub(crate) command: String,
+    pub(crate) cwd_rel: String,
+    pub(crate) started_at_ms: i64,
+}
+
 struct StudioEngineInner {
     config: StudioEngineConfig,
     store: Store,
@@ -290,6 +300,7 @@ struct StudioEngineInner {
     watchers: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     retention_task: Mutex<Option<tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
+    service_runs: Mutex<HashMap<String, Vec<TrackedServiceRun>>>,
     preview_servers: Mutex<HashMap<String, ActivePreviewServer>>,
     active_jobs: Mutex<HashSet<String>>,
     job_activities: Mutex<HashMap<String, StudioJobActivity>>,
@@ -322,6 +333,9 @@ impl StudioEngineInner {
         }
         if let Ok(mut servers) = self.preview_servers.lock() {
             servers.clear();
+        }
+        if let Ok(mut runs) = self.service_runs.lock() {
+            runs.clear();
         }
     }
 }
@@ -373,6 +387,7 @@ impl StudioEngine {
                 watchers: Mutex::new(HashMap::new()),
                 retention_task: Mutex::new(None),
                 playtest_procs: Mutex::new(HashMap::new()),
+                service_runs: Mutex::new(HashMap::new()),
                 preview_servers: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
                 job_activities: Mutex::new(HashMap::new()),
@@ -580,6 +595,10 @@ impl StudioEngine {
 
     pub(crate) fn playtest_procs(&self) -> &Mutex<HashMap<String, ActivePlaytestProcess>> {
         &self.inner.playtest_procs
+    }
+
+    pub(crate) fn service_runs(&self) -> &Mutex<HashMap<String, Vec<TrackedServiceRun>>> {
+        &self.inner.service_runs
     }
 
     pub(crate) fn append_cr_log(

@@ -33,7 +33,7 @@ import '../../ui/widgets/workbench_scaffold.dart';
 import 'agent_chat_canvas.dart';
 import 'agent_controller.dart';
 import 'agent_drawer_panel.dart';
-import 'agent_modals.dart';
+import 'agent_dialogs.dart';
 import 'agent_session_rail.dart';
 
 class AgentModeView extends StatefulWidget {

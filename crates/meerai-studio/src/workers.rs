@@ -1255,6 +1255,10 @@ impl StudioEngine {
             "- Headless browser probe (`studio_browser_probe`): unavailable (no Chromium)."
         };
         lines.push(browser_line.to_string());
+        lines.push(
+            "- Environment & services: call `studio_inspect_environment` to check host toolchains (`rustc`, `cargo`, `flutter`, `dart`, `node`, `pnpm`, `bun`, `go`, `python3`, `uv`, `docker`, `docker compose`, `terraform`, `buf`, `sqlc`), Docker daemon status, missing `.env`/`node_modules`, and runnable services. Call `studio_list_services` for active run logs. Starting services requires explicit operator confirmation (Preview -> Environment & services)."
+                .to_string(),
+        );
         if self.role_can_update_review_status(project_id, role_id, is_readonly) {
             lines.push(
                 "- Review pins: `studio_list_reviews`, `studio_create_review`, `studio_comment_review`, `studio_update_review`."

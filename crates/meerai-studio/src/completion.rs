@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::board_store::{
     NewStudioCrSubtask, StudioAttentionReason, StudioChangeRequest, StudioChangeRequestPatch,
     StudioChangeRequestStatus, StudioCrSubtask, StudioCrSubtaskPatch, StudioExecutionMode,
-    StudioSubtaskKind, StudioSubtaskStatus,
+    StudioReviewVerdict, StudioSubtaskKind, StudioSubtaskStatus,
 };
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::workers::{is_studio_board_metadata_path, new_prefixed_subtask_id};
@@ -48,6 +48,30 @@ fn parse_criterion_line(line: &str) -> Option<(usize, bool)> {
         && !after.contains('❌')
         && !after.contains('⚠');
     Some((index, is_done))
+}
+
+pub fn evaluate_change_request_acceptance_criteria(
+    cr: &StudioChangeRequest,
+    subtasks: &[StudioCrSubtask],
+) -> Vec<bool> {
+    if cr.acceptance_criteria.is_empty() {
+        return Vec::new();
+    }
+    if cr.status == StudioChangeRequestStatus::Applied
+        || cr.last_review_verdict == Some(StudioReviewVerdict::Approved)
+    {
+        return vec![true; cr.acceptance_criteria.len()];
+    }
+    let notes: Vec<&str> = subtasks
+        .iter()
+        .filter(|s| s.kind != StudioSubtaskKind::Review)
+        .filter(|s| s.status == StudioSubtaskStatus::Completed)
+        .filter_map(|s| s.handoff_note.as_deref())
+        .collect();
+    evaluate_acceptance_criteria(&cr.acceptance_criteria, &notes)
+        .into_iter()
+        .map(|(_, done)| done)
+        .collect()
 }
 
 pub(crate) fn evaluate_acceptance_criteria(
