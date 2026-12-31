@@ -13,6 +13,7 @@ import '../../../ui/widgets/segmented_control.dart';
 import '../../../ui/widgets/shells.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
+import '../../../ui/widgets/transcript.dart' show LiveActivityLine;
 
 final RegExp _crHeaderPattern = RegExp(
   r'^\[Change Request:\s*([^\|\]]+?)\s*\|\s*Subtask:\s*([^\]]+?)\]\s*',
@@ -894,6 +895,33 @@ class StudioRunCard extends StatelessWidget {
                       ),
                     ],
                   ),
+                  if (statusLower == 'running') ...[
+                    const SizedBox(height: 6),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 20, right: 4),
+                      child: LiveActivityLine(
+                        label: job.activity != null
+                            ? (job.activity!.detail != null &&
+                                      job.activity!.detail!.trim().isNotEmpty
+                                  ? '${job.activity!.label}: ${job.activity!.detail!.trim()}'
+                                  : job.activity!.label)
+                            : 'Working…',
+                        step: job.activity?.step ?? 0,
+                        retries: job.activity?.llmRetries ?? 0,
+                        startedAtMs:
+                            job.activity != null &&
+                                job.activity!.phaseStartedAtMs > 0
+                            ? job.activity!.phaseStartedAtMs
+                            : job.createdAtMs,
+                        dotColor: job.activity?.phase == 'llm_retrying'
+                            ? colors.warning
+                            : colors.info,
+                        textColor: colors.info,
+                        fontSize: 12.0,
+                        dotSize: 5.5,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 6),
                   Padding(
                     padding: const EdgeInsets.only(left: 20, right: 4),

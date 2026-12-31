@@ -137,6 +137,7 @@ class AgentChatCanvas extends StatelessWidget {
         text: streaming,
         reasoning: streamingReasoning,
         activeTool: session?.summary.activeTool,
+        activity: agent.activeTurnActivity,
       ),
       workspaceRoot: agent.workspaceRoot,
       bridge: bridge,

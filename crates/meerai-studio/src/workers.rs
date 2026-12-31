@@ -3135,6 +3135,7 @@ impl StudioEngine {
         let mut current_step_text = String::new();
         let mut last_assistant_message = String::new();
         let mut active_text_item: Option<(meerai_agents::ItemId, usize)> = None;
+        let mut last_activity_sig: Option<(String, usize, Option<String>, usize)> = None;
         let mut final_error: Option<String> = None;
 
         loop {
@@ -3193,6 +3194,7 @@ impl StudioEngine {
                     item: meerai_agents::SessionItem::ToolCall { name, args, .. },
                     ..
                 } => {
+                    self.clear_job_activity(job_id);
                     if !current_step_text.trim().is_empty() {
                         last_assistant_message = std::mem::take(&mut current_step_text);
                     } else {
@@ -3367,6 +3369,64 @@ impl StudioEngine {
                         });
                     }
                 }
+                AgentEvent::TurnActivityUpdated { activity } => {
+                    let (phase, label) = match activity.phase {
+                        meerai_agents::TurnPhase::RoutingWait => ("routing_wait", "Queued for LLM"),
+                        meerai_agents::TurnPhase::LlmConnecting => {
+                            ("llm_connecting", "Connecting to LLM")
+                        }
+                        meerai_agents::TurnPhase::LlmWaiting => {
+                            ("llm_waiting", "Waiting for LLM response")
+                        }
+                        meerai_agents::TurnPhase::LlmStreaming => {
+                            ("llm_streaming", "Streaming LLM response")
+                        }
+                        meerai_agents::TurnPhase::LlmToolArgs => {
+                            ("llm_tool_args", "Receiving tool arguments")
+                        }
+                        meerai_agents::TurnPhase::LlmRetrying => {
+                            ("llm_retrying", "Retrying LLM request")
+                        }
+                        meerai_agents::TurnPhase::Compacting => {
+                            ("compacting", "Compacting context")
+                        }
+                        meerai_agents::TurnPhase::WaitingApproval => {
+                            ("waiting_approval", "Waiting for approval")
+                        }
+                        meerai_agents::TurnPhase::WaitingQuestion => {
+                            ("waiting_question", "Waiting for answer")
+                        }
+                        meerai_agents::TurnPhase::RunningTools => ("running_tools", "Running tool"),
+                        meerai_agents::TurnPhase::RunningHook => ("running_hook", "Running hook"),
+                    };
+                    let sig = (
+                        phase.to_string(),
+                        activity.step,
+                        activity.detail.clone(),
+                        activity.llm_retries,
+                    );
+                    let changed = last_activity_sig.as_ref() != Some(&sig);
+                    self.set_job_activity(
+                        job_id,
+                        crate::StudioJobActivity {
+                            phase: sig.0.clone(),
+                            label: label.to_string(),
+                            detail: activity.detail,
+                            step: activity.step,
+                            phase_started_at_ms: activity.phase_started_at_ms,
+                            last_provider_event_at_ms: activity.last_provider_event_at_ms,
+                            llm_retries: activity.llm_retries,
+                        },
+                    );
+                    if changed {
+                        last_activity_sig = Some(sig);
+                        self.emit(StudioEvent::JobUpdated {
+                            project_id: project_id.to_string(),
+                            job_id: job_id.to_string(),
+                            status: "running".to_string(),
+                        });
+                    }
+                }
                 AgentEvent::TurnCompleted { reason, .. } => {
                     match reason {
                         meerai_session::TurnEndReason::Completed => {}
@@ -3400,6 +3460,7 @@ impl StudioEngine {
                 _ => {}
             }
         }
+        self.clear_job_activity(job_id);
         if !current_step_text.trim().is_empty() {
             last_assistant_message = current_step_text;
         }

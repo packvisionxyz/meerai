@@ -8,6 +8,7 @@ import '../../api/protocol_models.dart';
 import '../../core/context_handoff.dart';
 import '../../api/sse_client.dart';
 import '../../shell/file_drop_service.dart';
+import '../../ui/widgets/transcript.dart' show ActivityStatusInfo;
 
 enum ArtifactReviewStatus { draft, changesRequested, approved }
 
@@ -70,6 +71,7 @@ class AgentController extends ChangeNotifier {
   static const int _maxSessionCacheEntries = 24;
   final Map<String, List<ArtifactComment>> _artifactComments = {};
   final Map<String, ArtifactReviewStatus> _artifactStatuses = {};
+  final Map<String, ActivityStatusInfo> _turnActivityBySession = {};
   int _artifactCommentSeq = 0;
   bool _clearingView = false;
 
@@ -81,6 +83,12 @@ class AgentController extends ChangeNotifier {
   AgentSnapshot? get snapshot => _snapshot;
   AgentSessionDetail? get activeSession => _activeSession;
   String? get activeSessionId => _activeSession?.summary.id;
+  ActivityStatusInfo? get activeTurnActivity {
+    final sid = activeSessionId;
+    if (sid == null) return null;
+    return _turnActivityBySession[sid];
+  }
+
   String? get lastCreatedSessionId => _lastCreatedSessionId;
   List<AgentSessionSummary> get sessions => _snapshot?.sessions ?? const [];
   List<AgentStoredSession> get history => _history;
@@ -355,8 +363,22 @@ class AgentController extends ChangeNotifier {
           );
           _notify();
         }
+      case 'turnActivityUpdated':
+        final sid = data['sessionId']?.toString();
+        final rawActivity = data['activity'];
+        if (sid != null && rawActivity is Map) {
+          _turnActivityBySession[sid] = ActivityStatusInfo.fromTurnActivityJson(
+            Map<String, dynamic>.from(rawActivity),
+          );
+          if (sid == activeSessionId) {
+            _notify();
+          }
+        }
       case 'streamDiscarded':
         final sid = data['sessionId']?.toString();
+        if (sid != null) {
+          _turnActivityBySession.remove(sid);
+        }
         if (sid == activeSessionId && _activeSession != null) {
           _activeSession = _activeSession!.copyWith(
             streamingText: '',
@@ -658,6 +680,7 @@ class AgentController extends ChangeNotifier {
       case 'turnCompleted':
         final sid = data['sessionId']?.toString();
         if (sid != null) {
+          _turnActivityBySession.remove(sid);
           _pendingApprovalIds.remove(sid);
           _pendingQuestionIds.remove(sid);
           _patchSessionStatus(sid, 'idle');

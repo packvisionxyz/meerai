@@ -18,6 +18,7 @@ import '../../../ui/shared/provider_model_controls.dart'
     show formatContextWindowShort;
 import '../../../ui/shared/workspace_diff_view.dart';
 import '../../../ui/widgets/app_banner.dart';
+import '../../../ui/widgets/app_spinner.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/markdown_view.dart';
 import '../../../ui/widgets/popup_menu.dart';
@@ -27,6 +28,7 @@ import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/shells.dart';
 import '../../../ui/widgets/status_badge.dart';
 import '../../../ui/widgets/tap_surface.dart';
+import '../../../ui/widgets/transcript.dart' show LiveActivityLine;
 import '../studio_history_search_dialog.dart';
 
 InputDecoration boardInputDecoration(
@@ -1388,6 +1390,7 @@ class _CrLogEntriesPane extends StatefulWidget {
     this.loadingOlderLogs = false,
     this.onLoadOlderLogs,
     this.onSearchAllLogs,
+    this.activeJob,
   });
 
   final List<StudioCrLogEntryInfo> entries;
@@ -1402,6 +1405,7 @@ class _CrLogEntriesPane extends StatefulWidget {
   final Future<void> Function()? onLoadOlderLogs;
   final Future<List<StudioHistorySearchHitInfo>> Function(String query)?
   onSearchAllLogs;
+  final StudioJobInfo? activeJob;
 
   @override
   State<_CrLogEntriesPane> createState() => _CrLogEntriesPaneState();
@@ -1416,19 +1420,37 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   bool _copied = false;
   String? _lastSignature;
   Timer? _searchDebounce;
+  Timer? _activityTimer;
   List<StudioHistorySearchHitInfo> _remoteHits = const [];
   bool _searchingRemote = false;
+
+  void _syncActivityTimer() {
+    final running = widget.activeJob != null;
+    if (running && _activityTimer == null) {
+      _activityTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!running && _activityTimer != null) {
+      _activityTimer?.cancel();
+      _activityTimer = null;
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScroll);
+    _syncActivityTimer();
     _scheduleAutoScroll();
   }
 
   @override
   void didUpdateWidget(covariant _CrLogEntriesPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeJob?.id != widget.activeJob?.id ||
+        oldWidget.activeJob?.status != widget.activeJob?.status) {
+      _syncActivityTimer();
+    }
     if (!identical(oldWidget.entries, widget.entries) ||
         oldWidget.showTaskTag != widget.showTaskTag) {
       _scheduleAutoScroll();
@@ -1438,6 +1460,7 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _activityTimer?.cancel();
     _scrollCtrl.removeListener(_onScroll);
     _scrollCtrl.dispose();
     _searchCtrl.dispose();
@@ -2054,11 +2077,79 @@ class _CrLogEntriesPaneState extends State<_CrLogEntriesPane> {
                           ),
                         ),
                 ),
+                if (widget.activeJob != null)
+                  _buildActiveStatusFooter(colors, widget.activeJob!),
               ],
             ),
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildActiveStatusFooter(AppColors colors, StudioJobInfo job) {
+    final activity = job.activity;
+    final label = activity != null
+        ? (activity.detail != null && activity.detail!.trim().isNotEmpty
+              ? '${activity.label}: ${activity.detail!.trim()}'
+              : activity.label)
+        : 'Working…';
+    final startedMs = activity != null && activity.phaseStartedAtMs > 0
+        ? activity.phaseStartedAtMs
+        : job.createdAtMs;
+    final elapsedMs = (DateTime.now().millisecondsSinceEpoch - startedMs).clamp(
+      0,
+      1 << 30,
+    );
+    final metaParts = <String>[
+      if (activity != null && activity.step > 0) 'step ${activity.step}',
+      if (activity != null && activity.llmRetries > 0)
+        'retry ${activity.llmRetries}',
+      _formatBoardDuration(elapsedMs),
+    ];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: colors.card.withValues(alpha: 0.7),
+        border: Border(top: BorderSide(color: colors.hairline)),
+      ),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 13,
+            height: 13,
+            child: AppSpinner(size: 13),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${job.workerRole}:',
+            style: AppTypography.monoStyle(
+              12.5,
+              color: colors.foregroundStrong,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.monoStyle(
+                12.5,
+                color: colors.info,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            metaParts.join(' · '),
+            style: AppTypography.monoStyle(
+              12.0,
+              color: colors.mutedForeground,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2396,6 +2487,26 @@ class _CrLogsDialogState extends State<_CrLogsDialog> {
                               loadingOlderLogs: snap.loadingOlderLogs,
                               onLoadOlderLogs: widget.onLoadOlderLogs,
                               onSearchAllLogs: widget.onSearchAllLogs,
+                              activeJob: switch (activeChannel.kind) {
+                                _CrLogChannelKind.job =>
+                                  activeChannel.job?.status == 'running'
+                                      ? activeChannel.job
+                                      : null,
+                                _CrLogChannelKind.subtask =>
+                                  snap.jobs
+                                      .where(
+                                        (j) =>
+                                            j.status == 'running' &&
+                                            j.subtaskId ==
+                                                activeChannel.subtask?.id,
+                                      )
+                                      .firstOrNull,
+                                _CrLogChannelKind.all =>
+                                  snap.jobs
+                                      .where((j) => j.status == 'running')
+                                      .firstOrNull,
+                                _CrLogChannelKind.ticket => null,
+                              },
                               trailingMeta:
                                   (activeChannel.kind ==
                                           _CrLogChannelKind.subtask ||
@@ -5931,15 +6042,58 @@ class _SubtaskDetailDialogState extends State<_SubtaskDetailDialog> {
                                         ),
                                         const SizedBox(width: 10),
                                         Expanded(
-                                          child: Text(
-                                            st.status == 'running'
-                                                ? 'Worker ${st.roleId} is running — result notes will appear here when finished.'
-                                                : 'No result notes recorded yet.',
-                                            style: TextStyle(
-                                              fontSize: 13.5,
-                                              color: colors.mutedForeground,
-                                            ),
-                                          ),
+                                          child: st.status == 'running'
+                                              ? Builder(
+                                                  builder: (_) {
+                                                    final runningJob = snap.jobs
+                                                        .where(
+                                                          (j) =>
+                                                              j.status ==
+                                                                  'running' &&
+                                                              j.subtaskId ==
+                                                                  st.id,
+                                                        )
+                                                        .firstOrNull;
+                                                    final act =
+                                                        runningJob?.activity;
+                                                    final label = act != null
+                                                        ? (act.detail != null &&
+                                                                  act.detail!
+                                                                      .trim()
+                                                                      .isNotEmpty
+                                                              ? '${act.label}: ${act.detail!.trim()}'
+                                                              : act.label)
+                                                        : 'Worker ${st.roleId} is running…';
+                                                    return LiveActivityLine(
+                                                      label: label,
+                                                      step: act?.step ?? 0,
+                                                      retries:
+                                                          act?.llmRetries ?? 0,
+                                                      startedAtMs:
+                                                          act != null &&
+                                                              act.phaseStartedAtMs >
+                                                                  0
+                                                          ? act.phaseStartedAtMs
+                                                          : runningJob
+                                                                ?.createdAtMs,
+                                                      dotColor:
+                                                          act?.phase ==
+                                                              'llm_retrying'
+                                                          ? colors.warning
+                                                          : colors.info,
+                                                      textColor: colors.info,
+                                                      fontSize: 13.0,
+                                                    );
+                                                  },
+                                                )
+                                              : Text(
+                                                  'No result notes recorded yet.',
+                                                  style: TextStyle(
+                                                    fontSize: 13.5,
+                                                    color:
+                                                        colors.mutedForeground,
+                                                  ),
+                                                ),
                                         ),
                                         if (subtaskLogs.isNotEmpty)
                                           TextButton(

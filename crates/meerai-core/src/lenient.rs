@@ -226,8 +226,56 @@ fn normalize_tool_arguments_depth(value: &Value, remaining: usize) -> Value {
     current
 }
 
+fn is_path_key(key: &str) -> bool {
+    matches!(
+        key,
+        "path" | "file" | "file_path" | "dir" | "directory" | "root"
+    )
+}
+
+fn strip_xml_path_markup(raw: &str) -> Option<String> {
+    let mut text = raw.trim();
+    let lower = text.to_ascii_lowercase();
+    let mut cut = text.len();
+    for marker in ["</parameter", "</invoke", "</function"] {
+        if let Some(pos) = lower.find(marker) {
+            cut = cut.min(pos);
+        }
+    }
+    if cut < text.len() {
+        text = text[..cut].trim();
+    }
+    if let Some(after) = text.strip_prefix('>') {
+        let candidate = after.trim();
+        if candidate
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '~' | '_'))
+        {
+            text = candidate;
+        }
+    }
+    (text != raw).then(|| text.to_string())
+}
+
+fn sanitize_path_fields(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    for (key, val) in map.iter_mut() {
+        if is_path_key(key)
+            && let Value::String(text) = val
+            && let Some(cleaned) = strip_xml_path_markup(text)
+        {
+            *text = cleaned;
+        }
+    }
+}
+
 pub fn normalize_tool_arguments(value: &Value) -> Value {
-    normalize_tool_arguments_depth(value, 64)
+    let mut normalized = normalize_tool_arguments_depth(value, 64);
+    sanitize_path_fields(&mut normalized);
+    normalized
 }
 
 pub fn tool_arguments_object_from_value(value: &Value) -> Value {
@@ -518,6 +566,27 @@ mod tests {
                 "name": "42",
                 "paths": ["a"]
             })
+        );
+    }
+
+    #[test]
+    fn strips_stray_xml_markup_from_path_arguments_only() {
+        use serde_json::json;
+        let args = json!({
+            "pattern": ">foo</parameter>",
+            "path": ">src/hud/renderer.ts</parameter>\n</invoke>"
+        });
+        assert_eq!(
+            super::normalize_tool_arguments(&args),
+            json!({
+                "pattern": ">foo</parameter>",
+                "path": "src/hud/renderer.ts"
+            })
+        );
+        let leading_only = json!({ "path": ">src/hud/renderer.ts" });
+        assert_eq!(
+            super::normalize_tool_arguments(&leading_only),
+            json!({ "path": "src/hud/renderer.ts" })
         );
     }
 }

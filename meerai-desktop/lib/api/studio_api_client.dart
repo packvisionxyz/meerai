@@ -5418,6 +5418,38 @@ class StudioWorkerInfo {
   }
 }
 
+class StudioJobActivityInfo {
+  const StudioJobActivityInfo({
+    required this.phase,
+    required this.label,
+    this.detail,
+    required this.step,
+    required this.phaseStartedAtMs,
+    this.lastProviderEventAtMs,
+    required this.llmRetries,
+  });
+
+  final String phase;
+  final String label;
+  final String? detail;
+  final int step;
+  final int phaseStartedAtMs;
+  final int? lastProviderEventAtMs;
+  final int llmRetries;
+
+  factory StudioJobActivityInfo.fromJson(Map<String, dynamic> json) {
+    return StudioJobActivityInfo(
+      phase: json['phase']?.toString() ?? '',
+      label: json['label']?.toString() ?? 'Working',
+      detail: json['detail']?.toString(),
+      step: (json['step'] as num?)?.toInt() ?? 0,
+      phaseStartedAtMs: (json['phaseStartedAtMs'] as num?)?.toInt() ?? 0,
+      lastProviderEventAtMs: (json['lastProviderEventAtMs'] as num?)?.toInt(),
+      llmRetries: (json['llmRetries'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class StudioJobInfo {
   const StudioJobInfo({
     required this.id,
@@ -5436,6 +5468,7 @@ class StudioJobInfo {
     this.errorMessage,
     required this.createdAtMs,
     this.completedAtMs,
+    this.activity,
   });
 
   final String id;
@@ -5454,6 +5487,7 @@ class StudioJobInfo {
   final String? errorMessage;
   final int createdAtMs;
   final int? completedAtMs;
+  final StudioJobActivityInfo? activity;
 
   Map<String, dynamic>? get _decodedParams {
     try {
@@ -5520,6 +5554,11 @@ class StudioJobInfo {
       errorMessage: json['errorMessage']?.toString(),
       createdAtMs: (json['createdAtMs'] as num?)?.toInt() ?? 0,
       completedAtMs: (json['completedAtMs'] as num?)?.toInt(),
+      activity: json['activity'] is Map
+          ? StudioJobActivityInfo.fromJson(
+              Map<String, dynamic>.from(json['activity'] as Map),
+            )
+          : null,
     );
   }
 }

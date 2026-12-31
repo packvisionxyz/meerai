@@ -339,6 +339,42 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         ? null
                         : widget.onNewProject,
                   ),
+                  if (controller.runningJobs.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Builder(
+                      builder: (_) {
+                        final running = controller.runningJobs;
+                        final primary = running.first;
+                        final act = primary.activity;
+                        final title = running.length == 1
+                            ? '${primary.workerRole} working'
+                            : '${running.length} workers running';
+                        final detail = act != null
+                            ? (act.detail != null &&
+                                      act.detail!.trim().isNotEmpty
+                                  ? '${act.label}: ${act.detail!.trim()}'
+                                  : (act.step > 0
+                                        ? '${act.label} · step ${act.step}'
+                                        : act.label))
+                            : (running.length == 1
+                                  ? 'Waiting for updates…'
+                                  : '${primary.workerRole} active');
+                        return RailActiveActivityBanner(
+                          key: const Key('studio-rail-activity-banner'),
+                          title: title,
+                          detail: detail,
+                          startedAtMs: act != null && act.phaseStartedAtMs > 0
+                              ? act.phaseStartedAtMs
+                              : primary.createdAtMs,
+                          isRetrying: act?.phase == 'llm_retrying',
+                          tooltip: 'Open Board to inspect running workers',
+                          onTap: widget.onSelectNav == null
+                              ? null
+                              : () => widget.onSelectNav!('board'),
+                        );
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 14),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(10, 0, 10, 2),

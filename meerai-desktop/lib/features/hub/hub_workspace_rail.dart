@@ -1207,6 +1207,50 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                         ? null
                         : () => controller.startNewChat(forOrchestrator: true),
                   ),
+                  Builder(
+                    builder: (_) {
+                      final runningThreads = controller.workspaces
+                          .expand(
+                            (ws) =>
+                                controller.threadsForWorkspace(ws.workspace),
+                          )
+                          .where(
+                            (t) => controller.isSessionRunning(t.sessionId),
+                          )
+                          .toList(growable: false);
+                      final wsRunningRuns = controller.workspaces.fold<int>(
+                        0,
+                        (sum, ws) => sum + ws.runningRuns,
+                      );
+                      final totalRunning = runningThreads.length > wsRunningRuns
+                          ? runningThreads.length
+                          : wsRunningRuns;
+                      if (totalRunning <= 0) {
+                        return const SizedBox.shrink();
+                      }
+                      final title = totalRunning == 1
+                          ? '1 run active'
+                          : '$totalRunning runs active';
+                      final activeTool = controller.activeEvents?.activeTool;
+                      final detail =
+                          (activeTool != null && activeTool.isNotEmpty)
+                          ? 'Running $activeTool'
+                          : (runningThreads.isNotEmpty
+                                ? _labelFor(runningThreads.first)
+                                : 'Assistant or worker running…');
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: RailActiveActivityBanner(
+                          key: const Key('hub-rail-activity-banner'),
+                          title: title,
+                          detail: detail,
+                          tooltip: 'Filter workspaces to running runs',
+                          onTap: () =>
+                              setState(() => _filter = RailFilter.working),
+                        ),
+                      );
+                    },
+                  ),
                   const SizedBox(height: 14),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(10, 0, 4, 2),

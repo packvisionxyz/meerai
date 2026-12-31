@@ -405,6 +405,9 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
   String activeTab = 'chat';
   StudioManifestDoc? activeManifest;
   List<StudioAssetInfo> assets = const [];
+  List<StudioJobInfo> runningJobs = const [];
+  bool _refreshingRunningJobs = false;
+  bool _pendingRunningJobsRefresh = false;
   String assetFilter = '';
   final List<StudioAssetTab> openTabs = [];
   String? activeAssetId;
@@ -607,6 +610,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       activeProjectId = null;
       activeManifest = null;
       assets = const [];
+      runningJobs = const [];
       openTabs.clear();
       activeAssetId = null;
       openFileTabs.clear();
@@ -630,6 +634,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
               crDetailRevision++;
               needsReviewRevision++;
               providersRevision.value++;
+              unawaited(refreshRunningJobs());
               safeNotify();
             }
           },
@@ -661,6 +666,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         boardRevision++;
         crDetailRevision++;
         needsReviewRevision++;
+        unawaited(refreshRunningJobs());
         safeNotify();
       case 'change_request_updated':
         final status = data?['status']?.toString();
@@ -733,6 +739,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       if (isDisposed) return;
       await _loadAssets();
       if (isDisposed) return;
+      unawaited(refreshRunningJobs());
       if (activeProjectId != null) {
         await navigateDir(currentDir, notifyStart: false);
       } else {
@@ -764,6 +771,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
 
   Future<void> selectProject(String projectId, {String? tab}) async {
     activeProjectId = projectId;
+    runningJobs = const [];
     openTabs.clear();
     activeAssetId = null;
     openFileTabs.clear();
@@ -783,6 +791,7 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     if (isDisposed) return;
     await _loadAssets();
     if (isDisposed) return;
+    unawaited(refreshRunningJobs());
     await navigateDir('', notifyStart: false);
     safeNotify();
   }
@@ -1117,6 +1126,39 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
       activeManifest = await client.getManifest(project.id);
     } catch (_) {
       activeManifest = null;
+    }
+  }
+
+  Future<void> refreshRunningJobs() async {
+    final client = _client;
+    final project = activeProject;
+    if (client == null || project == null) {
+      if (runningJobs.isNotEmpty) {
+        runningJobs = const [];
+        safeNotify();
+      }
+      return;
+    }
+    if (_refreshingRunningJobs) {
+      _pendingRunningJobsRefresh = true;
+      return;
+    }
+    _refreshingRunningJobs = true;
+    try {
+      final targetId = project.id;
+      final fetched = await client.listJobs(targetId, limit: 30);
+      if (isDisposed || activeProjectId != targetId) return;
+      runningJobs = fetched
+          .where((j) => j.status == 'running')
+          .toList(growable: false);
+      safeNotify();
+    } catch (_) {
+    } finally {
+      _refreshingRunningJobs = false;
+      if (_pendingRunningJobsRefresh && !isDisposed) {
+        _pendingRunningJobsRefresh = false;
+        unawaited(refreshRunningJobs());
+      }
     }
   }
 

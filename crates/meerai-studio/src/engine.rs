@@ -242,6 +242,18 @@ pub struct StudioCrLogPageView {
     pub total_count: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioJobActivity {
+    pub phase: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub step: usize,
+    pub phase_started_at_ms: u64,
+    pub last_provider_event_at_ms: Option<u64>,
+    pub llm_retries: usize,
+}
+
 pub(crate) struct ActivePlaytestProcess {
     pub(crate) project_id: String,
     pub(crate) child: Arc<Mutex<Option<std::process::Child>>>,
@@ -262,6 +274,7 @@ struct StudioEngineInner {
     retention_task: Mutex<Option<tokio::task::AbortHandle>>,
     playtest_procs: Mutex<HashMap<String, ActivePlaytestProcess>>,
     active_jobs: Mutex<HashSet<String>>,
+    job_activities: Mutex<HashMap<String, StudioJobActivity>>,
     orchestrating_projects: Mutex<HashSet<String>>,
     subtask_rate_limit_retries: Mutex<HashMap<String, u32>>,
     board_io_lock: Mutex<()>,
@@ -340,6 +353,7 @@ impl StudioEngine {
                 retention_task: Mutex::new(None),
                 playtest_procs: Mutex::new(HashMap::new()),
                 active_jobs: Mutex::new(HashSet::new()),
+                job_activities: Mutex::new(HashMap::new()),
                 orchestrating_projects: Mutex::new(HashSet::new()),
                 subtask_rate_limit_retries: Mutex::new(HashMap::new()),
                 board_io_lock: Mutex::new(()),
@@ -394,6 +408,32 @@ impl StudioEngine {
     pub(crate) fn unmark_job_live(&self, job_id: &str) {
         self.inner
             .active_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(job_id);
+        self.clear_job_activity(job_id);
+    }
+
+    pub fn job_activity(&self, job_id: &str) -> Option<StudioJobActivity> {
+        self.inner
+            .job_activities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(job_id)
+            .cloned()
+    }
+
+    pub(crate) fn set_job_activity(&self, job_id: &str, activity: StudioJobActivity) {
+        self.inner
+            .job_activities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(job_id.to_string(), activity);
+    }
+
+    pub(crate) fn clear_job_activity(&self, job_id: &str) {
+        self.inner
+            .job_activities
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(job_id);

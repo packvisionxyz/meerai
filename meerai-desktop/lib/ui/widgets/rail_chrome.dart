@@ -5,11 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme/app_theme.dart';
 import '../format/relative_time.dart';
 import 'app_icons.dart';
+import 'app_spinner.dart';
 import 'list_row.dart';
 import 'popup_menu.dart';
 import 'rail_session_summary.dart';
 import 'status_badge.dart';
 import 'tap_surface.dart';
+import 'transcript.dart' show formatElapsedShort;
 
 final RegExp _rawRailSessionIdPattern = RegExp(r'^(?:ses|thr)[_-][a-f0-9-]+$');
 
@@ -558,5 +560,149 @@ class _RailDirectoryGroupHeaderState extends State<RailDirectoryGroupHeader> {
         ),
       ),
     );
+  }
+}
+
+class RailActiveActivityBanner extends StatefulWidget {
+  const RailActiveActivityBanner({
+    super.key,
+    required this.title,
+    this.detail,
+    this.startedAtMs,
+    this.isRetrying = false,
+    this.tooltip,
+    this.onTap,
+  });
+
+  final String title;
+  final String? detail;
+  final int? startedAtMs;
+  final bool isRetrying;
+  final String? tooltip;
+  final VoidCallback? onTap;
+
+  @override
+  State<RailActiveActivityBanner> createState() =>
+      _RailActiveActivityBannerState();
+}
+
+class _RailActiveActivityBannerState extends State<RailActiveActivityBanner> {
+  Timer? _timer;
+  late int _fallbackStartMs;
+
+  @override
+  void initState() {
+    super.initState();
+    _fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant RailActiveActivityBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.detail != widget.detail &&
+        (widget.startedAtMs == null || widget.startedAtMs! <= 0)) {
+      _fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final accent = widget.isRetrying ? colors.warning : colors.info;
+    final start = (widget.startedAtMs != null && widget.startedAtMs! > 0)
+        ? widget.startedAtMs!
+        : _fallbackStartMs;
+    final elapsedMs = (DateTime.now().millisecondsSinceEpoch - start).clamp(
+      0,
+      1 << 30,
+    );
+    final detail = widget.detail?.trim();
+
+    Widget card = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: colors.tintFill(accent).withValues(alpha: 0.42),
+        borderRadius: AppRadii.radiusMd,
+        border: Border.all(color: colors.tintBorder(accent)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 12,
+            height: 12,
+            child: AppSpinner(size: 12, color: accent),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.0,
+                          fontWeight: FontWeight.w600,
+                          color: colors.foregroundStrong,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      formatElapsedShort(elapsedMs),
+                      style: AppTypography.monoStyle(
+                        11.0,
+                        color: colors.mutedForeground,
+                      ),
+                    ),
+                  ],
+                ),
+                if (detail != null && detail.isNotEmpty) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    detail,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: colors.toneTextColor(
+                        widget.isRetrying ? AppTone.warning : AppTone.info,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (widget.onTap != null) {
+      card = TapSurface(
+        borderRadius: AppRadii.radiusMd,
+        onTap: widget.onTap,
+        child: card,
+      );
+    }
+    if (widget.tooltip != null && widget.tooltip!.isNotEmpty) {
+      card = Tooltip(message: widget.tooltip!, child: card);
+    }
+    return card;
   }
 }

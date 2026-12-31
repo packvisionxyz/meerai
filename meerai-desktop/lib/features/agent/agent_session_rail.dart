@@ -594,6 +594,57 @@ class _AgentSessionRailState extends State<AgentSessionRail> {
                     ),
                   ],
                 ),
+                Builder(
+                  builder: (_) {
+                    final activeId = controller.activeSessionId;
+                    final runningSessions = controller.sessions
+                        .where(
+                          (s) =>
+                              s.status == 'running' ||
+                              (s.id == activeId && controller.isRunning),
+                        )
+                        .toList(growable: false);
+                    if (runningSessions.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    final activeAct = controller.activeTurnActivity;
+                    final primary = runningSessions.first;
+                    final title = runningSessions.length == 1
+                        ? '1 task running'
+                        : '${runningSessions.length} tasks running';
+                    final detail =
+                        (primary.id == activeId ||
+                                runningSessions.any((s) => s.id == activeId)) &&
+                            activeAct != null
+                        ? (activeAct.step > 0
+                              ? '${activeAct.displayLabel} · step ${activeAct.step}'
+                              : activeAct.displayLabel)
+                        : (primary.activeTool != null &&
+                                  primary.activeTool!.isNotEmpty
+                              ? 'Running ${primary.activeTool}'
+                              : _displayTaskTitle(primary.title, primary.id));
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: RailActiveActivityBanner(
+                        key: const Key('agent-rail-activity-banner'),
+                        title: title,
+                        detail: detail,
+                        startedAtMs: activeAct?.startedAtMs,
+                        isRetrying: activeAct?.phase == 'llmRetrying',
+                        tooltip: runningSessions.length == 1
+                            ? 'Open running task'
+                            : 'Filter rail to running tasks',
+                        onTap: () {
+                          if (runningSessions.length == 1) {
+                            unawaited(controller.selectSession(primary.id));
+                          } else {
+                            setState(() => _filter = RailFilter.working);
+                          }
+                        },
+                      ),
+                    );
+                  },
+                ),
                 if (widget.onOpenFiles != null ||
                     widget.onOpenInspector != null ||
                     widget.onOpenArtifacts != null ||

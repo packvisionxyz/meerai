@@ -19,12 +19,14 @@ class ChatStreamingState {
     this.text = '',
     this.reasoning = '',
     this.activeTool,
+    this.activity,
   });
 
   final bool active;
   final String text;
   final String reasoning;
   final String? activeTool;
+  final ActivityStatusInfo? activity;
 }
 
 class ChatTimelineSource {
@@ -191,6 +193,7 @@ class ChatTranscriptView extends StatelessWidget {
             streamingText: streaming.text,
             streamingReasoning: streaming.reasoning,
             activeTool: streaming.activeTool,
+            activity: streaming.activity,
             bridge: bridge,
             onFileLinkTap: onOpenFile,
           ),

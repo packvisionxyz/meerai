@@ -1475,8 +1475,14 @@ impl MultiTurnAgent {
                 batch_notes.push(report.reason().unwrap_or("blocked by hook").to_string());
             }
 
-            let repair_hint =
-                argument_repair_hint(&self.tools, &tool_call.fn_name, &args_str, &observation);
+            let workspace_root = self.harness.as_ref().map(|h| h.policy.workspace_root());
+            let repair_hint = argument_repair_hint(
+                &self.tools,
+                &tool_call.fn_name,
+                &args_str,
+                &observation,
+                workspace_root,
+            );
             self.log_event(
                 event_tx,
                 SessionEvent::ToolResult {
@@ -3397,25 +3403,347 @@ fn args_contain_xml_markup(args: &str) -> bool {
     false
 }
 
+fn parse_missing_module_error(message: &str) -> Option<(String, Option<String>)> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"Cannot find module ['"]([^'"]+)['"](?:\s+from\s+['"]([^'"]+)['"])?"#)
+            .expect("valid missing module regex")
+    });
+    let caps = re.captures(message)?;
+    let spec = caps.get(1)?.as_str().trim().to_string();
+    if spec.is_empty() {
+        return None;
+    }
+    let from = caps.get(2).map(|m| m.as_str().trim().to_string());
+    Some((spec, from))
+}
+
+fn normalized_module_suffix(spec: &str) -> String {
+    let mut s = spec.trim().replace('\\', "/");
+    while let Some(rest) = s
+        .strip_prefix("./")
+        .or_else(|| s.strip_prefix("../"))
+        .or_else(|| s.strip_prefix('/'))
+    {
+        s = rest.to_string();
+    }
+    for ext in [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] {
+        if let Some(stripped) = s.strip_suffix(ext) {
+            s = stripped.to_string();
+            break;
+        }
+    }
+    s.trim_end_matches("/index").to_string()
+}
+
+fn relative_import_path(from_dir: &Path, target: &Path) -> Option<String> {
+    let from_parts: Vec<_> = from_dir.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    let mut common = 0usize;
+    while common < from_parts.len()
+        && common < target_parts.len()
+        && from_parts[common] == target_parts[common]
+    {
+        common += 1;
+    }
+    let mut rel = String::new();
+    let up = from_parts.len().saturating_sub(common);
+    if up == 0 {
+        rel.push_str("./");
+    } else {
+        for _ in 0..up {
+            rel.push_str("../");
+        }
+    }
+    for (idx, part) in target_parts[common..].iter().enumerate() {
+        if idx > 0 {
+            rel.push('/');
+        }
+        rel.push_str(&part.as_os_str().to_string_lossy());
+    }
+    (!rel.is_empty()).then_some(rel)
+}
+
+fn find_matching_module_files(
+    workspace_root: &Path,
+    spec: &str,
+    from_file: Option<&str>,
+) -> Vec<String> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_VISITED: usize = 2_000;
+    const MAX_RESULTS: usize = 5;
+    let Ok(canonical_root) = std::fs::canonicalize(workspace_root) else {
+        return Vec::new();
+    };
+    let suffix = normalized_module_suffix(spec).to_ascii_lowercase();
+    let target_stem = suffix
+        .rsplit('/')
+        .next()
+        .unwrap_or(suffix.as_str())
+        .to_string();
+    if target_stem.is_empty() {
+        return Vec::new();
+    }
+    let from_dir = from_file.and_then(|raw| {
+        let p = Path::new(raw);
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            canonical_root.join(p)
+        };
+        let parent = candidate.parent()?;
+        let canonical_parent = std::fs::canonicalize(parent).ok()?;
+        canonical_parent
+            .starts_with(&canonical_root)
+            .then_some(canonical_parent)
+    });
+
+    let mut stack = vec![(canonical_root.clone(), 0usize)];
+    let mut visited = 0usize;
+    let mut matches: Vec<(u8, String, PathBuf)> = Vec::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > MAX_DEPTH || visited >= MAX_VISITED {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            visited += 1;
+            if visited >= MAX_VISITED {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let path = entry.path();
+            if ft.is_dir() {
+                if matches!(
+                    name_str.as_ref(),
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | ".meerai"
+                        | ".next"
+                        | ".cache"
+                        | "out"
+                ) {
+                    continue;
+                }
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !ft.is_file() {
+                continue;
+            }
+            let Ok(rel_path) = path.strip_prefix(&canonical_root) else {
+                continue;
+            };
+            let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+            let rel_no_ext = normalized_module_suffix(&rel_str).to_ascii_lowercase();
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let rank = if !suffix.is_empty() && rel_no_ext.ends_with(&suffix) {
+                Some(0)
+            } else if stem == target_stem {
+                Some(1)
+            } else if target_stem.len() >= 2 && stem.contains(&target_stem) {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(rank) = rank {
+                matches.push((rank, rel_str, path));
+            }
+        }
+    }
+    matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    matches.truncate(MAX_RESULTS);
+    matches
+        .into_iter()
+        .map(|(_, rel_str, abs_path)| {
+            if let Some(ref fd) = from_dir
+                && let Some(imp) = relative_import_path(fd, &abs_path)
+            {
+                format!("{imp} ({rel_str})")
+            } else {
+                rel_str
+            }
+        })
+        .collect()
+}
+
+fn missing_module_hint(
+    fn_name: &str,
+    message: &str,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    if fn_name != "code-shell" {
+        return None;
+    }
+    let (spec, from_file) = parse_missing_module_error(message)?;
+    let from_clause = from_file
+        .as_deref()
+        .map(|f| format!(" (from '{f}')"))
+        .unwrap_or_default();
+    if let Some(root) = workspace_root {
+        let suggestions = find_matching_module_files(root, &spec, from_file.as_deref());
+        if !suggestions.is_empty() {
+            return Some(format!(
+                "Module '{spec}' was not found{from_clause}. Matching workspace file(s): {}",
+                suggestions.join(", ")
+            ));
+        }
+    }
+    Some(format!(
+        "Module '{spec}' was not found{from_clause}. No matching file exists in the workspace — verify the path or list the directory before retrying."
+    ))
+}
+
+fn extract_missing_path(message: &str) -> Option<&str> {
+    if let Some(rest) = message
+        .split_once("path does not exist:")
+        .map(|(_, tail)| tail)
+    {
+        let cleaned = rest
+            .split(" (workspace root:")
+            .next()
+            .unwrap_or(rest)
+            .trim();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+    if let Some(rest) = message
+        .split_once("file does not exist:")
+        .map(|(_, tail)| tail)
+    {
+        let cleaned = rest.lines().next().unwrap_or(rest).trim();
+        return (!cleaned.is_empty()).then_some(cleaned);
+    }
+    None
+}
+
+fn common_tool_repair_hint(
+    fn_name: &str,
+    message: &str,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    if let Some(hint) = missing_module_hint(fn_name, message, workspace_root) {
+        return Some(hint);
+    }
+    if fn_name == "code-shell" {
+        if let Some(rest) = message
+            .split_once("ModuleNotFoundError: No module named ")
+            .map(|(_, tail)| tail)
+        {
+            let module = rest
+                .trim_start()
+                .trim_start_matches(['\'', '"'])
+                .split(['\'', '"', '\n', ' '])
+                .next()
+                .unwrap_or("")
+                .trim();
+            if !module.is_empty() {
+                return Some(format!(
+                    "Python module '{module}' is not installed in the active environment. Check which python/venv/uv environment has it before retrying."
+                ));
+            }
+        }
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("command not found")
+            || lower.contains("not recognized as an internal or external command")
+        {
+            return Some(
+                "The requested executable was not found on PATH. Verify availability with `command -v <name>` (or use the project's bundled binary / runner) instead of retrying the same command."
+                    .to_string(),
+            );
+        }
+        return None;
+    }
+    if let Some(path) = message
+        .split_once("path is a directory:")
+        .map(|(_, tail)| tail.lines().next().unwrap_or(tail).trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "'{path}' is a directory, not a file. Use `code-list_dir(path: \"{path}\")` or `code-glob(path: \"{path}\")` instead."
+        ));
+    }
+    if let Some(path) = message
+        .split_once("path is not a directory:")
+        .map(|(_, tail)| tail.lines().next().unwrap_or(tail).trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!(
+            "'{path}' is a file, not a directory. Use `code-read_file(path: \"{path}\")` or `code-grep(path: \"{path}\", pattern: \"...\")` instead."
+        ));
+    }
+    if fn_name == "code-grep" && message.contains("invalid pattern:") {
+        return Some(
+            "The regex pattern failed to compile. Escape regex metacharacters (such as `(`, `)`, `[`, `]`, `.`, `{`, `}`, `*`, `+`, `?`, `|`) or use a simpler literal pattern."
+                .to_string(),
+        );
+    }
+    if (fn_name == "code-grep" && message.contains("invalid include glob:"))
+        || (fn_name == "code-glob" && message.contains("invalid glob pattern:"))
+    {
+        return Some(
+            "The glob pattern is invalid. Use a standard glob such as `\"*.ts\"`, `\"**/*.rs\"`, or `\"src/**\"`."
+                .to_string(),
+        );
+    }
+    if let Some(missing) = extract_missing_path(message) {
+        if let Some(root) = workspace_root {
+            let suggestions = find_matching_module_files(root, missing, None);
+            if !suggestions.is_empty() {
+                return Some(format!(
+                    "Path '{missing}' does not exist. Matching workspace file(s): {}. Retry `{fn_name}` with the exact path.",
+                    suggestions.join(", ")
+                ));
+            }
+        }
+        return Some(format!(
+            "Path '{missing}' does not exist. No matching file exists in the workspace — call `code-glob` or `code-list_dir` to find the correct path before retrying `{fn_name}`."
+        ));
+    }
+    None
+}
+
 fn argument_repair_hint(
     tools: &[Box<dyn Toolset>],
     fn_name: &str,
     args: &str,
     observation: &ToolObservation,
+    workspace_root: Option<&Path>,
 ) -> Option<String> {
     if observation.status != ObservationStatus::Error {
         return None;
     }
+    let combined;
     let message = if observation.stderr.is_empty() {
         observation.stdout.as_str()
-    } else {
+    } else if observation.stdout.is_empty() {
         observation.stderr.as_str()
+    } else {
+        combined = format!("{}\n{}", observation.stderr, observation.stdout);
+        combined.as_str()
     };
     if args_contain_xml_markup(args) {
         let error = &message[..floor_char_boundary(message, 2_048)];
         return Some(format!(
             "Tool '{fn_name}' received stray XML markup in its arguments (for example a leading '>' or closing '</parameter>' tag). Retry with clean JSON values and plain relative paths.\nError: {error}"
         ));
+    }
+    if let Some(hint) = common_tool_repair_hint(fn_name, message, workspace_root) {
+        return Some(hint);
     }
     let looks_like_arguments = message.contains("arguments for tool failed to parse")
         || message.contains("invalid type")
@@ -3437,4 +3765,60 @@ fn argument_repair_hint(
     Some(format!(
         "Tool '{fn_name}' rejected its arguments. Retry the same tool with corrected JSON. Use this parameter schema (truncated to 4 KiB):\n{schema}\nError: {error}"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_module_hint_suggests_relative_path_or_reports_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe_dir = dir.path().join(".meerai/tmp");
+        let rules_dir = dir.path().join("src/rules");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        std::fs::create_dir_all(&rules_dir).unwrap();
+        std::fs::write(rules_dir.join("m13-defense.ts"), "export const x = 1;").unwrap();
+        let probe = probe_dir.join("pan-probe.ts");
+        std::fs::write(&probe, "").unwrap();
+
+        let err = format!(
+            "command failed with exit code 1 error: Cannot find module '../../src/rules/m13' from '{}'",
+            probe.display()
+        );
+        let found = missing_module_hint("code-shell", &err, Some(dir.path())).unwrap();
+        assert!(found.contains("../../src/rules/m13-defense.ts (src/rules/m13-defense.ts)"));
+
+        let missing_err = format!(
+            "Cannot find module '../../src/rules/does-not-exist' from '{}'",
+            probe.display()
+        );
+        let absent = missing_module_hint("code-shell", &missing_err, Some(dir.path())).unwrap();
+        assert!(absent.contains("No matching file exists in the workspace"));
+
+        let missing_path_hint = common_tool_repair_hint(
+            "code-read_file",
+            "path does not exist: src/rules/m13.ts (workspace root: /repo)",
+            Some(dir.path()),
+        )
+        .unwrap();
+        assert!(missing_path_hint.contains("src/rules/m13-defense.ts"));
+
+        let is_dir =
+            common_tool_repair_hint("code-read_file", "path is a directory: src", None).unwrap();
+        assert!(is_dir.contains("code-list_dir(path: \"src\")"));
+
+        let not_dir =
+            common_tool_repair_hint("code-list_dir", "path is not a directory: src/a.ts", None)
+                .unwrap();
+        assert!(not_dir.contains("code-read_file(path: \"src/a.ts\")"));
+
+        let cmd_nf =
+            common_tool_repair_hint("code-shell", "bash: foo: command not found", None).unwrap();
+        assert!(cmd_nf.contains("command -v"));
+
+        let bad_re =
+            common_tool_repair_hint("code-grep", "invalid pattern: unclosed group", None).unwrap();
+        assert!(bad_re.contains("Escape regex metacharacters"));
+    }
 }

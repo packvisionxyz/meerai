@@ -37,22 +37,23 @@ use meerai_protocol::studio::{
     StudioFileReadResponse, StudioFileWriteRequest, StudioGitChangesResponse,
     StudioGitCommitRequest, StudioGitCommitResponse, StudioGitDefaultsResponse,
     StudioGitStageRequest, StudioGraphResponse, StudioHistoryDocumentResponse,
-    StudioHistorySearchHitDto, StudioHistorySearchResponse, StudioIndexSummaryDto, StudioJobDto,
-    StudioJobsResponse, StudioLogRetentionDto, StudioManifestResponse, StudioMcpAuthStatusDto,
-    StudioMcpCatalogResponse, StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto,
-    StudioMcpPresetDto, StudioMcpProjectRequest, StudioMediaProviderDto,
-    StudioMediaProvidersResponse, StudioMilestoneDto, StudioMilestonesResponse,
-    StudioNeedsReviewApprovalDto, StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto,
-    StudioNeedsReviewResponse, StudioNetworkPolicyDto, StudioPacksResponse,
-    StudioPermissionRequestDto, StudioPermissionRequestsResponse, StudioPlaytestLogsResponse,
-    StudioPlaytestRunDto, StudioProjectDto, StudioProjectFilesResponse,
-    StudioProjectGovernanceRequest, StudioProjectLinkDto, StudioProjectLinksResponse,
-    StudioProjectsResponse, StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto,
-    StudioReviewsResponse, StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse,
-    StudioSnapshotDto, StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto,
-    StudioTemplateDto, StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse,
-    StudioTicketCommitDto, StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto,
-    StudioWorkersResponse, TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
+    StudioHistorySearchHitDto, StudioHistorySearchResponse, StudioIndexSummaryDto,
+    StudioJobActivityDto, StudioJobDto, StudioJobsResponse, StudioLogRetentionDto,
+    StudioManifestResponse, StudioMcpAuthStatusDto, StudioMcpCatalogResponse,
+    StudioMcpOAuthCompleteRequest, StudioMcpOAuthStartDto, StudioMcpPresetDto,
+    StudioMcpProjectRequest, StudioMediaProviderDto, StudioMediaProvidersResponse,
+    StudioMilestoneDto, StudioMilestonesResponse, StudioNeedsReviewApprovalDto,
+    StudioNeedsReviewChangeRequestDto, StudioNeedsReviewQuestionDto, StudioNeedsReviewResponse,
+    StudioNetworkPolicyDto, StudioPacksResponse, StudioPermissionRequestDto,
+    StudioPermissionRequestsResponse, StudioPlaytestLogsResponse, StudioPlaytestRunDto,
+    StudioProjectDto, StudioProjectFilesResponse, StudioProjectGovernanceRequest,
+    StudioProjectLinkDto, StudioProjectLinksResponse, StudioProjectsResponse,
+    StudioReviewCommentDto, StudioReviewCommentsResponse, StudioReviewDto, StudioReviewsResponse,
+    StudioRoleInstructionsResponse, StudioSkillDto, StudioSkillsResponse, StudioSnapshotDto,
+    StudioSseEvent, StudioStarterOptionDto, StudioStarterPromptDto, StudioTemplateDto,
+    StudioTemplatesResponse, StudioThreadDto, StudioThreadsResponse, StudioTicketCommitDto,
+    StudioTicketHistoryEntryDto, StudioWorkbenchPanelDto, StudioWorkerDto, StudioWorkersResponse,
+    TimelineOtioRequest, TimelineOtioResponse, TimelineRenderPlanRequest,
     TimelineRenderPlanResponse, TranscriptCutRequest, TranscriptCutResponse,
     TurntableCaptureRequest, TurntableCaptureResponse, UpdateStudioAutomationPolicyRequest,
     UpdateStudioBoardColumnRequest, UpdateStudioChangeRequestRequest,
@@ -419,7 +420,13 @@ async fn dispatch_get(
                     Ok(jobs) => json_response(
                         StatusCode::OK,
                         &StudioJobsResponse {
-                            jobs: jobs.into_iter().map(map_job).collect(),
+                            jobs: jobs
+                                .into_iter()
+                                .map(|job| {
+                                    let activity = mount.engine.job_activity(&job.id);
+                                    map_job(job, activity)
+                                })
+                                .collect(),
                         },
                     ),
                     Err(err) => studio_err_response(err),
@@ -950,7 +957,10 @@ async fn dispatch_get(
                             .list_cr_jobs(project_id, cr_id)
                             .unwrap_or_default()
                             .into_iter()
-                            .map(map_job)
+                            .map(|job| {
+                                let activity = mount.engine.job_activity(&job.id);
+                                map_job(job, activity)
+                            })
                             .collect();
                         let log_limit = query.get("logLimit").and_then(|s| s.parse::<usize>().ok());
                         let log_before = query.get("logBefore").and_then(|raw| {
@@ -2697,7 +2707,7 @@ async fn dispatch_post(
                         mount
                             .engine
                             .spawn_job_execution(project_id.to_string(), job.id.clone());
-                        json_response(StatusCode::CREATED, &map_job(job))
+                        json_response(StatusCode::CREATED, &map_job(job, None))
                     }
                     Err(err) => studio_err_response(err),
                 };
@@ -3197,7 +3207,7 @@ async fn dispatch_post(
             if let Some((project_id, job_id)) = extract_project_pair(path, "/jobs/", "/cancel") {
                 super::drain_body(req.into_body()).await;
                 return match mount.engine.cancel_job(project_id, job_id) {
-                    Ok(job) => json_response(StatusCode::OK, &map_job(job)),
+                    Ok(job) => json_response(StatusCode::OK, &map_job(job, None)),
                     Err(err) => studio_err_response(err),
                 };
             }
@@ -5829,7 +5839,10 @@ fn map_worker(worker: StudioWorkerView) -> StudioWorkerDto {
     }
 }
 
-fn map_job(job: StudioGenerationJob) -> StudioJobDto {
+fn map_job(
+    job: StudioGenerationJob,
+    activity: Option<meerai_studio::StudioJobActivity>,
+) -> StudioJobDto {
     StudioJobDto {
         id: job.id,
         project_id: job.project_id,
@@ -5847,6 +5860,15 @@ fn map_job(job: StudioGenerationJob) -> StudioJobDto {
         error_message: job.error_message,
         created_at_ms: job.created_at_ms,
         completed_at_ms: job.completed_at_ms,
+        activity: activity.map(|a| StudioJobActivityDto {
+            phase: a.phase,
+            label: a.label,
+            detail: a.detail,
+            step: a.step,
+            phase_started_at_ms: a.phase_started_at_ms,
+            last_provider_event_at_ms: a.last_provider_event_at_ms,
+            llm_retries: a.llm_retries,
+        }),
     }
 }
 

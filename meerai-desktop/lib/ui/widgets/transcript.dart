@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -1261,12 +1262,200 @@ class ErrorCard extends StatelessWidget {
   }
 }
 
+String formatElapsedShort(int ms) {
+  final totalSeconds = (ms / 1000).floor().clamp(0, 1 << 30);
+  if (totalSeconds < 60) return '${totalSeconds}s';
+  final minutes = totalSeconds ~/ 60;
+  final seconds = totalSeconds % 60;
+  if (minutes < 60) return '${minutes}m ${seconds}s';
+  final hours = minutes ~/ 60;
+  final remMinutes = minutes % 60;
+  return '${hours}h ${remMinutes}m';
+}
+
+String humanizeTurnPhase(String phase) {
+  return switch (phase) {
+    'routingWait' || 'routing_wait' => 'Queued for LLM',
+    'llmConnecting' || 'llm_connecting' => 'Connecting to LLM',
+    'llmWaiting' || 'llm_waiting' => 'Waiting for LLM response',
+    'llmStreaming' || 'llm_streaming' => 'Streaming LLM response',
+    'llmToolArgs' || 'llm_tool_args' => 'Receiving tool arguments',
+    'llmRetrying' || 'llm_retrying' => 'Retrying LLM request',
+    'compacting' => 'Compacting context',
+    'waitingApproval' || 'waiting_approval' => 'Waiting for approval',
+    'waitingQuestion' || 'waiting_question' => 'Waiting for answer',
+    'runningTools' || 'running_tools' => 'Running tool',
+    'runningHook' || 'running_hook' => 'Running hook',
+    _ => phase.isNotEmpty ? phase : 'Working',
+  };
+}
+
+class ActivityStatusInfo {
+  const ActivityStatusInfo({
+    required this.phase,
+    required this.label,
+    this.detail,
+    this.step = 0,
+    this.retries = 0,
+    required this.startedAtMs,
+  });
+
+  final String phase;
+  final String label;
+  final String? detail;
+  final int step;
+  final int retries;
+  final int startedAtMs;
+
+  String get displayLabel {
+    final d = detail?.trim();
+    if (d != null && d.isNotEmpty) {
+      return '$label: $d';
+    }
+    return label;
+  }
+
+  factory ActivityStatusInfo.fromTurnActivityJson(Map<String, dynamic> json) {
+    final phase = json['phase']?.toString() ?? '';
+    final explicitLabel = json['label']?.toString().trim();
+    return ActivityStatusInfo(
+      phase: phase,
+      label: (explicitLabel != null && explicitLabel.isNotEmpty)
+          ? explicitLabel
+          : humanizeTurnPhase(phase),
+      detail: json['detail']?.toString(),
+      step: (json['step'] as num?)?.toInt() ?? 0,
+      retries: (json['llmRetries'] as num?)?.toInt() ?? 0,
+      startedAtMs: (json['phaseStartedAtMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class LiveActivityLine extends StatefulWidget {
+  const LiveActivityLine({
+    super.key,
+    required this.label,
+    this.prefix,
+    this.step = 0,
+    this.retries = 0,
+    this.startedAtMs,
+    this.dotColor,
+    this.textColor,
+    this.fontSize = 13.0,
+    this.dotSize = 6.0,
+  });
+
+  final String label;
+  final String? prefix;
+  final int step;
+  final int retries;
+  final int? startedAtMs;
+  final Color? dotColor;
+  final Color? textColor;
+  final double fontSize;
+  final double dotSize;
+
+  @override
+  State<LiveActivityLine> createState() => _LiveActivityLineState();
+}
+
+class _LiveActivityLineState extends State<LiveActivityLine> {
+  Timer? _timer;
+  late int _fallbackStartMs;
+
+  @override
+  void initState() {
+    super.initState();
+    _fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant LiveActivityLine oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.label != widget.label &&
+        (widget.startedAtMs == null || widget.startedAtMs! <= 0)) {
+      _fallbackStartMs = DateTime.now().millisecondsSinceEpoch;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = AppColors.of(context);
+    final start = (widget.startedAtMs != null && widget.startedAtMs! > 0)
+        ? widget.startedAtMs!
+        : _fallbackStartMs;
+    final elapsedMs = (DateTime.now().millisecondsSinceEpoch - start).clamp(
+      0,
+      1 << 30,
+    );
+    final meta = <String>[
+      if (widget.step > 0) 'step ${widget.step}',
+      if (widget.retries > 0) 'retry ${widget.retries}',
+      formatElapsedShort(elapsedMs),
+    ];
+    final prefix = widget.prefix?.trim();
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        PulsingDot(
+          color: widget.dotColor ?? colors.info,
+          size: widget.dotSize,
+          pulse: true,
+        ),
+        const SizedBox(width: 7),
+        if (prefix != null && prefix.isNotEmpty) ...[
+          Text(
+            '$prefix:',
+            style: TextStyle(
+              fontSize: widget.fontSize,
+              fontWeight: FontWeight.w600,
+              color: colors.foregroundStrong,
+            ),
+          ),
+          const SizedBox(width: 5),
+        ],
+        Flexible(
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: widget.fontSize,
+              fontWeight: FontWeight.w500,
+              color: widget.textColor ?? colors.mutedForeground,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          meta.join(' · '),
+          style: AppTypography.monoStyle(
+            (widget.fontSize - 1.0).clamp(11.0, 13.0),
+            color: colors.mutedForeground,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class StreamingTurn extends StatelessWidget {
   const StreamingTurn({
     super.key,
     required this.streamingText,
     this.streamingReasoning = '',
     this.activeTool,
+    this.activity,
     this.bridge,
     this.maxWidth = 760,
     this.onFileLinkTap,
@@ -1275,6 +1464,7 @@ class StreamingTurn extends StatelessWidget {
   final String streamingText;
   final String streamingReasoning;
   final String? activeTool;
+  final ActivityStatusInfo? activity;
   final MeeraiRustBridge? bridge;
   final double maxWidth;
   final FileLinkCallback? onFileLinkTap;
@@ -1285,9 +1475,12 @@ class StreamingTurn extends StatelessWidget {
     final hasTool = activeTool != null && activeTool!.isNotEmpty;
     final hasText = streamingText.isNotEmpty;
     final hasReasoning = streamingReasoning.isNotEmpty;
-    final toolLabel = hasTool
-        ? '${humanizeToolName(activeTool!)}…'
-        : 'Thinking…';
+    final act = activity;
+    final effectiveLabel = act != null
+        ? act.displayLabel
+        : (hasTool ? '${humanizeToolName(activeTool!)}…' : 'Thinking…');
+    final showStatusLine =
+        hasTool || !hasText || (act != null && act.phase == 'llmRetrying');
 
     return SelectionContainer.disabled(
       child: Align(
@@ -1303,23 +1496,18 @@ class StreamingTurn extends StatelessWidget {
                   isStreaming: true,
                   initiallyExpanded: !hasText,
                 ),
-              if (hasTool)
+              if (showStatusLine)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PulsingDot(color: colors.info, size: 6, pulse: true),
-                      const SizedBox(width: 7),
-                      Text(
-                        toolLabel,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
+                  padding: EdgeInsets.only(bottom: hasText ? 6 : 2, top: 2),
+                  child: LiveActivityLine(
+                    label: effectiveLabel,
+                    step: act?.step ?? 0,
+                    retries: act?.retries ?? 0,
+                    startedAtMs: act?.startedAtMs,
+                    dotColor: act?.phase == 'llmRetrying'
+                        ? colors.warning
+                        : colors.info,
+                    fontSize: 13.5,
                   ),
                 ),
               if (hasText)
@@ -1328,25 +1516,6 @@ class StreamingTurn extends StatelessWidget {
                   bridge: bridge,
                   textStyle: AppTypography.proseStyle(colors.foreground),
                   onFileLinkTap: onFileLinkTap,
-                )
-              else if (!hasReasoning && !hasTool)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      PulsingDot(color: colors.info, size: 6, pulse: true),
-                      const SizedBox(width: 7),
-                      Text(
-                        'Thinking…',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: colors.mutedForeground,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
             ],
           ),

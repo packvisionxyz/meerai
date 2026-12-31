@@ -277,6 +277,20 @@ pub struct DispatchStudioWorkerRequest {
     pub approved_by_operator: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioJobActivityDto {
+    pub phase: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub step: usize,
+    pub phase_started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_provider_event_at_ms: Option<u64>,
+    pub llm_retries: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioJobDto {
@@ -304,6 +318,8 @@ pub struct StudioJobDto {
     pub created_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<StudioJobActivityDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
