@@ -93,6 +93,47 @@ class AgentApiClient
     );
   }
 
+  Future<ProvidersCatalog> setDefaultModel({
+    required String provider,
+    required String model,
+    String? effort,
+    bool clearEffort = false,
+    double? temperature,
+    bool clearTemperature = false,
+  }) async {
+    final json = await _request(
+      'PUT',
+      '/api/defaults/model',
+      body: {
+        'provider': provider,
+        'model': model,
+        'effort': ?effort,
+        if (clearEffort) 'clearEffort': true,
+        'temperature': ?temperature,
+        if (clearTemperature) 'clearTemperature': true,
+      },
+    );
+    if (json is Map) {
+      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
+    }
+    return fetchProvidersCatalog();
+  }
+
+  Future<ProvidersCatalog> setProviderExtension(
+    String providerId,
+    ProviderExtension? extension,
+  ) async {
+    final json = await _request(
+      'POST',
+      '/api/providers/$providerId/extension',
+      body: {'extension': extension?.toJson()},
+    );
+    if (json is Map) {
+      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
+    }
+    return fetchProvidersCatalog();
+  }
+
   @override
   Future<ProvidersCatalog> setModelContextWindow(
     String providerId,

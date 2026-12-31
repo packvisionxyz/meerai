@@ -3424,7 +3424,9 @@ impl HubSupervisor {
         for ws in workspaces {
             if let Ok(file) = load_workspace_notifications(Path::new(&ws)) {
                 for entry in file.notifications {
-                    all.push(entry.into_dto(&ws));
+                    if !entry.is_uninformative() {
+                        all.push(entry.into_dto(&ws));
+                    }
                 }
             }
         }
@@ -3448,6 +3450,7 @@ impl HubSupervisor {
             };
             if let Some(entry) = file.notifications.iter_mut().find(|n| n.id == id) {
                 entry.acknowledged = true;
+                file.notifications.retain(|n| !n.is_uninformative());
                 if save_workspace_notifications(ws_path, &file).is_ok() {
                     self.emit_sse(HubSseEvent::NotificationAcked { id: id.to_string() });
                     return true;
@@ -3481,8 +3484,11 @@ impl HubSupervisor {
                     ws_changed += 1;
                 }
             }
-            if ws_changed > 0 && save_workspace_notifications(ws_path, &file).is_ok() {
-                acked += ws_changed;
+            if ws_changed > 0 {
+                file.notifications.retain(|n| !n.is_uninformative());
+                if save_workspace_notifications(ws_path, &file).is_ok() {
+                    acked += ws_changed;
+                }
             }
         }
         if acked > 0 {
@@ -3505,11 +3511,12 @@ impl HubSupervisor {
             };
             let before = file.notifications.len();
             file.notifications.retain(|n| n.id != id);
-            if file.notifications.len() != before
-                && save_workspace_notifications(ws_path, &file).is_ok()
-            {
-                self.emit_sse(HubSseEvent::NotificationDismissed { id: id.to_string() });
-                return true;
+            if file.notifications.len() != before {
+                file.notifications.retain(|n| !n.is_uninformative());
+                if save_workspace_notifications(ws_path, &file).is_ok() {
+                    self.emit_sse(HubSseEvent::NotificationDismissed { id: id.to_string() });
+                    return true;
+                }
             }
         }
         false
@@ -3559,9 +3566,32 @@ impl HubSupervisor {
         let Ok(Some(agent)) = self.store.hub().get_agent(&run.agent_id) else {
             return;
         };
-        let summary = match &run.error {
-            Some(err) => format!("{} ({}): {err}", agent.name, run.state.as_str()),
-            None => format!("{} finished ({})", agent.name, run.state.as_str()),
+        let summary = match run.state {
+            HubRunState::Failed => run
+                .error
+                .as_deref()
+                .map(|err| collapse_snippet(err, 220))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Run failed".to_string()),
+            HubRunState::Done => {
+                if !matches!(run.origin, HubRunOrigin::Schedule | HubRunOrigin::Webhook) {
+                    return;
+                }
+                let sid = SessionId::from(run.session_id.as_str());
+                let Some(snippet) = self.registry.session_detail(&sid).and_then(|detail| {
+                    detail.entries.iter().rev().find_map(|entry| match entry {
+                        LiveEntry::Assistant { text, .. } => {
+                            let collapsed = collapse_snippet(text, 200);
+                            (!collapsed.is_empty()).then_some(collapsed)
+                        }
+                        _ => None,
+                    })
+                }) else {
+                    return;
+                };
+                snippet
+            }
+            _ => return,
         };
         self.write_agent_notification(&agent, &run.id, run.state, run.est_cost_usd, summary);
     }
@@ -3619,6 +3649,7 @@ impl HubSupervisor {
                     acknowledged: false,
                 },
             );
+            file.notifications.retain(|n| !n.is_uninformative());
             file.notifications.sort_by(|a, b| {
                 b.created_at_ms
                     .cmp(&a.created_at_ms)

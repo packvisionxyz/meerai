@@ -289,9 +289,24 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     );
   }
 
+  bool _looksLikeNetworkBlock(String summary) {
+    final lower = summary.toLowerCase();
+    return const [
+      'network',
+      'allowlist',
+      'url pattern',
+      'blocked host',
+      'http://',
+      'https://',
+    ].any(lower.contains);
+  }
+
   (String, AppTone) _verdictBadge(StudioNeedsReviewChangeRequestInfo cr) {
     if (cr.reviewerRunning) {
       return ('AI Reviewing', AppTone.info);
+    }
+    if (cr.attentionReason == 'apply_failed') {
+      return ('Apply Conflict', AppTone.destructive);
     }
     return switch (cr.lastReviewVerdict) {
       'approved' => ('AI Approved', AppTone.success),
@@ -395,10 +410,16 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
     final doneNoCommitLabel = isWorktree
         ? 'Apply (No Commit)'
         : 'Mark Done (No Commit)';
+    final isApplyFailed = cr.attentionReason == 'apply_failed';
     final needsFixes =
-        cr.lastReviewVerdict == 'escalated' ||
-        cr.lastReviewVerdict == 'changes_requested';
+        !isApplyFailed &&
+        (cr.lastReviewVerdict == 'escalated' ||
+            cr.lastReviewVerdict == 'changes_requested');
     final isApproved = cr.lastReviewVerdict == 'approved';
+    final hasNetworkEvidence =
+        _needsReview.permissionRequests.any((p) => p.kind == 'network') ||
+        extractSuggestedNetworkPatternsFromText(summary).isNotEmpty ||
+        _looksLikeNetworkBlock(summary);
     final hasBody = summary.isNotEmpty || expanded;
 
     final actions = <ReviewCardAction>[];
@@ -412,7 +433,43 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
       onPressed: () => unawaited(_toggleDiff(cr.id)),
     );
 
-    if (needsFixes) {
+    if (isApplyFailed) {
+      actions.add(
+        ReviewCardAction(
+          key: Key('studio-needs-review-cr-apply-commit-${cr.id}'),
+          label: commitLabel,
+          style: ReviewCardActionStyle.primary,
+          onPressed: () => unawaited(
+            _runCrAction(
+              cr.id,
+              (c) =>
+                  c.applyChangeRequest(widget.projectId, cr.id, commit: true),
+            ),
+          ),
+        ),
+      );
+      actions.add(diffAction);
+      moreItems.addAll([
+        MenuItem(
+          value: 'apply_only',
+          label: doneNoCommitLabel,
+          icon: Icons.check,
+          itemKey: Key('studio-needs-review-cr-apply-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'back_in_progress',
+          label: 'Back to In Progress',
+          icon: Icons.replay,
+          itemKey: Key('studio-needs-review-cr-back-in-progress-${cr.id}'),
+        ),
+        MenuItem(
+          value: 'ai_review',
+          label: 'Re-run AI Review',
+          icon: Icons.auto_awesome_outlined,
+          itemKey: Key('studio-needs-review-cr-review-${cr.id}'),
+        ),
+      ]);
+    } else if (needsFixes) {
       actions.add(
         ReviewCardAction(
           key: Key('studio-needs-review-cr-back-in-progress-${cr.id}'),
@@ -421,7 +478,7 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
           onPressed: () => unawaited(_backToInProgress(cr.id)),
         ),
       );
-      if (cr.lastReviewVerdict == 'escalated') {
+      if (cr.lastReviewVerdict == 'escalated' && hasNetworkEvidence) {
         actions.add(
           ReviewCardAction(
             key: Key('studio-needs-review-cr-add-url-${cr.id}'),
@@ -578,6 +635,8 @@ class _StudioReviewDrawerTabState extends State<StudioReviewDrawerTab> {
                 );
               case 'request_changes':
                 unawaited(_requestChanges(cr.id));
+              case 'back_in_progress':
+                unawaited(_backToInProgress(cr.id));
             }
           },
           child: _buildMoreTrigger(colors, !busy),

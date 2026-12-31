@@ -464,89 +464,164 @@ class _BehaviorsTabState extends State<HubInspectorBehaviorsTab> {
           style: AppTypography.sectionLabelStyle(colors.mutedForeground),
         ),
         const SizedBox(height: AppSpacing.xs),
-        Field(
-          label: 'Provider override',
-          child: Select<String>(
-            value: _provider ?? '',
-            options: [
-              const SelectOption(value: '', label: 'Workspace default'),
-              for (final p in providers)
-                SelectOption(
-                  value: p.id,
-                  label: p.displayName,
-                  leading: ProviderStatusDot(configured: p.configured),
-                ),
-            ],
-            onChanged: readOnly
-                ? null
-                : (next) {
-                    final resolved = (next == null || next.isEmpty)
-                        ? null
-                        : next;
-                    setState(() {
-                      _dirty = true;
-                      _provider = resolved;
-                      _model = null;
-                    });
-                  },
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Field(
-          label: 'Model override',
-          child: Select<String>(
-            value: _model ?? '',
-            options: [
-              const SelectOption(value: '', label: 'Workspace default'),
-              for (final m in models)
-                SelectOption(value: m.id, label: m.displayName),
-            ],
-            onChanged: readOnly
-                ? null
-                : (next) => setState(() {
-                    _dirty = true;
-                    _model = (next == null || next.isEmpty) ? null : next;
-                  }),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Row(
-          children: [
-            Expanded(
-              child: Field(
-                label: 'Effort',
-                child: Select<String>(
-                  value: _effort ?? '',
-                  options: [
-                    const SelectOption(value: '', label: 'Default'),
-                    for (final eff in hubEffortOptions)
-                      SelectOption(value: eff, label: eff),
-                  ],
-                  onChanged: readOnly
-                      ? null
-                      : (next) => setState(() {
+        Builder(
+          builder: (context) {
+            final cat = widget.controller.providersCatalog;
+            final ws = widget.controller.currentWorkspace;
+            final wsProviderId =
+                ws?.defaultProvider ?? cat?.defaultProvider ?? '';
+            final wsProviderName = providerDisplayName(cat, wsProviderId);
+            final wsModelId = ws?.defaultModel ?? cat?.defaultModel ?? '';
+            final wsEffort = ws?.defaultEffort ?? cat?.defaultEffort;
+            ProviderSummary? selectedProvider;
+            if (_provider != null && _provider!.isNotEmpty) {
+              for (final p in providers) {
+                if (p.id == _provider) {
+                  selectedProvider = p;
+                  break;
+                }
+              }
+            }
+            final hasProvOverride = _provider != null && _provider!.isNotEmpty;
+            final hasModelOverride = _model != null && _model!.isNotEmpty;
+            final hasEffortOverride = _effort != null && _effort!.isNotEmpty;
+            final effectiveProviderId = hasProvOverride
+                ? _provider!
+                : wsProviderId;
+            final effectiveModelId = hasModelOverride
+                ? _model!
+                : (hasProvOverride
+                      ? (selectedProvider?.defaultModel ?? '')
+                      : wsModelId);
+            final effectiveEffort = hasEffortOverride ? _effort : wsEffort;
+            final hasOverride =
+                hasProvOverride || hasModelOverride || hasEffortOverride;
+            final modelEmptyLabel = hasProvOverride
+                ? formatInheritedOptionLabel(
+                    'Provider default',
+                    selectedProvider?.defaultModel,
+                  )
+                : formatInheritedOptionLabel('Workspace default', wsModelId);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                EffectiveModelSummaryBar(
+                  catalog: cat,
+                  effectiveProviderId: effectiveProviderId,
+                  effectiveModelId: effectiveModelId,
+                  effectiveEffort: effectiveEffort,
+                  isOverride: hasOverride,
+                  inheritedSourceLabel: 'Workspace default',
+                  compact: true,
+                  onReset: (!readOnly && hasOverride)
+                      ? () => setState(() {
                           _dirty = true;
-                          _effort = (next == null || next.isEmpty)
+                          _provider = null;
+                          _model = null;
+                          _effort = null;
+                        })
+                      : null,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Field(
+                  label: 'Provider override',
+                  child: Select<String>(
+                    value: _provider ?? '',
+                    options: [
+                      SelectOption(
+                        value: '',
+                        label: formatInheritedOptionLabel(
+                          'Workspace default',
+                          wsProviderName,
+                        ),
+                      ),
+                      for (final p in providers)
+                        SelectOption(
+                          value: p.id,
+                          label: p.displayName,
+                          leading: ProviderStatusDot(configured: p.configured),
+                        ),
+                    ],
+                    onChanged: readOnly
+                        ? null
+                        : (next) {
+                            final resolved = (next == null || next.isEmpty)
+                                ? null
+                                : next;
+                            setState(() {
+                              _dirty = true;
+                              _provider = resolved;
+                              _model = null;
+                            });
+                          },
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Field(
+                  label: 'Model override',
+                  child: ModelAutocompleteField(
+                    models: models,
+                    value: _model ?? '',
+                    emptyOptionLabel: modelEmptyLabel,
+                    allowCustomValue: true,
+                    enabled: !readOnly,
+                    hint: 'Search models…',
+                    onChanged: (next) => setState(() {
+                      _dirty = true;
+                      _model = next.isEmpty ? null : next;
+                    }),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Field(
+                        label: 'Effort',
+                        child: Select<String>(
+                          value: _effort ?? '',
+                          options: [
+                            SelectOption(
+                              value: '',
+                              label: formatInheritedOptionLabel(
+                                'Workspace default',
+                                formatEffortDisplay(wsEffort),
+                              ),
+                            ),
+                            for (final eff in hubEffortOptions)
+                              SelectOption(value: eff, label: eff),
+                          ],
+                          onChanged: readOnly
                               ? null
-                              : next;
-                        }),
+                              : (next) => setState(() {
+                                  _dirty = true;
+                                  _effort = (next == null || next.isEmpty)
+                                      ? null
+                                      : next;
+                                }),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Field(
+                        label: 'Temperature',
+                        child: TextField(
+                          controller: _tempCtrl,
+                          onChanged: (_) => _dirty = true,
+                          readOnly: readOnly,
+                          style: AppTypography.monoStyle(13.0),
+                          decoration: const InputDecoration(
+                            hintText: 'Auto (0–2)',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: Field(
-                label: 'Temperature',
-                child: TextField(
-                  controller: _tempCtrl,
-                  onChanged: (_) => _dirty = true,
-                  readOnly: readOnly,
-                  style: AppTypography.monoStyle(13.0),
-                  decoration: const InputDecoration(hintText: 'Auto (0–2)'),
-                ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
         const SizedBox(height: AppSpacing.lg),
         Text(

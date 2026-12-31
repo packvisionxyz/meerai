@@ -116,6 +116,26 @@ pub fn resolve_wire_model_iden(provider: &ProviderInfo, raw: &str) -> ModelIden 
     ModelIden::new(adapter_kind, wire_name)
 }
 
+pub fn apply_provider_chat_options(
+    runtime: &Arc<RwLock<RuntimeProviderState>>,
+    provider_id: &str,
+    options: &ChatOptions,
+) -> ChatOptions {
+    let extension = runtime.read().ok().and_then(|state| {
+        let canonical = canonical_provider_id(provider_id);
+        let provider = state.catalog.provider_or_synthesized(&canonical);
+        state.effective_extension(&provider).cloned()
+    });
+    let Some(extension) = extension else {
+        return options.clone();
+    };
+    match extension {
+        meerai_common::provider_extension::ProviderExtension::OpenRouter(config) => {
+            crate::openrouter::apply_chat_options(&config, options)
+        }
+    }
+}
+
 pub fn build_genai_client_for(
     runtime: Arc<RwLock<RuntimeProviderState>>,
     secrets: Arc<dyn SecretStore>,
@@ -321,6 +341,7 @@ mod tests {
                 "openkodo".to_string(),
                 format!("http://{addr}/v1/"),
             )]),
+            extensions: std::collections::HashMap::new(),
             catalog,
         }));
         let secrets = Arc::new(MemorySecretStore::new());

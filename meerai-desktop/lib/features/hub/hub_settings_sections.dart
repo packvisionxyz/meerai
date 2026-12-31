@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/network_policy_editor.dart';
+import '../../ui/shared/provider_model_controls.dart';
 import '../../ui/widgets/app_card.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/app_divider.dart';
@@ -188,6 +189,19 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        EffectiveModelSummaryBar(
+          catalog: widget.controller.providersCatalog,
+          effectiveProviderId: _provider,
+          effectiveModelId: _model,
+          effectiveEffort:
+              _effort ?? widget.controller.providersCatalog?.defaultEffort,
+          isOverride:
+              (_provider != null && _provider!.isNotEmpty) ||
+              (_model != null && _model!.isNotEmpty),
+          inheritedSourceLabel: 'Hub default',
+          compact: true,
+        ),
+        const SizedBox(height: AppSpacing.md),
         Row(
           children: [
             Expanded(
@@ -217,14 +231,13 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
             Expanded(
               child: Field(
                 label: 'Model',
-                child: Select<String>(
-                  value: _model,
-                  hint: 'Select model',
-                  options: [
-                    for (final m in models)
-                      SelectOption(value: m.id, label: m.displayName),
-                  ],
-                  onChanged: (next) => setState(() => _model = next),
+                child: ModelAutocompleteField(
+                  models: models,
+                  value: _model ?? '',
+                  allowCustomValue: true,
+                  hint: 'Search or select model…',
+                  onChanged: (next) =>
+                      setState(() => _model = next.isEmpty ? null : next),
                 ),
               ),
             ),
@@ -238,7 +251,12 @@ class _HubModelDefaultsSectionState extends State<HubModelDefaultsSection> {
                 label: 'Effort',
                 child: Select<String>(
                   value: _effort,
-                  hint: 'Default',
+                  hint: formatInheritedOptionLabel(
+                    'Default',
+                    formatEffortDisplay(
+                      widget.controller.providersCatalog?.defaultEffort,
+                    ),
+                  ),
                   options: [
                     for (final eff in hubEffortOptions)
                       SelectOption(value: eff, label: eff),

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/provider_model_controls.dart';
 import '../../../ui/widgets/app_banner.dart';
 import '../../../ui/widgets/app_card.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
@@ -324,6 +325,7 @@ class _WorkerJobsViewState extends State<WorkerJobsView> {
         client: client,
         projectId: widget.project.id,
         worker: worker,
+        manifest: widget.manifest,
         catalog: _providersCatalog,
         mcpCatalog: _mcpCatalog,
         onOpenProviders: widget.onOpenProviders,
@@ -968,6 +970,7 @@ class _WorkerConfigDialog extends StatefulWidget {
     required this.client,
     required this.projectId,
     required this.worker,
+    this.manifest,
     this.catalog,
     this.mcpCatalog = const [],
     this.onOpenProviders,
@@ -977,6 +980,7 @@ class _WorkerConfigDialog extends StatefulWidget {
   final StudioApiClient client;
   final String projectId;
   final StudioWorkerInfo worker;
+  final StudioManifestDoc? manifest;
   final ProvidersCatalog? catalog;
   final List<StudioMcpPresetInfo> mcpCatalog;
   final VoidCallback? onOpenProviders;
@@ -1125,16 +1129,70 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
     final colors = AppColors.of(context);
     final providers = widget.catalog?.providers ?? const <ProviderSummary>[];
     final models = _modelsFor(_provider);
+    final hasProjectProvider =
+        widget.manifest?.defaultProvider?.isNotEmpty == true;
+    final hasProjectModel = widget.manifest?.defaultModel?.isNotEmpty == true;
+    final hasProjectEffort = widget.manifest?.defaultEffort?.isNotEmpty == true;
+    final inheritedSourceLabel = (hasProjectProvider || hasProjectModel)
+        ? 'Project default'
+        : 'Studio default';
+    final inheritedProviderId = hasProjectProvider
+        ? widget.manifest!.defaultProvider!
+        : (widget.catalog?.defaultProvider ?? '');
+    final inheritedProviderName = providerDisplayName(
+      widget.catalog,
+      inheritedProviderId,
+    );
+    final inheritedModelId = hasProjectModel
+        ? widget.manifest!.defaultModel!
+        : (widget.catalog?.defaultModel ?? '');
+    final inheritedEffort = hasProjectEffort
+        ? widget.manifest!.defaultEffort
+        : widget.catalog?.defaultEffort;
+    ProviderSummary? selectedProvider;
+    if (_provider.isNotEmpty) {
+      for (final p in providers) {
+        if (p.id == _provider) {
+          selectedProvider = p;
+          break;
+        }
+      }
+    }
+    final effectiveProviderId = _provider.isNotEmpty
+        ? _provider
+        : inheritedProviderId;
+    final customModel = _customModelCtrl.text.trim();
+    final effectiveModelId = customModel.isNotEmpty
+        ? customModel
+        : (_model.isNotEmpty
+              ? _model
+              : (_provider.isNotEmpty
+                    ? (selectedProvider?.defaultModel ?? '')
+                    : inheritedModelId));
+    final effectiveEffort = _effort.isNotEmpty ? _effort : inheritedEffort;
+    final hasOverride =
+        _provider.isNotEmpty ||
+        _model.isNotEmpty ||
+        customModel.isNotEmpty ||
+        _effort.isNotEmpty;
+    final modelEmptyLabel = _provider.isNotEmpty
+        ? formatInheritedOptionLabel(
+            'Provider default',
+            selectedProvider?.defaultModel,
+          )
+        : formatInheritedOptionLabel(inheritedSourceLabel, inheritedModelId);
     final providerOptions = <SelectOption<String>>[
-      const SelectOption(value: '', label: 'Project / Studio default'),
+      SelectOption(
+        value: '',
+        label: formatInheritedOptionLabel(
+          inheritedSourceLabel,
+          inheritedProviderName,
+        ),
+      ),
       for (final p in providers)
         SelectOption(value: p.id, label: p.displayName),
       if (_provider.isNotEmpty && !providers.any((p) => p.id == _provider))
         SelectOption(value: _provider, label: _provider),
-    ];
-    final modelOptions = <SelectOption<String>>[
-      const SelectOption(value: '', label: 'Provider default'),
-      for (final m in models) SelectOption(value: m.id, label: m.displayName),
     ];
 
     return DialogShell(
@@ -1246,6 +1304,24 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
             const SizedBox(height: 12),
           ],
           if (_acpPreset.isEmpty) ...[
+            EffectiveModelSummaryBar(
+              catalog: widget.catalog,
+              effectiveProviderId: effectiveProviderId,
+              effectiveModelId: effectiveModelId,
+              effectiveEffort: effectiveEffort,
+              isOverride: hasOverride,
+              inheritedSourceLabel: inheritedSourceLabel,
+              compact: true,
+              onReset: hasOverride
+                  ? () => setState(() {
+                      _provider = '';
+                      _model = '';
+                      _effort = '';
+                      _customModelCtrl.clear();
+                    })
+                  : null,
+            ),
+            const SizedBox(height: 12),
             Field(
               label: 'Provider',
               child: Select<String>(
@@ -1263,11 +1339,14 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
             const SizedBox(height: 12),
             Field(
               label: 'Model',
-              child: Select<String>(
-                dropdownKey: const Key('studio-worker-config-model'),
+              child: ModelAutocompleteField(
+                fieldKey: const Key('studio-worker-config-model'),
+                models: models,
                 value: _model,
-                options: modelOptions,
-                onChanged: (next) => setState(() => _model = next ?? ''),
+                emptyOptionLabel: modelEmptyLabel,
+                allowCustomValue: true,
+                hint: 'Search models…',
+                onChanged: (next) => setState(() => _model = next),
               ),
             ),
             const SizedBox(height: 8),
@@ -1276,6 +1355,7 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
               child: TextField(
                 key: const Key('studio-worker-config-custom-model'),
                 controller: _customModelCtrl,
+                onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
                   hintText: 'Leave blank to use selected model',
                   isDense: true,
@@ -1293,7 +1373,19 @@ class _WorkerConfigDialogState extends State<_WorkerConfigDialog> {
                     child: Select<String>(
                       dropdownKey: const Key('studio-worker-config-effort'),
                       value: _effort,
-                      options: _kEffortOptions,
+                      options: [
+                        SelectOption(
+                          value: '',
+                          label: formatInheritedOptionLabel(
+                            inheritedSourceLabel,
+                            formatEffortDisplay(inheritedEffort),
+                          ),
+                        ),
+                        for (final opt in _kEffortOptions.where(
+                          (o) => o.value.isNotEmpty,
+                        ))
+                          opt,
+                      ],
                       onChanged: (next) => setState(() => _effort = next ?? ''),
                     ),
                   ),

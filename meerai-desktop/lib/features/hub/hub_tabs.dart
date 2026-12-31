@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/brain_panel.dart';
+import '../../ui/shared/provider_model_controls.dart';
 import '../../ui/widgets/app_card.dart';
 import '../../ui/widgets/app_switch.dart';
 import '../../ui/widgets/confirm_dialog.dart';
@@ -604,12 +605,35 @@ class _HubTeamTabState extends State<HubTeamTab> {
                             ),
                             metaPill(
                               Icons.memory_outlined,
-                              wt.model != null && wt.model!.isNotEmpty
-                                  ? (wt.provider != null &&
-                                            wt.provider!.isNotEmpty
-                                        ? '${wt.provider} / ${wt.model}'
-                                        : wt.model!)
-                                  : 'Workspace default',
+                              () {
+                                final cat = widget.controller.providersCatalog;
+                                final ws = widget.controller.currentWorkspace;
+                                if (wt.model != null && wt.model!.isNotEmpty) {
+                                  final prov = providerDisplayName(
+                                    cat,
+                                    wt.provider,
+                                  );
+                                  return prov != null && prov.isNotEmpty
+                                      ? '$prov / ${wt.model!}'
+                                      : wt.model!;
+                                }
+                                final inheritedModel =
+                                    ws?.defaultModel ?? cat?.defaultModel;
+                                final inheritedProv = providerDisplayName(
+                                  cat,
+                                  ws?.defaultProvider ?? cat?.defaultProvider,
+                                );
+                                if (inheritedModel != null &&
+                                    inheritedModel.isNotEmpty) {
+                                  final target =
+                                      inheritedProv != null &&
+                                          inheritedProv.isNotEmpty
+                                      ? '$inheritedProv / $inheritedModel'
+                                      : inheritedModel;
+                                  return 'Default · $target';
+                                }
+                                return 'Default (not set)';
+                              }(),
                             ),
                             if (wt.effort != null && wt.effort!.isNotEmpty)
                               metaPill(Icons.psychology_outlined, wt.effort!),

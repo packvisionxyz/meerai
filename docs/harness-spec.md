@@ -468,6 +468,15 @@ temperature. An unknown model keeps all five tiers. An adapter that ignores the 
 temperature. A route's explicit `effort` is sent as-is; the model set gates only
 the session tier.
 
+Provider-specific settings live in standalone provider modules and attach to
+user provider entries through the generic `extension` field (`type` + `data`).
+OpenRouter uses `type: openrouter` with `order`, `only`, `ignore`,
+`allow_fallbacks`, and `sort` (`"price"`, `"throughput"`, or `"latency"`). When
+configured, MeerAI injects the `provider` object into OpenRouter request
+payloads (defaulting `allow_fallbacks` to `true` when `order` is set without an
+explicit override) while preserving existing request options such as
+`service_tier`.
+
 The CLI asks `ProviderCatalog::model_info(provider, model)` for the active
 model: a catalog `context_window` replaces the configured default only
 when `context.context_window_tokens` is unset; explicit settings and

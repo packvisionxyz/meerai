@@ -36,6 +36,7 @@ class HubController extends ChangeNotifier {
   int _agentEpoch = 0;
   int _workspacesRefreshSeq = 0;
   int _attentionRefreshSeq = 0;
+  int _attentionSyncVersion = 0;
   int _sessionLoadSeq = 0;
   int _threadEpoch = 0;
   bool _disposed = false;
@@ -175,6 +176,10 @@ class HubController extends ChangeNotifier {
         .where((n) => n.workspace == ws)
         .toList(growable: false);
   }
+
+  int get attentionSyncVersion => _attentionSyncVersion;
+  int get allUnreadNotificationCount =>
+      _notifications.where((n) => !n.acknowledged).length;
 
   int get unreadNotificationCount =>
       workspaceNotifications.where((n) => !n.acknowledged).length;
@@ -731,6 +736,7 @@ class HubController extends ChangeNotifier {
       }
       _userStartedDraft = false;
       _sessionSeenWorkerIds.clear();
+      _ackNotificationsForSession(sessionId, agentId: desiredAgentId ?? targetAgentId);
       _notify();
       if (desiredAgentId != null) {
         final wsEpoch = _workspaceEpoch;
@@ -773,6 +779,7 @@ class HubController extends ChangeNotifier {
     _clearWorkspaceScopedState();
     _notify();
     await refreshCurrentWorkspace(autoSelectFirstThread: false);
+    _ackNotificationsForSession(sessionId, agentId: agentId);
   }
 
   Future<void> startNewChatInWorkspace(String workspace) async {
@@ -851,6 +858,7 @@ class HubController extends ChangeNotifier {
     _allEnvRequests = (results[5] as List<HubEnvRequest>)
         .where((r) => r.isPending)
         .toList(growable: false);
+    _attentionSyncVersion++;
     _triggers = results[6] as List<HubTrigger>;
     _tasks = results[7] as List<HubTask>;
     _notifications = results[8] as List<HubNotification>;
@@ -1071,6 +1079,7 @@ class HubController extends ChangeNotifier {
       _allEnvRequests = (results[2] as List<HubEnvRequest>)
           .where((r) => r.isPending)
           .toList(growable: false);
+      _attentionSyncVersion++;
       _notifications = results[3] as List<HubNotification>;
       _notify();
     } catch (_) {}
@@ -1122,6 +1131,7 @@ class HubController extends ChangeNotifier {
     }
     _userStartedDraft = false;
     _sessionSeenWorkerIds.clear();
+    _ackNotificationsForSession(sessionId, agentId: activeChatAgent?.id);
     _notify();
     await _loadActiveSessionEvents(sessionId);
   }
@@ -1639,6 +1649,7 @@ class HubController extends ChangeNotifier {
         _workspaceThreads[ws] = threadList;
       }
       if (_activeSessionId != null) {
+        _ackNotificationsForSession(_activeSessionId!, agentId: targetAgent.id);
         await _loadActiveSessionEvents(_activeSessionId!);
       }
       await _refreshRunsAndTranscripts();
@@ -2105,6 +2116,55 @@ class HubController extends ChangeNotifier {
         _error = formatApiError(err);
         _notify();
       }
+    }
+  }
+
+  void _ackNotificationsForSession(String sessionId, {String? agentId}) {
+    if (_notifications.isEmpty) return;
+    final matchingRunIds = <String>{
+      for (final run in _runs)
+        if (run.sessionId == sessionId) run.id,
+    };
+    final ws = _selectedWorkspace;
+    for (final n in _notifications) {
+      if (n.acknowledged) continue;
+      final runMatch = matchingRunIds.contains(n.runId);
+      final suggestionMatch =
+          ws != null &&
+          n.workspace == ws &&
+          agentId != null &&
+          agentId.isNotEmpty &&
+          n.agentId == agentId &&
+          n.runId == 'suggestion';
+      if (runMatch || suggestionMatch) {
+        unawaited(ackNotification(n.id));
+      }
+    }
+  }
+
+  Future<void> openNotification(HubNotification n) async {
+    if (!n.acknowledged) {
+      unawaited(ackNotification(n.id));
+    }
+    if (n.workspace.isEmpty) return;
+    if (_selectedWorkspace != n.workspace) {
+      await selectWorkspace(n.workspace);
+    }
+    String? sessionId;
+    for (final run in _runs) {
+      if (run.id == n.runId && run.sessionId.isNotEmpty) {
+        sessionId = run.sessionId;
+        break;
+      }
+    }
+    if (sessionId != null) {
+      await selectWorkspaceThread(
+        n.workspace,
+        sessionId,
+        agentId: n.agentId,
+      );
+    } else if (n.agentId.isNotEmpty) {
+      await selectChatAgent(n.agentId);
     }
   }
 

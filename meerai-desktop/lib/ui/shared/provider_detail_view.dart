@@ -10,6 +10,7 @@ import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
 import 'llama_server_controls.dart';
 import 'mlx_server_controls.dart';
+import 'provider_extension_editor.dart';
 import 'provider_vault_panel.dart' show ProviderVaultAdapter;
 import 'provider_model_controls.dart';
 
@@ -21,6 +22,10 @@ Widget buildProviderDetailView(
   required bool revealApiKey,
   required TextEditingController apiKeyCtrl,
   required TextEditingController baseUrlCtrl,
+  required ProviderExtension? extensionDraft,
+  required ValueChanged<ProviderExtension?> onExtensionChanged,
+  required VoidCallback onSaveExtension,
+  required VoidCallback onResetExtension,
   required TextEditingController oauthPasteCtrl,
   required ChatGptLoginAttempt? oauthAttempt,
   required LlamaServerStatus? llamaStatus,
@@ -245,6 +250,19 @@ Widget buildProviderDetailView(
           ),
         ],
       ),
+      if (providerSupportsExtension(selected)) ...[
+        const SizedBox(height: AppSpacing.xl),
+        ProviderExtensionSection(
+          provider: selected,
+          keyPrefix: 'provider',
+          value: extensionDraft,
+          onChanged: onExtensionChanged,
+          enabled: !busy,
+          onSave: onSaveExtension,
+          onReset: onResetExtension,
+          hasSavedValue: selected.extension != null,
+        ),
+      ],
       if (supportsOAuth) ...[
         const SizedBox(height: AppSpacing.xl),
         SettingsGroup(

@@ -132,9 +132,7 @@ class WindowTitleBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppColors.of(context);
-    final pending = controller.pendingHubCount > 0
-        ? controller.pendingHubCount
-        : chrome.hubAttentionCount;
+    final pending = controller.pendingHubCount;
     final rightOpen = chrome.railLayoutFor(mode).rightOpen;
     final showTrafficLightPad =
         Platform.isMacOS && !Platform.environment.containsKey('FLUTTER_TEST');

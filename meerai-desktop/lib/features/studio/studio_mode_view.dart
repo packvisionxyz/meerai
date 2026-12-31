@@ -132,6 +132,7 @@ class _StudioModeViewState extends State<StudioModeView> {
   final Map<String, String?> _activeThreadByScope = {};
   String? _threadsLoadedProjectId;
   String? _needsReviewLoadedProjectId;
+  int _needsReviewLoadedRevision = -1;
   String? _pausedLoadedProjectId;
   int _pausedLoadedBoardRevision = -1;
   List<StudioChangeRequestInfo> _pausedTickets = const [];
@@ -266,10 +267,14 @@ class _StudioModeViewState extends State<StudioModeView> {
     final client = _controller.client;
     if (client == null) return;
     _needsReviewLoadedProjectId = project.id;
+    _needsReviewLoadedRevision = _controller.needsReviewRevision;
     try {
       final nr = await client.fetchNeedsReview(project.id);
       if (!mounted || _controller.activeProject?.id != project.id) return;
-      widget.chrome.updateStudioRuntimeState(needsReviewCount: nr.totalCount);
+      widget.chrome.updateStudioRuntimeState(
+        needsReviewCount: nr.totalCount,
+        needsReview: nr,
+      );
     } catch (_) {}
   }
 
@@ -637,6 +642,8 @@ class _StudioModeViewState extends State<StudioModeView> {
           unawaited(_loadProjectThreads(current));
         }
       },
+      needsReviewRevision: _controller.needsReviewRevision,
+      onReviewStateChanged: _controller.bumpNeedsReviewRevision,
       manifest: _controller.activeManifest,
       bridge: widget.bridge,
       onOpenWorkers: _toggleWorkersDrawer,
@@ -894,6 +901,7 @@ class _StudioModeViewState extends State<StudioModeView> {
     if (project == null) {
       _threadsLoadedProjectId = null;
       _needsReviewLoadedProjectId = null;
+      _needsReviewLoadedRevision = -1;
       _pausedLoadedProjectId = null;
       _pausedLoadedBoardRevision = -1;
       _pausedTickets = const [];
@@ -902,14 +910,18 @@ class _StudioModeViewState extends State<StudioModeView> {
       _gitChangesLoadedRevision = -1;
       _projectThreads = const [];
       _activeThreadByScope.clear();
-      widget.chrome.updateStudioRuntimeState(needsReviewCount: 0);
+      widget.chrome.updateStudioRuntimeState(
+        needsReviewCount: 0,
+        clearNeedsReview: true,
+      );
     } else {
       if (project.id != _threadsLoadedProjectId) {
         _projectThreads = const [];
         _activeThreadByScope.clear();
         unawaited(_loadProjectThreads(project));
       }
-      if (project.id != _needsReviewLoadedProjectId) {
+      if (project.id != _needsReviewLoadedProjectId ||
+          _controller.needsReviewRevision != _needsReviewLoadedRevision) {
         unawaited(_loadNeedsReviewCount(project));
       }
       if (project.id != _pausedLoadedProjectId ||
@@ -1180,8 +1192,11 @@ class _StudioModeViewState extends State<StudioModeView> {
                   onOpenBoard: () => _controller.selectTab('board'),
                   ideLauncher: widget.ideLauncher,
                   refreshRevision: _controller.needsReviewRevision,
-                  onNeedsReviewCountChanged: (count) => widget.chrome
-                      .updateStudioRuntimeState(needsReviewCount: count),
+                  onNeedsReviewChanged: (nr) =>
+                      widget.chrome.updateStudioRuntimeState(
+                        needsReviewCount: nr.totalCount,
+                        needsReview: nr,
+                      ),
                   onToggleModule: (moduleId) =>
                       unawaited(_controller.toggleModule(moduleId)),
                   onSaveDefaults: ({provider, model, effort}) =>

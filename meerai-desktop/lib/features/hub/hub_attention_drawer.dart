@@ -303,31 +303,7 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
       ),
       child: TapSurface(
         borderRadius: AppRadii.radiusMd,
-        onTap: () {
-          if (!n.acknowledged) unawaited(controller.ackNotification(n.id));
-          if (n.workspace.isEmpty) return;
-          unawaited(() async {
-            if (controller.selectedWorkspace != n.workspace) {
-              await controller.selectWorkspace(n.workspace);
-            }
-            String? sessionId;
-            for (final run in controller.runs) {
-              if (run.id == n.runId && run.sessionId.isNotEmpty) {
-                sessionId = run.sessionId;
-                break;
-              }
-            }
-            if (sessionId != null) {
-              await controller.selectWorkspaceThread(
-                n.workspace,
-                sessionId,
-                agentId: n.agentId,
-              );
-            } else if (n.agentId.isNotEmpty) {
-              await controller.selectChatAgent(n.agentId);
-            }
-          }());
-        },
+        onTap: () => unawaited(controller.openNotification(n)),
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Column(
@@ -350,11 +326,13 @@ class _HubAttentionDrawerState extends State<HubAttentionDrawer> {
                   const SizedBox(width: 6),
                   StatusBadge(
                     label: n.state,
-                    tone: n.state == 'done'
-                        ? AppTone.success
-                        : n.state == 'failed'
-                        ? AppTone.destructive
-                        : AppTone.neutral,
+                    tone: switch (n.state) {
+                      'done' => AppTone.success,
+                      'failed' => AppTone.destructive,
+                      'parked' => AppTone.info,
+                      'cancelled' || 'interrupted' => AppTone.warning,
+                      _ => AppTone.neutral,
+                    },
                   ),
                   const SizedBox(width: 4),
                   if (!n.acknowledged)

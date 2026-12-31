@@ -1299,6 +1299,12 @@ async fn dispatch_privileged_route(
             }
             not_found()
         }
+        Method::PUT => match path {
+            "/api/defaults/model" => {
+                handle_set_default_model_with(&state.opener, &state.registry, req).await
+            }
+            _ => not_found(),
+        },
         Method::POST => {
             match path {
                 "/api/workspace/stage" => return handle_workspace_stage(state, req).await,
@@ -1399,6 +1405,9 @@ async fn dispatch_privileged_route(
             }
             if let Some(pid) = extract_provider_action(path, "base-url") {
                 return handle_set_base_url(state, pid, req).await;
+            }
+            if let Some(pid) = extract_provider_action(path, "extension") {
+                return handle_set_provider_extension(state, pid, req).await;
             }
             if let Some(pid) = extract_provider_action(path, "context-window") {
                 return handle_set_model_context_window(state, pid, req).await;

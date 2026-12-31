@@ -39,6 +39,7 @@ enum SettingsSection {
   general,
   shortcuts,
   agentPreferences,
+  agentDefaults,
   agentProviders,
   hubDefaults,
   hubProviders,
@@ -421,6 +422,21 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             value: SettingsSection.agentPreferences,
           ),
           ModalNavEntry(
+            itemKey: Key('settings-nav-agent-defaults'),
+            icon: Icons.tune_outlined,
+            label: 'Agent Default Model',
+            keywords: [
+              'agent',
+              'default',
+              'model',
+              'provider',
+              'openrouter',
+              'routing',
+              'llm',
+            ],
+            value: SettingsSection.agentDefaults,
+          ),
+          ModalNavEntry(
             itemKey: Key('settings-nav-agent-providers'),
             icon: Icons.key_outlined,
             label: 'Agent Providers',
@@ -776,6 +792,18 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             daemonRunning: controller.isRunning,
             onSettingsSaved: widget.onAgentSettingsSaved,
           ),
+          SettingsSection.agentDefaults => ProfileDefaultModelPanel(
+            key: const ValueKey('agent-defaults-view'),
+            title: 'Agent Default Model',
+            description: 'Choose the default provider, model, reasoning effort, and temperature for new Agent sessions.',
+            daemonRunning: controller.isRunning,
+            fetchCatalog: _agentClient.fetchProvidersCatalog,
+            saveDefaultModel: _agentClient.setDefaultModel,
+            saveProviderExtension: _agentClient.setProviderExtension,
+            providersButtonLabel: 'Agent Providers',
+            onOpenProviders: () =>
+                setState(() => _section = SettingsSection.agentProviders),
+          ),
           SettingsSection.agentProviders => ProviderVaultPanel(
             key: const ValueKey('agent-providers-view'),
             adapter: ProviderVaultAdapter.agent(_agentClient),
@@ -797,6 +825,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             daemonRunning: controller.isRunning,
             fetchCatalog: _hubClient.fetchProvidersCatalog,
             saveDefaultModel: _hubClient.setDefaultModel,
+            saveProviderExtension: _hubClient.setProviderExtension,
             providersButtonLabel: 'Hub Providers',
             onOpenProviders: () =>
                 setState(() => _section = SettingsSection.hubProviders),
@@ -832,6 +861,7 @@ class _SettingsAndVaultDialogState extends State<SettingsAndVaultDialog> {
             daemonRunning: controller.isRunning,
             fetchCatalog: _studioClient.fetchProvidersCatalog,
             saveDefaultModel: _studioClient.setDefaultModel,
+            saveProviderExtension: _studioClient.setProviderExtension,
             providersButtonLabel: 'Studio Providers',
             onOpenProviders: () =>
                 setState(() => _section = SettingsSection.studioProviders),

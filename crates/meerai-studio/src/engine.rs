@@ -120,6 +120,18 @@ pub enum StudioEvent {
         session_id: String,
         request_id: String,
     },
+    ApprovalResolved {
+        project_id: String,
+        thread_id: Option<String>,
+        session_id: String,
+        request_id: String,
+    },
+    QuestionResolved {
+        project_id: String,
+        thread_id: Option<String>,
+        session_id: String,
+        request_id: String,
+    },
     ConstitutionUpdated {
         project_id: String,
         version: i64,

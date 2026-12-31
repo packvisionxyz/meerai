@@ -302,6 +302,8 @@ class _AgentModeViewState extends State<AgentModeView> {
       activeTasksCount: activeTasksCount,
       pendingApprovals: _agent.activeSession?.pendingApprovals ?? const [],
       pendingQuestions: _agent.activeSession?.pendingQuestions ?? const [],
+      pendingRequestCount: _agent.totalPendingRequestCount,
+      waitingSessions: _agent.waitingSessions,
     );
   }
 

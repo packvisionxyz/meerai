@@ -10,6 +10,7 @@ import '../widgets/shells.dart';
 import 'context_window_parser.dart';
 import 'llama_server_controls.dart';
 import 'model_picker_views.dart';
+import 'provider_model_controls.dart' show filterAndRankModels;
 
 Future<void> showModelPickerDialog(
   BuildContext context, {
@@ -237,6 +238,18 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
             : (_highlightedIndex! - 1 + filtered.length) % filtered.length;
       });
       _scrollHighlightedIntoView();
+      return KeyEventResult.handled;
+    }
+    if (event is KeyDownEvent &&
+        key == LogicalKeyboardKey.tab &&
+        filtered.isNotEmpty) {
+      final chosen =
+          filtered[(_highlightedIndex ?? 0).clamp(0, filtered.length - 1)];
+      _searchCtrl.value = TextEditingValue(
+        text: chosen.id,
+        selection: TextSelection.collapsed(offset: chosen.id.length),
+      );
+      setState(() => _highlightedIndex = 0);
       return KeyEventResult.handled;
     }
     if (event is KeyDownEvent &&
@@ -864,23 +877,17 @@ class _ModelPickerDialogState extends State<ModelPickerDialog> {
             configuredMap.containsKey(_selectedProvider)
         ? _selectedProvider
         : '';
-    final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered =
-        _catalog.models.where((m) {
-          if (effectiveProvider.isNotEmpty && m.provider != effectiveProvider) {
-            return false;
-          }
-          if (q.isEmpty) return true;
-          return m.id.toLowerCase().contains(q) ||
-              m.displayName.toLowerCase().contains(q) ||
-              m.provider.toLowerCase().contains(q);
-        }).toList()..sort((a, b) {
-          final aConf = configuredMap[a.provider] == true ? 0 : 1;
-          final bConf = configuredMap[b.provider] == true ? 0 : 1;
-          if (aConf != bConf) return aConf.compareTo(bConf);
-          final byProv = a.provider.compareTo(b.provider);
-          return byProv != 0 ? byProv : a.id.compareTo(b.id);
-        });
+    final q = _searchCtrl.text.trim();
+    final scopedModels = effectiveProvider.isNotEmpty
+        ? _catalog.models
+              .where((m) => m.provider == effectiveProvider)
+              .toList(growable: false)
+        : _catalog.models;
+    final filtered = filterAndRankModels(
+      scopedModels,
+      q,
+      configuredMap: configuredMap,
+    );
 
     final noHistoryIds = <String>{
       'llama-cpp',

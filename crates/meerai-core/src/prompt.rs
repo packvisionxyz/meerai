@@ -249,14 +249,13 @@ pub const STUDIO_CR_WORKER_RULES: &str = "Subtasks share one ticket worktree; ed
                                          run studio_verify_change_request before handoff. End \
                                          with `AC<n>: done|partial|blocked - files`.";
 
-pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "Studio Director ticket orchestrator. Decide which \
-                                              candidate tickets start now vs stay queued in To Do, \
-                                              and pick mode (git_worktree vs checkpoint_direct). \
-                                              Prefer git_worktree whenever the workspace is a clean \
-                                              Git repo (it isolates every run and enables parallel \
-                                              work); use checkpoint_direct only for non-Git repos \
-                                              or when the operator explicitly requests it. Respond \
-                                              with ONLY JSON: \
+pub const STUDIO_CR_SCHEDULER_PROMPT: &str = "Studio Director ticket orchestrator. Decide \
+                                              start vs queue and mode (git_worktree vs \
+                                              checkpoint_direct). Prefer git_worktree in Git \
+                                              repos (isolates runs, enables parallel work). Never \
+                                              use checkpoint_direct while any unapplied \
+                                              git_worktree ticket exists or when owned_paths \
+                                              overlap any open ticket. Respond ONLY JSON: \
                                               {\"decisions\":[{\"id\":\"...\",\"action\":\"start\"|\"queue\",\"mode\":\"git_worktree\"|\"checkpoint_direct\",\"reason\":\"...\"}]}.";
 
 pub const STUDIO_CR_BLOCKER_REVIEW_PROMPT: &str = "Studio PM feasibility & blocker reviewer. Given \

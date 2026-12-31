@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:meerai_desktop/api/protocol_models.dart';
+import 'package:meerai_desktop/api/studio_api_client.dart';
 import 'package:meerai_desktop/config/desktop_config.dart';
 import 'package:meerai_desktop/config/meerai_paths.dart';
 import 'package:meerai_desktop/daemon/daemon_client.dart';
@@ -12,6 +13,8 @@ import 'package:meerai_desktop/daemon/daemon_lock.dart';
 import 'package:meerai_desktop/shell/ide_launcher.dart';
 import 'package:meerai_desktop/shell/meerai_shell.dart';
 import 'package:meerai_desktop/shell/notification_service.dart';
+import 'package:meerai_desktop/shell/shell_chrome_state.dart';
+import 'package:meerai_desktop/shell/shell_notifications_dialog.dart';
 import 'package:meerai_desktop/theme/app_theme.dart';
 import 'package:meerai_desktop/ui/settings_window.dart';
 import 'package:meerai_desktop/ui/widgets/app_divider.dart';
@@ -300,8 +303,21 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const Key('settings-nav-general')), findsOneWidget);
       expect(find.byKey(const Key('settings-nav-shortcuts')), findsOneWidget);
+      final settingsScrollWidget = tester.widget<Scrollable>(
+        find
+            .ancestor(
+              of: find.byKey(const Key('settings-nav-general')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      final settingsScrollable = find.byWidget(settingsScrollWidget);
       expect(
         find.byKey(const Key('settings-nav-agent-preferences')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('settings-nav-agent-defaults')),
         findsOneWidget,
       );
       expect(
@@ -321,19 +337,15 @@ void main() {
         find.byKey(const Key('settings-nav-studio-defaults')),
         findsOneWidget,
       );
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('settings-nav-studio-providers')),
+        120,
+        scrollable: settingsScrollable,
+      );
       expect(
         find.byKey(const Key('settings-nav-studio-providers')),
         findsOneWidget,
       );
-      final settingsScrollWidget = tester.widget<Scrollable>(
-        find
-            .ancestor(
-              of: find.byKey(const Key('settings-nav-general')),
-              matching: find.byType(Scrollable),
-            )
-            .first,
-      );
-      final settingsScrollable = find.byWidget(settingsScrollWidget);
       await tester.scrollUntilVisible(
         find.byKey(const Key('settings-nav-studio-mcp-vault')),
         120,
@@ -833,6 +845,125 @@ void main() {
             ?.text,
         'hub mode draft',
       );
+    },
+  );
+
+  testWidgets(
+    'notifications dialog updates live and shows concrete review item summaries',
+    (tester) async {
+      late Directory tempDir;
+      late DaemonController controller;
+      late FakeDaemonApiClient api;
+
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('meerai_notif_test_');
+        final paths = MeeraiPaths(
+          configDir: '${tempDir.path}/config/meerai',
+          dataDir: '${tempDir.path}/data/meerai',
+        );
+        api = FakeDaemonApiClient()
+          ..health = const HealthInfo(
+            status: 'ok',
+            port: 28860,
+            exposure: 'local_only',
+            hubEnabled: true,
+          )
+          ..pendingCount = 1;
+
+        controller = DaemonController(
+          paths: paths,
+          apiClient: api,
+          secretStore: FakeSecretStore(),
+          lockReader: FakeDaemonLockReader()
+            ..nextLock = const DaemonLockInfo(
+              pid: 4321,
+              port: 28860,
+              startedAtMs: 1000,
+            ),
+          processStarter: FakeProcessStarter(),
+          binaryResolver: () async => '/usr/local/bin/meerai',
+          healthPollInterval: const Duration(milliseconds: 5),
+        );
+        await controller.initialize();
+      });
+
+      final chrome = ShellChromeState();
+      chrome.updateStudioRuntimeState(
+        needsReviewCount: 1,
+        needsReview: const StudioNeedsReviewInfo(
+          changeRequests: [
+            StudioNeedsReviewChangeRequestInfo(
+              id: 'cr-1',
+              issueKey: 'PRJ-7',
+              title: 'Fix lighting pass',
+            ),
+          ],
+        ),
+      );
+      chrome.updateHub(
+        workspacePath: '/tmp/ws',
+        activeAgentName: 'Helper',
+        activeRunState: 'parked',
+        attentionCount: 1,
+        inboxItems: const [
+          HubInboxItem(
+            kind: 'approval',
+            sessionId: 'ses-1',
+            requestId: 'req-1',
+            agentId: 'agent-1',
+            agentName: 'Helper',
+            workspace: '/tmp/ws',
+            title: 'Run tests',
+          ),
+        ],
+        metrics: const AgentTurnMetrics(),
+        context: null,
+        isRunning: false,
+      );
+
+      addTearDown(() async {
+        chrome.dispose();
+        await tester.runAsync(() async {
+          controller.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(Brightness.dark),
+          home: Scaffold(
+            body: NotificationsCenterDialog(
+              chrome: chrome,
+              daemonController: controller,
+              onOpenAgent: () {},
+              onOpenStudioReview: () {},
+              onOpenHubAttention: () {},
+              onOpenHubNotification: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('PRJ-7 · Fix lighting pass'), findsOneWidget);
+      expect(find.text('Helper · Run tests'), findsOneWidget);
+
+      final stalePoll = controller.refreshStatus();
+      controller.syncHubPendingCount(0);
+      await tester.runAsync(() => stalePoll);
+      chrome.updateStudioRuntimeState(
+        needsReviewCount: 0,
+        clearNeedsReview: true,
+      );
+      await tester.pump();
+
+      expect(controller.pendingHubCount, 0);
+      expect(find.text('All caught up'), findsOneWidget);
+      expect(find.text('PRJ-7 · Fix lighting pass'), findsNothing);
+      expect(find.text('Helper · Run tests'), findsNothing);
     },
   );
 }

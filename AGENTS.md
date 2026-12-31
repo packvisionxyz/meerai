@@ -24,6 +24,11 @@
   invariants, and `Option<T>` only when absence is a real state. Group related fields, order them by
   identity, then state, then metadata, and refactor the struct instead of appending fields to its
   end. Keep serde names and order stable unless the change is intentional.
+- Keep provider-specific settings, wire payloads, protocol DTOs, and UI in a standalone provider
+  module (for example, `mod openrouter`) with its own structs. Never add provider-specific fields
+  to shared provider structs (`SavedProviderSettings`, `RuntimeProviderState`, `HostProviderItem`,
+  `ProviderItemDto`, `ProviderSummary`, or shared panels); attach them through the generic
+  `ProviderExtension` seam instead.
 
 ### Communication
 

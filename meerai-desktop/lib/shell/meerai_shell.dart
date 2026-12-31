@@ -456,21 +456,39 @@ class _MeeraiShellState extends State<MeeraiShell> {
       builder: (_) => NotificationsCenterDialog(
         chrome: _chrome,
         daemonController: widget.controller,
-        onOpenAgent: () => _setMode(DesktopAppMode.agent),
+        onOpenAgent: () {
+          _setMode(DesktopAppMode.agent);
+          final hasActivePending =
+              _chrome.agentPendingApprovals.isNotEmpty ||
+              _chrome.agentPendingQuestions.isNotEmpty;
+          if (!hasActivePending && _chrome.agentWaitingSessions.isNotEmpty) {
+            unawaited(
+              _chrome.onAgentNavigateTo?.call(
+                    _chrome.agentWaitingSessions.first.id,
+                  ) ??
+                  Future<void>.value(),
+            );
+          }
+        },
         onOpenStudioReview: () {
           _setMode(DesktopAppMode.studio);
           _chrome.onStudioOpenReview?.call();
         },
         onOpenHubAttention: _openHubInbox,
         onOpenHubNotification: (notif) {
-          _chrome.onHubAckNotification?.call(notif.id);
           _setMode(DesktopAppMode.hub);
-          unawaited(
-            _chrome.onHubNavigateTo?.call(
-              notif.workspace,
-              agentId: notif.agentId,
-            ),
-          );
+          final handler = _chrome.onHubOpenNotification;
+          if (handler != null) {
+            handler(notif);
+          } else {
+            _chrome.onHubAckNotification?.call(notif.id);
+            unawaited(
+              _chrome.onHubNavigateTo?.call(
+                notif.workspace,
+                agentId: notif.agentId,
+              ),
+            );
+          }
         },
       ),
     );
@@ -625,11 +643,8 @@ class _MeeraiShellState extends State<MeeraiShell> {
   }
 
   int _notificationCount(DaemonController controller) {
-    return _chrome.agentPendingApprovals.length +
-        _chrome.agentPendingQuestions.length +
-        (controller.pendingHubCount > 0
-            ? controller.pendingHubCount
-            : _chrome.hubAttentionCount) +
+    return _chrome.agentPendingRequestCount +
+        controller.pendingHubCount +
         _chrome.hubUnreadNotificationCount +
         _chrome.studioNeedsReviewCount;
   }

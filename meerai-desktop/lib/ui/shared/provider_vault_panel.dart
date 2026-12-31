@@ -52,6 +52,7 @@ class ProviderVaultAdapter {
     required this.loadCatalog,
     required this.setApiKey,
     required this.setBaseUrl,
+    required this.setProviderExtension,
     required this.removeCredential,
     required this.saveCustomProvider,
     required this.deleteCustomProvider,
@@ -90,6 +91,7 @@ class ProviderVaultAdapter {
         await client.setProviderBaseUrl(id, url);
         return client.fetchProvidersCatalog();
       },
+      setProviderExtension: client.setProviderExtension,
       removeCredential: (id) async {
         await client.deleteProviderCredential(id);
         return client.fetchProvidersCatalog();
@@ -130,6 +132,7 @@ class ProviderVaultAdapter {
         await client.setProviderBaseUrl(id, url);
         return client.fetchProvidersCatalog();
       },
+      setProviderExtension: client.setProviderExtension,
       removeCredential: (id) async {
         await client.deleteProviderCredential(id);
         return client.fetchProvidersCatalog();
@@ -172,6 +175,7 @@ class ProviderVaultAdapter {
         await client.setProviderBaseUrl(id, url);
         return client.fetchProvidersCatalog();
       },
+      setProviderExtension: client.setProviderExtension,
       removeCredential: (id) async {
         await client.deleteProviderCredential(id);
         return client.fetchProvidersCatalog();
@@ -217,6 +221,11 @@ class ProviderVaultAdapter {
   setApiKey;
   final Future<ProvidersCatalog> Function(String providerId, String? baseUrl)
   setBaseUrl;
+  final Future<ProvidersCatalog> Function(
+    String providerId,
+    ProviderExtension? extension,
+  )
+  setProviderExtension;
   final Future<ProvidersCatalog> Function(String providerId) removeCredential;
   final Future<ProvidersCatalog> Function(Map<String, dynamic> body)
   saveCustomProvider;
@@ -335,6 +344,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
 
   final TextEditingController _apiKeyCtrl = TextEditingController();
   final TextEditingController _baseUrlCtrl = TextEditingController();
+  ProviderExtension? _extensionDraft;
   final TextEditingController _oauthPasteCtrl = TextEditingController();
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -399,6 +409,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     _apiKeyCtrl.clear();
     _revealApiKey = false;
     _baseUrlCtrl.text = provider?.baseUrl ?? '';
+    _extensionDraft = provider?.extension;
     if (provider?.id == 'llama-cpp') {
       unawaited(_refreshLlamaStatus());
     }
@@ -738,6 +749,64 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
         () => _applyCatalog(
           next,
           notice: 'Updated Base URL for ${provider.displayName}.',
+        ),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveProviderExtension() async {
+    final provider = _selected;
+    if (provider == null || _busy) return;
+    final nextExtension = _extensionDraft != null && !_extensionDraft!.isEmpty
+        ? _extensionDraft
+        : null;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final next = await widget.adapter.setProviderExtension(
+        provider.id,
+        nextExtension,
+      );
+      if (!mounted) return;
+      setState(
+        () => _applyCatalog(
+          next,
+          notice: nextExtension == null
+              ? 'Reset settings for ${provider.displayName}.'
+              : 'Saved settings for ${provider.displayName}.',
+        ),
+      );
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _clearProviderExtension() async {
+    final provider = _selected;
+    if (provider == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _notice = null;
+    });
+    try {
+      final next = await widget.adapter.setProviderExtension(provider.id, null);
+      if (!mounted) return;
+      setState(
+        () => _applyCatalog(
+          next,
+          notice: 'Reset settings for ${provider.displayName}.',
         ),
       );
     } catch (err) {
@@ -1377,6 +1446,10 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       revealApiKey: _revealApiKey,
       apiKeyCtrl: _apiKeyCtrl,
       baseUrlCtrl: _baseUrlCtrl,
+      extensionDraft: _extensionDraft,
+      onExtensionChanged: (next) => setState(() => _extensionDraft = next),
+      onSaveExtension: _saveProviderExtension,
+      onResetExtension: _clearProviderExtension,
       oauthPasteCtrl: _oauthPasteCtrl,
       oauthAttempt: _oauthAttempt,
       llamaStatus: _llamaStatus,

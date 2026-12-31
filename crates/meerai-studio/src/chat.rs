@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use meerai_agents::{AgentEvent, ItemDelta, QuestionAnswer};
+use meerai_common::providers::canonical_provider_id;
 use meerai_core::{EffectClass, GrantScope};
 use meerai_host::{
-    Backend, LiveEntry, ModelSampling, ResolvedAgentApplication, SessionStatus, UnifiedLine,
-    compact_session_and_extract_memory, persist_handoff_memory,
+    Backend, HostProvidersSnapshot, LiveEntry, ModelSampling, ResolvedAgentApplication,
+    SessionStatus, UnifiedLine, compact_session_and_extract_memory, persist_handoff_memory,
     seed_session_with_compaction_memory,
 };
 use meerai_policy::ApprovalMode;
@@ -17,7 +18,9 @@ use meerai_studio_core::kernel::{built_in_worker_roles, find_worker_role};
 
 use crate::engine::{StudioEngine, StudioEvent};
 use crate::error::StudioError;
-use crate::workers::parse_effort_level;
+use crate::workers::{
+    ResolvedStudioWorkerLlm, parse_effort_level, provider_default_model_from_snapshot,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioChatEntry {
@@ -551,8 +554,12 @@ impl StudioEngine {
             &root,
             Path::new(&project.root_path),
         );
-        let (eff_provider, eff_model, eff_effort) =
-            self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let resolved_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &role_id,
+            providers_snapshot.as_ref(),
+        )?;
 
         let mut memory_summary: Option<String> = None;
         let mut memory_saved = false;
@@ -616,11 +623,9 @@ impl StudioEngine {
         self.configure_opened_chat_session(
             project_id,
             &summary.session_id,
-            &summary.provider,
             &role_id,
-            eff_provider.as_deref(),
-            eff_model.as_deref(),
-            eff_effort.as_deref(),
+            &resolved_llm,
+            providers_snapshot.as_ref(),
         )?;
 
         let new_title = format!("{prefix}{DEFAULT_THREAD_TITLE}");
@@ -841,9 +846,8 @@ impl StudioEngine {
         &self,
         project_id: &str,
         thread: &StudioThread,
-        eff_provider: Option<&str>,
-        eff_model: Option<&str>,
-        eff_effort: Option<&str>,
+        resolved_llm: &ResolvedStudioWorkerLlm,
+        providers_snapshot: Option<&HostProvidersSnapshot>,
     ) -> Result<SessionId, StudioError> {
         let project = self.get_project(project_id)?;
         let role_id = thread.role_id.as_deref().unwrap_or("director");
@@ -885,7 +889,15 @@ impl StudioEngine {
                 );
                 if let Ok(opened) = self.opener().open_studio_session(&sid, &root, policy).await {
                     if matches_desired_backend(&opened.backend) {
+                        let is_native = matches!(&opened.backend, Backend::Native);
                         let summary = self.registry().register_opened(opened);
+                        if is_native {
+                            let _ = self.apply_resolved_llm_to_session(
+                                &summary.session_id,
+                                resolved_llm,
+                                providers_snapshot,
+                            );
+                        }
                         self.spawn_thread_event_forwarder(
                             project_id.to_string(),
                             thread.id.clone(),
@@ -905,9 +917,8 @@ impl StudioEngine {
                     .as_deref()
                     .unwrap_or(&project.root_path),
                 role_id,
-                eff_provider,
-                eff_model,
-                eff_effort,
+                resolved_llm,
+                providers_snapshot,
             )
             .await?;
         let _ = self.store().studio().update_thread(
@@ -1136,12 +1147,16 @@ impl StudioEngine {
             .clone()
             .unwrap_or_else(|| "director".to_string());
         let remaining_budget = self.check_worker_budget(project_id, &role_id, 0.0)?;
-        let (base_provider, base_model, base_effort) =
-            self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let base_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &role_id,
+            providers_snapshot.as_ref(),
+        )?;
         let explicit_provider = provider_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(String::from);
+            .map(canonical_provider_id);
         let explicit_model = model_override
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1150,17 +1165,32 @@ impl StudioEngine {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(String::from);
-        let eff_provider = explicit_provider.clone().or(base_provider);
-        let eff_model = explicit_model.clone().or(base_model);
-        let eff_effort = explicit_effort.clone().or(base_effort);
+        let mut resolved_llm = base_llm;
+        if let Some(p) = explicit_provider.clone() {
+            let same_provider = resolved_llm
+                .provider
+                .as_deref()
+                .is_some_and(|bp| canonical_provider_id(bp) == p);
+            resolved_llm.provider = Some(p.clone());
+            if explicit_model.is_none() && !same_provider {
+                resolved_llm.model = providers_snapshot
+                    .as_ref()
+                    .and_then(|snap| provider_default_model_from_snapshot(snap, &p));
+            }
+        }
+        if let Some(m) = explicit_model.clone() {
+            resolved_llm.model = Some(m);
+        }
+        if let Some(e) = explicit_effort.clone() {
+            resolved_llm.effort = Some(e);
+        }
 
         let session_id = self
             .ensure_thread_session_open(
                 project_id,
                 &thread,
-                eff_provider.as_deref(),
-                eff_model.as_deref(),
-                eff_effort.as_deref(),
+                &resolved_llm,
+                providers_snapshot.as_ref(),
             )
             .await?;
 
@@ -1175,13 +1205,26 @@ impl StudioEngine {
                 && let Some(summary) = self.registry().session_summary(&session_id)
                 && summary.status == SessionStatus::Idle
             {
+                let summary_provider = canonical_provider_id(&summary.provider);
                 let provider_id = explicit_provider
                     .as_deref()
-                    .unwrap_or(summary.provider.as_str());
-                let model_id = explicit_model.as_deref().unwrap_or(summary.model.as_str());
-                if (summary.model != model_id || summary.provider != provider_id)
-                    && let Ok(resolved) =
-                        self.opener().resolve_model_selection(provider_id, model_id)
+                    .unwrap_or(summary_provider.as_str());
+                let model_opt = explicit_model
+                    .clone()
+                    .or_else(|| {
+                        (provider_id == summary_provider && !summary.model.trim().is_empty())
+                            .then(|| summary.model.clone())
+                    })
+                    .or_else(|| {
+                        providers_snapshot.as_ref().and_then(|snap| {
+                            provider_default_model_from_snapshot(snap, provider_id)
+                        })
+                    });
+                if let Some(model_id) = model_opt
+                    && (summary.model != model_id || summary_provider != provider_id)
+                    && let Ok(resolved) = self
+                        .opener()
+                        .resolve_model_selection(provider_id, &model_id)
                 {
                     let effort = explicit_effort.as_deref().and_then(parse_effort_level);
                     let _ = self.registry().set_model(
@@ -1308,6 +1351,12 @@ impl StudioEngine {
                 ..Default::default()
             },
         );
+        self.emit(StudioEvent::ThreadUpdated {
+            project_id: project_id.to_string(),
+            thread_id: thread_id.to_string(),
+            status: StudioThreadStatus::Idle.as_str().to_string(),
+            title: None,
+        });
         Ok(())
     }
 
@@ -1342,14 +1391,27 @@ impl StudioEngine {
             .registry()
             .session_summary(&SessionId::from_raw(sid_raw))
         {
+            let next_status = thread_status_from_session(summary.status);
             let _ = self.store().studio().update_thread(
                 thread_id,
                 StudioThreadPatch {
-                    status: Some(thread_status_from_session(summary.status)),
+                    status: Some(next_status),
                     ..Default::default()
                 },
             );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: thread_id.to_string(),
+                status: next_status.as_str().to_string(),
+                title: None,
+            });
         }
+        self.emit(StudioEvent::ApprovalResolved {
+            project_id: project_id.to_string(),
+            thread_id: Some(thread_id.to_string()),
+            session_id: sid_raw.to_string(),
+            request_id: request_id.to_string(),
+        });
         Ok(())
     }
 
@@ -1381,14 +1443,27 @@ impl StudioEngine {
             .registry()
             .session_summary(&SessionId::from_raw(sid_raw))
         {
+            let next_status = thread_status_from_session(summary.status);
             let _ = self.store().studio().update_thread(
                 thread_id,
                 StudioThreadPatch {
-                    status: Some(thread_status_from_session(summary.status)),
+                    status: Some(next_status),
                     ..Default::default()
                 },
             );
+            self.emit(StudioEvent::ThreadUpdated {
+                project_id: project_id.to_string(),
+                thread_id: thread_id.to_string(),
+                status: next_status.as_str().to_string(),
+                title: None,
+            });
         }
+        self.emit(StudioEvent::QuestionResolved {
+            project_id: project_id.to_string(),
+            thread_id: Some(thread_id.to_string()),
+            session_id: sid_raw.to_string(),
+            request_id: request_id.to_string(),
+        });
         Ok(())
     }
 
@@ -1410,7 +1485,14 @@ impl StudioEngine {
                 parsed,
                 parsed_scope,
             )
-            .map_err(|err| StudioError::Conflict(err.to_string()))
+            .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        self.emit(StudioEvent::ApprovalResolved {
+            project_id: project_id.to_string(),
+            thread_id: None,
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+        });
+        Ok(())
     }
 
     pub fn answer_session_question(
@@ -1428,7 +1510,14 @@ impl StudioEngine {
                 RequestId::from_raw(request_id),
                 (!cancel).then_some(answers),
             )
-            .map_err(|err| StudioError::Conflict(err.to_string()))
+            .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        self.emit(StudioEvent::QuestionResolved {
+            project_id: project_id.to_string(),
+            thread_id: None,
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+        });
+        Ok(())
     }
 
     pub fn list_needs_review(&self, project_id: &str) -> Result<StudioNeedsReview, StudioError> {
@@ -1665,15 +1754,18 @@ impl StudioEngine {
             .into_iter()
             .find(|s| s.id == trimmed)
             .ok_or_else(|| StudioError::NotFound(format!("unknown skill '{trimmed}'")))?;
-        let (eff_provider, eff_model, eff_effort) =
-            self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let resolved_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &role_id,
+            providers_snapshot.as_ref(),
+        )?;
         let session_id = self
             .ensure_thread_session_open(
                 project_id,
                 &thread,
-                eff_provider.as_deref(),
-                eff_model.as_deref(),
-                eff_effort.as_deref(),
+                &resolved_llm,
+                providers_snapshot.as_ref(),
             )
             .await?;
         self.registry()
@@ -1725,15 +1817,18 @@ impl StudioEngine {
             .role_id
             .clone()
             .unwrap_or_else(|| "director".to_string());
-        let (eff_provider, eff_model, eff_effort) =
-            self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let resolved_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &role_id,
+            providers_snapshot.as_ref(),
+        )?;
         let session_id = self
             .ensure_thread_session_open(
                 project_id,
                 &thread,
-                eff_provider.as_deref(),
-                eff_model.as_deref(),
-                eff_effort.as_deref(),
+                &resolved_llm,
+                providers_snapshot.as_ref(),
             )
             .await?;
         let resolved = self
@@ -1808,15 +1903,18 @@ impl StudioEngine {
             .role_id
             .clone()
             .unwrap_or_else(|| "director".to_string());
-        let (eff_provider, eff_model, eff_effort) =
-            self.resolve_effective_worker_llm(project_id, &role_id)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let resolved_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &role_id,
+            providers_snapshot.as_ref(),
+        )?;
         let session_id = self
             .ensure_thread_session_open(
                 project_id,
                 &thread,
-                eff_provider.as_deref(),
-                eff_model.as_deref(),
-                eff_effort.as_deref(),
+                &resolved_llm,
+                providers_snapshot.as_ref(),
             )
             .await?;
         self.registry()
@@ -1854,14 +1952,60 @@ impl StudioEngine {
         .await
     }
 
+    pub async fn sync_idle_chat_sessions_for_project(
+        &self,
+        project_id: &str,
+        role_filter: Option<&str>,
+    ) {
+        let Ok(threads) = self.store().studio().list_threads(project_id) else {
+            return;
+        };
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        for thread in threads {
+            let role_id = thread.role_id.as_deref().unwrap_or("director");
+            if let Some(filter) = role_filter
+                && role_id != filter
+            {
+                continue;
+            }
+            let Some(sid_raw) = thread.session_id.as_deref() else {
+                continue;
+            };
+            let sid = SessionId::from_raw(sid_raw);
+            if !self.registry().has_session(&sid) {
+                continue;
+            }
+            if let Ok(resolved) = self.resolve_worker_llm_with_snapshot(
+                project_id,
+                role_id,
+                providers_snapshot.as_ref(),
+            ) {
+                let _ = self.apply_resolved_llm_to_session(
+                    &sid,
+                    &resolved,
+                    providers_snapshot.as_ref(),
+                );
+            }
+        }
+    }
+
+    pub async fn sync_idle_chat_sessions_all(&self) {
+        let Ok(projects) = self.list_projects() else {
+            return;
+        };
+        for project in projects {
+            self.sync_idle_chat_sessions_for_project(&project.id, None)
+                .await;
+        }
+    }
+
     async fn open_configured_chat_session(
         &self,
         project_id: &str,
         root_path: &str,
         role_id: &str,
-        eff_provider: Option<&str>,
-        eff_model: Option<&str>,
-        eff_effort: Option<&str>,
+        resolved_llm: &ResolvedStudioWorkerLlm,
+        providers_snapshot: Option<&HostProvidersSnapshot>,
     ) -> Result<SessionId, StudioError> {
         let root = PathBuf::from(root_path);
         if let Some(preset) = self.resolve_worker_acp_preset(project_id, role_id)? {
@@ -1908,25 +2052,20 @@ impl StudioEngine {
         self.configure_opened_chat_session(
             project_id,
             &session_id,
-            &summary.provider,
             role_id,
-            eff_provider,
-            eff_model,
-            eff_effort,
+            resolved_llm,
+            providers_snapshot,
         )?;
         Ok(session_id)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn configure_opened_chat_session(
         &self,
         project_id: &str,
         session_id: &SessionId,
-        default_provider: &str,
         role_id: &str,
-        eff_provider: Option<&str>,
-        eff_model: Option<&str>,
-        eff_effort: Option<&str>,
+        resolved_llm: &ResolvedStudioWorkerLlm,
+        providers_snapshot: Option<&HostProvidersSnapshot>,
     ) -> Result<(), StudioError> {
         let instructions = self.resolve_role_prompt(project_id, role_id)?;
         let _ = self.registry().apply_agent(
@@ -1948,26 +2087,7 @@ impl StudioEngine {
         };
         let _ = self.registry().set_approval_mode(session_id, host_mode);
 
-        if let Some(model_id) = eff_model {
-            let provider_id = eff_provider.unwrap_or(default_provider);
-            if let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id) {
-                let effort = eff_effort.and_then(parse_effort_level);
-                let _ = self.registry().set_model(
-                    session_id,
-                    resolved.provider,
-                    resolved.display_model,
-                    resolved.command_model,
-                    resolved.context_window_tokens,
-                    ModelSampling {
-                        effort,
-                        effort_levels: resolved.effort_levels,
-                        temperature: None,
-                    },
-                );
-            }
-        } else if let Some(effort) = eff_effort.and_then(parse_effort_level) {
-            let _ = self.registry().set_sampling(session_id, Some(effort), None);
-        }
+        let _ = self.apply_resolved_llm_to_session(session_id, resolved_llm, providers_snapshot);
 
         self.set_chat_session(project_id, session_id.clone(), role_id.to_string());
         Ok(())
@@ -2000,7 +2120,14 @@ impl StudioEngine {
                 parsed,
                 parsed_scope,
             )
-            .map_err(|err| StudioError::Conflict(err.to_string()))
+            .map_err(|err| StudioError::Conflict(err.to_string()))?;
+        self.emit(StudioEvent::ApprovalResolved {
+            project_id: project_id.to_string(),
+            thread_id: None,
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+        });
+        Ok(())
     }
 
     pub async fn reset_chat(

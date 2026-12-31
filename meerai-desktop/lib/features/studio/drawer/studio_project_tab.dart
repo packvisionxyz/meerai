@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/protocol_models.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/provider_model_controls.dart';
 import '../../../ui/widgets/field.dart';
 import '../../../ui/widgets/key_value_row.dart';
 import '../../../ui/widgets/select.dart';
@@ -149,54 +150,125 @@ class _StudioProjectDrawerTabState extends State<StudioProjectDrawerTab> {
           style: TextStyle(fontSize: 12.0, color: colors.mutedForeground),
         ),
         const SizedBox(height: 8),
-        Field(
-          label: 'Provider',
-          child: Select<String>(
-            value: _provider,
-            options: [
-              const SelectOption(value: '', label: 'Studio default'),
-              for (final p in providers)
-                SelectOption(value: p.id, label: p.displayName),
-              if (_provider.isNotEmpty &&
-                  !providers.any((p) => p.id == _provider))
-                SelectOption(value: _provider, label: _provider),
-            ],
-            onChanged: (next) => setState(() {
-              _provider = next ?? '';
-              _model = '';
-            }),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Field(
-          label: 'Model',
-          child: Select<String>(
-            value: _model,
-            options: [
-              const SelectOption(value: '', label: 'Studio default'),
-              for (final m in models)
-                SelectOption(value: m.id, label: m.displayName),
-              if (_model.isNotEmpty && !models.any((m) => m.id == _model))
-                SelectOption(value: _model, label: _model),
-            ],
-            onChanged: (next) => setState(() => _model = next ?? ''),
-          ),
-        ),
-        const SizedBox(height: 8),
-        Field(
-          label: 'Effort',
-          child: Select<String>(
-            value: _effort,
-            options: const [
-              SelectOption(value: '', label: 'Default'),
-              SelectOption(value: 'low', label: 'Low'),
-              SelectOption(value: 'medium', label: 'Medium'),
-              SelectOption(value: 'high', label: 'High'),
-              SelectOption(value: 'extrahigh', label: 'Extra High'),
-              SelectOption(value: 'max', label: 'Max'),
-            ],
-            onChanged: (next) => setState(() => _effort = next ?? ''),
-          ),
+        Builder(
+          builder: (context) {
+            final studioProviderId = _catalog?.defaultProvider ?? '';
+            final studioProviderName = providerDisplayName(
+              _catalog,
+              studioProviderId,
+            );
+            final studioModel = _catalog?.defaultModel ?? '';
+            final studioEffort = _catalog?.defaultEffort;
+            ProviderSummary? selectedProvider;
+            if (_provider.isNotEmpty) {
+              for (final p in providers) {
+                if (p.id == _provider) {
+                  selectedProvider = p;
+                  break;
+                }
+              }
+            }
+            final effectiveProviderId = _provider.isNotEmpty
+                ? _provider
+                : studioProviderId;
+            final effectiveModelId = _model.isNotEmpty
+                ? _model
+                : (_provider.isNotEmpty
+                      ? (selectedProvider?.defaultModel ?? '')
+                      : studioModel);
+            final effectiveEffort = _effort.isNotEmpty ? _effort : studioEffort;
+            final hasOverride =
+                _provider.isNotEmpty || _model.isNotEmpty || _effort.isNotEmpty;
+            final modelEmptyLabel = _provider.isNotEmpty
+                ? formatInheritedOptionLabel(
+                    'Provider default',
+                    selectedProvider?.defaultModel,
+                  )
+                : formatInheritedOptionLabel('Studio default', studioModel);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                EffectiveModelSummaryBar(
+                  catalog: _catalog,
+                  effectiveProviderId: effectiveProviderId,
+                  effectiveModelId: effectiveModelId,
+                  effectiveEffort: effectiveEffort,
+                  isOverride: hasOverride,
+                  inheritedSourceLabel: 'Studio default',
+                  compact: true,
+                  onReset: hasOverride
+                      ? () => setState(() {
+                          _provider = '';
+                          _model = '';
+                          _effort = '';
+                        })
+                      : null,
+                ),
+                const SizedBox(height: 8),
+                Field(
+                  label: 'Provider',
+                  child: Select<String>(
+                    value: _provider,
+                    options: [
+                      SelectOption(
+                        value: '',
+                        label: formatInheritedOptionLabel(
+                          'Studio default',
+                          studioProviderName,
+                        ),
+                      ),
+                      for (final p in providers)
+                        SelectOption(value: p.id, label: p.displayName),
+                      if (_provider.isNotEmpty &&
+                          !providers.any((p) => p.id == _provider))
+                        SelectOption(value: _provider, label: _provider),
+                    ],
+                    onChanged: (next) => setState(() {
+                      _provider = next ?? '';
+                      _model = '';
+                    }),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Field(
+                  label: 'Model',
+                  child: ModelAutocompleteField(
+                    models: models,
+                    value: _model,
+                    emptyOptionLabel: modelEmptyLabel,
+                    allowCustomValue: true,
+                    hint: 'Search models…',
+                    onChanged: (next) => setState(() => _model = next),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Field(
+                  label: 'Effort',
+                  child: Select<String>(
+                    value: _effort,
+                    options: [
+                      SelectOption(
+                        value: '',
+                        label: formatInheritedOptionLabel(
+                          'Studio default',
+                          formatEffortDisplay(studioEffort),
+                        ),
+                      ),
+                      const SelectOption(value: 'low', label: 'Low'),
+                      const SelectOption(value: 'medium', label: 'Medium'),
+                      const SelectOption(value: 'high', label: 'High'),
+                      const SelectOption(
+                        value: 'extrahigh',
+                        label: 'Extra High',
+                      ),
+                      const SelectOption(value: 'max', label: 'Max'),
+                    ],
+                    onChanged: (next) => setState(() => _effort = next ?? ''),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 8),
         Row(

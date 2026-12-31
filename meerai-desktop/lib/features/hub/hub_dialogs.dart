@@ -598,101 +598,192 @@ class _WorkerTypeBehaviorDialogState extends State<_WorkerTypeBehaviorDialog> {
                   ),
                 ),
                 const SizedBox(height: AppSpacing.xs),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Field(
-                        label: 'Provider override',
-                        child: Select<String>(
-                          value: _provider ?? '',
-                          options: [
-                            const SelectOption(
-                              value: '',
-                              label: 'Workspace default',
-                            ),
-                            for (final p in providers)
-                              SelectOption(
-                                value: p.id,
-                                label: p.displayName,
-                                leading: ProviderStatusDot(
-                                  configured: p.configured,
+                Builder(
+                  builder: (context) {
+                    final cat = widget.controller.providersCatalog;
+                    final ws = widget.controller.currentWorkspace;
+                    final wsProviderId =
+                        ws?.defaultProvider ?? cat?.defaultProvider ?? '';
+                    final wsProviderName = providerDisplayName(
+                      cat,
+                      wsProviderId,
+                    );
+                    final wsModelId =
+                        ws?.defaultModel ?? cat?.defaultModel ?? '';
+                    final wsEffort = ws?.defaultEffort ?? cat?.defaultEffort;
+                    ProviderSummary? selectedProvider;
+                    if (_provider != null && _provider!.isNotEmpty) {
+                      for (final p in providers) {
+                        if (p.id == _provider) {
+                          selectedProvider = p;
+                          break;
+                        }
+                      }
+                    }
+                    final hasProvOverride =
+                        _provider != null && _provider!.isNotEmpty;
+                    final hasModelOverride =
+                        _model != null && _model!.isNotEmpty;
+                    final hasEffortOverride =
+                        _effort != null && _effort!.isNotEmpty;
+                    final effectiveProviderId = hasProvOverride
+                        ? _provider!
+                        : wsProviderId;
+                    final effectiveModelId = hasModelOverride
+                        ? _model!
+                        : (hasProvOverride
+                              ? (selectedProvider?.defaultModel ?? '')
+                              : wsModelId);
+                    final effectiveEffort = hasEffortOverride
+                        ? _effort
+                        : wsEffort;
+                    final hasOverride =
+                        hasProvOverride ||
+                        hasModelOverride ||
+                        hasEffortOverride;
+                    final modelEmptyLabel = hasProvOverride
+                        ? formatInheritedOptionLabel(
+                            'Provider default',
+                            selectedProvider?.defaultModel,
+                          )
+                        : formatInheritedOptionLabel(
+                            'Workspace default',
+                            wsModelId,
+                          );
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        EffectiveModelSummaryBar(
+                          catalog: cat,
+                          effectiveProviderId: effectiveProviderId,
+                          effectiveModelId: effectiveModelId,
+                          effectiveEffort: effectiveEffort,
+                          isOverride: hasOverride,
+                          inheritedSourceLabel: 'Workspace default',
+                          compact: true,
+                          onReset: hasOverride
+                              ? () => setState(() {
+                                  _provider = null;
+                                  _model = null;
+                                  _effort = null;
+                                })
+                              : null,
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Field(
+                                label: 'Provider override',
+                                child: Select<String>(
+                                  value: _provider ?? '',
+                                  options: [
+                                    SelectOption(
+                                      value: '',
+                                      label: formatInheritedOptionLabel(
+                                        'Workspace default',
+                                        wsProviderName,
+                                      ),
+                                    ),
+                                    for (final p in providers)
+                                      SelectOption(
+                                        value: p.id,
+                                        label: p.displayName,
+                                        leading: ProviderStatusDot(
+                                          configured: p.configured,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (next) => setState(() {
+                                    _provider = (next == null || next.isEmpty)
+                                        ? null
+                                        : next;
+                                    _model = null;
+                                  }),
                                 ),
                               ),
-                          ],
-                          onChanged: (next) => setState(() {
-                            _provider = (next == null || next.isEmpty)
-                                ? null
-                                : next;
-                            _model = null;
-                          }),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: Field(
-                        label: 'Model override',
-                        child: Select<String>(
-                          value: _model ?? '',
-                          options: [
-                            const SelectOption(
-                              value: '',
-                              label: 'Workspace default',
                             ),
-                            for (final m in models)
-                              SelectOption(value: m.id, label: m.displayName),
-                          ],
-                          onChanged: (next) => setState(() {
-                            _model = (next == null || next.isEmpty)
-                                ? null
-                                : next;
-                          }),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Field(
-                        label: 'Reasoning effort',
-                        child: Select<String>(
-                          value: _effort ?? '',
-                          options: const [
-                            SelectOption(value: '', label: 'Default'),
-                            SelectOption(value: 'low', label: 'Low'),
-                            SelectOption(value: 'medium', label: 'Medium'),
-                            SelectOption(value: 'high', label: 'High'),
-                            SelectOption(
-                              value: 'extrahigh',
-                              label: 'Extra High',
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: Field(
+                                label: 'Model override',
+                                child: ModelAutocompleteField(
+                                  models: models,
+                                  value: _model ?? '',
+                                  emptyOptionLabel: modelEmptyLabel,
+                                  allowCustomValue: true,
+                                  hint: 'Search models…',
+                                  onChanged: (next) => setState(() {
+                                    _model = next.isEmpty ? null : next;
+                                  }),
+                                ),
+                              ),
                             ),
-                            SelectOption(value: 'max', label: 'Max'),
                           ],
-                          onChanged: (next) => setState(() {
-                            _effort = (next == null || next.isEmpty)
-                                ? null
-                                : next;
-                          }),
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Expanded(
-                      child: Field(
-                        label: 'Temperature',
-                        child: TextField(
-                          controller: _tempCtrl,
-                          style: AppTypography.monoStyle(13.0),
-                          decoration: const InputDecoration(
-                            hintText: 'Auto (0.0–2.0)',
-                          ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Field(
+                                label: 'Reasoning effort',
+                                child: Select<String>(
+                                  value: _effort ?? '',
+                                  options: [
+                                    SelectOption(
+                                      value: '',
+                                      label: formatInheritedOptionLabel(
+                                        'Workspace default',
+                                        formatEffortDisplay(wsEffort),
+                                      ),
+                                    ),
+                                    const SelectOption(
+                                      value: 'low',
+                                      label: 'Low',
+                                    ),
+                                    const SelectOption(
+                                      value: 'medium',
+                                      label: 'Medium',
+                                    ),
+                                    const SelectOption(
+                                      value: 'high',
+                                      label: 'High',
+                                    ),
+                                    const SelectOption(
+                                      value: 'extrahigh',
+                                      label: 'Extra High',
+                                    ),
+                                    const SelectOption(
+                                      value: 'max',
+                                      label: 'Max',
+                                    ),
+                                  ],
+                                  onChanged: (next) => setState(() {
+                                    _effort = (next == null || next.isEmpty)
+                                        ? null
+                                        : next;
+                                  }),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.sm),
+                            Expanded(
+                              child: Field(
+                                label: 'Temperature',
+                                child: TextField(
+                                  controller: _tempCtrl,
+                                  style: AppTypography.monoStyle(13.0),
+                                  decoration: const InputDecoration(
+                                    hintText: 'Auto (0.0–2.0)',
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: AppSpacing.lg),
                 Row(
@@ -1265,14 +1356,14 @@ class _CreateWorkspaceWizardDialogState
                       ),
                       const SizedBox(width: AppSpacing.sm),
                       Expanded(
-                        child: Select<String>(
-                          value: _model,
-                          hint: 'Model',
-                          options: [
-                            for (final m in models)
-                              SelectOption(value: m.id, label: m.displayName),
-                          ],
-                          onChanged: (next) => setState(() => _model = next),
+                        child: ModelAutocompleteField(
+                          models: models,
+                          value: _model ?? '',
+                          allowCustomValue: true,
+                          hint: 'Search models…',
+                          onChanged: (next) => setState(
+                            () => _model = next.isEmpty ? null : next,
+                          ),
                         ),
                       ),
                     ],

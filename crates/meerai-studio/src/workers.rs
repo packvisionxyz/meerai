@@ -4,13 +4,15 @@ use std::path::{Path, PathBuf};
 
 use meerai_agents::events::ApprovalDecision;
 use meerai_agents::{AgentEvent, ItemDelta};
-use meerai_common::settings::EffortLevel;
+use meerai_common::provider_extension::ProviderExtension;
+use meerai_common::providers::canonical_provider_id;
+use meerai_common::settings::{EffortLevel, Temperature};
 use meerai_common::workspace_tools::{CustomToolEffect, CustomWorkspaceTool};
 use meerai_core::EffectClass;
 use meerai_core::prompt;
 use meerai_host::{
-    ModelSampling, ResolvedAgentApplication, StudioSessionPolicy, StudioSessionToolProfile,
-    UnifiedLine,
+    Backend, HostProvidersSnapshot, ModelSampling, ResolvedAgentApplication, SessionStatus,
+    StudioSessionPolicy, StudioSessionToolProfile, UnifiedLine,
 };
 use meerai_policy::ApprovalMode;
 use meerai_session::SessionId;
@@ -32,6 +34,194 @@ use crate::error::StudioError;
 use crate::scaffold::write_file_atomic;
 
 pub type EffectiveWorkerLlm = (Option<String>, Option<String>, Option<String>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StudioLlmSource {
+    WorkerConfig,
+    RoleTier,
+    ProjectDefault,
+    StudioDefault,
+    SessionFallback,
+}
+
+impl StudioLlmSource {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::WorkerConfig => "worker config",
+            Self::RoleTier => "role tier",
+            Self::ProjectDefault => "project default",
+            Self::StudioDefault => "studio default",
+            Self::SessionFallback => "session fallback",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedStudioWorkerLlm {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub source: StudioLlmSource,
+    pub effort: Option<String>,
+    pub temperature: Option<f32>,
+    pub extension: Option<ProviderExtension>,
+}
+
+pub(crate) fn provider_default_model_from_snapshot(
+    snapshot: &HostProvidersSnapshot,
+    provider_id: &str,
+) -> Option<String> {
+    let canonical = canonical_provider_id(provider_id);
+    if let Some(default_provider) = snapshot.default_provider.as_deref()
+        && canonical_provider_id(default_provider) == canonical
+        && let Some(model) = snapshot
+            .default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(model.to_string());
+    }
+    if let Some(recent) = snapshot
+        .recent_models
+        .get(&canonical)
+        .and_then(|list| list.iter().map(|s| s.trim()).find(|s| !s.is_empty()))
+    {
+        return Some(recent.to_string());
+    }
+    if let Some(model) = snapshot
+        .providers
+        .iter()
+        .find(|p| canonical_provider_id(&p.id) == canonical)
+        .and_then(|p| p.default_model.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(model.to_string());
+    }
+    snapshot
+        .models
+        .iter()
+        .find(|m| canonical_provider_id(&m.provider) == canonical && !m.id.trim().is_empty())
+        .map(|m| m.id.trim().to_string())
+}
+
+fn parse_role_tier_spec(
+    spec: &str,
+    snapshot: Option<&HostProvidersSnapshot>,
+) -> (Option<String>, Option<String>) {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    if let Some((p, m)) = trimmed.split_once('/') {
+        let p_trim = p.trim();
+        let m_trim = m.trim();
+        if !p_trim.is_empty() && !m_trim.is_empty() {
+            let p_canon = canonical_provider_id(p_trim);
+            let is_provider = match snapshot {
+                Some(snap) => snap
+                    .providers
+                    .iter()
+                    .any(|item| canonical_provider_id(&item.id) == p_canon),
+                None => true,
+            };
+            if is_provider {
+                return (Some(p_canon), Some(m_trim.to_string()));
+            }
+        }
+    }
+    (None, Some(trimmed.to_string()))
+}
+
+fn tool_profile_label(profile: StudioSessionToolProfile) -> &'static str {
+    match profile {
+        StudioSessionToolProfile::Readonly => "readonly",
+        StudioSessionToolProfile::Creative => "creative",
+        StudioSessionToolProfile::Full => "full",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_worker_startup_announcement(
+    acp_preset: Option<&str>,
+    actual_provider: &str,
+    actual_model: &str,
+    resolved_llm: &ResolvedStudioWorkerLlm,
+    live_effort: Option<EffortLevel>,
+    live_temperature: Option<Temperature>,
+    approval_mode: StudioApprovalMode,
+    tool_profile: StudioSessionToolProfile,
+    remaining_budget: Option<f64>,
+    providers_snapshot: Option<&HostProvidersSnapshot>,
+    resumed: bool,
+) -> String {
+    let session_label = if resumed { "resumed" } else { "new" };
+    let tools = tool_profile_label(tool_profile);
+    let approval = approval_mode.as_str();
+    if let Some(preset) = acp_preset {
+        let model_display = if actual_model.trim().is_empty() {
+            preset
+        } else {
+            actual_model
+        };
+        return format!(
+            "Worker config: backend=acp:{preset}, model={model_display}, approval={approval}, tools={tools}, session={session_label}"
+        );
+    }
+    let provider_display = if actual_provider.trim().is_empty() {
+        "unknown"
+    } else {
+        actual_provider
+    };
+    let model_display = if actual_model.trim().is_empty() {
+        "default"
+    } else {
+        actual_model
+    };
+    let source_label = if resolved_llm.source != StudioLlmSource::SessionFallback
+        && resolved_llm
+            .provider
+            .as_deref()
+            .is_none_or(|p| canonical_provider_id(p) == canonical_provider_id(actual_provider))
+    {
+        resolved_llm.source.label()
+    } else {
+        "session"
+    };
+    let effort_display = live_effort
+        .map(|e| e.keyword().to_string())
+        .or_else(|| resolved_llm.effort.clone())
+        .unwrap_or_else(|| "default".to_string());
+    let temp_display = live_temperature
+        .and_then(Temperature::effective)
+        .map(|t| format!("{t:.2}"))
+        .unwrap_or_else(|| "default".to_string());
+    let mut parts = vec![
+        format!("provider={provider_display}"),
+        format!("model={model_display} ({source_label})"),
+        format!("effort={effort_display}"),
+        format!("temperature={temp_display}"),
+        format!("approval={approval}"),
+        format!("tools={tools}"),
+    ];
+    if let Some(budget) = remaining_budget {
+        parts.push(format!("budget=${budget:.2}"));
+    }
+    let ext_summary = providers_snapshot
+        .and_then(|snap| {
+            let canonical = canonical_provider_id(actual_provider);
+            snap.providers
+                .iter()
+                .find(|item| canonical_provider_id(&item.id) == canonical)
+        })
+        .and_then(|item| item.extension.as_ref())
+        .and_then(ProviderExtension::summary);
+    if let Some(summary) = ext_summary {
+        parts.push(format!("extension={summary}"));
+    }
+    parts.push(format!("session={session_label}"));
+    format!("Worker config: {}", parts.join(", "))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StudioConstitutionDocument {
@@ -373,8 +563,10 @@ impl StudioEngine {
         let rel_path = STUDIO_CONSTITUTION_REL_PATH;
         let current = self.read_constitution(project_id)?;
         let next_version = project.constitution_version + 1;
-        let generated = if let Ok((Some(provider), Some(model), _)) =
-            self.resolve_effective_worker_llm(project_id, "director")
+        let generated = if let Ok(resolved) = self
+            .resolve_effective_worker_llm_with_defaults(project_id, "director")
+            .await
+            && let (Some(provider), Some(model)) = (resolved.provider, resolved.model)
         {
             let system = "You are a Studio Director updating a project constitution markdown file. \
                           Apply the requested change cleanly while keeping existing valid rules, \
@@ -1732,6 +1924,25 @@ impl StudioEngine {
         project_id: &str,
         role_id: &str,
     ) -> Result<EffectiveWorkerLlm, StudioError> {
+        let resolved = self.resolve_worker_llm_with_snapshot(project_id, role_id, None)?;
+        Ok((resolved.provider, resolved.model, resolved.effort))
+    }
+
+    pub async fn resolve_effective_worker_llm_with_defaults(
+        &self,
+        project_id: &str,
+        role_id: &str,
+    ) -> Result<ResolvedStudioWorkerLlm, StudioError> {
+        let snapshot = self.opener().providers_snapshot().await.ok();
+        self.resolve_worker_llm_with_snapshot(project_id, role_id, snapshot.as_ref())
+    }
+
+    pub(crate) fn resolve_worker_llm_with_snapshot(
+        &self,
+        project_id: &str,
+        role_id: &str,
+        snapshot: Option<&HostProvidersSnapshot>,
+    ) -> Result<ResolvedStudioWorkerLlm, StudioError> {
         let saved = self
             .store()
             .studio()
@@ -1744,44 +1955,197 @@ impl StudioEngine {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty());
         let (tier_provider, tier_model) = match tier_slot {
-            Some(spec) => match spec.split_once('/') {
-                Some((p, m)) => (Some(p.to_string()), Some(m.to_string())),
-                None => (None, Some(spec.to_string())),
-            },
+            Some(spec) => parse_role_tier_spec(spec, snapshot),
             None => (None, None),
         };
         let manifest_doc = self.read_manifest(project_id).ok();
         let manifest = manifest_doc.as_ref().map(|d| &d.manifest);
-        let provider = saved
-            .as_ref()
-            .and_then(|c| c.provider.clone())
-            .filter(|s| !s.trim().is_empty())
-            .or(tier_provider)
-            .or_else(|| {
-                manifest
-                    .and_then(|m| m.default_provider.clone())
-                    .filter(|s| !s.trim().is_empty())
-            });
-        let model = saved
-            .as_ref()
-            .and_then(|c| c.model.clone())
-            .filter(|s| !s.trim().is_empty())
-            .or(tier_model)
-            .or_else(|| {
-                manifest
-                    .and_then(|m| m.default_model.clone())
-                    .filter(|s| !s.trim().is_empty())
-            });
+
+        let normalize_provider = |raw: Option<&str>| -> Option<String> {
+            raw.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(canonical_provider_id)
+        };
+        let normalize_model = |raw: Option<&str>| -> Option<String> {
+            raw.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        };
+
+        let layers: [(StudioLlmSource, Option<String>, Option<String>); 4] = [
+            (
+                StudioLlmSource::WorkerConfig,
+                normalize_provider(saved.as_ref().and_then(|c| c.provider.as_deref())),
+                normalize_model(saved.as_ref().and_then(|c| c.model.as_deref())),
+            ),
+            (
+                StudioLlmSource::RoleTier,
+                normalize_provider(tier_provider.as_deref()),
+                normalize_model(tier_model.as_deref()),
+            ),
+            (
+                StudioLlmSource::ProjectDefault,
+                normalize_provider(manifest.and_then(|m| m.default_provider.as_deref())),
+                normalize_model(manifest.and_then(|m| m.default_model.as_deref())),
+            ),
+            (
+                StudioLlmSource::StudioDefault,
+                normalize_provider(snapshot.and_then(|s| s.default_provider.as_deref())),
+                normalize_model(snapshot.and_then(|s| s.default_model.as_deref())),
+            ),
+        ];
+
+        let mut provider: Option<String> = None;
+        let mut model: Option<String> = None;
+        let mut source = StudioLlmSource::SessionFallback;
+        for (idx, (layer_source, layer_provider, layer_model)) in layers.iter().enumerate() {
+            if layer_provider.is_none() && layer_model.is_none() {
+                continue;
+            }
+            source = *layer_source;
+            match (layer_provider, layer_model) {
+                (Some(p), Some(m)) => {
+                    provider = Some(p.clone());
+                    model = Some(m.clone());
+                }
+                (Some(p), None) => {
+                    provider = Some(p.clone());
+                    model = layers[idx + 1..]
+                        .iter()
+                        .find_map(|(_, lp, lm)| {
+                            (lp.as_deref() == Some(p.as_str()))
+                                .then_some(lm.as_ref())
+                                .flatten()
+                                .cloned()
+                        })
+                        .or_else(|| {
+                            snapshot.and_then(|snap| provider_default_model_from_snapshot(snap, p))
+                        });
+                }
+                (None, Some(m)) => {
+                    model = Some(m.clone());
+                    provider = layers[idx + 1..].iter().find_map(|(_, lp, _)| lp.clone());
+                }
+                (None, None) => unreachable!(),
+            }
+            break;
+        }
+
         let effort = saved
             .as_ref()
-            .and_then(|c| c.effort.clone())
-            .filter(|s| !s.trim().is_empty())
+            .and_then(|c| c.effort.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
             .or_else(|| {
                 manifest
-                    .and_then(|m| m.default_effort.clone())
-                    .filter(|s| !s.trim().is_empty())
+                    .and_then(|m| m.default_effort.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            })
+            .or_else(|| {
+                snapshot
+                    .and_then(|s| s.default_effort)
+                    .map(|e| e.keyword().to_string())
             });
-        Ok((provider, model, effort))
+        let temperature = snapshot.and_then(|s| s.default_temperature);
+        let extension = provider.as_deref().and_then(|p| {
+            let canonical = canonical_provider_id(p);
+            snapshot.and_then(|snap| {
+                snap.providers
+                    .iter()
+                    .find(|item| canonical_provider_id(&item.id) == canonical)
+                    .and_then(|item| item.extension.clone())
+            })
+        });
+
+        Ok(ResolvedStudioWorkerLlm {
+            provider,
+            model,
+            source,
+            effort,
+            temperature,
+            extension,
+        })
+    }
+
+    pub(crate) fn apply_resolved_llm_to_session(
+        &self,
+        session_id: &SessionId,
+        resolved_llm: &ResolvedStudioWorkerLlm,
+        snapshot: Option<&HostProvidersSnapshot>,
+    ) -> Result<bool, String> {
+        let Some(summary) = self.registry().session_summary(session_id) else {
+            return Ok(false);
+        };
+        if !matches!(summary.backend, Backend::Native) || summary.status != SessionStatus::Idle {
+            return Ok(false);
+        }
+        let summary_provider = canonical_provider_id(&summary.provider);
+        let target_provider = resolved_llm
+            .provider
+            .as_deref()
+            .map(canonical_provider_id)
+            .unwrap_or_else(|| summary_provider.clone());
+        let target_model = resolved_llm
+            .model
+            .clone()
+            .or_else(|| {
+                (target_provider == summary_provider && !summary.model.trim().is_empty())
+                    .then(|| summary.model.clone())
+            })
+            .or_else(|| {
+                snapshot
+                    .and_then(|snap| provider_default_model_from_snapshot(snap, &target_provider))
+            });
+        let target_effort = resolved_llm.effort.as_deref().and_then(parse_effort_level);
+        let target_temperature = resolved_llm.temperature.map(Temperature::new);
+
+        if let Some(model_id) = target_model {
+            if summary_provider != target_provider || summary.model != model_id {
+                let resolved = self
+                    .opener()
+                    .resolve_model_selection(&target_provider, &model_id)
+                    .map_err(|err| {
+                        format!("Failed to resolve model '{target_provider}/{model_id}': {err}")
+                    })?;
+                self.registry()
+                    .set_model(
+                        session_id,
+                        resolved.provider,
+                        resolved.display_model,
+                        resolved.command_model,
+                        resolved.context_window_tokens,
+                        ModelSampling {
+                            effort: target_effort,
+                            effort_levels: resolved.effort_levels,
+                            temperature: target_temperature,
+                        },
+                    )
+                    .map_err(|err| {
+                        format!("Failed to apply model '{target_provider}/{model_id}': {err}")
+                    })?;
+                return Ok(true);
+            }
+            if (target_effort.is_some() || target_temperature.is_some())
+                && (target_effort != summary.effort || target_temperature != summary.temperature)
+            {
+                let _ = self
+                    .registry()
+                    .set_sampling(session_id, target_effort, target_temperature);
+                return Ok(true);
+            }
+        } else if summary_provider != target_provider {
+            return Err(format!(
+                "Could not switch provider to '{target_provider}': no default model configured for that provider"
+            ));
+        } else if target_effort.is_some() || target_temperature.is_some() {
+            let _ = self
+                .registry()
+                .set_sampling(session_id, target_effort, target_temperature);
+        }
+        Ok(false)
     }
 
     pub fn spawn_job_execution(&self, project_id: String, job_id: String) {
@@ -1823,8 +2187,12 @@ impl StudioEngine {
             .studio()
             .get_worker_config(project_id, &job.worker_role)?;
         let spec = self.resolve_worker_role(project_id, &job.worker_role).ok();
-        let (eff_provider, eff_model, eff_effort) =
-            self.resolve_effective_worker_llm(project_id, &job.worker_role)?;
+        let providers_snapshot = self.opener().providers_snapshot().await.ok();
+        let resolved_llm = self.resolve_worker_llm_with_snapshot(
+            project_id,
+            &job.worker_role,
+            providers_snapshot.as_ref(),
+        )?;
 
         let approval_mode = saved
             .as_ref()
@@ -1959,8 +2327,9 @@ impl StudioEngine {
             });
         let subtask_kind = subtask_meta.map(|(kind, _)| kind);
         let is_review_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Review);
+        let tool_profile = policy.tool_profile;
         let is_readonly_cr_subtask =
-            policy.tool_profile == StudioSessionToolProfile::Readonly && cr_id_opt.is_some();
+            tool_profile == StudioSessionToolProfile::Readonly && cr_id_opt.is_some();
         let is_fix_subtask = subtask_kind == Some(crate::board_store::StudioSubtaskKind::Fix)
             && !subtask_meta.is_some_and(|(_, is_nudge)| is_nudge);
         if is_review_subtask {
@@ -2147,12 +2516,6 @@ impl StudioEngine {
         let summary = self.registry().register_opened(opened);
         let session_id = summary.session_id;
         params["sessionId"] = serde_json::Value::String(session_id.to_string());
-        if let Some(p) = eff_provider.as_deref().filter(|s| !s.trim().is_empty()) {
-            params["provider"] = serde_json::Value::String(p.to_string());
-        }
-        if let Some(m) = eff_model.as_deref().filter(|s| !s.trim().is_empty()) {
-            params["model"] = serde_json::Value::String(m.to_string());
-        }
         if let Some(preset) = acp_preset {
             params["acpPreset"] = serde_json::Value::String(preset.to_string());
             push_log(
@@ -2163,17 +2526,8 @@ impl StudioEngine {
                 ),
             );
         }
-        if let Ok(val) = serde_json::to_value(&job_logs) {
-            params["logs"] = val;
-        }
-        let _ = self.store().studio().update_job(
-            job_id,
-            StudioGenerationJobPatch {
-                params_json: Some(params.to_string()),
-                ..Default::default()
-            },
-        );
 
+        let mut remaining_budget_for_log: Option<f64> = None;
         let mut submitted_prompt = if is_acp {
             if !resumed {
                 let instructions = self
@@ -2226,34 +2580,71 @@ impl StudioEngine {
                     .unwrap_or(0.0);
                 (cap - prior).max(0.0)
             });
+            remaining_budget_for_log = remaining_budget;
             let _ = self
                 .registry()
                 .set_budget(&session_id, None, remaining_budget);
 
-            if let Some(model_id) = eff_model.as_deref() {
-                let provider_id = eff_provider.as_deref().unwrap_or(summary.provider.as_str());
-                if let Ok(resolved) = self.opener().resolve_model_selection(provider_id, model_id) {
-                    let effort = eff_effort.as_deref().and_then(parse_effort_level);
-                    let _ = self.registry().set_model(
-                        &session_id,
-                        resolved.provider,
-                        resolved.display_model,
-                        resolved.command_model,
-                        resolved.context_window_tokens,
-                        ModelSampling {
-                            effort,
-                            effort_levels: resolved.effort_levels,
-                            temperature: None,
-                        },
-                    );
-                }
-            } else if let Some(effort) = eff_effort.as_deref().and_then(parse_effort_level) {
-                let _ = self
-                    .registry()
-                    .set_sampling(&session_id, Some(effort), None);
+            if let Err(warn_msg) = self.apply_resolved_llm_to_session(
+                &session_id,
+                &resolved_llm,
+                providers_snapshot.as_ref(),
+            ) {
+                push_log(&mut job_logs, "warning", warn_msg);
             }
             job.prompt_text.clone()
         };
+
+        let live_summary = self.registry().session_summary(&session_id);
+        let actual_provider = live_summary
+            .as_ref()
+            .map(|s| s.provider.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| resolved_llm.provider.clone())
+            .unwrap_or_default();
+        let actual_model = live_summary
+            .as_ref()
+            .map(|s| s.model.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| resolved_llm.model.clone())
+            .unwrap_or_default();
+        if !actual_provider.trim().is_empty() {
+            params["provider"] = serde_json::Value::String(actual_provider.clone());
+        }
+        if !actual_model.trim().is_empty() {
+            params["model"] = serde_json::Value::String(actual_model.clone());
+        }
+        let announcement = format_worker_startup_announcement(
+            acp_preset,
+            &actual_provider,
+            &actual_model,
+            &resolved_llm,
+            live_summary.as_ref().and_then(|s| s.effort),
+            live_summary.as_ref().and_then(|s| s.temperature),
+            approval_mode,
+            tool_profile,
+            remaining_budget_for_log,
+            providers_snapshot.as_ref(),
+            resumed,
+        );
+        push_log(&mut job_logs, "info", announcement);
+        if let Ok(val) = serde_json::to_value(&job_logs) {
+            params["logs"] = val;
+        }
+        let _ = self.store().studio().update_job(
+            job_id,
+            StudioGenerationJobPatch {
+                params_json: Some(params.to_string()),
+                ..Default::default()
+            },
+        );
+        if let Some(cr_id) = cr_id_opt.as_deref() {
+            self.emit(StudioEvent::ChangeRequestUpdated {
+                project_id: project_id.to_string(),
+                change_request_id: cr_id.to_string(),
+                status: "log".to_string(),
+            });
+        }
 
         if (is_review_subtask || is_readonly_cr_subtask) && !resumed {
             let verify_plan = self
@@ -6347,5 +6738,287 @@ mod tests {
                 .workspace_roots_for(meerai_core::PermissionAction::Edit)
                 .contains(&canon_repo.as_path())
         );
+    }
+
+    #[tokio::test]
+    async fn resumed_worker_switches_to_updated_studio_default_and_logs_config() {
+        use std::sync::Mutex;
+
+        use crate::board_store::{NewStudioCrSubtask, StudioSubtaskKind, StudioSubtaskStatus};
+        use meerai_agents::AgentCommand;
+        use meerai_common::openrouter::OpenRouterConfig;
+        use meerai_host::{HostAuthKind, HostModelItem, HostProviderItem, ResolvedModelSelection};
+        use meerai_session::TurnEndReason;
+        use tokio::sync::mpsc;
+
+        type CapturedSetModels = Arc<Mutex<Vec<(Option<String>, String)>>>;
+
+        struct SwitchingOpener {
+            snapshot: HostProvidersSnapshot,
+            captured_set_models: CapturedSetModels,
+            session_cwd: PathBuf,
+        }
+
+        #[meerai_core::async_trait]
+        impl SessionOpener for SwitchingOpener {
+            async fn list_sessions(&self) -> anyhow::Result<Vec<SessionSummary>> {
+                Ok(Vec::new())
+            }
+            async fn open_session(&self, id: &SessionId) -> anyhow::Result<OpenedSession> {
+                let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+                let (event_tx, event_rx) = mpsc::unbounded_channel();
+                let captured = Arc::clone(&self.captured_set_models);
+                tokio::spawn(async move {
+                    while let Some(cmd) = cmd_rx.recv().await {
+                        match cmd {
+                            AgentCommand::SetModel {
+                                provider, model, ..
+                            } => {
+                                captured.lock().unwrap().push((provider, model));
+                            }
+                            AgentCommand::SubmitPrompt(_) => {
+                                let _ = event_tx.send(AgentEvent::TurnCompleted {
+                                    turn_id: TurnId::from_raw("turn_1"),
+                                    reason: TurnEndReason::Completed,
+                                });
+                            }
+                            AgentCommand::Quit => break,
+                            _ => {}
+                        }
+                    }
+                });
+                Ok(OpenedSession {
+                    session_id: id.clone(),
+                    title: None,
+                    backend: Backend::Native,
+                    provider: "openkodo".to_string(),
+                    model: "kodo-old".to_string(),
+                    approval_mode: ApprovalMode::Auto,
+                    transient: false,
+                    effort: None,
+                    temperature: None,
+                    cwd: self.session_cwd.clone(),
+                    events: Vec::new(),
+                    cmd_tx,
+                    event_rx,
+                })
+            }
+            async fn create_session(&self) -> anyhow::Result<OpenedSession> {
+                self.open_session(&SessionId::from_raw("sess_new")).await
+            }
+            async fn fork_session(
+                &self,
+                _id: &SessionId,
+                _turn: &TurnId,
+            ) -> anyhow::Result<OpenedSession> {
+                Err(anyhow::anyhow!("not implemented"))
+            }
+            async fn delete_session(&self, _id: &SessionId) -> anyhow::Result<bool> {
+                Ok(false)
+            }
+            async fn providers_snapshot(&self) -> anyhow::Result<HostProvidersSnapshot> {
+                Ok(self.snapshot.clone())
+            }
+            fn resolve_model_selection(
+                &self,
+                provider_id: &str,
+                model_id: &str,
+            ) -> anyhow::Result<ResolvedModelSelection> {
+                let canonical = canonical_provider_id(provider_id);
+                let command_model = if canonical == "openrouter" {
+                    format!("open_router::{model_id}")
+                } else {
+                    format!("{canonical}::{model_id}")
+                };
+                Ok(ResolvedModelSelection {
+                    provider: canonical,
+                    display_model: model_id.to_string(),
+                    command_model,
+                    context_window_tokens: Some(1_000_000),
+                    effort_levels: Some(vec![EffortLevel::Medium]),
+                })
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("proj");
+        fs::create_dir_all(&proj_dir).unwrap();
+        let snapshot = HostProvidersSnapshot {
+            default_provider: Some("openrouter".to_string()),
+            default_model: Some("deepseek/deepseek-v4.1-flash-1214".to_string()),
+            default_effort: Some(EffortLevel::Medium),
+            default_temperature: None,
+            providers: vec![
+                HostProviderItem {
+                    id: "openkodo".to_string(),
+                    display_name: "OpenKodo".to_string(),
+                    adapter: "openai_compatible".to_string(),
+                    auth_kind: HostAuthKind::ApiKey,
+                    configured: true,
+                    status_badge: "configured".to_string(),
+                    env_vars: Vec::new(),
+                    default_model: Some("kodo-old".to_string()),
+                    base_url: None,
+                    extension: None,
+                    is_custom: true,
+                },
+                HostProviderItem {
+                    id: "openrouter".to_string(),
+                    display_name: "OpenRouter".to_string(),
+                    adapter: "open_router".to_string(),
+                    auth_kind: HostAuthKind::ApiKey,
+                    configured: true,
+                    status_badge: "configured".to_string(),
+                    env_vars: Vec::new(),
+                    default_model: Some("deepseek/deepseek-v4.1-flash-1214".to_string()),
+                    base_url: None,
+                    extension: Some(ProviderExtension::OpenRouter(OpenRouterConfig {
+                        order: vec!["DeepInfra".to_string()],
+                        allow_fallbacks: Some(false),
+                        ..Default::default()
+                    })),
+                    is_custom: false,
+                },
+            ],
+            models: vec![HostModelItem {
+                id: "deepseek/deepseek-v4.1-flash-1214".to_string(),
+                provider: "openrouter".to_string(),
+                display_name: "deepseek/deepseek-v4.1-flash-1214".to_string(),
+                context_window_tokens: Some(1_000_000),
+                max_output_tokens: None,
+                supports_reasoning: true,
+                supports_vision: false,
+                supports_tools: true,
+                effort_levels: Some(vec![EffortLevel::Medium]),
+                load_state: Default::default(),
+                is_custom: false,
+            }],
+            recent_models: std::collections::HashMap::new(),
+        };
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let opener = Arc::new(SwitchingOpener {
+            snapshot: snapshot.clone(),
+            captured_set_models: Arc::clone(&captured),
+            session_cwd: proj_dir.clone(),
+        });
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(tmp.path().join("data")),
+            },
+            Store::open(":memory:").unwrap(),
+            opener,
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Switch Provider".to_string(),
+                root_path: proj_dir,
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: Some(vec![StudioModule::Game]),
+                target_runtime: None,
+                scaffold: true,
+            })
+            .unwrap();
+        let cr = engine
+            .create_change_request(&proj.id, None, "Test Switch", "Brief", vec![], None)
+            .unwrap();
+        let st = engine
+            .create_cr_subtask(
+                &proj.id,
+                NewStudioCrSubtask {
+                    id: "sst_switch_1".to_string(),
+                    change_request_id: cr.id.clone(),
+                    project_id: proj.id.clone(),
+                    role_id: "ui-designer".to_string(),
+                    title: "Switch task".to_string(),
+                    prompt_text: "Do task".to_string(),
+                    depends_on: Vec::new(),
+                    status: StudioSubtaskStatus::Running,
+                    kind: StudioSubtaskKind::Implementation,
+                    sort_order: None,
+                    job_id: None,
+                    thread_id: None,
+                    output_paths: Vec::new(),
+                    handoff_note: None,
+                },
+            )
+            .unwrap();
+        let job = engine
+            .dispatch_cr_subtask_job_with_resume(
+                &proj.id,
+                &cr.id,
+                &st.id,
+                "ui-designer",
+                "Do task",
+                None,
+                true,
+                Some("sess_old_openkodo"),
+            )
+            .unwrap();
+
+        engine.run_job_background(&proj.id, &job.id).await.unwrap();
+
+        let recorded = captured.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![(
+                Some("openrouter".to_string()),
+                "open_router::deepseek/deepseek-v4.1-flash-1214".to_string()
+            )]
+        );
+        let logs = engine.list_cr_logs(&proj.id, &cr.id, None, None).unwrap();
+        let subtask_messages: Vec<&str> = logs
+            .entries
+            .iter()
+            .filter(|l| l.subtask_id.as_deref() == Some(st.id.as_str()))
+            .map(|l| l.message.as_str())
+            .collect();
+        let config_line = subtask_messages
+            .iter()
+            .find(|msg| msg.starts_with("Worker config: "))
+            .expect("expected worker config announcement log");
+        assert!(config_line.contains("provider=openrouter"));
+        assert!(config_line.contains("model=deepseek/deepseek-v4.1-flash-1214"));
+        assert!(config_line.contains("effort=medium"));
+        assert!(config_line.contains("openrouter(order=[DeepInfra], allow_fallbacks=false)"));
+        assert!(config_line.contains("session=resumed"));
+
+        engine
+            .update_project_defaults(
+                &proj.id,
+                Some("openkodo".to_string()),
+                Some("kodo-old".to_string()),
+                None,
+            )
+            .unwrap();
+        engine
+            .upsert_worker_config(
+                &proj.id,
+                "ui-designer",
+                UpdateStudioWorkerInput {
+                    provider: Some("openrouter".to_string()),
+                    model: None,
+                    effort: None,
+                    acp_preset: None,
+                    mcp_servers: Vec::new(),
+                    tool_profile: StudioToolProfile::Creative,
+                    approval_mode: StudioApprovalMode::Auto,
+                    max_cost_usd: None,
+                },
+            )
+            .unwrap();
+        let resolved_override = engine
+            .resolve_worker_llm_with_snapshot(&proj.id, "ui-designer", Some(&snapshot))
+            .unwrap();
+        assert_eq!(resolved_override.provider.as_deref(), Some("openrouter"));
+        assert_eq!(
+            resolved_override.model.as_deref(),
+            Some("deepseek/deepseek-v4.1-flash-1214")
+        );
+        assert_eq!(resolved_override.source, StudioLlmSource::WorkerConfig);
     }
 }

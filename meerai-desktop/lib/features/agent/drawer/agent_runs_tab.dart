@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../api/protocol_models.dart';
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/provider_model_controls.dart';
 import '../../../ui/widgets/app_card.dart';
 import '../../../ui/widgets/app_divider.dart';
 import '../../../ui/widgets/app_icons.dart';
@@ -73,7 +74,31 @@ class _RunsTabState extends State<AgentRunsTab> {
             children: [
               KeyValueRow(
                 label: 'Model',
-                value: summary?.model ?? 'Workspace default',
+                value: () {
+                  final cat = widget.controller.providersCatalog;
+                  final activeModel = summary?.model?.trim() ?? '';
+                  if (activeModel.isNotEmpty) {
+                    final provName = providerDisplayName(
+                      cat,
+                      summary?.provider,
+                    );
+                    return provName != null && provName.isNotEmpty
+                        ? '$provName / $activeModel'
+                        : activeModel;
+                  }
+                  final defModel = cat?.defaultModel?.trim() ?? '';
+                  if (defModel.isNotEmpty) {
+                    final defProv = providerDisplayName(
+                      cat,
+                      cat?.defaultProvider,
+                    );
+                    final target = defProv != null && defProv.isNotEmpty
+                        ? '$defProv / $defModel'
+                        : defModel;
+                    return 'Default · $target';
+                  }
+                  return 'Default (not set)';
+                }(),
                 labelWidth: 112,
                 showDivider: true,
               ),

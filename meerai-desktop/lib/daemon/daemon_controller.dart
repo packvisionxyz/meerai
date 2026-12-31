@@ -158,6 +158,7 @@ class DaemonController extends ChangeNotifier {
   String? _remoteSecurityWarning;
   String? _binaryPath;
   int _pendingHubCount = 0;
+  int _hubPendingEpoch = 0;
   final List<String> _logs = <String>[];
   final List<String> _launchLogs = <String>[];
 
@@ -189,6 +190,18 @@ class DaemonController extends ChangeNotifier {
   String? get remoteSecurityWarning => _remoteSecurityWarning;
   String? get binaryPath => _binaryPath;
   int get pendingHubCount => _pendingHubCount;
+
+  void syncHubPendingCount(int count) {
+    if (!isRunning) return;
+    _hubPendingEpoch++;
+    final nextStatus = count > 0
+        ? DaemonStatus.runningNeedsAttention
+        : DaemonStatus.running;
+    if (_pendingHubCount == count && _status == nextStatus) return;
+    _pendingHubCount = count;
+    _status = nextStatus;
+    _notify();
+  }
   List<String> get logs => List.unmodifiable(_logs);
 
   int get activePort {
@@ -782,6 +795,7 @@ class DaemonController extends ChangeNotifier {
 
   Future<void> _refreshRuntimeStatus() async {
     final port = activePort;
+    final pendingEpoch = _hubPendingEpoch;
     final healthResult = await _probeHealth(port);
     if (healthResult.kind == DaemonHealthFetchKind.unauthorized) {
       _stopBackgroundWatchers();
@@ -824,13 +838,14 @@ class DaemonController extends ChangeNotifier {
     }
 
     final pending = await _probeHubPendingCount(port);
-    if (pending != null) {
+    if (pending != null && pendingEpoch == _hubPendingEpoch) {
       _pendingHubCount = pending;
       _status = _pendingHubCount > 0
           ? DaemonStatus.runningNeedsAttention
           : DaemonStatus.running;
     } else if (_status == DaemonStatus.runningNeedsAttention &&
-        _pendingHubCount == 0) {
+        _pendingHubCount == 0 &&
+        pendingEpoch == _hubPendingEpoch) {
       _status = DaemonStatus.running;
     }
   }

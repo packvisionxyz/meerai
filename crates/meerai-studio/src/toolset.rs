@@ -312,7 +312,7 @@ impl StudioToolset {
                     "properties": {
                         "change_request_id": {"type": "string"},
                         "schedule": {"type": "string", "enum": ["auto", "parallel", "queue"]},
-                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]}
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"], "description": "Prefer 'auto' (uses isolated git_worktree in Git repos). Only use 'checkpoint_direct' for non-Git repos or when explicitly requested by the operator."}
                     },
                     "required": ["change_request_id"]
                 }),
@@ -327,7 +327,7 @@ impl StudioToolset {
                         "action": {"type": "string", "enum": ["start", "stop", "pause", "resume", "reset"]},
                         "prompt": {"type": "string"},
                         "schedule": {"type": "string", "enum": ["auto", "parallel", "queue"]},
-                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"], "description": "Prefer 'auto' (uses isolated git_worktree in Git repos). Only use 'checkpoint_direct' for non-Git repos or when explicitly requested by the operator."},
                         "force": {"type": "boolean"}
                     },
                     "required": ["change_request_id", "action"]
@@ -365,7 +365,7 @@ impl StudioToolset {
                         "source_review_id": {"type": "string"},
                         "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
                         "assignee": {"type": "string"},
-                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"]},
+                        "execution_mode": {"type": "string", "enum": ["auto", "checkpoint_direct", "git_worktree"], "description": "Prefer 'auto' (uses isolated git_worktree in Git repos). Only use 'checkpoint_direct' for non-Git repos or when explicitly requested by the operator."},
                         "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
                         "depends_on": {"type": "array", "items": {"type": "string"}},
                         "owned_paths": {"type": "array", "items": {"type": "string"}},

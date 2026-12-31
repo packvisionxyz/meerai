@@ -4211,7 +4211,12 @@ async fn dispatch_put(
     path: &str,
 ) -> Response<RespBody> {
     if path == "/api/studio/defaults/model" {
-        return providers::handle_set_default_model_with(&mount.opener, &mount.registry, req).await;
+        let resp =
+            providers::handle_set_default_model_with(&mount.opener, &mount.registry, req).await;
+        if resp.status() == StatusCode::OK {
+            mount.engine.sync_idle_chat_sessions_all().await;
+        }
+        return resp;
     }
     if let Some(id) = extract_segment(path, "/api/studio/projects/", "/defaults") {
         let body: UpdateStudioProjectDefaultsRequest = match parse_json(req).await {
@@ -4224,7 +4229,13 @@ async fn dispatch_put(
             body.default_model,
             body.default_effort,
         ) {
-            Ok(doc) => json_response(StatusCode::OK, &map_manifest(doc)),
+            Ok(doc) => {
+                mount
+                    .engine
+                    .sync_idle_chat_sessions_for_project(id, None)
+                    .await;
+                json_response(StatusCode::OK, &map_manifest(doc))
+            }
             Err(err) => studio_err_response(err),
         };
     }
@@ -4319,7 +4330,13 @@ async fn dispatch_put(
             body.project_max_cost_usd,
             body.role_tier_models,
         ) {
-            Ok(project) => json_response(StatusCode::OK, &map_project(project)),
+            Ok(project) => {
+                mount
+                    .engine
+                    .sync_idle_chat_sessions_for_project(id, None)
+                    .await;
+                json_response(StatusCode::OK, &map_project(project))
+            }
             Err(err) => studio_err_response(err),
         };
     }
@@ -4489,7 +4506,13 @@ async fn dispatch_put(
                 max_cost_usd: body.max_cost_usd,
             },
         ) {
-            Ok(worker) => json_response(StatusCode::OK, &map_worker(worker)),
+            Ok(worker) => {
+                mount
+                    .engine
+                    .sync_idle_chat_sessions_for_project(project_id, Some(&worker.role_id))
+                    .await;
+                json_response(StatusCode::OK, &map_worker(worker))
+            }
             Err(err) => studio_err_response(err),
         };
     }
@@ -4567,6 +4590,15 @@ async fn dispatch_put(
     }
     if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/base-url") {
         return providers::handle_set_base_url_with(
+            &mount.opener,
+            &mount.registry,
+            provider_id,
+            req,
+        )
+        .await;
+    }
+    if let Some(provider_id) = extract_segment(path, "/api/studio/providers/", "/extension") {
+        return providers::handle_set_provider_extension_with(
             &mount.opener,
             &mount.registry,
             provider_id,
@@ -5143,6 +5175,28 @@ fn handle_events(state: &Arc<AppState>, mount: &Arc<StudioMount>) -> Response<Re
                                     project_id,
                                     thread_id,
                                     job_id,
+                                    session_id,
+                                    request_id,
+                                },
+                                StudioEvent::ApprovalResolved {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    request_id,
+                                } => StudioSseEvent::ApprovalResolved {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    request_id,
+                                },
+                                StudioEvent::QuestionResolved {
+                                    project_id,
+                                    thread_id,
+                                    session_id,
+                                    request_id,
+                                } => StudioSseEvent::QuestionResolved {
+                                    project_id,
+                                    thread_id,
                                     session_id,
                                     request_id,
                                 },

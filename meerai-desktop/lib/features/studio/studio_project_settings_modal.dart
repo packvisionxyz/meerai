@@ -1543,138 +1543,197 @@ class _StudioProjectSettingsModalState
           const SizedBox(height: AppSpacing.xl),
           banner,
           if (widget.onSaveDefaults != null) ...[
-            SettingsGroup(
-              title: 'Project Default Model',
-              subtitle: 'Overrides Studio defaults for roles in this project.',
-              children: [
-                Padding(
-                  padding: AppInsets.card,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final provField = Field(
-                            label: 'Provider',
-                            child: Select<String>(
-                              dropdownKey: const Key(
-                                'studio-settings-default-provider',
-                              ),
-                              value: _defaultProvider,
-                              options: [
-                                const SelectOption(
-                                  value: '',
-                                  label: 'Studio default (inherit)',
-                                ),
-                                for (final p
-                                    in _catalog?.providers ??
-                                        const <ProviderSummary>[])
-                                  SelectOption(
-                                    value: p.id,
-                                    label: p.displayName,
+            Builder(
+              builder: (context) {
+                final studioProviderId = _catalog?.defaultProvider ?? '';
+                final studioProviderName = providerDisplayName(
+                  _catalog,
+                  studioProviderId,
+                );
+                final studioModel = _catalog?.defaultModel ?? '';
+                final studioEffort = _catalog?.defaultEffort;
+                ProviderSummary? selectedProviderSummary;
+                if (_defaultProvider.isNotEmpty) {
+                  for (final p
+                      in _catalog?.providers ?? const <ProviderSummary>[]) {
+                    if (p.id == _defaultProvider) {
+                      selectedProviderSummary = p;
+                      break;
+                    }
+                  }
+                }
+                final effectiveProviderId = _defaultProvider.isNotEmpty
+                    ? _defaultProvider
+                    : studioProviderId;
+                final effectiveModelId = _defaultModel.isNotEmpty
+                    ? _defaultModel
+                    : (_defaultProvider.isNotEmpty
+                          ? (selectedProviderSummary?.defaultModel ?? '')
+                          : studioModel);
+                final effectiveEffort = _defaultEffort.isNotEmpty
+                    ? _defaultEffort
+                    : studioEffort;
+                final hasOverride =
+                    _defaultProvider.isNotEmpty ||
+                    _defaultModel.isNotEmpty ||
+                    _defaultEffort.isNotEmpty;
+                final modelEmptyLabel = _defaultProvider.isNotEmpty
+                    ? formatInheritedOptionLabel(
+                        'Provider default',
+                        selectedProviderSummary?.defaultModel,
+                      )
+                    : formatInheritedOptionLabel('Studio default', studioModel);
+                return SettingsGroup(
+                  title: 'Project Default Model',
+                  subtitle:
+                      'Overrides Studio defaults for roles in this project.',
+                  children: [
+                    Padding(
+                      padding: AppInsets.card,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          EffectiveModelSummaryBar(
+                            catalog: _catalog,
+                            effectiveProviderId: effectiveProviderId,
+                            effectiveModelId: effectiveModelId,
+                            effectiveEffort: effectiveEffort,
+                            isOverride: hasOverride,
+                            inheritedSourceLabel: 'Studio default',
+                            onReset: hasOverride
+                                ? () => setState(() {
+                                    _defaultProvider = '';
+                                    _defaultModel = '';
+                                    _defaultEffort = '';
+                                  })
+                                : null,
+                          ),
+                          const SizedBox(height: AppSpacing.lg),
+                          LayoutBuilder(
+                            builder: (context, constraints) {
+                              final provField = Field(
+                                label: 'Provider',
+                                child: Select<String>(
+                                  dropdownKey: const Key(
+                                    'studio-settings-default-provider',
                                   ),
-                                if (_defaultProvider.isNotEmpty &&
-                                    !(_catalog?.providers ??
+                                  value: _defaultProvider,
+                                  options: [
+                                    SelectOption(
+                                      value: '',
+                                      label: formatInheritedOptionLabel(
+                                        'Studio default',
+                                        studioProviderName,
+                                      ),
+                                    ),
+                                    for (final p
+                                        in _catalog?.providers ??
                                             const <ProviderSummary>[])
-                                        .any((p) => p.id == _defaultProvider))
-                                  SelectOption(
-                                    value: _defaultProvider,
-                                    label: _defaultProvider,
+                                      SelectOption(
+                                        value: p.id,
+                                        label: p.displayName,
+                                      ),
+                                    if (_defaultProvider.isNotEmpty &&
+                                        !(_catalog?.providers ??
+                                                const <ProviderSummary>[])
+                                            .any(
+                                              (p) => p.id == _defaultProvider,
+                                            ))
+                                      SelectOption(
+                                        value: _defaultProvider,
+                                        label: _defaultProvider,
+                                      ),
+                                  ],
+                                  onChanged: (next) => setState(() {
+                                    _defaultProvider = next ?? '';
+                                    _defaultModel = '';
+                                  }),
+                                ),
+                              );
+                              final modelField = Field(
+                                label: 'Model',
+                                child: ModelAutocompleteField(
+                                  fieldKey: const Key(
+                                    'studio-settings-default-model',
                                   ),
-                              ],
-                              onChanged: (next) => setState(() {
-                                _defaultProvider = next ?? '';
-                                _defaultModel = '';
-                              }),
-                            ),
-                          );
-                          final modelField = Field(
-                            label: 'Model',
+                                  models:
+                                      (_catalog?.models ?? const <ModelItem>[])
+                                          .where(
+                                            (m) =>
+                                                _defaultProvider.isEmpty ||
+                                                m.provider == _defaultProvider,
+                                          )
+                                          .toList(growable: false),
+                                  value: _defaultModel,
+                                  emptyOptionLabel: modelEmptyLabel,
+                                  allowCustomValue: true,
+                                  hint: 'Search models…',
+                                  onChanged: (next) =>
+                                      setState(() => _defaultModel = next),
+                                ),
+                              );
+                              if (constraints.maxWidth < 520) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    provField,
+                                    const SizedBox(height: AppSpacing.md),
+                                    modelField,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(child: provField),
+                                  const SizedBox(width: AppSpacing.md),
+                                  Expanded(child: modelField),
+                                ],
+                              );
+                            },
+                          ),
+                          const SizedBox(height: AppSpacing.lg),
+                          Field(
+                            label: 'Reasoning effort',
                             child: Select<String>(
                               dropdownKey: const Key(
-                                'studio-settings-default-model',
+                                'studio-settings-default-effort',
                               ),
-                              value: _defaultModel,
+                              value: _defaultEffort,
                               options: [
-                                const SelectOption(
+                                SelectOption(
                                   value: '',
-                                  label: 'Studio default (inherit)',
+                                  label: formatInheritedOptionLabel(
+                                    'Studio default',
+                                    formatEffortDisplay(studioEffort),
+                                  ),
                                 ),
-                                for (final m
-                                    in (_catalog?.models ?? const <ModelItem>[])
-                                        .where(
-                                          (m) =>
-                                              _defaultProvider.isEmpty ||
-                                              m.provider == _defaultProvider,
-                                        ))
-                                  SelectOption(
-                                    value: m.id,
-                                    label: m.displayName,
-                                  ),
-                                if (_defaultModel.isNotEmpty &&
-                                    !(_catalog?.models ?? const <ModelItem>[])
-                                        .where(
-                                          (m) =>
-                                              _defaultProvider.isEmpty ||
-                                              m.provider == _defaultProvider,
-                                        )
-                                        .any((m) => m.id == _defaultModel))
-                                  SelectOption(
-                                    value: _defaultModel,
-                                    label: _defaultModel,
-                                  ),
+                                const SelectOption(value: 'low', label: 'Low'),
+                                const SelectOption(
+                                  value: 'medium',
+                                  label: 'Medium',
+                                ),
+                                const SelectOption(
+                                  value: 'high',
+                                  label: 'High',
+                                ),
+                                const SelectOption(
+                                  value: 'extrahigh',
+                                  label: 'Extra High',
+                                ),
+                                const SelectOption(value: 'max', label: 'Max'),
                               ],
                               onChanged: (next) =>
-                                  setState(() => _defaultModel = next ?? ''),
+                                  setState(() => _defaultEffort = next ?? ''),
                             ),
-                          );
-                          if (constraints.maxWidth < 520) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                provField,
-                                const SizedBox(height: AppSpacing.md),
-                                modelField,
-                              ],
-                            );
-                          }
-                          return Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(child: provField),
-                              const SizedBox(width: AppSpacing.md),
-                              Expanded(child: modelField),
-                            ],
-                          );
-                        },
-                      ),
-                      const SizedBox(height: AppSpacing.lg),
-                      Field(
-                        label: 'Reasoning effort',
-                        child: Select<String>(
-                          dropdownKey: const Key(
-                            'studio-settings-default-effort',
                           ),
-                          value: _defaultEffort,
-                          options: const [
-                            SelectOption(value: '', label: 'Default (inherit)'),
-                            SelectOption(value: 'low', label: 'Low'),
-                            SelectOption(value: 'medium', label: 'Medium'),
-                            SelectOption(value: 'high', label: 'High'),
-                            SelectOption(
-                              value: 'extrahigh',
-                              label: 'Extra High',
-                            ),
-                            SelectOption(value: 'max', label: 'Max'),
-                          ],
-                          onChanged: (next) =>
-                              setState(() => _defaultEffort = next ?? ''),
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-              ],
+                    ),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: AppSpacing.xl),
           ],
@@ -1704,9 +1763,20 @@ class _StudioProjectSettingsModalState
                       style: AppTypography.monoStyle(13.0),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: _catalog?.models.isNotEmpty == true
-                            ? '${_catalog!.models.first.provider}/${_catalog!.models.first.id}'
-                            : 'provider/model',
+                        hintText: () {
+                          final effProv = _defaultProvider.isNotEmpty
+                              ? _defaultProvider
+                              : (_catalog?.defaultProvider ?? '');
+                          final effModel = _defaultModel.isNotEmpty
+                              ? _defaultModel
+                              : (_catalog?.defaultModel ?? '');
+                          if (effProv.isNotEmpty && effModel.isNotEmpty) {
+                            return 'Inherits $effProv/$effModel';
+                          }
+                          return _catalog?.models.isNotEmpty == true
+                              ? '${_catalog!.models.first.provider}/${_catalog!.models.first.id}'
+                              : 'provider/model';
+                        }(),
                         suffixIcon: IconButton(
                           tooltip: 'Pick model for $tier tier',
                           onPressed: _catalog == null

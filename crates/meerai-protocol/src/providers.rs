@@ -20,6 +20,12 @@ pub enum ChatGptLoginStateDto {
     Cancelled,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum ProviderExtensionDto {
+    #[serde(rename = "openrouter")]
+    OpenRouter(crate::openrouter::OpenRouterConfigDto),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderItemDto {
     pub id: String,
@@ -34,6 +40,8 @@ pub struct ProviderItemDto {
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<ProviderExtensionDto>,
     #[serde(default)]
     pub is_custom: bool,
 }
@@ -100,6 +108,12 @@ pub struct SetDefaultModelRequest {
 pub struct SetProviderBaseUrlRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProviderExtensionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<ProviderExtensionDto>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

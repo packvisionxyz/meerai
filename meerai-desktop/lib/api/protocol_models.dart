@@ -1,5 +1,8 @@
 import 'package:path/path.dart' as p;
 
+import 'provider_extension.dart';
+
+export 'provider_extension.dart';
 export 'workspace_checkpoints_models.dart';
 
 class CommandItem {
@@ -2542,6 +2545,7 @@ class ProviderSummary {
     this.envVars = const [],
     this.defaultModel,
     this.baseUrl,
+    this.extension,
     this.isCustom = false,
   }) : displayName = displayName ?? label ?? id;
 
@@ -2554,6 +2558,7 @@ class ProviderSummary {
   final List<String> envVars;
   final String? defaultModel;
   final String? baseUrl;
+  final ProviderExtension? extension;
   final bool isCustom;
 
   String get label => displayName;
@@ -2571,6 +2576,10 @@ class ProviderSummary {
         json['status_badge']?.toString() ??
         '';
     final rawEnv = json['envVars'] ?? json['env_vars'];
+    final rawExtension = json['extension'];
+    final extension = rawExtension is Map
+        ? ProviderExtension.fromJson(Map<String, dynamic>.from(rawExtension))
+        : null;
     return ProviderSummary(
       id: id,
       displayName: display,
@@ -2589,6 +2598,7 @@ class ProviderSummary {
       defaultModel:
           json['defaultModel']?.toString() ?? json['default_model']?.toString(),
       baseUrl: json['baseUrl']?.toString() ?? json['base_url']?.toString(),
+      extension: extension != null && !extension.isEmpty ? extension : null,
       isCustom: json['isCustom'] == true || json['is_custom'] == true,
     );
   }

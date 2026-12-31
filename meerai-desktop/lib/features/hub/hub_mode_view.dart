@@ -196,6 +196,7 @@ class _HubModeViewState extends State<HubModeView> {
   bool _backendInitialized = false;
   bool _sending = false;
   int _lastAttentionSignal = 0;
+  int _lastAttentionSyncVersion = 0;
   int _lastComposerFocusTick = 0;
   double _localLeftWidth = 240;
   double _localRightWidth = 520;
@@ -280,6 +281,8 @@ class _HubModeViewState extends State<HubModeView> {
     chrome.onHubAckNotification = null;
     chrome.onHubAckAllNotifications = null;
     chrome.onHubClearNotifications = null;
+    chrome.onHubDismissNotification = null;
+    chrome.onHubOpenNotification = null;
     chrome.onHubNavigateTo = null;
     chrome.onHubOpenWorkspaceSettings = null;
     chrome.onHubOpenWorkspaceSettingsSection = null;
@@ -316,8 +319,13 @@ class _HubModeViewState extends State<HubModeView> {
     chrome.onHubCycleMode = _cycleMode;
     chrome.onHubAckNotification = (id) => unawaited(_hub.ackNotification(id));
     chrome.onHubAckAllNotifications = () =>
-        unawaited(_hub.ackAllNotifications());
-    chrome.onHubClearNotifications = () => unawaited(_hub.clearNotifications());
+        unawaited(_hub.ackAllNotifications(allWorkspaces: true));
+    chrome.onHubClearNotifications = () =>
+        unawaited(_hub.clearNotifications(allWorkspaces: true));
+    chrome.onHubDismissNotification = (id) =>
+        unawaited(_hub.deleteNotification(id));
+    chrome.onHubOpenNotification = (notif) =>
+        unawaited(_hub.openNotification(notif));
     chrome.onHubNavigateTo = (workspace, {agentId, sessionId}) async {
       if (_hub.selectedWorkspace != workspace) {
         await _hub.selectWorkspace(workspace);
@@ -353,6 +361,10 @@ class _HubModeViewState extends State<HubModeView> {
       });
     }
     _draftBinding.syncKey(_computeDraftKey());
+    if (_hub.attentionSyncVersion != _lastAttentionSyncVersion) {
+      _lastAttentionSyncVersion = _hub.attentionSyncVersion;
+      widget.daemonController.syncHubPendingCount(_hub.totalAttentionCount);
+    }
     final chrome = widget.chrome;
     if (chrome == null) return;
     final activeAgent = _hub.activeChatAgent;
@@ -382,8 +394,11 @@ class _HubModeViewState extends State<HubModeView> {
       activeChatTitle: activeChatTitle,
       activeRunState: activeRun?.state,
       attentionCount: _hub.totalAttentionCount,
-      notifications: _hub.workspaceNotifications,
-      unreadNotificationCount: _hub.unreadNotificationCount,
+      notifications: _hub.notifications,
+      unreadNotificationCount: _hub.allUnreadNotificationCount,
+      inboxItems: _hub.allInboxItems,
+      permissionRequests: _hub.allPermissionRequests,
+      envRequests: _hub.allEnvRequests,
       metrics: _hub.activeEvents?.metrics ?? const AgentTurnMetrics(),
       context: _hub.activeEvents?.context,
       isRunning: _hub.isSecretaryRunning,

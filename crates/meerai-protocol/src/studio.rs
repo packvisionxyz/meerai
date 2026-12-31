@@ -1523,6 +1523,20 @@ pub enum StudioSseEvent {
         session_id: String,
         request_id: String,
     },
+    ApprovalResolved {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        session_id: String,
+        request_id: String,
+    },
+    QuestionResolved {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        session_id: String,
+        request_id: String,
+    },
     ConstitutionUpdated {
         project_id: String,
         version: i64,

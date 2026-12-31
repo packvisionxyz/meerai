@@ -231,6 +231,8 @@ pub struct HostProviderItem {
     pub env_vars: Vec<String>,
     pub default_model: Option<String>,
     pub base_url: Option<String>,
+    #[serde(default)]
+    pub extension: Option<meerai_common::provider_extension::ProviderExtension>,
     pub is_custom: bool,
 }
 
@@ -616,6 +618,14 @@ pub trait SessionOpener: Send + Sync {
         _base_url: Option<String>,
     ) -> Result<()> {
         anyhow::bail!("updating provider settings is not supported by this client")
+    }
+
+    async fn set_provider_extension(
+        &self,
+        _provider_id: &str,
+        _extension: Option<meerai_common::provider_extension::ProviderExtension>,
+    ) -> Result<()> {
+        anyhow::bail!("updating provider extensions is not supported by this client")
     }
 
     async fn set_model_context_window(

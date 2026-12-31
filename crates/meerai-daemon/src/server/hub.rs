@@ -2216,6 +2216,15 @@ async fn dispatch_hub_post(
     if let Some(pid) = extract_hub_provider_action(path, "base-url") {
         return providers::handle_set_base_url_with(&mount.opener, &mount.registry, pid, req).await;
     }
+    if let Some(pid) = extract_hub_provider_action(path, "extension") {
+        return providers::handle_set_provider_extension_with(
+            &mount.opener,
+            &mount.registry,
+            pid,
+            req,
+        )
+        .await;
+    }
     if let Some(pid) = extract_hub_provider_action(path, "context-window") {
         return providers::handle_set_model_context_window_with(
             &mount.opener,

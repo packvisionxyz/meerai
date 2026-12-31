@@ -391,6 +391,11 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     safeNotify();
   }
 
+  void bumpNeedsReviewRevision() {
+    needsReviewRevision++;
+    safeNotify();
+  }
+
   bool loading = false;
   set error(String? value) => setError(value, notify: false);
   List<StudioTemplateInfo> templates = const [];
@@ -647,9 +652,13 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
     }
     switch (type) {
       case 'milestone_updated':
+        boardRevision++;
+        crDetailRevision++;
+        safeNotify();
       case 'job_updated':
         boardRevision++;
         crDetailRevision++;
+        needsReviewRevision++;
         safeNotify();
       case 'change_request_updated':
         final status = data?['status']?.toString();
@@ -660,7 +669,10 @@ class StudioController extends ChangeNotifier with AsyncControllerMixin {
         }
         safeNotify();
       case 'approval_requested':
+      case 'approval_resolved':
       case 'question_requested':
+      case 'question_resolved':
+      case 'thread_updated':
       case 'permission_requested':
       case 'permission_updated':
         needsReviewRevision++;

@@ -12,6 +12,7 @@ import '../widgets/select.dart';
 import '../widgets/settings_group.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/tap_surface.dart';
+import 'provider_extension_editor.dart';
 import 'provider_model_controls.dart';
 
 const List<String> _allEffortTiers = [
@@ -66,6 +67,7 @@ class ProfileDefaultModelPanel extends StatefulWidget {
     required this.daemonRunning,
     required this.fetchCatalog,
     required this.saveDefaultModel,
+    this.saveProviderExtension,
     this.onOpenProviders,
     this.providersButtonLabel = 'Configure Providers',
   });
@@ -83,6 +85,11 @@ class ProfileDefaultModelPanel extends StatefulWidget {
     bool clearTemperature,
   })
   saveDefaultModel;
+  final Future<ProvidersCatalog> Function(
+    String providerId,
+    ProviderExtension? extension,
+  )?
+  saveProviderExtension;
   final VoidCallback? onOpenProviders;
   final String providersButtonLabel;
 
@@ -94,6 +101,7 @@ class ProfileDefaultModelPanel extends StatefulWidget {
 class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
   final TextEditingController _customModelCtrl = TextEditingController();
   final TextEditingController _tempCtrl = TextEditingController();
+  ProviderExtension? _extensionDraft;
   ProvidersCatalog? _catalog;
   String _provider = '';
   String _model = '';
@@ -164,7 +172,19 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
     _temperature = catalog.defaultTemperature;
     _tempCtrl.text = _temperature == null ? '' : _formatTemp(_temperature!);
     _tempError = null;
+    _syncExtensionDraft(_provider);
     _dirty = false;
+  }
+
+  ProviderSummary? _providerById(String providerId) {
+    for (final p in _catalog?.providers ?? const <ProviderSummary>[]) {
+      if (p.id == providerId) return p;
+    }
+    return null;
+  }
+
+  void _syncExtensionDraft(String providerId) {
+    _extensionDraft = _providerById(providerId)?.extension;
   }
 
   List<ModelItem> _modelsFor(String providerId) {
@@ -211,6 +231,7 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         _customModelCtrl.text = modelId;
         _showCustomModel = true;
       }
+      _syncExtensionDraft(providerId);
       _dirty = true;
       _notice = null;
     });
@@ -318,7 +339,7 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
       _notice = null;
     });
     try {
-      final updated = await widget.saveDefaultModel(
+      var updated = await widget.saveDefaultModel(
         provider: provider,
         model: model,
         effort: _effort,
@@ -326,6 +347,20 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         temperature: _temperature,
         clearTemperature: _temperature == null,
       );
+      final providerSummary = _providerById(provider);
+      if (providerSupportsExtension(providerSummary) &&
+          widget.saveProviderExtension != null) {
+        final nextExtension =
+            _extensionDraft != null && !_extensionDraft!.isEmpty
+            ? _extensionDraft
+            : null;
+        if (nextExtension != providerSummary?.extension) {
+          updated = await widget.saveProviderExtension!(
+            provider,
+            nextExtension,
+          );
+        }
+      }
       if (!mounted) return;
       setState(() {
         _applyCatalog(updated);
@@ -450,18 +485,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         ),
       );
     }
-
-    final modelOptions = [
-      for (final m in models)
-        SelectOption<String>(
-          value: m.id,
-          label: m.contextWindowTokens != null
-              ? '${m.displayName} · ${formatContextWindowShort(m.contextWindowTokens!)}'
-              : m.displayName,
-        ),
-      if (_model.isNotEmpty && !models.any((m) => m.id == _model))
-        SelectOption<String>(value: _model, label: _model),
-    ];
 
     final heroEffortText = _effort == null
         ? 'Effort: Auto (${_effortLabel('medium')})'
@@ -754,6 +777,7 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                               : '';
                                           _customModelCtrl.clear();
                                           _showCustomModel = nextModels.isEmpty;
+                                          _syncExtensionDraft(nextProvider);
                                           _dirty = true;
                                           _notice = null;
                                         });
@@ -762,23 +786,36 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                   );
                                   final modelField = Field(
                                     label: 'Model',
-                                    child: Select<String>(
-                                      dropdownKey: const Key(
+                                    child: ModelAutocompleteField(
+                                      fieldKey: const Key(
                                         'profile-default-model',
                                       ),
-                                      value: _model,
+                                      models: models,
+                                      value: _effectiveDraftModel ?? '',
+                                      allowCustomValue: true,
                                       hint: models.isEmpty
-                                          ? 'Enter custom ID below'
-                                          : 'Select model',
-                                      options: modelOptions,
-                                      onChanged: (next) => setState(() {
-                                        _model = next ?? '';
-                                        if (_model.isNotEmpty) {
-                                          _customModelCtrl.clear();
-                                        }
-                                        _dirty = true;
-                                        _notice = null;
-                                      }),
+                                          ? 'Enter custom model ID'
+                                          : 'Search or select model…',
+                                      onChanged: (next) {
+                                        final inCatalog = models.any(
+                                          (m) => m.id == next,
+                                        );
+                                        setState(() {
+                                          if (next.isEmpty) {
+                                            _model = '';
+                                            _customModelCtrl.clear();
+                                          } else if (inCatalog) {
+                                            _model = next;
+                                            _customModelCtrl.clear();
+                                          } else {
+                                            _model = '';
+                                            _customModelCtrl.text = next;
+                                            _showCustomModel = true;
+                                          }
+                                          _dirty = true;
+                                          _notice = null;
+                                        });
+                                      },
                                     ),
                                   );
                                   if (stacked) {
@@ -889,6 +926,21 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                   ),
                 ],
               ),
+              if (providerSupportsExtension(selectedProviderSummary) &&
+                  widget.saveProviderExtension != null) ...[
+                const SizedBox(height: AppSpacing.xl),
+                ProviderExtensionSection(
+                  provider: selectedProviderSummary,
+                  keyPrefix: 'profile-default',
+                  value: _extensionDraft,
+                  onChanged: (next) => setState(() {
+                    _extensionDraft = next;
+                    _dirty = true;
+                    _notice = null;
+                  }),
+                  enabled: !_saving,
+                ),
+              ],
               const SizedBox(height: AppSpacing.xl),
               SettingsGroup(
                 title: 'Reasoning & Sampling',

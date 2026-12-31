@@ -4,6 +4,7 @@ pub mod mlx_server;
 pub mod models;
 mod network;
 pub mod oauth;
+pub mod openrouter;
 pub mod probe;
 mod process_util;
 pub mod providers;

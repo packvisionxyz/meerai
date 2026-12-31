@@ -7998,6 +7998,16 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
                   }());
                 case 'ai_review':
                   unawaited(triggerAiReview());
+                case 'back_in_progress':
+                  unawaited(() async {
+                    final note = _guidanceCtrl.text.trim();
+                    await widget.onContinue(
+                      cr,
+                      prompt: note.isEmpty ? null : note,
+                    );
+                    _guidanceCtrl.clear();
+                    await _loadDetail(silent: true);
+                  }());
               }
             },
             child: Container(
@@ -8026,7 +8036,48 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
           );
         }
 
-        if (needsFixes) {
+        final isApplyFailed = cr.attentionReason == 'apply_failed';
+        if (isApplyFailed) {
+          controls.add(
+            FilledButton.icon(
+              key: Key('studio-cr-detail-apply-commit-${cr.id}'),
+              style: AppButtonStyles.compactFilled(context),
+              onPressed: _busy ? null : () => unawaited(applyAndCommit()),
+              icon: const Icon(Icons.commit, size: 14),
+              label: Text(commitLabel),
+            ),
+          );
+          controls.add(
+            OutlinedButton.icon(
+              style: AppButtonStyles.compactOutlined(context),
+              onPressed: () => unawaited(widget.onShowDiff(cr)),
+              icon: const Icon(Icons.difference_outlined, size: 14),
+              label: const Text('Inspect Diff'),
+            ),
+          );
+          controls.add(
+            moreMenu([
+              MenuItem(
+                value: 'apply_only',
+                label: doneNoCommitLabel,
+                icon: Icons.check,
+                itemKey: Key('studio-cr-detail-apply-${cr.id}'),
+              ),
+              MenuItem(
+                value: 'back_in_progress',
+                label: 'Back to In Progress',
+                icon: Icons.replay,
+                itemKey: Key('studio-cr-detail-back-in-progress-${cr.id}'),
+              ),
+              MenuItem(
+                value: 'ai_review',
+                label: 'Re-run AI Review',
+                icon: Icons.auto_awesome_outlined,
+                itemKey: Key('studio-cr-detail-ai-review-${cr.id}'),
+              ),
+            ]),
+          );
+        } else if (needsFixes) {
           Future<void> addUrlPattern() async {
             List<StudioPermissionRequestInfo> pendingNet = const [];
             try {
@@ -8124,15 +8175,30 @@ class _CrDetailDialogState extends State<CrDetailDialog> {
             ),
           );
           if (verdict == 'escalated') {
-            controls.add(
-              OutlinedButton.icon(
-                key: Key('studio-cr-detail-add-url-${cr.id}'),
-                style: AppButtonStyles.compactOutlined(context),
-                onPressed: _busy ? null : () => unawaited(addUrlPattern()),
-                icon: const Icon(Icons.public_outlined, size: 14),
-                label: const Text('Add URL pattern'),
-              ),
-            );
+            final lowerSummary = reviewSummaryPreview.toLowerCase();
+            final hasNetworkEvidence =
+                extractSuggestedNetworkPatternsFromText(
+                  reviewSummaryPreview,
+                ).isNotEmpty ||
+                const [
+                  'network',
+                  'allowlist',
+                  'url pattern',
+                  'blocked host',
+                  'http://',
+                  'https://',
+                ].any(lowerSummary.contains);
+            if (hasNetworkEvidence) {
+              controls.add(
+                OutlinedButton.icon(
+                  key: Key('studio-cr-detail-add-url-${cr.id}'),
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: _busy ? null : () => unawaited(addUrlPattern()),
+                  icon: const Icon(Icons.public_outlined, size: 14),
+                  label: const Text('Add URL pattern'),
+                ),
+              );
+            }
           }
           controls.add(
             OutlinedButton.icon(

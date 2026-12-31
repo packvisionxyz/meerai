@@ -114,6 +114,38 @@ pub(super) async fn handle_set_base_url_with(
     }
 }
 
+pub(super) async fn handle_set_provider_extension(
+    state: &AppState,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    handle_set_provider_extension_with(&state.opener, &state.registry, provider_id, req).await
+}
+
+pub(super) async fn handle_set_provider_extension_with(
+    opener: &Arc<dyn SessionOpener>,
+    registry: &Arc<SessionRegistry>,
+    provider_id: &str,
+    req: Request<Incoming>,
+) -> Response<RespBody> {
+    let body: meerai_protocol::SetProviderExtensionRequest = match parse_json(req).await {
+        Ok(req) => req,
+        Err(resp) => return resp,
+    };
+    let extension = body.extension.map(mapper::unmap_provider_extension);
+    match opener.set_provider_extension(provider_id, extension).await {
+        Ok(()) => {
+            registry.emit_providers_updated();
+            handle_get_providers_with(opener).await
+        }
+        Err(err) => json_error(
+            StatusCode::BAD_REQUEST,
+            ApiErrorCode::BadRequest,
+            &err.to_string(),
+        ),
+    }
+}
+
 pub(super) async fn handle_set_model_context_window(
     state: &AppState,
     provider_id: &str,

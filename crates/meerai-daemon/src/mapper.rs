@@ -29,16 +29,16 @@ use meerai_protocol::{
     HfDownloadStatusDto, HfLibraryResponse, HfLocalModelDto, HostInfoDto,
     LlamaServerConfigResponse, LlamaServerPresetModelDto, LlamaServerStatusDto, LoopDto,
     LoopItemDto, LoopItemStatusDto, LoopPhaseDto, McpAuthKindDto, McpAuthStateDto,
-    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerStatusDto, ModelItemDto, PackDto,
-    ProbedModelDto, PromptSourceKindDto, ProviderItemDto, ProvidersResponse, QuestionAnswerDto,
-    QuestionOptionDto, QuestionPromptDto, QuestionRequestDto, RewindScopeDto, RouteDto,
-    SandboxNetworkSettingsDto, SandboxSettingsDto, SearchModeDto, ServiceTierDto, SessionDetailDto,
-    SessionSettingsDto, SessionStatus, SessionSummaryDto, SettingsSnapshotDto,
-    ShadowedDefinitionDto, ShellRunDto, SkillInfoDto, SnapshotResponse, StreamProbeDto,
-    ThemeOverrideDto, ThemeTokensDto, TranscriptEntryDto, TurnActivityDto, TurnMetricsDto,
-    TurnPhaseDto, UnifiedLineDto, UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent,
-    WorkspacePreviewLineDto, WorkspacePreviewResponse, WorkspaceSearchMatchDto,
-    WorkspaceSearchResponse,
+    McpAuthStatusDto, McpServerInfoDto, MemoryDto, MlxServerStatusDto, ModelItemDto,
+    OpenRouterConfigDto, OpenRouterSortDto, PackDto, ProbedModelDto, PromptSourceKindDto,
+    ProviderExtensionDto, ProviderItemDto, ProvidersResponse, QuestionAnswerDto, QuestionOptionDto,
+    QuestionPromptDto, QuestionRequestDto, RewindScopeDto, RouteDto, SandboxNetworkSettingsDto,
+    SandboxSettingsDto, SearchModeDto, ServiceTierDto, SessionDetailDto, SessionSettingsDto,
+    SessionStatus, SessionSummaryDto, SettingsSnapshotDto, ShadowedDefinitionDto, ShellRunDto,
+    SkillInfoDto, SnapshotResponse, StreamProbeDto, ThemeOverrideDto, ThemeTokensDto,
+    TranscriptEntryDto, TurnActivityDto, TurnMetricsDto, TurnPhaseDto, UnifiedLineDto,
+    UnifiedLineKindDto, UpdateSettingsRequest, UsageDto, ViewEvent, WorkspacePreviewLineDto,
+    WorkspacePreviewResponse, WorkspaceSearchMatchDto, WorkspaceSearchResponse,
 };
 use meerai_session::replay::{
     ReplayEntry, ToolCallStatus, replay_from_events, session_timing_from_events,
@@ -965,6 +965,7 @@ pub fn map_providers(snapshot: HostProvidersSnapshot) -> ProvidersResponse {
                 env_vars: p.env_vars,
                 default_model: p.default_model,
                 base_url: p.base_url,
+                extension: p.extension.map(map_provider_extension),
                 is_custom: p.is_custom,
             })
             .collect(),
@@ -1373,6 +1374,58 @@ pub fn map_effort(level: meerai_common::settings::EffortLevel) -> EffortDto {
         meerai_common::settings::EffortLevel::High => EffortDto::High,
         meerai_common::settings::EffortLevel::ExtraHigh => EffortDto::ExtraHigh,
         meerai_common::settings::EffortLevel::Max => EffortDto::Max,
+    }
+}
+
+pub fn map_provider_extension(
+    ext: meerai_common::provider_extension::ProviderExtension,
+) -> ProviderExtensionDto {
+    match ext {
+        meerai_common::provider_extension::ProviderExtension::OpenRouter(config) => {
+            ProviderExtensionDto::OpenRouter(OpenRouterConfigDto {
+                order: config.order,
+                only: config.only,
+                ignore: config.ignore,
+                allow_fallbacks: config.allow_fallbacks,
+                sort: config.sort.map(|sort| match sort {
+                    meerai_common::openrouter::OpenRouterSort::Price => OpenRouterSortDto::Price,
+                    meerai_common::openrouter::OpenRouterSort::Throughput => {
+                        OpenRouterSortDto::Throughput
+                    }
+                    meerai_common::openrouter::OpenRouterSort::Latency => {
+                        OpenRouterSortDto::Latency
+                    }
+                }),
+            })
+        }
+    }
+}
+
+pub fn unmap_provider_extension(
+    dto: ProviderExtensionDto,
+) -> meerai_common::provider_extension::ProviderExtension {
+    match dto {
+        ProviderExtensionDto::OpenRouter(config) => {
+            meerai_common::provider_extension::ProviderExtension::OpenRouter(
+                meerai_common::openrouter::OpenRouterConfig {
+                    order: config.order,
+                    only: config.only,
+                    ignore: config.ignore,
+                    allow_fallbacks: config.allow_fallbacks,
+                    sort: config.sort.map(|sort| match sort {
+                        OpenRouterSortDto::Price => {
+                            meerai_common::openrouter::OpenRouterSort::Price
+                        }
+                        OpenRouterSortDto::Throughput => {
+                            meerai_common::openrouter::OpenRouterSort::Throughput
+                        }
+                        OpenRouterSortDto::Latency => {
+                            meerai_common::openrouter::OpenRouterSort::Latency
+                        }
+                    }),
+                },
+            )
+        }
     }
 }
 

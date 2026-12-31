@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import '../api/protocol_models.dart';
+import '../api/studio_api_client.dart';
 import '../config/desktop_config.dart';
 import '../config/pane_size_store.dart';
 
@@ -62,6 +63,8 @@ class AgentChromeSnapshot {
     this.activeTasksCount = 0,
     this.pendingApprovals = const [],
     this.pendingQuestions = const [],
+    this.pendingRequestCount = 0,
+    this.waitingSessions = const [],
   });
 
   final List<AgentSessionSummary> sessions;
@@ -78,6 +81,8 @@ class AgentChromeSnapshot {
   final int activeTasksCount;
   final List<AgentApprovalRequest> pendingApprovals;
   final List<AgentQuestionRequest> pendingQuestions;
+  final int pendingRequestCount;
+  final List<AgentSessionSummary> waitingSessions;
 
   @override
   bool operator ==(Object other) {
@@ -97,8 +102,19 @@ class AgentChromeSnapshot {
         other.diffDeletions == diffDeletions &&
         other.hasDiffTotals == hasDiffTotals &&
         other.activeTasksCount == activeTasksCount &&
-        other.pendingApprovals.length == pendingApprovals.length &&
-        other.pendingQuestions.length == pendingQuestions.length &&
+        other.pendingRequestCount == pendingRequestCount &&
+        listEquals(
+          [for (final a in other.pendingApprovals) a.requestId],
+          [for (final a in pendingApprovals) a.requestId],
+        ) &&
+        listEquals(
+          [for (final q in other.pendingQuestions) q.requestId],
+          [for (final q in pendingQuestions) q.requestId],
+        ) &&
+        listEquals(
+          [for (final s in other.waitingSessions) s.id],
+          [for (final s in waitingSessions) s.id],
+        ) &&
         identical(other.hostInfo, hostInfo);
   }
 
@@ -116,8 +132,10 @@ class AgentChromeSnapshot {
     diffDeletions,
     hasDiffTotals,
     activeTasksCount,
-    pendingApprovals.length,
-    pendingQuestions.length,
+    pendingRequestCount,
+    Object.hashAll([for (final a in pendingApprovals) a.requestId]),
+    Object.hashAll([for (final q in pendingQuestions) q.requestId]),
+    Object.hashAll([for (final s in waitingSessions) s.id]),
     identityHashCode(hostInfo),
   );
 }
@@ -134,6 +152,9 @@ class HubChromeSnapshot {
     this.attentionCount = 0,
     this.notifications = const [],
     this.unreadNotificationCount = 0,
+    this.inboxItems = const [],
+    this.permissionRequests = const [],
+    this.envRequests = const [],
     this.metrics = const AgentTurnMetrics(),
     this.context,
     this.isRunning = false,
@@ -149,6 +170,9 @@ class HubChromeSnapshot {
   final int attentionCount;
   final List<HubNotification> notifications;
   final int unreadNotificationCount;
+  final List<HubInboxItem> inboxItems;
+  final List<HubPermissionRequest> permissionRequests;
+  final List<HubEnvRequest> envRequests;
   final AgentTurnMetrics metrics;
   final Map<String, dynamic>? context;
   final bool isRunning;
@@ -165,9 +189,30 @@ class HubChromeSnapshot {
         other.activeChatTitle == activeChatTitle &&
         other.activeRunState == activeRunState &&
         other.attentionCount == attentionCount &&
-        other.notifications.length == notifications.length &&
         other.unreadNotificationCount == unreadNotificationCount &&
-        other.isRunning == isRunning;
+        other.isRunning == isRunning &&
+        listEquals(
+          [
+            for (final n in other.notifications)
+              '${n.id}:${n.acknowledged}:${n.summary}',
+          ],
+          [
+            for (final n in notifications)
+              '${n.id}:${n.acknowledged}:${n.summary}',
+          ],
+        ) &&
+        listEquals(
+          [for (final i in other.inboxItems) '${i.sessionId}:${i.requestId}'],
+          [for (final i in inboxItems) '${i.sessionId}:${i.requestId}'],
+        ) &&
+        listEquals(
+          [for (final r in other.permissionRequests) r.id],
+          [for (final r in permissionRequests) r.id],
+        ) &&
+        listEquals(
+          [for (final r in other.envRequests) r.id],
+          [for (final r in envRequests) r.id],
+        );
   }
 
   @override
@@ -180,9 +225,16 @@ class HubChromeSnapshot {
     activeChatTitle,
     activeRunState,
     attentionCount,
-    notifications.length,
     unreadNotificationCount,
     isRunning,
+    Object.hashAll([
+      for (final n in notifications) '${n.id}:${n.acknowledged}:${n.summary}',
+    ]),
+    Object.hashAll([
+      for (final i in inboxItems) '${i.sessionId}:${i.requestId}',
+    ]),
+    Object.hashAll([for (final r in permissionRequests) r.id]),
+    Object.hashAll([for (final r in envRequests) r.id]),
   );
 }
 
@@ -197,6 +249,7 @@ class StudioChromeSnapshot {
     this.activeTabLabel,
     this.isRunning = false,
     this.needsReviewCount = 0,
+    this.needsReview,
   });
 
   final String? activeProjectId;
@@ -208,8 +261,14 @@ class StudioChromeSnapshot {
   final String? activeTabLabel;
   final bool isRunning;
   final int needsReviewCount;
+  final StudioNeedsReviewInfo? needsReview;
 
-  StudioChromeSnapshot copyWith({bool? isRunning, int? needsReviewCount}) {
+  StudioChromeSnapshot copyWith({
+    bool? isRunning,
+    int? needsReviewCount,
+    StudioNeedsReviewInfo? needsReview,
+    bool clearNeedsReview = false,
+  }) {
     return StudioChromeSnapshot(
       activeProjectId: activeProjectId,
       activeProjectName: activeProjectName,
@@ -220,7 +279,20 @@ class StudioChromeSnapshot {
       activeTabLabel: activeTabLabel,
       isRunning: isRunning ?? this.isRunning,
       needsReviewCount: needsReviewCount ?? this.needsReviewCount,
+      needsReview: clearNeedsReview ? null : (needsReview ?? this.needsReview),
     );
+  }
+
+  static String _needsReviewSignature(StudioNeedsReviewInfo? nr) {
+    if (nr == null) return '';
+    return [
+      for (final a in nr.approvals) 'a:${a.requestId}',
+      for (final q in nr.questions) 'q:${q.requestId}',
+      for (final p in nr.permissionRequests) 'p:${p.id}',
+      for (final c in nr.changeRequests) 'c:${c.id}:${c.status}',
+      if (nr.changeRequests.isEmpty)
+        for (final id in nr.changeRequestsInReview) 'ci:$id',
+    ].join(',');
   }
 
   @override
@@ -235,7 +307,9 @@ class StudioChromeSnapshot {
         other.activeTab == activeTab &&
         other.activeTabLabel == activeTabLabel &&
         other.isRunning == isRunning &&
-        other.needsReviewCount == needsReviewCount;
+        other.needsReviewCount == needsReviewCount &&
+        _needsReviewSignature(other.needsReview) ==
+            _needsReviewSignature(needsReview);
   }
 
   @override
@@ -249,6 +323,7 @@ class StudioChromeSnapshot {
     activeTabLabel,
     isRunning,
     needsReviewCount,
+    _needsReviewSignature(needsReview),
   );
 }
 
@@ -311,6 +386,8 @@ class HubChromeActions {
   ValueChanged<String>? onAckNotification;
   VoidCallback? onAckAllNotifications;
   VoidCallback? onClearNotifications;
+  ValueChanged<String>? onDismissNotification;
+  ValueChanged<HubNotification>? onOpenNotification;
 
   void clear() {
     onRefresh = null;
@@ -326,6 +403,8 @@ class HubChromeActions {
     onAckNotification = null;
     onAckAllNotifications = null;
     onClearNotifications = null;
+    onDismissNotification = null;
+    onOpenNotification = null;
   }
 }
 
@@ -502,6 +581,15 @@ class ShellChromeState extends ChangeNotifier {
       agentChrome.value.pendingApprovals;
   List<AgentQuestionRequest> get agentPendingQuestions =>
       agentChrome.value.pendingQuestions;
+  int get agentPendingRequestCount {
+    final activeCount =
+        agentPendingApprovals.length + agentPendingQuestions.length;
+    return agentChrome.value.pendingRequestCount > activeCount
+        ? agentChrome.value.pendingRequestCount
+        : activeCount;
+  }
+  List<AgentSessionSummary> get agentWaitingSessions =>
+      agentChrome.value.waitingSessions;
 
   String? get hubWorkspacePath => hubChrome.value.workspacePath;
   String? get hubWorkspaceName => hubChrome.value.workspaceName;
@@ -513,6 +601,10 @@ class ShellChromeState extends ChangeNotifier {
   int get hubAttentionCount => hubChrome.value.attentionCount;
   List<HubNotification> get hubNotifications => hubChrome.value.notifications;
   int get hubUnreadNotificationCount => hubChrome.value.unreadNotificationCount;
+  List<HubInboxItem> get hubInboxItems => hubChrome.value.inboxItems;
+  List<HubPermissionRequest> get hubPermissionRequests =>
+      hubChrome.value.permissionRequests;
+  List<HubEnvRequest> get hubEnvRequests => hubChrome.value.envRequests;
   AgentTurnMetrics get hubMetrics => hubChrome.value.metrics;
   Map<String, dynamic>? get hubContext => hubChrome.value.context;
   bool get hubIsRunning => hubChrome.value.isRunning;
@@ -526,10 +618,10 @@ class ShellChromeState extends ChangeNotifier {
   String? get studioActiveTabLabel => studioChrome.value.activeTabLabel;
   bool get studioIsRunning => studioChrome.value.isRunning;
   int get studioNeedsReviewCount => studioChrome.value.needsReviewCount;
+  StudioNeedsReviewInfo? get studioNeedsReview => studioChrome.value.needsReview;
 
   int get totalNotificationCount =>
-      agentPendingApprovals.length +
-      agentPendingQuestions.length +
+      agentPendingRequestCount +
       hubAttentionCount +
       hubUnreadNotificationCount +
       studioNeedsReviewCount;
@@ -625,6 +717,14 @@ class ShellChromeState extends ChangeNotifier {
   VoidCallback? get onHubClearNotifications => hubActions.onClearNotifications;
   set onHubClearNotifications(VoidCallback? v) =>
       hubActions.onClearNotifications = v;
+  ValueChanged<String>? get onHubDismissNotification =>
+      hubActions.onDismissNotification;
+  set onHubDismissNotification(ValueChanged<String>? v) =>
+      hubActions.onDismissNotification = v;
+  ValueChanged<HubNotification>? get onHubOpenNotification =>
+      hubActions.onOpenNotification;
+  set onHubOpenNotification(ValueChanged<HubNotification>? v) =>
+      hubActions.onOpenNotification = v;
 
   VoidCallback? get onStudioNewProject => studioActions.onNewProject;
   set onStudioNewProject(VoidCallback? v) => studioActions.onNewProject = v;
@@ -706,17 +806,25 @@ class ShellChromeState extends ChangeNotifier {
       activeTabLabel: activeTabLabel,
       isRunning: current.isRunning,
       needsReviewCount: current.needsReviewCount,
+      needsReview: current.needsReview,
     );
     if (next == current) return;
     studioChrome.value = next;
     _emit();
   }
 
-  void updateStudioRuntimeState({bool? isRunning, int? needsReviewCount}) {
+  void updateStudioRuntimeState({
+    bool? isRunning,
+    int? needsReviewCount,
+    StudioNeedsReviewInfo? needsReview,
+    bool clearNeedsReview = false,
+  }) {
     final current = studioChrome.value;
     final next = current.copyWith(
       isRunning: isRunning,
       needsReviewCount: needsReviewCount,
+      needsReview: needsReview,
+      clearNeedsReview: clearNeedsReview,
     );
     if (next == current) return;
     studioChrome.value = next;
@@ -738,6 +846,8 @@ class ShellChromeState extends ChangeNotifier {
     int activeTasksCount = 0,
     List<AgentApprovalRequest> pendingApprovals = const [],
     List<AgentQuestionRequest> pendingQuestions = const [],
+    int? pendingRequestCount,
+    List<AgentSessionSummary> waitingSessions = const [],
   }) {
     final next = AgentChromeSnapshot(
       sessions: sessions,
@@ -754,6 +864,10 @@ class ShellChromeState extends ChangeNotifier {
       activeTasksCount: activeTasksCount,
       pendingApprovals: pendingApprovals,
       pendingQuestions: pendingQuestions,
+      pendingRequestCount:
+          pendingRequestCount ??
+          (pendingApprovals.length + pendingQuestions.length),
+      waitingSessions: waitingSessions,
     );
     if (next == agentChrome.value) return;
     agentChrome.value = next;
@@ -771,6 +885,9 @@ class ShellChromeState extends ChangeNotifier {
     required int attentionCount,
     List<HubNotification> notifications = const [],
     int unreadNotificationCount = 0,
+    List<HubInboxItem> inboxItems = const [],
+    List<HubPermissionRequest> permissionRequests = const [],
+    List<HubEnvRequest> envRequests = const [],
     required AgentTurnMetrics metrics,
     required Map<String, dynamic>? context,
     required bool isRunning,
@@ -786,6 +903,9 @@ class ShellChromeState extends ChangeNotifier {
       attentionCount: attentionCount,
       notifications: notifications,
       unreadNotificationCount: unreadNotificationCount,
+      inboxItems: inboxItems,
+      permissionRequests: permissionRequests,
+      envRequests: envRequests,
       metrics: metrics,
       context: context,
       isRunning: isRunning,

@@ -115,6 +115,40 @@ class AgentController extends ChangeNotifier {
       (_activeSession?.pendingApprovals.isNotEmpty ?? false) ||
       (_activeSession?.pendingQuestions.isNotEmpty ?? false);
 
+  List<AgentSessionSummary> get waitingSessions => sessions
+      .where((s) => hasPendingAttention(s.id))
+      .toList(growable: false);
+
+  int get totalPendingRequestCount {
+    var total = 0;
+    final activeId = activeSessionId;
+    var activeCounted = false;
+    for (final s in sessions) {
+      if (s.id == activeId) {
+        total +=
+            (_activeSession?.pendingApprovals.length ?? 0) +
+            (_activeSession?.pendingQuestions.length ?? 0);
+        activeCounted = true;
+      } else {
+        final tracked =
+            (_pendingApprovalIds[s.id]?.length ?? 0) +
+            (_pendingQuestionIds[s.id]?.length ?? 0);
+        if (tracked > 0) {
+          total += tracked;
+        } else if (s.status == 'waitingApproval' ||
+            s.status == 'waitingQuestion') {
+          total += 1;
+        }
+      }
+    }
+    if (!activeCounted && activeId != null && _activeSession != null) {
+      total +=
+          _activeSession!.pendingApprovals.length +
+          _activeSession!.pendingQuestions.length;
+    }
+    return total;
+  }
+
   bool hasPendingAttention(String sessionId) {
     if (sessionId == activeSessionId &&
         ((_activeSession?.pendingApprovals.isNotEmpty ?? false) ||
@@ -632,6 +666,8 @@ class AgentController extends ChangeNotifier {
             _activeSession = _activeSession!.copyWith(
               streamingText: '',
               streamingReasoning: '',
+              pendingApprovals: const [],
+              pendingQuestions: const [],
             );
           }
           _notify();

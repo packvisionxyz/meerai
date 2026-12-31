@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use crate::llm_network::LlmNetwork;
 use crate::profile::RuntimePaths;
+use crate::provider_extension::ProviderExtension;
 use crate::settings::{
     AppSettings, EffortLevel, ProviderOptions, Temperature, resolve_config_api_key,
     user_providers_path,
@@ -1270,6 +1271,7 @@ pub struct RuntimeProviderState {
     pub active_provider: String,
     pub plan_usage: bool,
     pub base_urls: HashMap<String, String>,
+    pub extensions: HashMap<String, ProviderExtension>,
     pub catalog: ProviderCatalog,
 }
 
@@ -1290,12 +1292,29 @@ impl RuntimeProviderState {
                     .map(|url| (canonical_provider_id(k), url.clone()))
             })
             .collect();
+        let extensions = settings
+            .providers
+            .iter()
+            .filter_map(|(k, v)| {
+                v.extension
+                    .clone()
+                    .and_then(ProviderExtension::normalized)
+                    .map(|ext| (canonical_provider_id(k), ext))
+            })
+            .collect();
         Self {
             active_provider,
             plan_usage: false,
             base_urls,
+            extensions,
             catalog,
         }
+    }
+
+    pub fn effective_extension(&self, provider: &ProviderInfo) -> Option<&ProviderExtension> {
+        self.extensions
+            .get(&provider.id)
+            .filter(|ext| ext.applies_to(provider) && !ext.is_empty())
     }
 
     pub fn active_provider_info(&self) -> ProviderInfo {
@@ -1344,6 +1363,7 @@ impl RuntimeProviderState {
     pub fn remove_custom_provider(&mut self, provider_id: &str) -> bool {
         let canonical = canonical_provider_id(provider_id);
         self.base_urls.remove(&canonical);
+        self.extensions.remove(&canonical);
         let removed = self.catalog.remove_provider(&canonical);
         if self.active_provider == canonical {
             self.active_provider = self

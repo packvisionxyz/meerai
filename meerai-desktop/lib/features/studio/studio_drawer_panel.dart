@@ -80,6 +80,7 @@ class StudioDrawerPanel extends StatefulWidget {
     this.ideLauncher,
     this.refreshRevision = 0,
     this.onNeedsReviewCountChanged,
+    this.onNeedsReviewChanged,
     required this.onToggleModule,
     required this.onSaveDefaults,
     this.onOpenStudioDefaults,
@@ -110,6 +111,7 @@ class StudioDrawerPanel extends StatefulWidget {
   final IdeLauncher? ideLauncher;
   final int refreshRevision;
   final ValueChanged<int>? onNeedsReviewCountChanged;
+  final ValueChanged<StudioNeedsReviewInfo>? onNeedsReviewChanged;
   final ValueChanged<String> onToggleModule;
   final Future<void> Function({String? provider, String? model, String? effort})
   onSaveDefaults;
@@ -198,6 +200,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
       if (!mounted) return;
       setState(() => _needsReview = nr);
       widget.onNeedsReviewCountChanged?.call(nr.totalCount);
+      widget.onNeedsReviewChanged?.call(nr);
     } catch (_) {}
   }
 
@@ -387,6 +390,7 @@ class _StudioDrawerPanelState extends State<StudioDrawerPanel> {
         onNeedsReviewChanged: (nr) {
           _needsReview = nr;
           widget.onNeedsReviewCountChanged?.call(nr.totalCount);
+          widget.onNeedsReviewChanged?.call(nr);
         },
       ),
       StudioDrawerTab.files => WorkspaceFilesPanel(

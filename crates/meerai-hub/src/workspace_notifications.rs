@@ -67,6 +67,19 @@ pub struct WorkspaceNotificationEntry {
 }
 
 impl WorkspaceNotificationEntry {
+    pub fn is_uninformative(&self) -> bool {
+        let trimmed = self.summary.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        if self.state == WorkspaceNotificationState::Done {
+            return trimmed == "finished (done)"
+                || trimmed == format!("{} finished (done)", self.agent_name)
+                || trimmed.ends_with(" finished (done)");
+        }
+        false
+    }
+
     pub fn into_dto(self, workspace: &str) -> HubNotificationDto {
         HubNotificationDto {
             id: self.id,
@@ -129,4 +142,53 @@ pub fn save_workspace_notifications(
     fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     let rendered = render_workspace_notifications_jsonc(file)?;
     atomic_write(&path, rendered.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(state: WorkspaceNotificationState, summary: &str) -> WorkspaceNotificationEntry {
+        WorkspaceNotificationEntry {
+            id: "notif-test".to_string(),
+            agent_id: "agent-1".to_string(),
+            agent_name: "PackVision-secretary".to_string(),
+            run_id: "run-1".to_string(),
+            state,
+            est_cost_usd: None,
+            summary: summary.to_string(),
+            created_at_ms: 1,
+            acknowledged: false,
+        }
+    }
+
+    #[test]
+    fn filters_uninformative_done_notifications_only() {
+        assert!(
+            entry(
+                WorkspaceNotificationState::Done,
+                "PackVision-secretary finished (done)",
+            )
+            .is_uninformative()
+        );
+        assert!(entry(WorkspaceNotificationState::Done, "finished (done)").is_uninformative());
+        assert!(entry(WorkspaceNotificationState::Done, "   ").is_uninformative());
+        assert!(
+            !entry(
+                WorkspaceNotificationState::Done,
+                "Daily digest posted to Slack",
+            )
+            .is_uninformative()
+        );
+        assert!(
+            !entry(WorkspaceNotificationState::Failed, "Provider returned 502",).is_uninformative()
+        );
+        assert!(
+            !entry(
+                WorkspaceNotificationState::Parked,
+                "Setup suggestions: browse (install/setup suggested)",
+            )
+            .is_uninformative()
+        );
+    }
 }

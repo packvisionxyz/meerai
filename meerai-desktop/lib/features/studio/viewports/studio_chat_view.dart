@@ -138,6 +138,8 @@ class StudioChatView extends StatefulWidget {
     this.workersOpen = false,
     this.onThreadCreated,
     this.onThreadsChanged,
+    this.needsReviewRevision = 0,
+    this.onReviewStateChanged,
     this.manifest,
     this.bridge,
     this.onOpenWorkers,
@@ -170,6 +172,8 @@ class StudioChatView extends StatefulWidget {
   final bool workersOpen;
   final ValueChanged<StudioThreadInfo>? onThreadCreated;
   final VoidCallback? onThreadsChanged;
+  final int needsReviewRevision;
+  final VoidCallback? onReviewStateChanged;
   final StudioManifestDoc? manifest;
   final MeeraiRustBridge? bridge;
   final VoidCallback? onOpenWorkers;
@@ -430,6 +434,17 @@ class _StudioChatViewState extends State<StudioChatView> {
     }
     if (widget.surfaceScope != oldWidget.surfaceScope) {
       _contextDismissed = false;
+    }
+    if (oldWidget.needsReviewRevision != widget.needsReviewRevision &&
+        widget.client != null) {
+      final s = _state;
+      if (s != null &&
+          (s.pendingApprovals.isNotEmpty ||
+              s.pendingQuestions.isNotEmpty ||
+              s.status == 'waiting_approval' ||
+              s.status == 'waiting_question')) {
+        unawaited(_refreshChatOnly());
+      }
     }
     final pending = widget.pendingContextPrompt;
     if (pending != null &&
@@ -1310,6 +1325,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         );
       }
       await _refreshChatOnly();
+      widget.onReviewStateChanged?.call();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }
@@ -1342,6 +1358,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         );
       }
       await _refreshChatOnly();
+      widget.onReviewStateChanged?.call();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
     }

@@ -140,6 +140,40 @@ pub fn owned_paths_conflict(a: &[String], b: &[String]) -> bool {
     false
 }
 
+fn is_unapplied_active_cr(status: StudioChangeRequestStatus) -> bool {
+    matches!(
+        status,
+        StudioChangeRequestStatus::InProgress
+            | StudioChangeRequestStatus::InReview
+            | StudioChangeRequestStatus::ChangesRequested
+            | StudioChangeRequestStatus::Paused
+    )
+}
+
+fn has_unapplied_worktree(cr: &StudioChangeRequest) -> bool {
+    is_unapplied_active_cr(cr.status)
+        && (cr.execution_mode == StudioExecutionMode::GitWorktree || cr.worktree_path.is_some())
+}
+
+fn has_unapplied_direct_work(cr: &StudioChangeRequest) -> bool {
+    is_unapplied_active_cr(cr.status)
+        && cr.execution_mode == StudioExecutionMode::CheckpointDirect
+        && cr.worktree_path.is_none()
+}
+
+fn format_cr_labels(crs: &[StudioChangeRequest]) -> String {
+    crs.iter()
+        .map(|cr| {
+            if cr.issue_key.is_empty() {
+                cr.id.as_str()
+            } else {
+                cr.issue_key.as_str()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn has_overlapping_owned_paths(cr: &StudioChangeRequest, ongoing: &[StudioChangeRequest]) -> bool {
     if cr.owned_paths.is_empty() {
         return false;
@@ -1930,6 +1964,25 @@ impl StudioEngine {
             })
             .cloned()
             .collect();
+        let scope_holders: Vec<StudioChangeRequest> = all_crs
+            .iter()
+            .filter(|item| {
+                item.id != cr_id
+                    && item.effective_repo_alias() == target_repo
+                    && is_unapplied_active_cr(item.status)
+            })
+            .cloned()
+            .collect();
+        let unapplied_worktrees: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|item| has_unapplied_worktree(item))
+            .cloned()
+            .collect();
+        let unapplied_direct: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|item| has_unapplied_direct_work(item))
+            .cloned()
+            .collect();
         let unmet_deps = unmet_cr_dependencies(&all_crs, &cr);
         if !unmet_deps.is_empty() {
             let reason = format!(
@@ -2022,6 +2075,79 @@ impl StudioEngine {
                     .or_else(|| (!cr.execution_mode.is_auto()).then_some(cr.execution_mode));
 
                 if ongoing.is_empty() {
+                    let overlapping_holders: Vec<StudioChangeRequest> = scope_holders
+                        .iter()
+                        .filter(|other| {
+                            !cr.owned_paths.is_empty()
+                                && !other.owned_paths.is_empty()
+                                && owned_paths_conflict(&cr.owned_paths, &other.owned_paths)
+                        })
+                        .cloned()
+                        .collect();
+                    if !overlapping_holders.is_empty() {
+                        let reason = format!(
+                            "Owned paths overlap with unapplied ticket(s): {}",
+                            format_cr_labels(&overlapping_holders)
+                        );
+                        let updated = self.update_change_request(
+                            project_id,
+                            cr_id,
+                            StudioChangeRequestPatch {
+                                status: Some(StudioChangeRequestStatus::Queued),
+                                ..Default::default()
+                            },
+                        )?;
+                        self.append_cr_log(
+                            project_id,
+                            &updated.id,
+                            "decision",
+                            "scheduler",
+                            format!("Queued: {reason}"),
+                        );
+                        return Ok(StudioCrScheduleOutcome {
+                            change_request: updated,
+                            decision: "queued".to_string(),
+                            decided_by: "scheduler".to_string(),
+                            reason,
+                        });
+                    }
+                    let open_for_direct: Vec<StudioChangeRequest> = scope_holders
+                        .iter()
+                        .filter(|item| {
+                            has_unapplied_worktree(item) || has_unapplied_direct_work(item)
+                        })
+                        .cloned()
+                        .collect();
+                    if !open_for_direct.is_empty()
+                        && (explicit_mode == Some(StudioExecutionMode::CheckpointDirect)
+                            || (explicit_mode.is_none() && !env.can_use_worktree()))
+                    {
+                        let reason = format!(
+                            "checkpoint_direct cannot start while unapplied ticket(s) ({}) are open in this repo; switch to git_worktree or apply/revert open ticket(s) first",
+                            format_cr_labels(&open_for_direct)
+                        );
+                        let updated = self.update_change_request(
+                            project_id,
+                            cr_id,
+                            StudioChangeRequestPatch {
+                                status: Some(StudioChangeRequestStatus::Queued),
+                                ..Default::default()
+                            },
+                        )?;
+                        self.append_cr_log(
+                            project_id,
+                            &updated.id,
+                            "decision",
+                            "scheduler",
+                            format!("Queued: {reason}"),
+                        );
+                        return Ok(StudioCrScheduleOutcome {
+                            change_request: updated,
+                            decision: "queued".to_string(),
+                            decided_by: "scheduler".to_string(),
+                            reason,
+                        });
+                    }
                     if let Some(m) = explicit_mode {
                         let clamped =
                             if m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
@@ -2098,8 +2224,61 @@ impl StudioEngine {
                     });
                 }
 
-                if has_overlapping_owned_paths(&cr, &ongoing) {
-                    let reason = "Owned paths overlap with ongoing ticket(s)".to_string();
+                if has_overlapping_owned_paths(&cr, &scope_holders) {
+                    let overlapping_holders: Vec<StudioChangeRequest> = scope_holders
+                        .iter()
+                        .filter(|other| {
+                            !cr.owned_paths.is_empty()
+                                && !other.owned_paths.is_empty()
+                                && owned_paths_conflict(&cr.owned_paths, &other.owned_paths)
+                        })
+                        .cloned()
+                        .collect();
+                    let reason = if overlapping_holders.is_empty() {
+                        "Owned paths overlap with ongoing ticket(s)".to_string()
+                    } else {
+                        format!(
+                            "Owned paths overlap with unapplied ticket(s): {}",
+                            format_cr_labels(&overlapping_holders)
+                        )
+                    };
+                    let updated = self.update_change_request(
+                        project_id,
+                        cr_id,
+                        StudioChangeRequestPatch {
+                            status: Some(StudioChangeRequestStatus::Queued),
+                            ..Default::default()
+                        },
+                    )?;
+                    self.append_cr_log(
+                        project_id,
+                        &updated.id,
+                        "decision",
+                        "scheduler",
+                        format!("Queued: {reason}"),
+                    );
+                    return Ok(StudioCrScheduleOutcome {
+                        change_request: updated,
+                        decision: "queued".to_string(),
+                        decided_by: "scheduler".to_string(),
+                        reason,
+                    });
+                }
+
+                if explicit_mode == Some(StudioExecutionMode::CheckpointDirect)
+                    && (!unapplied_worktrees.is_empty() || !unapplied_direct.is_empty())
+                {
+                    let open_for_direct: Vec<StudioChangeRequest> = scope_holders
+                        .iter()
+                        .filter(|item| {
+                            has_unapplied_worktree(item) || has_unapplied_direct_work(item)
+                        })
+                        .cloned()
+                        .collect();
+                    let reason = format!(
+                        "checkpoint_direct cannot start while unapplied ticket(s) ({}) are open in this repo; switch to git_worktree or apply/revert open ticket(s) first",
+                        format_cr_labels(&open_for_direct)
+                    );
                     let updated = self.update_change_request(
                         project_id,
                         cr_id,
@@ -2531,6 +2710,23 @@ impl StudioEngine {
             })
             .cloned()
             .collect();
+        let mut scope_holders: Vec<StudioChangeRequest> = all_crs
+            .iter()
+            .filter(|cr| {
+                cr.effective_repo_alias() == repo_alias && is_unapplied_active_cr(cr.status)
+            })
+            .cloned()
+            .collect();
+        let unapplied_worktrees: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|cr| has_unapplied_worktree(cr))
+            .cloned()
+            .collect();
+        let unapplied_direct: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|cr| has_unapplied_direct_work(cr))
+            .cloned()
+            .collect();
         let mut ready_queued: Vec<StudioChangeRequest> = all_crs
             .iter()
             .filter(|cr| {
@@ -2597,6 +2793,7 @@ impl StudioEngine {
 
         let mut planned_starts: Vec<(usize, Option<StudioExecutionMode>, String)> = Vec::new();
         let mut sim_active = active.clone();
+        let mut sim_scope_holders = scope_holders.clone();
         for (idx, cand) in ready_queued.iter().enumerate() {
             let Some(dec) = match_decision_for_cr(&llm_decisions, cand) else {
                 continue;
@@ -2607,18 +2804,31 @@ impl StudioEngine {
             if sim_active.len() >= MAX_PARALLEL_CRS {
                 continue;
             }
-            if has_overlapping_owned_paths(cand, &sim_active) {
+            if has_overlapping_owned_paths(cand, &sim_scope_holders) {
                 continue;
             }
             let explicit = (!cand.execution_mode.is_auto()).then_some(cand.execution_mode);
-            if !sim_active.is_empty()
-                && (!env.can_use_worktree()
-                    || explicit == Some(StudioExecutionMode::CheckpointDirect))
-            {
+            let has_unapplied_repo_work = !sim_scope_holders.is_empty()
+                || !unapplied_worktrees.is_empty()
+                || !unapplied_direct.is_empty();
+            if explicit == Some(StudioExecutionMode::CheckpointDirect) && has_unapplied_repo_work {
+                let open_labels = format_cr_labels(&sim_scope_holders);
+                let msg = format!(
+                    "Queued: checkpoint_direct cannot start while unapplied ticket(s) ({open_labels}) are open in this repo"
+                );
+                self.append_cr_log(project_id, &cand.id, "decision", &decided_by, msg);
+                continue;
+            }
+            let requires_worktree = !sim_active.is_empty()
+                || !unapplied_worktrees.is_empty()
+                || !unapplied_direct.is_empty()
+                || env.workspace_dirty;
+            if requires_worktree && !env.can_use_worktree() {
                 continue;
             }
             planned_starts.push((idx, dec.mode, dec.reason.clone()));
             sim_active.push(cand.clone());
+            sim_scope_holders.push(cand.clone());
         }
         let multi_start_from_idle =
             active.is_empty() && planned_starts.len() >= 2 && env.can_use_worktree();
@@ -2631,12 +2841,18 @@ impl StudioEngine {
         let mut outcome = StudioBulkScheduleOutcome::default();
         for (idx, cand) in ready_queued.into_iter().enumerate() {
             if let Some((llm_mode, reason)) = start_map.get(&idx) {
-                if active.len() >= MAX_PARALLEL_CRS || has_overlapping_owned_paths(&cand, &active) {
+                if active.len() >= MAX_PARALLEL_CRS
+                    || has_overlapping_owned_paths(&cand, &scope_holders)
+                {
                     outcome.queued.push(cand);
                     continue;
                 }
                 let explicit = (!cand.execution_mode.is_auto()).then_some(cand.execution_mode);
-                let requires_worktree = !active.is_empty() || multi_start_from_idle;
+                let requires_worktree = !active.is_empty()
+                    || multi_start_from_idle
+                    || !unapplied_worktrees.is_empty()
+                    || !unapplied_direct.is_empty()
+                    || env.workspace_dirty;
                 let concrete_mode = if let Some(m) = explicit {
                     if m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
                         StudioExecutionMode::CheckpointDirect
@@ -2648,6 +2864,13 @@ impl StudioEngine {
                 } else if let Some(m) = llm_mode {
                     if *m == StudioExecutionMode::GitWorktree && !env.can_use_worktree() {
                         StudioExecutionMode::CheckpointDirect
+                    } else if *m == StudioExecutionMode::CheckpointDirect && requires_worktree {
+                        if env.can_use_worktree() {
+                            StudioExecutionMode::GitWorktree
+                        } else {
+                            outcome.queued.push(cand);
+                            continue;
+                        }
                     } else {
                         *m
                     }
@@ -2656,7 +2879,11 @@ impl StudioEngine {
                 } else {
                     StudioExecutionMode::CheckpointDirect
                 };
-                if !active.is_empty() && concrete_mode != StudioExecutionMode::GitWorktree {
+                if (!active.is_empty()
+                    || !unapplied_worktrees.is_empty()
+                    || !unapplied_direct.is_empty())
+                    && concrete_mode != StudioExecutionMode::GitWorktree
+                {
                     outcome.queued.push(cand);
                     continue;
                 }
@@ -2669,6 +2896,7 @@ impl StudioEngine {
                 match self.execute_change_request(project_id, &cand.id, Some(concrete_mode)) {
                     Ok(started) => {
                         active.push(started.clone());
+                        scope_holders.push(started.clone());
                         outcome.started.push(started);
                     }
                     Err(_) => {
@@ -2739,6 +2967,23 @@ impl StudioEngine {
             })
             .cloned()
             .collect();
+        let mut scope_holders: Vec<StudioChangeRequest> = all_crs
+            .iter()
+            .filter(|cr| {
+                cr.effective_repo_alias() == repo_alias && is_unapplied_active_cr(cr.status)
+            })
+            .cloned()
+            .collect();
+        let unapplied_worktrees: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|cr| has_unapplied_worktree(cr))
+            .cloned()
+            .collect();
+        let unapplied_direct: Vec<StudioChangeRequest> = scope_holders
+            .iter()
+            .filter(|cr| has_unapplied_direct_work(cr))
+            .cloned()
+            .collect();
         let mut ready_queued: Vec<StudioChangeRequest> = all_crs
             .iter()
             .filter(|cr| {
@@ -2751,38 +2996,54 @@ impl StudioEngine {
             .collect();
         ready_queued.sort_by_key(|c| (c.sort_order, c.created_at_ms, c.id.clone()));
 
-        if active.is_empty()
-            && let Some(first) = ready_queued.first().cloned()
-        {
-            self.append_cr_log(
-                project_id,
-                &first.id,
-                "decision",
-                "scheduler",
-                "Auto-started next queued Change Request after previous CR completed",
-            );
-            let mode = match first.execution_mode {
-                StudioExecutionMode::GitWorktree if env.can_use_worktree() => {
-                    StudioExecutionMode::GitWorktree
+        let mut remaining = Vec::new();
+        if active.is_empty() {
+            let mut started_one = false;
+            for cand in ready_queued {
+                if started_one {
+                    remaining.push(cand);
+                    continue;
                 }
-                StudioExecutionMode::Auto if env.can_use_worktree() => {
-                    StudioExecutionMode::GitWorktree
+                let mode = match cand.execution_mode {
+                    StudioExecutionMode::GitWorktree if env.can_use_worktree() => {
+                        StudioExecutionMode::GitWorktree
+                    }
+                    StudioExecutionMode::Auto if env.can_use_worktree() => {
+                        StudioExecutionMode::GitWorktree
+                    }
+                    _ => StudioExecutionMode::CheckpointDirect,
+                };
+                if has_overlapping_owned_paths(&cand, &scope_holders)
+                    || (mode == StudioExecutionMode::CheckpointDirect
+                        && (!unapplied_worktrees.is_empty() || !unapplied_direct.is_empty()))
+                {
+                    outcome.queued.push(cand);
+                    continue;
                 }
-                _ => StudioExecutionMode::CheckpointDirect,
-            };
-            if let Ok(started) = self.execute_change_request(project_id, &first.id, Some(mode)) {
-                active.push(started.clone());
-                outcome.started.push(started);
-            } else {
-                outcome.skipped.push(first.id);
+                self.append_cr_log(
+                    project_id,
+                    &cand.id,
+                    "decision",
+                    "scheduler",
+                    "Auto-started next queued Change Request after previous CR completed",
+                );
+                if let Ok(started) = self.execute_change_request(project_id, &cand.id, Some(mode)) {
+                    active.push(started.clone());
+                    scope_holders.push(started.clone());
+                    outcome.started.push(started);
+                    started_one = true;
+                } else {
+                    outcome.skipped.push(cand.id);
+                }
             }
-            ready_queued.remove(0);
+        } else {
+            remaining = ready_queued;
         }
 
-        for cand in ready_queued {
+        for cand in remaining {
             if env.can_use_worktree()
                 && active.len() < MAX_PARALLEL_CRS
-                && has_disjoint_owned_paths(&cand, &active)
+                && has_disjoint_owned_paths(&cand, &scope_holders)
                 && cand.execution_mode != StudioExecutionMode::CheckpointDirect
             {
                 self.append_cr_log(
@@ -2798,6 +3059,7 @@ impl StudioEngine {
                     Some(StudioExecutionMode::GitWorktree),
                 ) {
                     active.push(started.clone());
+                    scope_holders.push(started.clone());
                     outcome.started.push(started);
                 } else {
                     outcome.skipped.push(cand.id);
@@ -4347,7 +4609,7 @@ impl StudioEngine {
         let desired_mode = requested_mode
             .filter(|m| !m.is_auto())
             .unwrap_or(cr.execution_mode);
-        let effective_mode = match desired_mode {
+        let mut effective_mode = match desired_mode {
             StudioExecutionMode::Auto => {
                 if env.can_use_worktree() {
                     StudioExecutionMode::GitWorktree
@@ -4422,6 +4684,36 @@ impl StudioEngine {
                     StudioSubtaskStatus::Completed | StudioSubtaskStatus::Running
                 )
         });
+        if effective_mode == StudioExecutionMode::CheckpointDirect {
+            let open_worktrees: Vec<StudioChangeRequest> = self
+                .list_change_requests(project_id, None, None)?
+                .into_iter()
+                .filter(|other| {
+                    other.id != cr.id
+                        && other.effective_repo_alias() == cr.effective_repo_alias()
+                        && has_unapplied_worktree(other)
+                })
+                .collect();
+            if !open_worktrees.is_empty() {
+                let labels = format_cr_labels(&open_worktrees);
+                if env.can_use_worktree() && !has_started_work {
+                    effective_mode = StudioExecutionMode::GitWorktree;
+                    self.append_cr_log(
+                        project_id,
+                        &cr.id,
+                        "decision",
+                        "scheduler",
+                        format!(
+                            "Switched execution mode from checkpoint_direct to git_worktree while unapplied worktree ticket(s) ({labels}) exist in this repo"
+                        ),
+                    );
+                } else {
+                    return Err(StudioError::Conflict(format!(
+                        "cannot run checkpoint_direct while unapplied worktree ticket(s) ({labels}) exist in this repo; apply or revert them first"
+                    )));
+                }
+            }
+        }
         let base_cp_id =
             if effective_mode == StudioExecutionMode::CheckpointDirect && !has_started_work {
                 self.create_checkpoint_in_repo(
@@ -5249,7 +5541,29 @@ impl StudioEngine {
                 &cr.id,
                 "studio:cr",
                 true,
-            )?;
+            )
+            .map_err(|err| {
+                let msg = err.to_string();
+                if msg.contains("workspace has uncommitted changes overlapping worktree") {
+                    let direct_crs: Vec<StudioChangeRequest> = self
+                        .list_change_requests(project_id, None, None)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|other| {
+                            other.id != cr.id
+                                && other.effective_repo_alias() == cr.effective_repo_alias()
+                                && has_unapplied_direct_work(other)
+                        })
+                        .collect();
+                    if !direct_crs.is_empty() {
+                        return StudioError::Conflict(format!(
+                            "{msg} (uncommitted workspace edits may belong to unapplied checkpoint_direct ticket(s): {}; stash, commit, or revert them first, then retry Apply & Commit)",
+                            format_cr_labels(&direct_crs)
+                        ));
+                    }
+                }
+                StudioError::from(err)
+            })?;
             self.emit(StudioEvent::CheckpointCreated {
                 project_id: project_id.to_string(),
                 checkpoint_id: report.applied_checkpoint.id.clone(),
@@ -7204,5 +7518,124 @@ mod tests {
                 .prompt_text
                 .contains("<dataSource:review-feedback>")
         );
+    }
+
+    #[test]
+    fn unapplied_worktree_blocks_checkpoint_direct_and_overlapping_tickets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj_dir = tmp.path().join("worktree-guard-repo");
+        let data_dir = tmp.path().join("studio-data");
+        init_git_repo(&proj_dir);
+        fs::create_dir_all(&data_dir).unwrap();
+        let engine = StudioEngine::new(
+            StudioEngineConfig {
+                config_dir: None,
+                data_dir: Some(data_dir),
+            },
+            Store::open(":memory:").unwrap(),
+            Arc::new(DummyOpener),
+            SessionRegistry::new(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap();
+        let proj = engine
+            .create_project(CreateStudioProjectInput {
+                name: "Guard Repo".to_string(),
+                root_path: proj_dir.clone(),
+                template_id: "game".to_string(),
+                studio_kind: None,
+                modules: None,
+                target_runtime: None,
+                scaffold: false,
+            })
+            .unwrap();
+
+        let cr1 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "QA walkthrough",
+                "Worktree QA",
+                vec![],
+                Some(StudioExecutionMode::GitWorktree),
+            )
+            .unwrap();
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr1.id,
+                StudioChangeRequestPatch {
+                    owned_paths: Some(vec!["src/hud/**".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let exec1 = engine
+            .execute_change_request(&proj.id, &cr1.id, None)
+            .unwrap();
+        assert_eq!(exec1.execution_mode, StudioExecutionMode::GitWorktree);
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr1.id,
+                StudioChangeRequestPatch {
+                    status: Some(StudioChangeRequestStatus::InReview),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let cr2 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "HUD rework",
+                "Direct HUD edit",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        engine
+            .update_change_request(
+                &proj.id,
+                &cr2.id,
+                StudioChangeRequestPatch {
+                    owned_paths: Some(vec!["src/hud/layout.ts".to_string()]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let scheduled = rt
+            .block_on(engine.schedule_change_request(
+                &proj.id,
+                &cr2.id,
+                None,
+                StudioCrScheduleMode::Auto,
+                None,
+            ))
+            .unwrap();
+        assert_eq!(scheduled.decision, "queued");
+        assert_eq!(
+            scheduled.change_request.status,
+            StudioChangeRequestStatus::Queued
+        );
+
+        let cr3 = engine
+            .create_change_request(
+                &proj.id,
+                None,
+                "Direct non-overlapping",
+                "Requested checkpoint_direct",
+                vec![],
+                Some(StudioExecutionMode::CheckpointDirect),
+            )
+            .unwrap();
+        let exec3 = engine
+            .execute_change_request(&proj.id, &cr3.id, None)
+            .unwrap();
+        assert_eq!(exec3.execution_mode, StudioExecutionMode::GitWorktree);
+        assert!(exec3.worktree_path.is_some());
     }
 }

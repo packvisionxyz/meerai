@@ -39,6 +39,8 @@ pub struct SavedProviderSettings {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<ProviderOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<crate::provider_extension::ProviderExtension>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +63,10 @@ impl SavedProviderSettings {
                 .options
                 .as_ref()
                 .is_none_or(|opts| opts.api_key.is_none())
+            && self
+                .extension
+                .as_ref()
+                .is_none_or(crate::provider_extension::ProviderExtension::is_empty)
             && self.recent_models.is_empty()
             && self.display_name.is_none()
             && self.adapter.is_none()
@@ -683,6 +689,35 @@ impl AppSettings {
                 .base_url = Some(url);
         } else if let Some(entry) = self.providers.get_mut(provider_id) {
             entry.base_url = None;
+            if entry.is_empty() {
+                self.providers.remove(provider_id);
+            }
+        }
+    }
+
+    pub fn provider_extension(
+        &self,
+        provider_id: &str,
+    ) -> Option<&crate::provider_extension::ProviderExtension> {
+        self.providers
+            .get(provider_id)
+            .and_then(|p| p.extension.as_ref())
+            .filter(|ext| !ext.is_empty())
+    }
+
+    pub fn set_provider_extension(
+        &mut self,
+        provider_id: &str,
+        extension: Option<crate::provider_extension::ProviderExtension>,
+    ) {
+        let clean = extension.and_then(crate::provider_extension::ProviderExtension::normalized);
+        if let Some(extension) = clean {
+            self.providers
+                .entry(provider_id.to_string())
+                .or_default()
+                .extension = Some(extension);
+        } else if let Some(entry) = self.providers.get_mut(provider_id) {
+            entry.extension = None;
             if entry.is_empty() {
                 self.providers.remove(provider_id);
             }

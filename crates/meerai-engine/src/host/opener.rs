@@ -1185,6 +1185,7 @@ impl SessionOpener for SessionHost {
                     env_vars: provider.env_vars.clone(),
                     default_model: provider.default_model.clone(),
                     base_url: rt.effective_base_url(provider),
+                    extension: rt.effective_extension(provider).cloned(),
                     is_custom: bundled.provider(&provider.id).is_none(),
                 }
             })
@@ -1334,6 +1335,44 @@ impl SessionOpener for SessionHost {
         let updated = {
             let mut user = self.lock_user_settings();
             user.set_provider_base_url(&canonical, clean);
+            user.clone()
+        };
+        if self.paths.db_path.is_some() {
+            self.persist_user_settings(&updated)?;
+        }
+        Ok(())
+    }
+
+    async fn set_provider_extension(
+        &self,
+        provider_id: &str,
+        extension: Option<meerai_common::provider_extension::ProviderExtension>,
+    ) -> Result<()> {
+        let canonical = canonical_provider_id(provider_id);
+        let clean =
+            extension.and_then(meerai_common::provider_extension::ProviderExtension::normalized);
+        {
+            let mut rt = self
+                .runtime
+                .write()
+                .map_err(|_| anyhow::anyhow!("provider runtime lock poisoned"))?;
+            let Some(provider) = rt.catalog.provider(&canonical) else {
+                bail!("unknown provider '{canonical}'");
+            };
+            if let Some(ref ext) = clean
+                && !ext.applies_to(provider)
+            {
+                bail!("extension is not supported for provider '{canonical}'");
+            }
+            if let Some(ref ext) = clean {
+                rt.extensions.insert(canonical.clone(), ext.clone());
+            } else {
+                rt.extensions.remove(&canonical);
+            }
+        }
+        let updated = {
+            let mut user = self.lock_user_settings();
+            user.set_provider_extension(&canonical, clean);
             user.clone()
         };
         if self.paths.db_path.is_some() {
@@ -2322,7 +2361,7 @@ impl SessionOpener for SessionHost {
             && let Ok(client) = meerai_providers::providers::build_genai_client_for(
                 std::sync::Arc::clone(&self.runtime),
                 std::sync::Arc::clone(&self.secrets),
-                provider,
+                provider.clone(),
             )
         {
             let rendered = meerai_store::render_memories_for_compaction(&candidates, 24 * 1024);
@@ -2334,9 +2373,14 @@ impl SessionOpener for SessionHost {
                     "Include pinned: {include_pinned}\n\n{rendered}"
                 )),
             ]);
+            let options = meerai_providers::providers::apply_provider_chat_options(
+                &self.runtime,
+                &provider,
+                &meerai_core::genai::chat::ChatOptions::default(),
+            );
             if let Ok(Ok(response)) = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                client.exec_chat(&model, request, None),
+                client.exec_chat(&model, request, Some(&options)),
             )
             .await
                 && let Some(raw) = response.first_text()

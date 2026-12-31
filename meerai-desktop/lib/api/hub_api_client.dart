@@ -1799,6 +1799,21 @@ class HubApiClient
     );
   }
 
+  Future<ProvidersCatalog> setProviderExtension(
+    String providerId,
+    ProviderExtension? extension,
+  ) async {
+    final json = await _request(
+      'POST',
+      '/api/hub/providers/$providerId/extension',
+      body: {'extension': extension?.toJson()},
+    );
+    if (json is Map) {
+      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
+    }
+    return fetchProvidersCatalog();
+  }
+
   @override
   Future<ProvidersCatalog> setModelContextWindow(
     String providerId,

@@ -1030,6 +1030,21 @@ class StudioApiClient
     );
   }
 
+  Future<ProvidersCatalog> setProviderExtension(
+    String providerId,
+    ProviderExtension? extension,
+  ) async {
+    final json = await _request(
+      'PUT',
+      '/api/studio/providers/${Uri.encodeComponent(providerId)}/extension',
+      body: {'extension': extension?.toJson()},
+    );
+    if (json is Map) {
+      return ProvidersCatalog.fromJson(Map<String, dynamic>.from(json));
+    }
+    return fetchProvidersCatalog();
+  }
+
   Future<void> deleteProviderCredential(String providerId) async {
     await _request(
       'DELETE',
@@ -6136,6 +6151,7 @@ class StudioNeedsReviewChangeRequestInfo {
     this.issueKey = '',
     required this.title,
     this.status = 'in_review',
+    this.attentionReason,
     this.executionMode = 'checkpoint_direct',
     this.reviewRound = 0,
     this.maxReviewRounds = 3,
@@ -6152,6 +6168,7 @@ class StudioNeedsReviewChangeRequestInfo {
   final String issueKey;
   final String title;
   final String status;
+  final String? attentionReason;
   final String executionMode;
   final int reviewRound;
   final int maxReviewRounds;
@@ -6171,6 +6188,7 @@ class StudioNeedsReviewChangeRequestInfo {
       issueKey: json['issueKey']?.toString() ?? '',
       title: json['title']?.toString() ?? '',
       status: json['status']?.toString() ?? 'in_review',
+      attentionReason: json['attentionReason']?.toString(),
       executionMode: json['executionMode']?.toString() ?? 'auto',
       reviewRound: (json['reviewRound'] as num?)?.toInt() ?? 0,
       maxReviewRounds: (json['maxReviewRounds'] as num?)?.toInt() ?? 3,
