@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/copy_button.dart';
 import '../../ui/widgets/empty_state.dart';
@@ -1497,10 +1498,9 @@ class _HubWorkspaceRailState extends State<HubWorkspaceRail> {
                                       ClipboardData(text: currentWs.workspace),
                                     ),
                                   );
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('Copied workspace path.'),
-                                    ),
+                                  AppToast.info(
+                                    context,
+                                    'Copied workspace path.',
                                   );
                                 }
                               : null,

@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/app_banner.dart';
+import '../../../ui/widgets/app_toast.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/popup_menu.dart';
 import '../../../ui/widgets/search_field.dart';
@@ -406,8 +407,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   final ScrollController _boardVerticalCtrl = ScrollController();
   String? _draggingSubtaskId;
   String? _error;
-  String? _notice;
-  Timer? _noticeTimer;
   final ValueNotifier<int> _detailRefreshNotifier = ValueNotifier<int>(0);
   double _zoom = 1.0;
   bool _spacePressed = false;
@@ -426,7 +425,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
 
   @override
   void dispose() {
-    _noticeTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _boardHorizontalCtrl.dispose();
     _boardVerticalCtrl.dispose();
@@ -670,20 +668,8 @@ class _StudioBoardViewState extends State<StudioBoardView> {
   }
 
   void _setNotice(String? message) {
-    _noticeTimer?.cancel();
-    _noticeTimer = null;
-    if (mounted) {
-      setState(() => _notice = message);
-    } else {
-      _notice = message;
-    }
-    if (message != null && mounted) {
-      _noticeTimer = Timer(const Duration(seconds: 5), () {
-        if (mounted && _notice == message) {
-          setState(() => _notice = null);
-        }
-      });
-    }
+    if (!mounted || message == null || message.trim().isEmpty) return;
+    AppToast.info(context, message);
   }
 
   @override
@@ -1035,7 +1021,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     }
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final created = await client.createChangeRequest(
@@ -1064,7 +1049,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null || label.isEmpty) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final col = await client.createBoardColumn(
@@ -1162,7 +1146,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await client.executeChangeRequest(
@@ -1193,7 +1176,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final res = await client.scheduleBulkChangeRequests(
@@ -1218,7 +1200,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final res = await client.orchestrateTodoChangeRequests(widget.projectId);
@@ -1240,7 +1221,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await client.stopChangeRequest(widget.projectId, cr.id);
@@ -1263,7 +1243,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await client.continueChangeRequest(
@@ -1313,14 +1292,11 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (!confirmed || !mounted) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await client.revertChangeRequest(widget.projectId, cr.id);
       if (!mounted) return false;
-      setState(
-        () => _notice = 'Reverted "${updated.title}" to pre-execution baseline',
-      );
+      _setNotice('Reverted "${updated.title}" to pre-execution baseline');
       await _load(silent: true);
       return true;
     } catch (err) {
@@ -1338,7 +1314,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.startChangeRequestSubtask(
@@ -1366,7 +1341,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.stopChangeRequestSubtask(
@@ -1399,7 +1373,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.resumeChangeRequestSubtask(
@@ -1441,7 +1414,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (!confirmed || !mounted) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.resetChangeRequestSubtask(widget.projectId, cr.id, st.id);
@@ -1465,7 +1437,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return false;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.retryChangeRequestSubtask(
@@ -1739,7 +1710,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await client.applyChangeRequest(
@@ -1768,7 +1738,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.triggerChangeRequestReview(widget.projectId, cr.id);
@@ -1824,7 +1793,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
     if (client == null) return;
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await client.updateChangeRequest(
@@ -4090,24 +4058,6 @@ class _StudioBoardViewState extends State<StudioBoardView> {
               ],
             ),
           ),
-        if (_notice != null) ...[
-          const SizedBox(height: 8),
-          AppBanner(
-            tone: AppTone.info,
-            message: _notice!,
-            trailing: IconButton(
-              tooltip: 'Dismiss notice',
-              visualDensity: VisualDensity.compact,
-              constraints: const BoxConstraints.tightFor(width: 24, height: 24),
-              padding: EdgeInsets.zero,
-              icon: const Icon(Icons.close, size: 14),
-              onPressed: () {
-                _noticeTimer?.cancel();
-                setState(() => _notice = null);
-              },
-            ),
-          ),
-        ],
         if (_error != null) ...[
           const SizedBox(height: 8),
           AppBanner(

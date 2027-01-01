@@ -540,16 +540,34 @@ impl HubRunner {
                 let _ = conn.shutdown().await;
             }
             Err(McpError::AuthRequired(detail)) => {
-                item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
-                item.auth_detail = Some(detail);
+                if stored_cred.is_some() && meerai_mcp::is_http_unauthorized(&detail) {
+                    let _ = self.secrets.delete_credential(&vault_key);
+                    item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                    item.auth_detail = Some(
+                        "Unauthorized (HTTP 401) — saved credentials cleared; reauthorize to reconnect"
+                            .to_string(),
+                    );
+                } else {
+                    item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                    item.auth_detail = Some(detail);
+                }
             }
             Err(error) => {
                 if let McpTransport::Http { url, headers } = &server.transport
                     && let meerai_mcp::HttpAuthProbe::NeedsAuth { detail, .. } =
                         check_http_auth_requirement(url, headers, resolved_auth.as_ref()).await
                 {
-                    item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
-                    item.auth_detail = Some(detail);
+                    if stored_cred.is_some() && meerai_mcp::is_http_unauthorized(&detail) {
+                        let _ = self.secrets.delete_credential(&vault_key);
+                        item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                        item.auth_detail = Some(
+                            "Unauthorized (HTTP 401) — saved credentials cleared; reauthorize to reconnect"
+                                .to_string(),
+                        );
+                    } else {
+                        item.auth_status = WorkspaceMcpAuthStatus::NeedsAuth;
+                        item.auth_detail = Some(detail);
+                    }
                 } else {
                     item.auth_status = WorkspaceMcpAuthStatus::Failed;
                     item.auth_detail = Some(error.to_string());

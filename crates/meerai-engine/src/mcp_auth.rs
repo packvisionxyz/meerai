@@ -70,6 +70,10 @@ pub enum McpAuthNotice {
     Cleared {
         server: String,
     },
+    Unauthorized {
+        server: String,
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,6 +237,19 @@ impl McpAuthRuntime {
         guard.remove(&key);
     }
 
+    pub fn remove_live_toolset(&self, project_root: &Path, server: &str) {
+        let key = canonical_path_buf(project_root);
+        let mut guard = self
+            .live_toolsets
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for map_key in [project_root, key.as_path()] {
+            if let Some(list) = guard.get_mut(map_key) {
+                list.retain(|ts| ts.server_name() != server);
+            }
+        }
+    }
+
     pub fn clear_project_state(&self, project_root: &Path) {
         let key = canonical_path_buf(project_root);
         {
@@ -329,6 +346,7 @@ pub struct LiveMcpToolset {
     runtime: Arc<McpAuthRuntime>,
     project_key: PathBuf,
     grants_filter: Option<Vec<HubMcpGrant>>,
+    service: Option<McpAuthService>,
 }
 
 impl LiveMcpToolset {
@@ -341,7 +359,13 @@ impl LiveMcpToolset {
             runtime,
             project_key: canonical_path_buf(project_root),
             grants_filter,
+            service: None,
         }
+    }
+
+    pub fn with_auth_service(mut self, service: McpAuthService) -> Self {
+        self.service = Some(service);
+        self
     }
 
     fn server_allowed(&self, server: &str) -> bool {
@@ -416,14 +440,54 @@ impl meerai_core::Toolset for LiveMcpToolset {
         let Some(toolset) = self.find_owner(fn_name) else {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         };
-        toolset.invoke(fn_name, args).await
+        let out = toolset.invoke(fn_name, args).await?;
+        if let ToolOutput::Fail(ref msg) = out
+            && msg
+                .to_ascii_lowercase()
+                .contains("mcp authentication required:")
+            && meerai_mcp::is_http_unauthorized(msg)
+            && let Some(service) = &self.service
+        {
+            let cleared = service
+                .handle_unauthorized(&self.project_key, toolset.server_name(), msg)
+                .await;
+            return Ok(ToolOutput::Fail(format!(
+                "MCP server '{}' returned HTTP 401 Unauthorized: {cleared}",
+                toolset.server_name()
+            )));
+        }
+        Ok(out)
     }
 
     async fn invoke_structured(&self, fn_name: &str, args: &str) -> Result<ToolRun, ToolError> {
         let Some(toolset) = self.find_owner(fn_name) else {
             return Err(ToolError::InvalidFunctionName(fn_name.to_string()));
         };
-        toolset.invoke_structured(fn_name, args).await
+        let mut run = toolset.invoke_structured(fn_name, args).await?;
+        if run.observation.status == meerai_core::ObservationStatus::Error
+            && run
+                .observation
+                .stderr
+                .to_ascii_lowercase()
+                .contains("mcp authentication required:")
+            && meerai_mcp::is_http_unauthorized(&run.observation.stderr)
+            && let Some(service) = &self.service
+        {
+            let cleared = service
+                .handle_unauthorized(
+                    &self.project_key,
+                    toolset.server_name(),
+                    &run.observation.stderr,
+                )
+                .await;
+            let rewritten = format!(
+                "MCP server '{}' returned HTTP 401 Unauthorized: {cleared}",
+                toolset.server_name()
+            );
+            run.observation = meerai_core::ToolObservation::error(rewritten.clone());
+            run.output = ToolOutput::Fail(rewritten);
+        }
+        Ok(run)
     }
 
     async fn invoke_structured_unsandboxed(
@@ -563,6 +627,51 @@ impl McpAuthService {
         Ok(())
     }
 
+    pub async fn handle_unauthorized(
+        &self,
+        project_root: &Path,
+        server_name: &str,
+        _detail: &str,
+    ) -> String {
+        let canonical = canonical_path_buf(project_root);
+        let had_cred = self.read_stored_cred(&canonical, server_name).is_some();
+        if had_cred {
+            let scope_key = self.vault_scope(&canonical);
+            self.runtime
+                .pending_oauth
+                .lock()
+                .await
+                .remove(&(scope_key, server_name.to_string()));
+            let _ = self.delete_stored_cred(&canonical, server_name);
+        }
+        let message = if had_cred {
+            "Unauthorized (HTTP 401) — saved credentials cleared; reauthorize to reconnect"
+                .to_string()
+        } else {
+            "Unauthorized (HTTP 401) — authorization required".to_string()
+        };
+        {
+            let guard = self.mcp.lock().await;
+            for key in [project_root, canonical.as_path()] {
+                if let Some(reg) = guard.get(key) {
+                    reg.mark_unauthorized(server_name, message.clone());
+                }
+            }
+        }
+        self.runtime.remove_live_toolset(&canonical, server_name);
+        self.runtime.set_probe_status(
+            &canonical,
+            server_name,
+            ServerStatus::NeedsAuth,
+            Some(message.clone()),
+        );
+        let _ = self.runtime.events_tx.send(McpAuthNotice::Unauthorized {
+            server: server_name.to_string(),
+            message: message.clone(),
+        });
+        message
+    }
+
     fn trusted_hash(&self, project_root: &Path) -> Option<String> {
         let user = self
             .paths
@@ -644,21 +753,29 @@ impl McpAuthService {
         .await;
         let mut refreshed_map = BTreeMap::new();
         for (name, refresh, cid, token_ep, res) in outcomes {
-            if let Ok(refreshed) = res {
-                let next_cred = McpCredential::OAuth {
-                    access_token: refreshed.access_token,
-                    refresh_token: refreshed.refresh_token.or(Some(refresh)),
-                    expires_at_ms: refreshed.expires_at_ms,
-                    client_id: Some(cid),
-                    token_endpoint: Some(token_ep),
-                    scopes: refreshed.scopes,
-                };
-                if self
-                    .write_stored_cred(project_root, &name, next_cred)
-                    .is_ok()
-                {
-                    refreshed_map.insert(name, true);
+            match res {
+                Ok(refreshed) => {
+                    let next_cred = McpCredential::OAuth {
+                        access_token: refreshed.access_token,
+                        refresh_token: refreshed.refresh_token.or(Some(refresh)),
+                        expires_at_ms: refreshed.expires_at_ms,
+                        client_id: Some(cid),
+                        token_endpoint: Some(token_ep),
+                        scopes: refreshed.scopes,
+                    };
+                    if self
+                        .write_stored_cred(project_root, &name, next_cred)
+                        .is_ok()
+                    {
+                        refreshed_map.insert(name, true);
+                    }
                 }
+                Err(McpError::AuthRequired(detail))
+                    if meerai_mcp::is_http_unauthorized(&detail) =>
+                {
+                    self.handle_unauthorized(project_root, &name, &detail).await;
+                }
+                Err(_) => {}
             }
         }
         refreshed_map
@@ -822,12 +939,71 @@ impl McpAuthService {
                 continue;
             }
             if let Some(detail) = registry.needs_auth_detail(&srv.name) {
-                self.runtime.set_probe_status(
-                    &canonical,
-                    &srv.name,
-                    ServerStatus::NeedsAuth,
-                    Some(detail),
-                );
+                if meerai_mcp::is_http_unauthorized(&detail)
+                    && self.read_stored_cred(&canonical, &srv.name).is_some()
+                {
+                    let mut retry_ok = false;
+                    if let McpTransport::Http { url, .. } = &srv.transport
+                        && let Some(McpCredential::OAuth {
+                            refresh_token: Some(rt),
+                            client_id: Some(cid),
+                            token_endpoint: Some(ep),
+                            scopes,
+                            ..
+                        }) = self.read_stored_cred(&canonical, &srv.name)
+                        && let Ok(next_tok) =
+                            refresh_oauth_token_with_resource(&ep, &cid, &rt, &scopes, Some(url))
+                                .await
+                    {
+                        let next_cred = McpCredential::OAuth {
+                            access_token: next_tok.access_token,
+                            refresh_token: next_tok.refresh_token.or(Some(rt)),
+                            expires_at_ms: next_tok.expires_at_ms,
+                            client_id: Some(cid),
+                            token_endpoint: Some(ep),
+                            scopes: next_tok.scopes,
+                        };
+                        if self
+                            .write_stored_cred(&canonical, &srv.name, next_cred.clone())
+                            .is_ok()
+                        {
+                            let next_resolved = resolve_mcp_auth_from_cred(Some(srv), &next_cred);
+                            if let Ok(conn) = connect_with_auth(
+                                srv,
+                                default_resolver(),
+                                Some(&next_resolved),
+                                Some(&canonical),
+                            )
+                            .await
+                            {
+                                let conn = Arc::new(conn);
+                                self.record_discovered_tools(&canonical, &srv.name, conn.tools());
+                                self.runtime.set_probe_status(
+                                    &canonical,
+                                    &srv.name,
+                                    ServerStatus::Connected,
+                                    None,
+                                );
+                                live.push(Arc::new(McpRegistry::build_toolset(
+                                    conn,
+                                    srv.timeout_ms,
+                                )));
+                                retry_ok = true;
+                            }
+                        }
+                    }
+                    if !retry_ok {
+                        self.handle_unauthorized(&canonical, &srv.name, &detail)
+                            .await;
+                    }
+                } else {
+                    self.runtime.set_probe_status(
+                        &canonical,
+                        &srv.name,
+                        ServerStatus::NeedsAuth,
+                        Some(detail),
+                    );
+                }
             } else if let Some(detail) = registry.failure(&srv.name) {
                 self.runtime.set_probe_status(
                     &canonical,
@@ -974,8 +1150,7 @@ impl McpAuthService {
                             }
                             Ok(Err(McpError::AuthRequired(msg))) => {
                                 let mut retry_ok = false;
-                                if refresh
-                                    && let McpTransport::Http { url, .. } = &cfg.transport
+                                if let McpTransport::Http { url, .. } = &cfg.transport
                                     && let Some(McpCredential::OAuth {
                                         refresh_token: Some(rt),
                                         client_id: Some(cid),
@@ -1037,8 +1212,17 @@ impl McpAuthService {
                                     }
                                 }
                                 if !retry_ok {
-                                    status = ServerStatus::NeedsAuth;
-                                    detail = Some(msg);
+                                    if meerai_mcp::is_http_unauthorized(&msg) {
+                                        let cleared_msg = self
+                                            .handle_unauthorized(&canonical, &cfg.name, &msg)
+                                            .await;
+                                        cred = None;
+                                        status = ServerStatus::NeedsAuth;
+                                        detail = Some(cleared_msg);
+                                    } else {
+                                        status = ServerStatus::NeedsAuth;
+                                        detail = Some(msg);
+                                    }
                                 }
                             }
                             Ok(Err(err)) => {
@@ -1565,12 +1749,19 @@ impl McpAuthService {
                         live_by_server.insert(cfg.name, tools);
                     }
                     ConnectOutcome::NeedsAuth(detail) => {
-                        self.runtime.set_probe_status(
-                            &canonical,
-                            &cfg.name,
-                            ServerStatus::NeedsAuth,
-                            Some(detail),
-                        );
+                        let has_cred = self.read_stored_cred(&canonical, &cfg.name).is_some();
+                        if has_cred && meerai_mcp::is_http_unauthorized(&detail) {
+                            let _ = self
+                                .handle_unauthorized(&canonical, &cfg.name, &detail)
+                                .await;
+                        } else {
+                            self.runtime.set_probe_status(
+                                &canonical,
+                                &cfg.name,
+                                ServerStatus::NeedsAuth,
+                                Some(detail),
+                            );
+                        }
                     }
                     ConnectOutcome::Failed(detail) => {
                         self.runtime.set_probe_status(
@@ -2382,4 +2573,106 @@ fn json_out<T: Serialize>(value: &T) -> Result<ToolOutput, ToolError> {
     serde_json::to_string_pretty(value)
         .map(ToolOutput::Text)
         .map_err(|e| ToolError::Unknown(anyhow!("serialize tool output failed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct MemSecrets(std::sync::Mutex<BTreeMap<String, Credential>>);
+
+    impl SecretStore for MemSecrets {
+        fn get_key(&self, provider_id: &str) -> Result<Option<String>> {
+            Ok(match self.0.lock().unwrap().get(provider_id) {
+                Some(Credential::ApiKey(k)) => Some(k.clone()),
+                _ => None,
+            })
+        }
+
+        fn set_key(&self, provider_id: &str, api_key: &str) -> Result<()> {
+            self.0.lock().unwrap().insert(
+                provider_id.to_string(),
+                Credential::ApiKey(api_key.to_string()),
+            );
+            Ok(())
+        }
+
+        fn delete_key(&self, provider_id: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(provider_id);
+            Ok(())
+        }
+
+        fn list_providers(&self) -> Result<Vec<String>> {
+            Ok(self.0.lock().unwrap().keys().cloned().collect())
+        }
+
+        fn read_credential(&self, provider_id: &str) -> Result<Option<Credential>> {
+            Ok(self.0.lock().unwrap().get(provider_id).cloned())
+        }
+
+        fn write_credential(&self, provider_id: &str, credential: &Credential) -> Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(provider_id.to_string(), credential.clone());
+            Ok(())
+        }
+
+        fn delete_credential(&self, provider_id: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(provider_id);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_unauthorized_clears_credentials_marks_needs_auth_and_emits_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project_root = tmp.path().join("proj");
+        std::fs::create_dir_all(&project_root).unwrap();
+        let service = McpAuthService {
+            paths: RuntimePaths::for_dirs(
+                RuntimeProfile::Agent,
+                Some(tmp.path().join("cfg")),
+                Some(tmp.path().join("data")),
+                Some(tmp.path().join("data/meerai.db")),
+            ),
+            secrets: Arc::new(MemSecrets::default()),
+            mcp: Arc::new(Mutex::new(BTreeMap::new())),
+            runtime: Arc::new(McpAuthRuntime::default()),
+            fallback_settings: AppSettings::default(),
+        };
+        let mut rx = service.runtime.subscribe();
+        service
+            .write_stored_cred(
+                &project_root,
+                "github",
+                McpCredential::Bearer {
+                    token: "stale-token".to_string(),
+                },
+            )
+            .unwrap();
+        assert!(service.read_stored_cred(&project_root, "github").is_some());
+
+        let msg = service
+            .handle_unauthorized(&project_root, "github", "HTTP 401 Unauthorized")
+            .await;
+
+        assert!(msg.contains("401"));
+        assert!(service.read_stored_cred(&project_root, "github").is_none());
+        let (status, detail) = service
+            .runtime
+            .probe_status(&project_root, "github")
+            .expect("probe status recorded");
+        assert_eq!(status, ServerStatus::NeedsAuth);
+        assert_eq!(detail.as_deref(), Some(msg.as_str()));
+        let event = rx.try_recv().expect("unauthorized notice emitted");
+        assert_eq!(
+            event,
+            McpAuthNotice::Unauthorized {
+                server: "github".to_string(),
+                message: msg,
+            }
+        );
+    }
 }

@@ -15,6 +15,7 @@ import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/confirm_dialog.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/copy_button.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/fade_menu.dart';
@@ -1655,16 +1656,11 @@ class _WorkspaceFilesPanelState extends State<WorkspaceFilesPanel> {
   }
 
   void _showFeedback(String message) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(milliseconds: 1600),
-        ),
-      );
+    AppToast.info(
+      context,
+      message,
+      duration: const Duration(milliseconds: 2200),
+    );
   }
 
   String _fullPathForRelative(String canonicalRoot, String relativePath) {

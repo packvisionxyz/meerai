@@ -1603,12 +1603,22 @@ impl SessionHost {
                             live_mcp.push(toolset);
                         }
                         ReconnectOutcome::NeedsAuth(detail) => {
-                            self.mcp_runtime.set_probe_status(
-                                &policy_project_root,
-                                &cfg.name,
-                                meerai_mcp::ServerStatus::NeedsAuth,
-                                Some(detail),
-                            );
+                            if mcp_auth_service
+                                .read_stored_cred(&policy_project_root, &cfg.name)
+                                .is_some()
+                                && meerai_mcp::is_http_unauthorized(&detail)
+                            {
+                                let _ = mcp_auth_service
+                                    .handle_unauthorized(&policy_project_root, &cfg.name, &detail)
+                                    .await;
+                            } else {
+                                self.mcp_runtime.set_probe_status(
+                                    &policy_project_root,
+                                    &cfg.name,
+                                    meerai_mcp::ServerStatus::NeedsAuth,
+                                    Some(detail),
+                                );
+                            }
                         }
                         ReconnectOutcome::Failed(detail) => {
                             self.mcp_runtime.set_probe_status(
@@ -1630,16 +1640,19 @@ impl SessionHost {
                 None
             };
             initial_tools.push(Box::new(McpSearchToolset::new(
-                mcp_auth_service,
+                mcp_auth_service.clone(),
                 policy_project_root.clone(),
                 grants_filter.clone(),
                 false,
             )));
-            initial_tools.push(Box::new(LiveMcpToolset::new(
-                Arc::clone(&self.mcp_runtime),
-                &policy_project_root,
-                grants_filter,
-            )));
+            initial_tools.push(Box::new(
+                LiveMcpToolset::new(
+                    Arc::clone(&self.mcp_runtime),
+                    &policy_project_root,
+                    grants_filter,
+                )
+                .with_auth_service(mcp_auth_service),
+            ));
         }
         if let Some(caps) = &effective_caps
             && !caps.tools.is_empty()

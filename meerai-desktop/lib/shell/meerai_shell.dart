@@ -22,6 +22,7 @@ import '../theme/app_theme.dart';
 import '../ui/pick_directory.dart';
 import '../ui/shared/hf_models_panel.dart';
 import '../ui/shared/provider_vault_panel.dart';
+import '../ui/widgets/app_toast.dart';
 import '../ui/widgets/composer_draft_store.dart';
 import '../ui/widgets/confirm_dialog.dart';
 import '../ui/widgets/resizable_pane.dart';
@@ -591,8 +592,7 @@ class _MeeraiShellState extends State<MeeraiShell> {
     final err =
         widget.controller.remoteTargetError ?? 'Invalid server target URL.';
     if (mounted) {
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(SnackBar(content: Text(err)));
+      AppToast.error(context, err);
     }
     return null;
   }

@@ -116,6 +116,20 @@ impl McpRegistry {
         self.lock().needs_auth.get(name).cloned()
     }
 
+    pub fn mark_unauthorized(&self, name: &str, detail: String) {
+        let message = sanitize_diagnostic(&detail);
+        let removed = {
+            let mut state = self.lock();
+            let conn = state.connections.remove(name);
+            state.failures.remove(name);
+            state.needs_auth.insert(name.to_string(), message);
+            conn
+        };
+        if let Some(conn) = removed {
+            conn.invalidate();
+        }
+    }
+
     pub async fn ensure(&self, name: &str) -> McpResult<Arc<McpConnection>> {
         if let Some(connection) = self.cached(name) {
             return Ok(connection);

@@ -6,6 +6,7 @@ import '../../config/desktop_config.dart';
 import '../../daemon/daemon_controller.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/widgets/app_banner.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/code_box.dart';
 import '../../ui/widgets/field.dart';
 import '../../ui/widgets/form_dialog.dart';
@@ -41,7 +42,6 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
   late final TextEditingController _binaryController;
   late final TextEditingController _configFileController;
   late final TextEditingController _tunnelNameController;
-  String? _notice;
 
   @override
   void initState() {
@@ -126,19 +126,18 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
     if (submitted == null) return;
     await widget.plugin.setToken(submitted);
     if (!mounted) return;
-    setState(() {
-      _notice = widget.plugin.tokenStatus.keychainAvailable
+    AppToast.success(
+      context,
+      widget.plugin.tokenStatus.keychainAvailable
           ? 'Saved Cloudflare Tunnel token in the OS keychain.'
-          : 'Saved Cloudflare Tunnel token in session memory.';
-    });
+          : 'Saved Cloudflare Tunnel token in session memory.',
+    );
   }
 
   Future<void> _copySnippet(String label, String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    setState(() {
-      _notice = '$label copied to clipboard.';
-    });
+    AppToast.info(context, '$label copied to clipboard.');
   }
 
   @override
@@ -294,10 +293,11 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
                       onPressed: plugin.tokenStatus.configured
                           ? () async {
                               await plugin.clearToken();
-                              if (!mounted) return;
-                              setState(() {
-                                _notice = 'Cleared Cloudflare Tunnel token.';
-                              });
+                              if (!context.mounted) return;
+                              AppToast.info(
+                                context,
+                                'Cleared Cloudflare Tunnel token.',
+                              );
                             }
                           : null,
                       child: const Text('Clear Token'),
@@ -379,15 +379,6 @@ class _CloudflaredPanelState extends State<CloudflaredPanel> {
               TextButton(
                 onPressed: plugin.clearLogs,
                 child: const Text('Clear Logs'),
-              ),
-            if (_notice != null)
-              Text(
-                _notice!,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w500,
-                  color: colors.info,
-                ),
               ),
           ],
         ),

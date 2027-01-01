@@ -2775,6 +2775,9 @@ impl SessionOpener for SessionHost {
                             McpAuthNotice::Cleared { server } => {
                                 HostMcpAuthEvent::Cleared { server }
                             }
+                            McpAuthNotice::Unauthorized { server, message } => {
+                                HostMcpAuthEvent::Unauthorized { server, message }
+                            }
                         };
                         if tx.send(ev).is_err() {
                             break;

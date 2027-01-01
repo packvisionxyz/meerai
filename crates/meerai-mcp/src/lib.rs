@@ -37,7 +37,7 @@ pub use config::{
     WORKSPACE_MCP_CONFIG_FILE, content_hash, parse_config, parse_tool_name, read_config_file,
     tool_name, validate_server_name,
 };
-pub use error::{McpError, McpResult};
+pub use error::{McpError, McpResult, is_http_unauthorized};
 pub use merge::{MergeOutcome, merge_configs};
 pub use registry::McpRegistry;
 pub use setup::{

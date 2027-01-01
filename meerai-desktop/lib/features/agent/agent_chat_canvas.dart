@@ -383,13 +383,6 @@ class AgentChatCanvas extends StatelessWidget {
             tone: AppTone.destructive,
             onDismiss: agent.dismissError,
           ),
-        if (agent.notice != null)
-          NoticeBanner(
-            message: agent.notice!,
-            tone: AppTone.success,
-            scrollable: true,
-            onDismiss: agent.dismissNotice,
-          ),
       ],
       transcript: _buildTimeline(context),
       composer: _buildComposer(context),

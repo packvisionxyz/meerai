@@ -8,6 +8,7 @@ import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../format/relative_time.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/field.dart';
@@ -206,7 +207,6 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
   bool _loading = false;
   bool _busy = false;
   String? _error;
-  String? _notice;
 
   @override
   void initState() {
@@ -260,7 +260,6 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final created = await widget.adapter.createCheckpoint(
@@ -268,9 +267,10 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
         reason: result.$2,
       );
       if (!mounted) return;
-      setState(() {
-        _notice = 'Created checkpoint "${created.label}" (${created.id}).';
-      });
+      AppToast.success(
+        context,
+        'Created checkpoint "${created.label}" (${created.id}).',
+      );
       await _reload();
     } catch (err) {
       if (!mounted) return;
@@ -325,7 +325,6 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final report = await widget.adapter.restoreCheckpoint(
@@ -335,11 +334,13 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
       );
       if (!mounted) return;
       setState(() {
-        _notice =
-            'Restored ${report.filesRestored} file(s), deleted ${report.filesDeleted}. Safety checkpoint: ${report.safetyCheckpoint.id}.';
         _checkpointDiffs.clear();
         _expandedCheckpoints.clear();
       });
+      AppToast.success(
+        context,
+        'Restored ${report.filesRestored} file(s), deleted ${report.filesDeleted}. Safety checkpoint: ${report.safetyCheckpoint.id}.',
+      );
       await _reload();
     } catch (err) {
       if (!mounted) return;
@@ -400,7 +401,6 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final report = await widget.adapter.applyWorktree!(
@@ -409,11 +409,13 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
       );
       if (!mounted) return;
       setState(() {
-        _notice =
-            'Applied ${report.filesApplied} file(s), deleted ${report.filesDeleted} from "${wt.label}".';
         _worktreeDiffs.remove(wt.id);
         _expandedWorktrees.remove(wt.id);
       });
+      AppToast.success(
+        context,
+        'Applied ${report.filesApplied} file(s), deleted ${report.filesDeleted} from "${wt.label}".',
+      );
       await _reload();
     } catch (err) {
       if (!mounted) return;
@@ -437,16 +439,15 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       await widget.adapter.discardWorktree!(wt.id);
       if (!mounted) return;
       setState(() {
-        _notice = 'Discarded worktree for "${wt.label}".';
         _worktreeDiffs.remove(wt.id);
         _expandedWorktrees.remove(wt.id);
       });
+      AppToast.info(context, 'Discarded worktree for "${wt.label}".');
       await _reload();
     } catch (err) {
       if (!mounted) return;
@@ -494,10 +495,6 @@ class _WorkspaceCheckpointsPanelState extends State<WorkspaceCheckpointsPanel> {
         const SizedBox(height: 16),
         if (_error != null) ...[
           AppBanner(tone: AppTone.destructive, message: _error!),
-          const SizedBox(height: 12),
-        ],
-        if (_notice != null) ...[
-          AppBanner(tone: AppTone.success, message: _notice!),
           const SizedBox(height: 12),
         ],
         if (_loading && _checkpoints.isEmpty)

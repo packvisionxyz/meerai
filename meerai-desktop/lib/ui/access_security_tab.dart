@@ -7,6 +7,7 @@ import '../daemon/daemon_controller.dart';
 import '../daemon/secret_store.dart';
 import '../theme/app_theme.dart';
 import 'widgets/app_banner.dart';
+import 'widgets/app_toast.dart';
 import 'widgets/confirm_dialog.dart';
 import 'widgets/field.dart';
 import 'widgets/form_dialog.dart';
@@ -62,7 +63,6 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
   bool _testingJwks = false;
   bool _remoteUrlDirty = false;
   JwksTestResult? _jwksResult;
-  String? _secretNotice;
   String? _originError;
   String? _corsError;
   String? _localRemoteUrlError;
@@ -393,11 +393,12 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     }
     await widget.controller.generateOperatorSecret();
     if (!mounted) return;
-    setState(() {
-      _secretNotice = widget.controller.secretStatus.keychainAvailable
+    AppToast.success(
+      context,
+      widget.controller.secretStatus.keychainAvailable
           ? 'Generated new operator password and stored it in the OS keychain.'
-          : 'Generated new operator password in memory for this session.';
-    });
+          : 'Generated new operator password in memory for this session.',
+    );
   }
 
   Future<void> _setCustomSecret() async {
@@ -408,25 +409,19 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     if (submitted == null) return;
     await widget.controller.setOperatorSecret(submitted);
     if (!mounted) return;
-    setState(() {
-      _secretNotice = 'Updated operator password.';
-    });
+    AppToast.success(context, 'Updated operator password.');
   }
 
   Future<void> _copySecret() async {
     final secret = await widget.controller.revealOperatorSecret();
     if (!mounted) return;
     if (secret == null || secret.isEmpty) {
-      setState(() {
-        _secretNotice = 'No operator password is stored yet.';
-      });
+      AppToast.info(context, 'No operator password is stored yet.');
       return;
     }
     await Clipboard.setData(ClipboardData(text: secret));
     if (!mounted) return;
-    setState(() {
-      _secretNotice = 'Operator password copied to clipboard.';
-    });
+    AppToast.info(context, 'Operator password copied to clipboard.');
   }
 
   Future<void> _clearSecret() async {
@@ -439,9 +434,7 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
     if (!confirmed || !mounted) return;
     await widget.controller.clearOperatorSecret();
     if (!mounted) return;
-    setState(() {
-      _secretNotice = 'Cleared stored operator password.';
-    });
+    AppToast.info(context, 'Cleared stored operator password.');
   }
 
   Future<void> _testJwks() async {
@@ -768,10 +761,6 @@ class _AccessSecurityTabState extends State<AccessSecurityTab> {
                       ),
                     ],
                   ),
-                  if (_secretNotice != null) ...[
-                    const SizedBox(height: AppSpacing.md),
-                    AppBanner(tone: AppTone.info, message: _secretNotice!),
-                  ],
                 ],
               ),
             ),

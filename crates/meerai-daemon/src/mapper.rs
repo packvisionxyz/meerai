@@ -741,6 +741,14 @@ pub fn map_view_event(kind: RegistryEventKind) -> ViewEvent {
                     message: None,
                     mcp_servers: mapped_servers,
                 },
+                HostMcpAuthEvent::Unauthorized { server, message } => ViewEvent::McpAuthUpdated {
+                    server,
+                    state: McpAuthStateDto::Unauthorized,
+                    authorize_url: None,
+                    callback_url: None,
+                    message: Some(message),
+                    mcp_servers: mapped_servers,
+                },
             }
         }
         RegistryEventKind::HostDisconnected => ViewEvent::HostDisconnected,

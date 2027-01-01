@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
+import '../../ui/shared/mcp_dialogs.dart';
 import '../../ui/shared/oauth_completion_card.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/command_palette_dialog.dart';
@@ -403,6 +404,31 @@ class _McpServersDialogState extends State<McpServersDialog> {
     await widget.controller.runHostAction('/mcp trust');
   }
 
+  Future<void> _clearAuth(String server) async {
+    final confirmed = await showConfirmDialog(
+      context,
+      title: 'Clear MCP auth?',
+      message:
+          'Remove saved credentials for "$server". You will need to reauthorize if the server requires authentication.',
+      confirmLabel: 'Clear auth',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.controller.clearMcpAuth(server);
+      if (!mounted) return;
+      _dismissAuthorize(server);
+    } catch (err) {
+      if (mounted) setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _completeOAuth(String server, String rawInput) async {
     final input = rawInput.trim();
     if (input.isEmpty) return;
@@ -482,10 +508,7 @@ class _McpServersDialogState extends State<McpServersDialog> {
                         itemBuilder: (context, index) {
                           final srv = servers[index];
                           final statusLower = srv.status.toLowerCase();
-                          final needsAuth =
-                              statusLower == 'needsauth' ||
-                              statusLower == 'needs auth' ||
-                              statusLower == 'expired';
+                          final needsAuth = isMcpUnauthorizedStatus(srv.status);
                           final authUrl = _authorizeUrls[srv.name];
                           return Container(
                             padding: const EdgeInsets.all(AppSpacing.md),
@@ -514,18 +537,16 @@ class _McpServersDialogState extends State<McpServersDialog> {
                                     StatusBadge(
                                       label: srv.status.isEmpty
                                           ? (srv.enabled
-                                                ? 'configured'
-                                                : 'disabled')
-                                          : srv.status,
-                                      tone: statusLower == 'connected'
-                                          ? AppTone.success
-                                          : (statusLower.contains('fail') ||
-                                                statusLower.contains('err'))
-                                          ? AppTone.destructive
-                                          : needsAuth ||
-                                                statusLower.contains('trust')
-                                          ? AppTone.warning
-                                          : AppTone.neutral,
+                                                ? 'Configured'
+                                                : 'Disabled')
+                                          : mcpStatusLabel(srv.status),
+                                      tone: mcpStatusTone(
+                                        srv.status.isEmpty
+                                            ? (srv.enabled
+                                                  ? 'configured'
+                                                  : 'disabled')
+                                            : srv.status,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -535,16 +556,43 @@ class _McpServersDialogState extends State<McpServersDialog> {
                                   '${srv.detail != null ? " · ${srv.detail}" : ""}',
                                   style: Theme.of(context).textTheme.bodySmall,
                                 ),
-                                if (needsAuth) ...[
+                                if (needsAuth ||
+                                    srv.kind.toLowerCase() != 'stdio') ...[
                                   const SizedBox(height: 8),
-                                  FilledButton(
-                                    style: AppButtonStyles.compactFilled(
-                                      context,
-                                    ),
-                                    onPressed: _busy
-                                        ? null
-                                        : () => _authorize(srv.name),
-                                    child: const Text('Authorize'),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      if (needsAuth)
+                                        FilledButton(
+                                          style: AppButtonStyles.compactFilled(
+                                            context,
+                                          ),
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _authorize(srv.name),
+                                          child: Text(
+                                            statusLower.contains('401') ||
+                                                    (srv.detail
+                                                            ?.toLowerCase()
+                                                            .contains('401') ??
+                                                        false)
+                                                ? 'Reauthorize'
+                                                : 'Authorize',
+                                          ),
+                                        ),
+                                      if (srv.kind.toLowerCase() != 'stdio')
+                                        OutlinedButton(
+                                          style:
+                                              AppButtonStyles.compactOutlined(
+                                                context,
+                                              ),
+                                          onPressed: _busy
+                                              ? null
+                                              : () => _clearAuth(srv.name),
+                                          child: const Text('Clear auth'),
+                                        ),
+                                    ],
                                   ),
                                 ],
                                 if (authUrl != null) ...[

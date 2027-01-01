@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../theme/app_theme.dart';
+import '../../../ui/shared/mcp_dialogs.dart';
 import '../../../ui/widgets/app_divider.dart';
 import '../../../ui/widgets/empty_state.dart';
 import '../../../ui/widgets/status_badge.dart';
@@ -75,26 +76,13 @@ class AgentMcpTab extends StatelessWidget {
                   separatorBuilder: (_, _) => const AppDivider(),
                   itemBuilder: (context, index) {
                     final server = servers[index];
-                    final statusLower = server.status.toLowerCase();
-                    final isConnected = statusLower == 'connected';
-                    final isWarn =
-                        statusLower.contains('auth') ||
-                        statusLower.contains('expired') ||
-                        statusLower.contains('trust');
-                    final dotColor = isConnected
-                        ? colors.success
-                        : isWarn
-                        ? colors.warning
-                        : server.enabled
-                        ? colors.success
-                        : colors.mutedForeground;
-                    final tone = isConnected
-                        ? AppTone.success
-                        : isWarn
-                        ? AppTone.warning
-                        : server.enabled
-                        ? AppTone.success
-                        : AppTone.neutral;
+                    final statusKey = server.status.isNotEmpty
+                        ? server.status
+                        : (server.enabled ? 'configured' : 'disabled');
+                    final tone = mcpStatusTone(statusKey);
+                    final dotColor = tone == AppTone.neutral
+                        ? colors.mutedForeground
+                        : colors.toneColors(tone).$1;
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       child: Row(
@@ -132,9 +120,7 @@ class AgentMcpTab extends StatelessWidget {
                           ),
                           const SizedBox(width: 8),
                           StatusBadge(
-                            label: server.status.isNotEmpty
-                                ? server.status
-                                : (server.enabled ? 'enabled' : 'disabled'),
+                            label: mcpStatusLabel(statusKey),
                             tone: tone,
                           ),
                         ],

@@ -74,6 +74,7 @@ pub enum McpAuthStateDto {
     Completed,
     Failed,
     Cleared,
+    Unauthorized,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

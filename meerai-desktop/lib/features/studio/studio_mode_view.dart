@@ -12,6 +12,7 @@ import '../../shell/ide_launcher.dart';
 import '../../shell/shell_chrome_state.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/drawer_tab_controller.dart';
@@ -218,13 +219,13 @@ class _StudioModeViewState extends State<StudioModeView> {
         content: template.content,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Created ${normalizeStudioRelPath(path)}.')),
+      AppToast.success(
+        context,
+        'Created ${normalizeStudioRelPath(path)}.',
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Failed to create file: $err')));
+      AppToast.error(context, 'Failed to create file: $err');
     }
   }
 
@@ -315,13 +316,10 @@ class _StudioModeViewState extends State<StudioModeView> {
             .toList(growable: false);
       });
       _controller.bumpBoardRevision();
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Continuing "${cr.title}"')));
+      AppToast.info(context, 'Continuing "${cr.title}"');
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to continue ticket: $err')),
-      );
+      AppToast.error(context, 'Failed to continue ticket: $err');
     } finally {
       if (mounted) setState(() => _continuingPausedId = null);
     }
@@ -361,24 +359,16 @@ class _StudioModeViewState extends State<StudioModeView> {
           _activeThreadByScope['chat'] = result.directorThreadId;
         });
         _controller.selectTab('chat');
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Applied safe updates and started Director migration.',
-            ),
-          ),
+        AppToast.success(
+          context,
+          'Applied safe updates and started Director migration.',
         );
       } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Project migrated to the latest template.'),
-          ),
-        );
+        AppToast.success(context, 'Project migrated to the latest template.');
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Migration failed: $err')));
+      AppToast.error(context, 'Migration failed: $err');
     } finally {
       if (mounted) setState(() => _migratingProject = false);
     }
@@ -547,9 +537,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to start Director chat: $err')),
-      );
+      AppToast.error(context, 'Failed to start Director chat: $err');
     }
   }
 
@@ -568,9 +556,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to send Director prompt: $err')),
-      );
+      AppToast.error(context, 'Failed to send Director prompt: $err');
     }
   }
 
@@ -598,9 +584,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Failed to create session: $err')));
+      AppToast.error(context, 'Failed to create session: $err');
     }
   }
 
@@ -651,20 +635,15 @@ class _StudioModeViewState extends State<StudioModeView> {
       if (scope != 'chat') {
         _openDrawerTab(StudioDrawerTab.chat);
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            result.memorySummary != null
-                ? 'Compacted memory into a new session.'
-                : 'Created a new session.',
-          ),
-        ),
+      AppToast.success(
+        context,
+        result.memorySummary != null
+            ? 'Compacted memory into a new session.'
+            : 'Created a new session.',
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to compact session: $err')),
-      );
+      AppToast.error(context, 'Failed to compact session: $err');
     }
   }
 
@@ -704,14 +683,11 @@ class _StudioModeViewState extends State<StudioModeView> {
         if (scope != 'chat') {
           _openDrawerTab(StudioDrawerTab.chat);
         }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              result.memorySummary != null
-                  ? 'Compacted memory into a new session.'
-                  : 'Created a new session.',
-            ),
-          ),
+        AppToast.success(
+          context,
+          result.memorySummary != null
+              ? 'Compacted memory into a new session.'
+              : 'Created a new session.',
         );
         return;
       }
@@ -730,9 +706,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       });
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Failed to delete session: $err')));
+      AppToast.error(context, 'Failed to delete session: $err');
     }
   }
 
@@ -917,14 +891,10 @@ class _StudioModeViewState extends State<StudioModeView> {
     try {
       await _controller.renameProject(item.id, trimmed);
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Renamed project to "$trimmed".')));
+      AppToast.success(context, 'Renamed project to "$trimmed".');
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Failed to rename project: $err')));
+      AppToast.error(context, 'Failed to rename project: $err');
     }
   }
 
@@ -1159,8 +1129,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not open folder: $err')));
+      AppToast.error(context, 'Could not open folder: $err');
     }
   }
 
@@ -1180,9 +1149,7 @@ class _StudioModeViewState extends State<StudioModeView> {
             _migrationLoadedRevision = _controller.projectRevision;
           });
         }
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Opened "${res.project!.name}".')),
-        );
+        AppToast.success(context, 'Opened "${res.project!.name}".');
         return;
       }
       if (res.needsSetup) {
@@ -1194,9 +1161,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       }
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to open Studio project: $err')),
-      );
+      AppToast.error(context, 'Failed to open Studio project: $err');
     }
   }
 
@@ -1234,9 +1199,7 @@ class _StudioModeViewState extends State<StudioModeView> {
       );
     } catch (err) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to create Studio project: $err')),
-      );
+      AppToast.error(context, 'Failed to create Studio project: $err');
     }
   }
 

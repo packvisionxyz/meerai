@@ -7,6 +7,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/app_card.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/code_box.dart';
@@ -150,7 +151,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
   bool _loading = true;
   bool _busy = false;
   String? _error;
-  String? _notice;
 
   bool get _hasPresetForm => _creatingNew || _editingOriginalId != null;
 
@@ -495,7 +495,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _loadPresetIntoForm(preset, _lastLoadedIni);
       _error = null;
-      _notice = null;
     });
   }
 
@@ -511,7 +510,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _clearPresetForm(creatingNew: true);
       _error = null;
-      _notice = null;
     });
   }
 
@@ -585,7 +583,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final cfg = await widget.onUpsertModel({
@@ -598,8 +595,11 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       if (!mounted) return;
       setState(() {
         _applyConfig(cfg, openPresetId: model.id);
-        _notice = 'Added [${model.id}] to models.ini.${_restartSuffix()}';
       });
+      AppToast.success(
+        context,
+        'Added [${model.id}] to models.ini.${_restartSuffix()}',
+      );
       widget.onConfigReloaded?.call();
     } catch (err) {
       if (!mounted) return;
@@ -642,7 +642,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await cb(raw.isEmpty ? null : raw);
@@ -653,8 +652,9 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       final restartHint = updated.isManaged
           ? ' Restart llama-server to apply.'
           : '';
-      setState(
-        () => _notice = raw.isEmpty
+      AppToast.success(
+        context,
+        raw.isEmpty
             ? 'Cleared LLAMA_CACHE override.$restartHint'
             : 'Saved LLAMA_CACHE override.$restartHint',
       );
@@ -669,10 +669,7 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
   Future<void> _openCacheDir() async {
     final dir = _status?.cacheDir;
     if (dir == null || dir.isEmpty) return;
-    setState(() {
-      _error = null;
-      _notice = null;
-    });
+    setState(() => _error = null);
     try {
       final cb = widget.onOpenCacheDir ?? openLocalDirectory;
       await cb(dir);
@@ -698,16 +695,16 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb();
       if (!mounted) return;
-      setState(() {
-        _notice = res.removedEntries == 0
+      AppToast.success(
+        context,
+        res.removedEntries == 0
             ? 'Cache is already empty.'
-            : 'Removed ${res.removedEntries} item${res.removedEntries == 1 ? '' : 's'} (${formatHfBytes(res.freedBytes)}).';
-      });
+            : 'Removed ${res.removedEntries} item${res.removedEntries == 1 ? '' : 's'} (${formatHfBytes(res.freedBytes)}).',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -837,7 +834,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final cfg = await widget.onSaveConfig(updatedIni);
@@ -845,8 +841,11 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       final verb = _creatingNew ? 'Added' : 'Saved';
       setState(() {
         _applyConfig(cfg, openPresetId: id);
-        _notice = '$verb [$id] in models.ini.${_restartSuffix()}';
       });
+      AppToast.success(
+        context,
+        '$verb [$id] in models.ini.${_restartSuffix()}',
+      );
       widget.onConfigReloaded?.call();
     } catch (err) {
       if (!mounted) return;
@@ -878,15 +877,17 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final cfg = await widget.onSaveConfig(updatedIni);
       if (!mounted) return;
       setState(() {
         _applyConfig(cfg, openPresetId: _editingOriginalId);
-        _notice = 'Saved [*] defaults in models.ini.${_restartSuffix()}';
       });
+      AppToast.success(
+        context,
+        'Saved [*] defaults in models.ini.${_restartSuffix()}',
+      );
       widget.onConfigReloaded?.call();
     } catch (err) {
       if (!mounted) return;
@@ -901,7 +902,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final cfg = await widget.onSaveConfig(_iniCtrl.text);
@@ -912,8 +912,8 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
           openPresetId: _editingOriginalId,
           preserveEmptyForm: true,
         );
-        _notice = 'Saved models.ini.${_restartSuffix()}';
       });
+      AppToast.success(context, 'Saved models.ini.${_restartSuffix()}');
       widget.onConfigReloaded?.call();
     } catch (err) {
       if (!mounted) return;
@@ -948,7 +948,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final removeCb = widget.onRemoveModel;
@@ -960,8 +959,11 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
       if (!mounted) return;
       setState(() {
         _applyConfig(cfg, openPresetId: fallbackId, preserveEmptyForm: true);
-        _notice = 'Removed [$id] from models.ini.${_restartSuffix()}';
       });
+      AppToast.info(
+        context,
+        'Removed [$id] from models.ini.${_restartSuffix()}',
+      );
       widget.onConfigReloaded?.call();
     } catch (err) {
       if (!mounted) return;
@@ -1043,10 +1045,6 @@ class _LlamaServerConfigDialogState extends State<LlamaServerConfigDialog> {
                       if (_error != null) ...[
                         const SizedBox(height: 10),
                         AppBanner(tone: AppTone.destructive, message: _error!),
-                      ],
-                      if (_notice != null) ...[
-                        const SizedBox(height: 10),
-                        AppBanner(tone: AppTone.success, message: _notice!),
                       ],
                     ],
                   ),

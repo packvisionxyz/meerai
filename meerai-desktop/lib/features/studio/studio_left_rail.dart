@@ -13,6 +13,7 @@ import '../../shell/ide_launcher.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/workspace_bundles.dart';
 import '../../ui/shared/workspace_files_panel.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/list_row.dart';
 import '../../ui/widgets/popup_menu.dart';
 import '../../ui/widgets/rail_chrome.dart';
@@ -444,11 +445,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         onRename: () => widget.onRenameProject(item),
                         onCopyPath: () {
                           Clipboard.setData(ClipboardData(text: item.rootPath));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Copied project path.'),
-                            ),
-                          );
+                          AppToast.info(context, 'Copied project path.');
                         },
                         onRemove: () => widget.onConfirmRemoveProject(item),
                       ),
@@ -577,9 +574,7 @@ class _StudioLeftRailState extends State<StudioLeftRail> {
                         Clipboard.setData(
                           ClipboardData(text: current.rootPath),
                         );
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Copied project path.')),
-                        );
+                        AppToast.info(context, 'Copied project path.');
                       },
                       child: SizedBox(
                         width: 22,

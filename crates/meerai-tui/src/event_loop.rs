@@ -1902,6 +1902,16 @@ fn handle_loop_msg(
                     }
                     app.status_notice = Some(format!("Cleared credentials for MCP \"{server}\""));
                 }
+                HostMcpAuthEvent::Unauthorized { server, message } => {
+                    if matches!(
+                        &app.modal,
+                        Some(ActiveModal::McpOAuth { server: current, .. }) if current == &server
+                    ) {
+                        app.modal = None;
+                    }
+                    app.status_notice =
+                        Some(format!("MCP \"{server}\" is unauthorized: {message}"));
+                }
             }
             true
         }

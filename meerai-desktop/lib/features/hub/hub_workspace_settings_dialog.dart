@@ -15,6 +15,7 @@ import '../../ui/shared/workspace_changes_panel.dart';
 import '../../ui/shared/workspace_checkpoints_panel.dart';
 import '../../ui/widgets/app_divider.dart';
 import '../../ui/widgets/app_switch.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/copy_button.dart';
 import '../../ui/widgets/field.dart';
@@ -445,12 +446,6 @@ class _HubWorkspaceSettingsDialogState
                         tone: AppTone.destructive,
                         onDismiss: widget.controller.dismissError,
                       ),
-                    if (widget.controller.notice != null)
-                      NoticeBanner(
-                        message: widget.controller.notice!,
-                        tone: AppTone.success,
-                        onDismiss: widget.controller.dismissNotice,
-                      ),
                     Expanded(child: content),
                   ],
                 );
@@ -803,14 +798,11 @@ class _InstructionsAndBlueprintSectionState
       keyPrefix: 'hub-instructions',
     );
     if (saved != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            saved.checkpointId == null
-                ? 'Workspace instructions updated.'
-                : 'Workspace instructions updated (checkpoint ${saved.checkpointId}).',
-          ),
-        ),
+      AppToast.success(
+        context,
+        saved.checkpointId == null
+            ? 'Workspace instructions updated.'
+            : 'Workspace instructions updated (checkpoint ${saved.checkpointId}).',
       );
     }
   }
@@ -1541,6 +1533,20 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     setState(() => _reconnectingAll = true);
     try {
       await widget.controller.reconnectMcp();
+      if (!mounted) return;
+      final rawMcps = widget.controller.catalog?.rawMcpServers ?? const [];
+      for (final srv in rawMcps) {
+        final authStatus = srv['auth_status']?.toString() ?? '';
+        final name = srv['name']?.toString() ?? '';
+        if (authStatus == 'needs_auth' && name.isNotEmpty) {
+          AppToast.warning(
+            context,
+            title: 'MCP authorization required',
+            'MCP "$name" is unauthorized. Saved credentials were cleared — reauthorize to reconnect.',
+            dedupeKey: 'hub-mcp-unauth:$name',
+          );
+        }
+      }
     } finally {
       if (mounted) setState(() => _reconnectingAll = false);
     }
@@ -1551,6 +1557,18 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     setState(() => _reconnectingServers.add(name));
     try {
       await widget.controller.reconnectMcp(name: name);
+      if (!mounted) return;
+      if (_serverAuthStatus(name) == 'needs_auth') {
+        AppToast.warning(
+          context,
+          title: 'MCP authorization required',
+          'MCP "$name" is unauthorized. Saved credentials were cleared — reauthorize to reconnect.',
+          dedupeKey: 'hub-mcp-unauth:$name',
+        );
+      } else if (_serverAuthStatus(name) == 'authenticated' ||
+          _serverAuthStatus(name) == 'ready') {
+        AppToast.success(context, 'Connected MCP server "$name".');
+      }
     } finally {
       if (mounted) setState(() => _reconnectingServers.remove(name));
     }
@@ -1924,7 +1942,7 @@ class _HubMcpSectionState extends State<HubMcpSection> {
     return switch (status) {
       'authenticated' => 'Authenticated',
       'ready' => 'Ready',
-      'needs_auth' => 'Needs auth',
+      'needs_auth' => 'Unauthorized',
       'failed' => 'Failed',
       'disabled' => 'Disabled',
       _ => status,

@@ -12,6 +12,7 @@ import '../../shell/shell_chrome_state.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/workspace_checkpoints_panel.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/composer_draft_store.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/markdown_view.dart';
@@ -812,45 +813,37 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
   void _showMessage(
     String message, {
     bool isError = false,
-    SnackBarAction? action,
+    String? actionLabel,
+    VoidCallback? onAction,
+    String? dedupeKey,
   }) {
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? AppColors.of(context).destructive : null,
-        action: action,
-      ),
-    );
+    if (isError) {
+      AppToast.error(
+        context,
+        message,
+        actionLabel: actionLabel,
+        onAction: onAction,
+        dedupeKey: dedupeKey,
+      );
+    } else {
+      AppToast.info(
+        context,
+        message,
+        actionLabel: actionLabel,
+        onAction: onAction,
+        dedupeKey: dedupeKey,
+      );
+    }
   }
 
   void _showBuildingBanner(String buildCmd) {
     if (!mounted) return;
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    messenger?.hideCurrentSnackBar();
-    messenger?.showSnackBar(
-      SnackBar(
-        duration: const Duration(minutes: 5),
-        content: Row(
-          children: [
-            const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Building preview with `$buildCmd`…',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-      ),
+    AppToast.info(
+      context,
+      'Building preview with `$buildCmd`…',
+      duration: const Duration(seconds: 30),
+      dedupeKey: 'studio-live-preview-build',
     );
   }
 
@@ -901,12 +894,9 @@ class _StudioLivePreviewButtonState extends State<_StudioLivePreviewButton> {
       final url = status.url;
       _showMessage(
         url != null ? 'Preview ready at $url' : 'Preview ready.',
-        action: url != null
-            ? SnackBarAction(
-                label: 'Open',
-                onPressed: () => unawaited(_openPreviewUrl(url)),
-              )
-            : null,
+        actionLabel: url != null ? 'Open' : null,
+        onAction: url != null ? () => unawaited(_openPreviewUrl(url)) : null,
+        dedupeKey: 'studio-live-preview-build',
       );
     } catch (err) {
       _showMessage(err.toString(), isError: true);

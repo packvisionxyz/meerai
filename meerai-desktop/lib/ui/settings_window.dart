@@ -16,6 +16,7 @@ import 'access_security_tab.dart';
 import 'general_tab.dart';
 import 'plugins_tab.dart';
 import 'status_logs_tab.dart';
+import 'widgets/app_toast.dart';
 import 'widgets/brand_mark.dart';
 import 'widgets/composer_draft_store.dart';
 import 'pick_directory.dart' show PickDirectoryCallback;
@@ -73,6 +74,7 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
   DesktopThemeMode _fallbackThemeMode = DesktopThemeMode.system;
   ThemeTokens? _hostThemeTokens;
   late final PaneSizeStore _paneSizes;
+  late final AppToastController _toasts = AppToastController();
 
   @override
   void initState() {
@@ -97,6 +99,7 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
 
   @override
   void dispose() {
+    _toasts.dispose();
     _paneSizes.dispose();
     widget.pluginManager?.removeListener(_onManagerUpdated);
     super.dispose();
@@ -156,6 +159,10 @@ class _MeeraiDesktopAppState extends State<MeeraiDesktopApp> {
         themeMode: _flutterThemeMode,
         theme: lightTheme,
         darkTheme: darkTheme,
+        builder: (context, child) => AppToastHost(
+          controller: _toasts,
+          child: child ?? const SizedBox.shrink(),
+        ),
         home: MeeraiShell(
           controller: widget.controller,
           requestedTabIndex: widget.requestedTabIndex,

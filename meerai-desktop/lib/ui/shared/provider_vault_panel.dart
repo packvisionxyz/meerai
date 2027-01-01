@@ -10,6 +10,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/app_divider.dart';
 import '../widgets/resizable_pane.dart';
@@ -288,7 +289,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
   bool _refreshingLlama = false;
   bool _refreshingMlx = false;
   String? _error;
-  String? _notice;
   ChatGptLoginAttempt? _oauthAttempt;
   Timer? _oauthPollTimer;
   bool _oauthPolling = false;
@@ -418,7 +418,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb(providerId);
@@ -428,13 +427,16 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers);
         }
-        if (res.reachable) {
-          _notice =
-              'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'} from $providerId.';
-        } else {
+        if (!res.reachable) {
           _error = res.error ?? 'Server unreachable.';
         }
       });
+      if (res.reachable) {
+        AppToast.success(
+          context,
+          'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'} from $providerId.',
+        );
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -449,7 +451,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb();
@@ -460,8 +461,11 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           _catalog = res.providers!;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'llama-server: ${res.status.state.replaceAll('_', ' ')}.';
       });
+      AppToast.info(
+        context,
+        'llama-server: ${res.status.state.replaceAll('_', ' ')}.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -490,7 +494,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb(model);
@@ -501,8 +504,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           _catalog = res.providers!;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'mlx_lm.server started.';
       });
+      AppToast.info(context, 'mlx_lm.server started.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -517,7 +520,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb();
@@ -528,8 +530,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           _catalog = res.providers!;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'mlx_lm.server stopped.';
       });
+      AppToast.info(context, 'mlx_lm.server stopped.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -544,7 +546,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await cb();
@@ -555,8 +556,8 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
           _catalog = res.providers!;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'llama-server stopped.';
       });
+      AppToast.info(context, 'llama-server stopped.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -643,8 +644,10 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     widget.onCatalogUpdated?.call(catalog);
     if (selectId != null) _selectedId = selectId;
     _syncDrafts(_selected);
-    _notice = notice;
     _error = null;
+    if (notice != null && mounted) {
+      AppToast.success(context, notice);
+    }
   }
 
   Future<bool> _confirm(String title, String body, String confirmLabel) {
@@ -663,7 +666,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.setApiKey(provider.id, key);
@@ -689,7 +691,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.setBaseUrl(
@@ -720,7 +721,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.setProviderExtension(
@@ -750,7 +750,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.setProviderExtension(provider.id, null);
@@ -781,7 +780,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.removeCredential(provider.id);
@@ -812,7 +810,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.deleteCustomProvider(provider.id);
@@ -836,7 +833,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final next = await widget.adapter.saveCustomProvider(body);
@@ -897,7 +893,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final attempt = await widget.adapter.startChatGptLogin(provider.id);
@@ -980,7 +975,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final result = await copyFn();
@@ -1013,7 +1007,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       await resetFn();
@@ -1038,19 +1031,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (_notice != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
-            child: AppBanner(
-              tone: AppTone.success,
-              message: _notice!,
-              trailing: IconButton(
-                tooltip: 'Dismiss',
-                onPressed: () => setState(() => _notice = null),
-                icon: const Icon(Icons.close, size: 14),
-              ),
-            ),
-          ),
         if (_error != null && _customMode == CustomFormMode.none)
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
@@ -1196,7 +1176,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                               setState(() {
                                 _customMode = CustomFormMode.none;
                                 _selectedId = p.id;
-                                _notice = null;
                                 _error = null;
                                 _syncDrafts(p);
                               });
@@ -1267,7 +1246,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
                                       setState(() {
                                         _customMode = CustomFormMode.create;
                                         _error = null;
-                                        _notice = null;
                                       });
                                     },
                                     icon: const Icon(Icons.add, size: 14),
@@ -1414,7 +1392,6 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
       onEditCustom: () => setState(() {
         _customMode = CustomFormMode.edit;
         _error = null;
-        _notice = null;
       }),
       onDeleteCustom: _deleteCustom,
       onProbe: (id) => unawaited(_probeProvider(id)),
@@ -1442,7 +1419,7 @@ class _ProviderVaultPanelState extends State<ProviderVaultPanel> {
         );
         setState(() => _oauthAttempt = null);
       },
-      onCopyNotice: (msg) => setState(() => _notice = msg),
+      onCopyNotice: (msg) => AppToast.info(context, msg),
     );
   }
 }

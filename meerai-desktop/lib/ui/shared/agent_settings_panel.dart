@@ -5,6 +5,7 @@ import '../../api/protocol_models.dart';
 import '../../config/desktop_config.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/field.dart';
 import '../widgets/page_body.dart';
@@ -92,7 +93,6 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
   _SettingsActivity _activity = _SettingsActivity.idle;
   _SettingsDraft _draft = const _SettingsDraft();
   bool _showAdvanced = false;
-  String? _notice;
   String? _error;
 
   bool get _isLoading => _activity == _SettingsActivity.loading;
@@ -203,7 +203,6 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
   Future<void> _save({bool resetTheme = false}) async {
     setState(() {
       _activity = _SettingsActivity.saving;
-      _notice = null;
       _error = null;
     });
     try {
@@ -243,9 +242,10 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
       } catch (_) {}
       widget.onSettingsSaved?.call();
       if (!mounted) return;
-      setState(() {
-        _notice = resetTheme ? 'Host theme reset.' : 'Settings saved.';
-      });
+      AppToast.success(
+        context,
+        resetTheme ? 'Host theme reset.' : 'Settings saved.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -257,7 +257,6 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
   Future<void> _reloadHost() async {
     setState(() {
       _activity = _SettingsActivity.saving;
-      _notice = null;
       _error = null;
     });
     try {
@@ -269,11 +268,11 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
       if (refreshed != null) {
         _applySnapshot(refreshed);
       }
-      setState(() {
-        _notice = warnings.isEmpty
-            ? 'Host configuration reloaded.'
-            : 'Reloaded (${warnings.join("; ")})';
-      });
+      if (warnings.isEmpty) {
+        AppToast.success(context, 'Host configuration reloaded.');
+      } else {
+        AppToast.warning(context, 'Reloaded (${warnings.join("; ")})');
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -544,10 +543,6 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                       ),
                     ],
                     const SizedBox(height: AppSpacing.lg),
-                    if (_notice != null && !_isDirty) ...[
-                      const SizedBox(height: AppSpacing.md),
-                      AppBanner(tone: AppTone.success, message: _notice!),
-                    ],
                     if (_error != null) ...[
                       const SizedBox(height: AppSpacing.md),
                       AppBanner(
@@ -560,12 +555,8 @@ class _AgentSettingsPanelState extends State<AgentSettingsPanel> {
                 ),
         ),
         SettingsFooterBar(
-          statusText: _isDirty
-              ? 'Unsaved changes'
-              : (_notice ?? 'All changes saved'),
-          statusTone: _isDirty
-              ? AppTone.warning
-              : (_notice != null ? AppTone.success : null),
+          statusText: _isDirty ? 'Unsaved changes' : 'All changes saved',
+          statusTone: _isDirty ? AppTone.warning : null,
           actions: [
             FilledButton(
               key: const Key('agent-settings-save-button'),

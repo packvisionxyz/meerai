@@ -283,3 +283,11 @@ async fn http_modern_sse_legacy_fallback_and_auth_required() {
     assert!(matches!(err, McpError::AuthRequired(_)), "got {err:?}");
     auth_task.abort();
 }
+
+#[test]
+fn detects_http_unauthorized_without_matching_forbidden() {
+    assert!(meerai_mcp::is_http_unauthorized("HTTP 401 Unauthorized"));
+    assert!(meerai_mcp::is_http_unauthorized("invalid_token: expired"));
+    assert!(meerai_mcp::is_http_unauthorized("invalid_grant"));
+    assert!(!meerai_mcp::is_http_unauthorized("HTTP 403 Forbidden"));
+}

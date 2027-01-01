@@ -73,9 +73,16 @@ impl crate::toolset::ToolCaller for McpConnection {
         if self.peer.is_closed() {
             return Err("MCP connection is no longer active; reopen the session".to_string());
         }
-        call_tool(&self.peer, tool, args)
-            .await
-            .map_err(|error| error.to_string())
+        match call_tool(&self.peer, tool, args).await {
+            Ok(obs) => Ok(obs),
+            Err(McpError::AuthRequired(detail)) => {
+                if crate::error::is_http_unauthorized(&detail) {
+                    self.peer.invalidate();
+                }
+                Err(McpError::AuthRequired(detail).to_string())
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -326,8 +333,11 @@ async fn list_tools(
     peer: &McpPeer,
 ) -> McpResult<(Vec<McpTool>, Vec<String>)> {
     let mut warnings = Vec::new();
-    let listed = peer.list_all_tools().await.map_err(|error| {
-        McpError::Protocol(format!("list tools for '{}': {error}", server.name))
+    let listed = peer.list_all_tools().await.map_err(|error| match error {
+        McpError::AuthRequired(detail) => {
+            McpError::AuthRequired(format!("list tools for '{}': {detail}", server.name))
+        }
+        other => McpError::Protocol(format!("list tools for '{}': {other}", server.name)),
     })?;
 
     let mut tools = Vec::with_capacity(listed.len());
@@ -372,7 +382,12 @@ pub async fn call_tool(peer: &McpPeer, tool: &McpTool, args: &str) -> McpResult<
     let result = peer
         .call_tool_raw(&tool.name, arguments)
         .await
-        .map_err(|error| McpError::Protocol(format!("call {}: {error}", tool.runtime_name())))?;
+        .map_err(|error| match error {
+            McpError::AuthRequired(detail) => {
+                McpError::AuthRequired(format!("call {}: {detail}", tool.runtime_name()))
+            }
+            other => McpError::Protocol(format!("call {}: {other}", tool.runtime_name())),
+        })?;
     Ok(render_result(result))
 }
 

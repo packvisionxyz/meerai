@@ -19,3 +19,11 @@ pub enum McpError {
 }
 
 pub type McpResult<T> = Result<T, McpError>;
+
+pub fn is_http_unauthorized(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("401")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid_token")
+        || lower.contains("invalid_grant")
+}

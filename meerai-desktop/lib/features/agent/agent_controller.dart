@@ -30,6 +30,18 @@ class ArtifactComment {
   final int createdAtMs;
 }
 
+class AgentMcpAuthAlert {
+  const AgentMcpAuthAlert({
+    required this.server,
+    required this.state,
+    this.message,
+  });
+
+  final String server;
+  final String state;
+  final String? message;
+}
+
 class AgentController extends ChangeNotifier {
   AgentController({required this.client});
 
@@ -182,6 +194,15 @@ class AgentController extends ChangeNotifier {
   }
 
   bool get isClearedView => _clearingView;
+
+  final List<AgentMcpAuthAlert> _pendingMcpAlerts = <AgentMcpAuthAlert>[];
+
+  List<AgentMcpAuthAlert> takePendingMcpAlerts() {
+    if (_pendingMcpAlerts.isEmpty) return const <AgentMcpAuthAlert>[];
+    final drained = List<AgentMcpAuthAlert>.from(_pendingMcpAlerts);
+    _pendingMcpAlerts.clear();
+    return drained;
+  }
 
   ({int additions, int deletions, bool hasTotals}) get diffTotals {
     var additions = 0;
@@ -562,6 +583,7 @@ class AgentController extends ChangeNotifier {
       case 'mcpAuthUpdated':
         final rawServers = data['mcpServers'] ?? data['mcp_servers'];
         final info = _snapshot?.hostInfo;
+        var changed = false;
         if (rawServers is List && info != null && _snapshot != null) {
           final servers = rawServers
               .whereType<Map>()
@@ -570,8 +592,28 @@ class AgentController extends ChangeNotifier {
           _snapshot = _snapshot!.copyWith(
             hostInfo: info.copyWith(mcpServers: servers),
           );
-          _notify();
+          changed = true;
         }
+        final authState = data['state']?.toString().trim() ?? '';
+        final serverName = data['server']?.toString().trim() ?? '';
+        final authMessage = data['message']?.toString().trim();
+        if (serverName.isNotEmpty &&
+            (authState == 'unauthorized' ||
+                authState == 'completed' ||
+                authState == 'cleared' ||
+                authState == 'failed')) {
+          _pendingMcpAlerts.add(
+            AgentMcpAuthAlert(
+              server: serverName,
+              state: authState,
+              message: (authMessage == null || authMessage.isEmpty)
+                  ? null
+                  : authMessage,
+            ),
+          );
+          changed = true;
+        }
+        if (changed) _notify();
       case 'fileChangesUpdated':
         final rawChanges = data['changes'];
         if (rawChanges is List) {

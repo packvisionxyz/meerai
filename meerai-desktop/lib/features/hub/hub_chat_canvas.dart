@@ -420,13 +420,6 @@ class HubChatCanvas extends StatelessWidget {
             tone: AppTone.destructive,
             onDismiss: hub.dismissError,
           ),
-        if (hub.notice != null)
-          NoticeBanner(
-            message: hub.notice!,
-            tone: AppTone.success,
-            scrollable: true,
-            onDismiss: hub.dismissNotice,
-          ),
         if (hasWorkspace && ready && orch == null && !chattingWithWorker)
           NoticeBanner(
             message: 'No Assistant is active for this workspace.',

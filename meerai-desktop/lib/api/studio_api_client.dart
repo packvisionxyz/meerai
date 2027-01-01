@@ -3122,6 +3122,37 @@ class StudioApiClient
     );
   }
 
+  Future<String> startMcpOAuth(String server, {String? projectId}) async {
+    final json = _expectMap(
+      await _request(
+        'POST',
+        '/api/studio/mcp/${Uri.encodeComponent(server)}/oauth/start',
+        body: {'projectId': ?projectId},
+      ),
+      'startMcpOAuth',
+    );
+    final url = json['authorizeUrl']?.toString().trim() ?? '';
+    if (url.isEmpty) {
+      throw const FormatException('Missing authorizeUrl in startMcpOAuth');
+    }
+    return url;
+  }
+
+  Future<void> completeMcpOAuth(
+    String server,
+    String callbackInput, {
+    String? projectId,
+  }) async {
+    await _request(
+      'POST',
+      '/api/studio/mcp/${Uri.encodeComponent(server)}/oauth/complete',
+      body: {
+        'callbackInput': callbackInput,
+        'projectId': ?projectId,
+      },
+    );
+  }
+
   Future<void> testMcpServer(String server, {String? projectId}) async {
     await _request(
       'POST',

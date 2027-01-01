@@ -1,12 +1,15 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../api/studio_api_client.dart';
 import '../../theme/app_theme.dart';
 import '../../ui/shared/mcp_dialogs.dart';
+import '../../ui/shared/oauth_completion_card.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_spinner.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/confirm_dialog.dart';
 import '../../ui/widgets/page_body.dart';
 import '../../ui/widgets/search_field.dart';
@@ -47,7 +50,8 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
   bool _loading = false;
   late bool _showPresets = !widget.embedded;
   String? _error;
-  String? _notice;
+  final Map<String, String> _authorizeUrls = <String, String>{};
+  final Set<String> _oauthBusy = <String>{};
 
   @override
   void initState() {
@@ -121,16 +125,99 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
   Future<void> _runAction(Future<void> Function() fn, String notice) async {
     setState(() {
       _error = null;
-      _notice = null;
     });
     try {
       await fn();
       if (!mounted) return;
-      setState(() => _notice = notice);
+      AppToast.success(context, notice);
       await _reload();
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _testOrReconnect(StudioMcpPresetInfo preset) async {
+    setState(() => _error = null);
+    try {
+      await widget.client.reconnectMcpServer(
+        preset.id,
+        projectId: _activeProjectId,
+      );
+      if (!mounted) return;
+      await _reload();
+      if (!mounted) return;
+      final refreshed = _presets.where((p) => p.id == preset.id).firstOrNull;
+      if (refreshed != null && isMcpUnauthorizedStatus(refreshed.status)) {
+        AppToast.warning(
+          context,
+          title: 'MCP authorization required',
+          refreshed.detail ??
+              'MCP "${preset.name}" returned 401 Unauthorized. Saved credentials were cleared.',
+          actionLabel: 'Reauthorize',
+          onAction: () => unawaited(_startOAuth(refreshed)),
+          dedupeKey: 'studio-mcp-unauth:${preset.id}',
+          duration: const Duration(seconds: 10),
+        );
+      } else {
+        AppToast.success(context, 'Tested ${preset.name}.');
+      }
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    }
+  }
+
+  Future<void> _startOAuth(StudioMcpPresetInfo preset) async {
+    if (_oauthBusy.contains(preset.id)) return;
+    setState(() {
+      _oauthBusy.add(preset.id);
+      _error = null;
+    });
+    try {
+      final url = await widget.client.startMcpOAuth(
+        preset.id,
+        projectId: _activeProjectId,
+      );
+      if (!mounted) return;
+      setState(() => _authorizeUrls[preset.id] = url);
+      final uri = Uri.tryParse(url);
+      if (uri != null) {
+        unawaited(launchUrl(uri, mode: LaunchMode.externalApplication));
+      }
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _oauthBusy.remove(preset.id));
+    }
+  }
+
+  Future<void> _completeOAuth(
+    StudioMcpPresetInfo preset,
+    String callbackInput,
+  ) async {
+    final trimmed = callbackInput.trim();
+    if (trimmed.isEmpty || _oauthBusy.contains(preset.id)) return;
+    setState(() {
+      _oauthBusy.add(preset.id);
+      _error = null;
+    });
+    try {
+      await widget.client.completeMcpOAuth(
+        preset.id,
+        trimmed,
+        projectId: _activeProjectId,
+      );
+      if (!mounted) return;
+      setState(() => _authorizeUrls.remove(preset.id));
+      AppToast.success(context, 'Authorized ${preset.name}.');
+      await _reload();
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _error = err.toString());
+    } finally {
+      if (mounted) setState(() => _oauthBusy.remove(preset.id));
     }
   }
 
@@ -206,6 +293,10 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
 
   Widget _buildServerRow(BuildContext context, StudioMcpPresetInfo preset) {
     final colors = AppColors.of(context);
+    final unauthorized = isMcpUnauthorizedStatus(preset.status);
+    final isHttp = preset.transports.contains('http');
+    final authUrl = _authorizeUrls[preset.id];
+    final detail = preset.detail?.trim() ?? '';
     return Padding(
       key: Key('studio-mcp-row-${preset.id}'),
       padding: AppInsets.settingsRow,
@@ -226,18 +317,44 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
               if (preset.requiresExplicitApproval)
                 const StatusBadge(label: 'Editor · Ask'),
               StatusBadge(
-                label: preset.status,
+                label: mcpStatusLabel(preset.status),
                 tone: mcpStatusTone(preset.status),
               ),
               if (preset.configured && !preset.trusted)
                 const StatusBadge(label: 'Needs Trust', tone: AppTone.warning),
             ],
           ),
+          if (detail.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              detail,
+              style: TextStyle(
+                fontSize: 12.5,
+                color: unauthorized
+                    ? colors.toneTextColor(AppTone.warning)
+                    : preset.status.toLowerCase() == 'failed'
+                    ? colors.toneTextColor(AppTone.destructive)
+                    : colors.mutedForeground,
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: [
+              if (preset.configured && isHttp && unauthorized)
+                FilledButton(
+                  style: AppButtonStyles.compactFilled(context),
+                  onPressed: _oauthBusy.contains(preset.id)
+                      ? null
+                      : () => unawaited(_startOAuth(preset)),
+                  child: Text(
+                    detail.toLowerCase().contains('401')
+                        ? 'Reauthorize'
+                        : 'Authorize',
+                  ),
+                ),
               OutlinedButton(
                 style: AppButtonStyles.compactOutlined(context),
                 onPressed: () => unawaited(_configureServer(preset: preset)),
@@ -248,18 +365,18 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
                 onPressed: () => unawaited(_storeBearer(preset)),
                 child: Text(preset.hasCredentials ? 'Update Key' : 'Set Key'),
               ),
+              if (preset.configured && isHttp && !unauthorized)
+                OutlinedButton(
+                  style: AppButtonStyles.compactOutlined(context),
+                  onPressed: _oauthBusy.contains(preset.id)
+                      ? null
+                      : () => unawaited(_startOAuth(preset)),
+                  child: const Text('Authorize OAuth'),
+                ),
               if (preset.configured)
                 OutlinedButton(
                   style: AppButtonStyles.compactOutlined(context),
-                  onPressed: () => unawaited(
-                    _runAction(
-                      () => widget.client.reconnectMcpServer(
-                        preset.id,
-                        projectId: _activeProjectId,
-                      ),
-                      'Tested ${preset.name}.',
-                    ),
-                  ),
+                  onPressed: () => unawaited(_testOrReconnect(preset)),
                   child: const Text('Test / Reconnect'),
                 ),
               if (preset.hasCredentials)
@@ -284,6 +401,16 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
                 ),
             ],
           ),
+          if (authUrl != null) ...[
+            const SizedBox(height: 8),
+            OAuthCompletionCard(
+              authorizeUrl: authUrl,
+              busy: _oauthBusy.contains(preset.id),
+              hintText: 'Paste OAuth callback URL…',
+              onComplete: (val) => _completeOAuth(preset, val),
+              onCancel: () => setState(() => _authorizeUrls.remove(preset.id)),
+            ),
+          ],
         ],
       ),
     );
@@ -403,10 +530,6 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
     );
 
     final mcpSections = <Widget>[
-      if (_notice != null) ...[
-        AppBanner(tone: AppTone.success, message: _notice!),
-        const SizedBox(height: AppSpacing.md),
-      ],
       if (_error != null) ...[
         AppBanner(
           tone: AppTone.destructive,
@@ -596,7 +719,6 @@ class _StudioMcpVaultPanelState extends State<StudioMcpVaultPanel> {
                               _selectedProjectId = next == _globalScopeValue
                                   ? null
                                   : next;
-                              _notice = null;
                             });
                             if (widget.daemonRunning) unawaited(_reload());
                           },

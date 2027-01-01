@@ -19,6 +19,7 @@ import '../../theme/app_theme.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/composer_attachments.dart';
 import '../../ui/shared/model_picker_dialog.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/chat_commands.dart';
 import '../../ui/widgets/chat_composer_binding.dart';
 import '../../ui/widgets/chat_section.dart';
@@ -275,7 +276,61 @@ class _AgentModeViewState extends State<AgentModeView> {
     widget.chrome?.setAgentRightRailOpen(_drawerOpen && !becameEmpty);
   }
 
+  void _openMcpServersDialog() {
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      builder: (_) => McpServersDialog(controller: _agent),
+    );
+  }
+
   void _syncToChrome() {
+    final pendingNotice = _agent.notice;
+    if (pendingNotice != null && pendingNotice.trim().isNotEmpty) {
+      _agent.dismissNotice();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) AppToast.success(context, pendingNotice);
+      });
+    }
+    final mcpAlerts = _agent.takePendingMcpAlerts();
+    if (mcpAlerts.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        for (final alert in mcpAlerts) {
+          switch (alert.state) {
+            case 'unauthorized':
+              AppToast.warning(
+                context,
+                title: 'MCP authorization required',
+                alert.message ??
+                    'Server "${alert.server}" returned 401 Unauthorized. Saved credentials were cleared.',
+                actionLabel: 'Reauthorize',
+                onAction: _openMcpServersDialog,
+                dedupeKey: 'mcp-unauth:${alert.server}',
+                duration: const Duration(seconds: 10),
+              );
+            case 'completed':
+              AppToast.success(
+                context,
+                'Authorized MCP server "${alert.server}".',
+                dedupeKey: 'mcp-auth-done:${alert.server}',
+              );
+            case 'cleared':
+              AppToast.info(
+                context,
+                'Cleared credentials for MCP "${alert.server}".',
+                dedupeKey: 'mcp-auth-clear:${alert.server}',
+              );
+            case 'failed':
+              AppToast.error(
+                context,
+                'MCP "${alert.server}" auth failed: ${alert.message ?? "unknown error"}',
+                dedupeKey: 'mcp-auth-fail:${alert.server}',
+              );
+          }
+        }
+      });
+    }
     _draftBinding.syncKey(_computeDraftKey());
     final tokens = _agent.hostInfo?.settings.theme;
     if (tokens != null && tokens != _lastReportedTheme) {

@@ -14,6 +14,7 @@ import '../../shell/shell_overlays.dart';
 import '../../ui/pick_directory.dart';
 import '../../ui/shared/composer_attachments.dart';
 import '../../ui/shared/model_picker_dialog.dart';
+import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/chat_commands.dart';
 import '../../ui/widgets/chat_composer_binding.dart';
 import '../../ui/widgets/chat_section.dart';
@@ -354,6 +355,13 @@ class _HubModeViewState extends State<HubModeView> {
   }
 
   void _syncToChrome() {
+    final pendingNotice = _hub.notice;
+    if (pendingNotice != null && pendingNotice.trim().isNotEmpty) {
+      _hub.dismissNotice();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) AppToast.success(context, pendingNotice);
+      });
+    }
     if (_hub.composerFocusTick != _lastComposerFocusTick) {
       _lastComposerFocusTick = _hub.composerFocusTick;
       WidgetsBinding.instance.addPostFrameCallback((_) {

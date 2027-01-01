@@ -11,6 +11,7 @@ import '../../../ui/pick_directory.dart';
 import '../../../ui/shared/composer_attachments.dart';
 import '../../../ui/shared/model_picker_dialog.dart';
 import '../../../ui/widgets/app_icons.dart';
+import '../../../ui/widgets/app_toast.dart';
 import '../../../ui/widgets/approval_card.dart';
 import '../../../ui/widgets/approval_mode_menu.dart';
 import '../../../ui/widgets/brand_mark.dart';
@@ -230,8 +231,12 @@ class _StudioChatViewState extends State<StudioChatView> {
   bool _loadingThread = false;
   int _loadSeq = 0;
   int _refreshSeq = 0;
+  void _showNotice(String message, {AppTone tone = AppTone.success}) {
+    if (!mounted || message.trim().isEmpty) return;
+    AppToast.show(context, message: message, tone: tone);
+  }
+
   String? _error;
-  String? _notice;
   bool _contextDismissed = false;
   final TimelineFoldCache _foldCache = TimelineFoldCache();
   Timer? _pollTimer;
@@ -407,7 +412,6 @@ class _StudioChatViewState extends State<StudioChatView> {
         _autocomplete.clear();
         _loadingThread = true;
         _error = null;
-        _notice = null;
       });
       _syncDraftForCurrentKey();
       unawaited(_load());
@@ -836,7 +840,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       if (!mounted) return false;
       setState(() {
         _state = next;
-        _notice = 'Loaded skill @$trimmed';
+        _showNotice('Loaded skill @$trimmed');
         _error = null;
       });
       widget.onThreadsChanged?.call();
@@ -879,7 +883,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       case '/compact':
         final threadId = _activeThreadId;
         if (threadId == null) {
-          setState(() => _notice = 'Start a session before compacting.');
+          _showNotice('Start a session before compacting.', tone: AppTone.info);
           return;
         }
         _clearIfUnchanged(submittedText);
@@ -891,7 +895,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         if (!mounted) return;
         setState(() {
           _activeThreadId = res.thread.id;
-          _notice = 'Compacted into ${res.thread.title}';
+          _showNotice('Compacted into ${res.thread.title}');
           _error = null;
         });
         await _load();
@@ -923,7 +927,7 @@ class _StudioChatViewState extends State<StudioChatView> {
           }
         }
         if (target == null) {
-          setState(() => _notice = 'No active session to delete.');
+          _showNotice('No active session to delete.', tone: AppTone.info);
           return;
         }
         if (!mounted) return;
@@ -940,7 +944,7 @@ class _StudioChatViewState extends State<StudioChatView> {
       case '/mode':
         final mode = arg.toLowerCase();
         if (mode.isEmpty) {
-          setState(() => _notice = 'Usage: /mode ask | auto | plan');
+          _showNotice('Usage: /mode ask | auto | plan', tone: AppTone.info);
           return;
         }
         if (!const {'ask', 'auto', 'plan'}.contains(mode)) {
@@ -957,7 +961,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         final options = _roleOptions();
         if (arg.isEmpty) {
           final names = options.map((o) => o.roleId).join(', ');
-          setState(() => _notice = 'Usage: /role <id> ($names)');
+          _showNotice('Usage: /role <id> ($names)', tone: AppTone.info);
           return;
         }
         final match = options.where((o) => o.roleId == arg).firstOrNull;
@@ -983,9 +987,9 @@ class _StudioChatViewState extends State<StudioChatView> {
             _openModelPicker();
             return;
           }
-          setState(
-            () => _notice =
-                'Usage: /effort low | medium | high | extrahigh | max',
+          _showNotice(
+            'Usage: /effort low | medium | high | extrahigh | max',
+            tone: AppTone.info,
           );
           return;
         }
@@ -1002,8 +1006,8 @@ class _StudioChatViewState extends State<StudioChatView> {
         _clearIfUnchanged(submittedText);
         if (arg.isEmpty) {
           _promptFocusNode.requestFocus();
-          setState(
-            () => _notice = 'Switched to Product Manager. Type /plan <goal> or describe what to plan.',
+          _showNotice(
+            'Switched to Product Manager. Type /plan <goal> or describe what to plan.',
           );
           return;
         }
@@ -1019,7 +1023,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         return;
       case '/epic':
         if (arg.isEmpty) {
-          setState(() => _notice = 'Usage: /epic <title or scope>');
+          _showNotice('Usage: /epic <title or scope>', tone: AppTone.info);
           return;
         }
         final switched = await _ensureProductManagerRole();
@@ -1036,7 +1040,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         return;
       case '/cr':
         if (arg.isEmpty) {
-          setState(() => _notice = 'Usage: /cr <title or brief>');
+          _showNotice('Usage: /cr <title or brief>', tone: AppTone.info);
           return;
         }
         final switched = await _ensureProductManagerRole();
@@ -1053,7 +1057,7 @@ class _StudioChatViewState extends State<StudioChatView> {
           _clearIfUnchanged(submittedText);
           setState(() {
             _selectedInitiativeId = null;
-            _notice = 'Cleared initiative scope.';
+            _showNotice('Cleared initiative scope.', tone: AppTone.info);
           });
           return;
         }
@@ -1074,7 +1078,7 @@ class _StudioChatViewState extends State<StudioChatView> {
         _clearIfUnchanged(submittedText);
         setState(() {
           _selectedInitiativeId = match!.id;
-          _notice = 'Scoped chat to initiative "${match.title}".';
+          _showNotice('Scoped chat to initiative "${match.title}".');
         });
         return;
       case '/skill':
@@ -1219,7 +1223,6 @@ class _StudioChatViewState extends State<StudioChatView> {
       _autocomplete.clear();
       setState(() {
         _error = null;
-        _notice = null;
       });
       return;
     }
@@ -1227,7 +1230,6 @@ class _StudioChatViewState extends State<StudioChatView> {
     setState(() {
       _sending = true;
       _error = null;
-      _notice = null;
     });
     try {
       if (preset == null && text.startsWith('/')) {
@@ -2681,13 +2683,6 @@ class _StudioChatViewState extends State<StudioChatView> {
             : null,
         bannerMaxWidth: 760,
         banners: [
-          if (_notice != null)
-            NoticeBanner(
-              message: _notice!,
-              tone: AppTone.success,
-              scrollable: true,
-              onDismiss: () => setState(() => _notice = null),
-            ),
           if (_error != null)
             NoticeBanner(
               message: _error!,

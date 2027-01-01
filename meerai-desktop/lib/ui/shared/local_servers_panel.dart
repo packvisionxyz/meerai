@@ -9,6 +9,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/code_box.dart';
 import '../widgets/confirm_dialog.dart';
 import '../widgets/page_body.dart';
@@ -146,7 +147,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
   bool _showMlxLogs = false;
   bool _copiedMlxHint = false;
   String? _error;
-  String? _notice;
   Timer? _pollTimer;
 
   @override
@@ -256,7 +256,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
         _mlxBusy = true;
       }
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.probeProviderModels(providerId);
@@ -266,13 +265,16 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers);
         }
-        if (res.reachable) {
-          _notice =
-              'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'} from $providerId.';
-        } else {
+        if (!res.reachable) {
           _error = res.error ?? '$providerId is unreachable.';
         }
       });
+      if (res.reachable) {
+        AppToast.success(
+          context,
+          'Probed ${res.models.length} model${res.models.length == 1 ? '' : 's'} from $providerId.',
+        );
+      }
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -293,7 +295,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _llamaBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.startLlamaServer();
@@ -304,9 +305,12 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'llama-server: ${res.status.state.replaceAll('_', ' ')}.';
         if (res.status.state == 'failed') _showLlamaLogs = true;
       });
+      AppToast.info(
+        context,
+        'llama-server: ${res.status.state.replaceAll('_', ' ')}.',
+      );
       _syncPollTimer();
     } catch (err) {
       if (!mounted) return;
@@ -332,7 +336,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _llamaBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.stopLlamaServer();
@@ -343,8 +346,8 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'llama-server stopped.';
       });
+      AppToast.info(context, 'llama-server stopped.');
       _syncPollTimer();
     } catch (err) {
       if (!mounted) return;
@@ -359,7 +362,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _llamaBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       await widget.api.setProviderBaseUrl(
@@ -368,7 +370,7 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
       );
       await _loadAll();
       if (!mounted) return;
-      setState(() => _notice = 'Updated shared llama-server URL.');
+      AppToast.success(context, 'Updated shared llama-server URL.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -424,16 +426,16 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _llamaBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.cleanLlamaServerCache();
       if (!mounted) return;
-      setState(() {
-        _notice = res.removedEntries == 0
+      AppToast.success(
+        context,
+        res.removedEntries == 0
             ? 'Cache is already empty.'
-            : 'Removed ${res.removedEntries} item${res.removedEntries == 1 ? '' : 's'} (freed ${(res.freedBytes / (1024 * 1024)).toStringAsFixed(1)} MB).';
-      });
+            : 'Removed ${res.removedEntries} item${res.removedEntries == 1 ? '' : 's'} (freed ${(res.freedBytes / (1024 * 1024)).toStringAsFixed(1)} MB).',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -447,7 +449,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _mlxBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.startMlxServer(
@@ -460,9 +461,12 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'mlx_lm.server: ${res.status.state.replaceAll('_', ' ')}.';
         if (res.status.state == 'failed') _showMlxLogs = true;
       });
+      AppToast.info(
+        context,
+        'mlx_lm.server: ${res.status.state.replaceAll('_', ' ')}.',
+      );
       _syncPollTimer();
     } catch (err) {
       if (!mounted) return;
@@ -486,7 +490,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _mlxBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final res = await widget.api.stopMlxServer();
@@ -497,8 +500,8 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           _catalog = res.providers;
           widget.onCatalogUpdated?.call(res.providers!);
         }
-        _notice = 'mlx_lm.server stopped.';
       });
+      AppToast.info(context, 'mlx_lm.server stopped.');
       _syncPollTimer();
     } catch (err) {
       if (!mounted) return;
@@ -513,13 +516,12 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
     setState(() {
       _mlxBusy = true;
       _error = null;
-      _notice = null;
     });
     try {
       await widget.api.setProviderBaseUrl('mlx', raw.isEmpty ? null : raw);
       await _loadAll();
       if (!mounted) return;
-      setState(() => _notice = 'Updated shared MLX server URL.');
+      AppToast.success(context, 'Updated shared MLX server URL.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -612,10 +614,6 @@ class _LocalServersPanelState extends State<LocalServersPanel> {
           ),
         ),
         const SizedBox(height: AppSpacing.xl),
-      ],
-      if (_notice != null) ...[
-        AppBanner(tone: AppTone.success, message: _notice!),
-        const SizedBox(height: 10),
       ],
       if (_error != null) ...[
         AppBanner(

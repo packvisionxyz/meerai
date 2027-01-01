@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/app_spinner.dart';
 import '../widgets/field.dart';
 import '../widgets/page_body.dart';
@@ -130,7 +131,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
   String? _ctxError;
   String? _probeMessage;
   bool _probeIsError = false;
-  String? _notice;
   String? _error;
 
   @override
@@ -169,7 +169,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
     setState(() {
       _ctxError = parsed.isOk ? null : parsed.error;
       _dirty = true;
-      _notice = null;
     });
   }
 
@@ -323,7 +322,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
       _probeMessage = null;
       _probeIsError = false;
       _dirty = true;
-      _notice = null;
     });
   }
 
@@ -358,7 +356,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
       _tempCtrl.text = value == null ? '' : _formatTemp(value);
       _tempError = null;
       _dirty = true;
-      _notice = null;
     });
   }
 
@@ -369,7 +366,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         _temperature = null;
         _tempError = null;
         _dirty = true;
-        _notice = null;
       });
       return;
     }
@@ -379,7 +375,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         _tempError =
             'Enter a value between 0.0 and 2.0, or leave blank for Auto.';
         _dirty = true;
-        _notice = null;
       });
       return;
     }
@@ -387,7 +382,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
       _temperature = parsed;
       _tempError = null;
       _dirty = true;
-      _notice = null;
     });
   }
 
@@ -434,7 +428,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
     setState(() {
       _saving = true;
       _error = null;
-      _notice = null;
     });
     try {
       var updated = await widget.saveDefaultModel(
@@ -470,16 +463,18 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
         }
       }
       if (!mounted) return;
+      final effPart = _effort == null ? 'Auto' : _effortLabel(_effort!);
+      final tempPart = _temperature == null
+          ? 'Auto'
+          : _formatTemp(_temperature!);
       setState(() {
         _applyCatalog(updated);
         _saving = false;
-        final effPart = _effort == null ? 'Auto' : _effortLabel(_effort!);
-        final tempPart = _temperature == null
-            ? 'Auto'
-            : _formatTemp(_temperature!);
-        _notice =
-            'Defaults saved: $provider / $model · Effort $effPart · Temp $tempPart.';
       });
+      AppToast.success(
+        context,
+        'Defaults saved: $provider / $model · Effort $effPart · Temp $tempPart.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -898,7 +893,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                           _probeMessage = null;
                                           _probeIsError = false;
                                           _dirty = true;
-                                          _notice = null;
                                         });
                                       },
                                     ),
@@ -954,7 +948,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                             _effectiveDraftModel,
                                           );
                                           _dirty = true;
-                                          _notice = null;
                                         });
                                       },
                                     ),
@@ -1070,7 +1063,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                                         _effectiveDraftModel,
                                       );
                                       _dirty = true;
-                                      _notice = null;
                                     }),
                                   ),
                                 ),
@@ -1120,7 +1112,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                   onChanged: (next) => setState(() {
                     _extensionDraft = next;
                     _dirty = true;
-                    _notice = null;
                   }),
                   enabled: !_saving,
                 ),
@@ -1170,7 +1161,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                           onChanged: (next) => setState(() {
                             _effort = next.isEmpty ? null : next;
                             _dirty = true;
-                            _notice = null;
                           }),
                           options: [
                             const SegmentOption<String>(
@@ -1357,20 +1347,12 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                   selectable: true,
                 ),
               ],
-              if (_notice != null && !_dirty) ...[
-                const SizedBox(height: AppSpacing.lg),
-                AppBanner(tone: AppTone.success, message: _notice!),
-              ],
             ],
           ),
         ),
         SettingsFooterBar(
-          statusText: _dirty
-              ? 'Unsaved changes'
-              : (_notice ?? 'All changes saved'),
-          statusTone: _dirty
-              ? AppTone.warning
-              : (_notice != null ? AppTone.success : null),
+          statusText: _dirty ? 'Unsaved changes' : 'All changes saved',
+          statusTone: _dirty ? AppTone.warning : null,
           actions: [
             if (_dirty)
               TextButton(
@@ -1380,7 +1362,6 @@ class _ProfileDefaultModelPanelState extends State<ProfileDefaultModelPanel> {
                         if (_catalog != null) {
                           setState(() {
                             _applyCatalog(_catalog!);
-                            _notice = null;
                             _error = null;
                           });
                         } else {

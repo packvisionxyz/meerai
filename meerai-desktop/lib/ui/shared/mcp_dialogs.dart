@@ -244,13 +244,46 @@ Future<String?> showMcpBearerTokenDialog(
   );
 }
 
+bool isMcpUnauthorizedStatus(String status) {
+  final lower = status.trim().toLowerCase();
+  return lower == 'needs_auth' ||
+      lower == 'needs auth' ||
+      lower == 'needsauth' ||
+      lower == 'oauth_required' ||
+      lower == 'unauthorized' ||
+      lower == 'expired';
+}
+
+String mcpStatusLabel(String status) {
+  final trimmed = status.trim();
+  if (trimmed.isEmpty) return 'Configured';
+  if (isMcpUnauthorizedStatus(trimmed)) return 'Unauthorized';
+  return switch (trimmed.toLowerCase()) {
+    'connected' => 'Connected',
+    'authenticated' => 'Authenticated',
+    'ready' => 'Ready',
+    'ok' => 'OK',
+    'configured' => 'Configured',
+    'pending' => 'Pending',
+    'connecting' => 'Connecting',
+    'untrusted' || 'needs trust' => 'Needs Trust',
+    'undeclared' => 'Undeclared',
+    'disabled' => 'Disabled',
+    'failed' || 'error' => 'Failed',
+    'disconnected' => 'Disconnected',
+    _ => trimmed,
+  };
+}
+
 AppTone mcpStatusTone(String status) {
-  return switch (status.toLowerCase()) {
+  final lower = status.trim().toLowerCase();
+  if (isMcpUnauthorizedStatus(lower)) return AppTone.warning;
+  return switch (lower) {
     'connected' || 'ready' || 'ok' || 'authenticated' => AppTone.success,
     'pending' ||
     'connecting' ||
-    'oauth_required' ||
-    'needs_auth' => AppTone.warning,
+    'untrusted' ||
+    'needs trust' => AppTone.warning,
     'error' || 'failed' || 'disconnected' => AppTone.destructive,
     _ => AppTone.neutral,
   };

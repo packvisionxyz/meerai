@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../api/studio_api_client.dart';
 import '../../../theme/app_theme.dart';
 import '../../../ui/widgets/app_divider.dart';
+import '../../../ui/widgets/app_toast.dart';
 import '../../../ui/widgets/confirm_dialog.dart';
 import '../../../ui/widgets/select.dart';
 import '../../../ui/widgets/settings_group.dart';
@@ -61,7 +62,6 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
   List<StudioReviewCommentInfo> _comments = const [];
   SnapshotDiffInfo? _diff;
   String? _error;
-  String? _notice;
 
   @override
   void initState() {
@@ -144,10 +144,8 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
         reviewId,
       );
       if (!mounted) return;
-      setState(() {
-        _notice = 'Created change request: ${cr.title}';
-        _error = null;
-      });
+      setState(() => _error = null);
+      AppToast.success(context, 'Created change request: ${cr.title}');
       widget.onChangeRequestCreated?.call();
     } catch (err) {
       if (mounted) setState(() => _error = err.toString());
@@ -314,13 +312,6 @@ class _ReviewDiffViewState extends State<ReviewDiffView> {
             ),
           ],
         ),
-        if (_notice != null) ...[
-          const SizedBox(height: 8),
-          Text(
-            _notice!,
-            style: TextStyle(color: colors.success, fontSize: 13.0),
-          ),
-        ],
         if (_error != null) ...[
           const SizedBox(height: 8),
           Text(

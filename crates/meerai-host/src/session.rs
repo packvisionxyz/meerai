@@ -209,6 +209,10 @@ pub enum HostMcpAuthEvent {
     Cleared {
         server: String,
     },
+    Unauthorized {
+        server: String,
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

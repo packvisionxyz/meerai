@@ -8,6 +8,7 @@ import '../../api/protocol_models.dart';
 import '../../theme/app_theme.dart';
 import '../pick_directory.dart';
 import '../widgets/app_banner.dart';
+import '../widgets/app_toast.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/code_box.dart';
 import '../widgets/confirm_dialog.dart';
@@ -397,7 +398,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   bool _refreshing = false;
   Timer? _pollTimer;
   String? _error;
-  String? _notice;
 
   @override
   void initState() {
@@ -500,13 +500,16 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       if (!mounted) return;
       setState(() {
         _applyStatus(next);
-        if (wasRunning && next.isCompleted) {
-          _notice =
-              'Downloaded ${next.repoId ?? 'model'} (${next.discoveredModels.length} ready).';
-        } else if (wasRunning && next.isFailed && next.lastError != null) {
+        if (wasRunning && next.isFailed && next.lastError != null) {
           _error = next.lastError;
         }
       });
+      if (wasRunning && next.isCompleted) {
+        AppToast.success(
+          context,
+          'Downloaded ${next.repoId ?? 'model'} (${next.discoveredModels.length} ready).',
+        );
+      }
       if (wasRunning && next.isCompleted) {
         final library = await widget.adapter.loadLibrary();
         if (mounted) {
@@ -525,7 +528,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final status = await widget.adapter.setDownloadDir(
@@ -538,10 +540,13 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
         _library = library;
         _dirCtrl.text = library.downloadDirOverride ?? '';
         _showDirEditor = false;
-        _notice = raw.isEmpty
-            ? 'Cleared shared Hugging Face directory override.'
-            : 'Saved shared Hugging Face directory override.';
       });
+      AppToast.success(
+        context,
+        raw.isEmpty
+            ? 'Cleared shared Hugging Face directory override.'
+            : 'Saved shared Hugging Face directory override.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -588,7 +593,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
       _showLogs = true;
     });
     try {
@@ -601,9 +605,11 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       if (!mounted) return;
       setState(() {
         _applyStatus(next);
-        _notice =
-            'Started ${next.repoId ?? repo}. You can close this panel while it runs.';
       });
+      AppToast.info(
+        context,
+        'Started ${next.repoId ?? repo}. You can close this panel while it runs.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -623,8 +629,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       if (!mounted) return;
       setState(() {
         _applyStatus(next);
-        _notice = 'Cancelled Hugging Face download.';
       });
+      AppToast.info(context, 'Cancelled Hugging Face download.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -639,7 +645,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final cfg = await cb({
@@ -652,8 +657,11 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
       if (!mounted) return;
       setState(() {
         _llamaPresetIds = cfg.models.map((m) => m.id).toSet();
-        _notice = 'Added [${model.id}] to shared llama.cpp models.ini.';
       });
+      AppToast.success(
+        context,
+        'Added [${model.id}] to shared llama.cpp models.ini.',
+      );
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -668,12 +676,11 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       await cb(model.modelPath);
       if (!mounted) return;
-      setState(() => _notice = 'Started mlx_lm.server with ${model.id}.');
+      AppToast.success(context, 'Started mlx_lm.server with ${model.id}.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -685,10 +692,8 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
   Future<void> _copyText(String value, String notice) async {
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
-    setState(() {
-      _error = null;
-      _notice = notice;
-    });
+    setState(() => _error = null);
+    AppToast.info(context, notice);
   }
 
   Future<void> _deleteModel(HfLocalModel model) async {
@@ -705,15 +710,14 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
     setState(() {
       _busy = true;
       _error = null;
-      _notice = null;
     });
     try {
       final updated = await widget.adapter.deleteModel(model.repoId);
       if (!mounted) return;
       setState(() {
         _library = updated;
-        _notice = 'Deleted ${model.repoId}.';
       });
+      AppToast.info(context, 'Deleted ${model.repoId}.');
     } catch (err) {
       if (!mounted) return;
       setState(() => _error = err.toString());
@@ -804,10 +808,6 @@ class _HfModelsPanelState extends State<HfModelsPanel> {
                           ),
                         ),
                         const SizedBox(height: AppSpacing.xl),
-                      ],
-                      if (_notice != null) ...[
-                        AppBanner(tone: AppTone.success, message: _notice!),
-                        const SizedBox(height: 10),
                       ],
                       if (_error != null) ...[
                         AppBanner(
